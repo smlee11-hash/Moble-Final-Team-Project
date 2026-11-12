@@ -1,0 +1,240 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using WpfHmi.App.Infrastructure;
+using WpfHmi.Core.Mes;
+using WpfHmi.Core.Models;
+using WpfHmi.Core.Sources;
+using WpfHmi.Core.Store;
+
+namespace WpfHmi.App.ViewModels;
+
+/// <summary>
+/// 지금 걸린 알람·경고 카드 하나: 내용 · 조치 · [조치 신호] · [원판 뺌] · [확인] · 결과.
+/// ■ 알람은 한 건, ▲ 경고는 같은 종류 묶음(AlarmGroup).
+/// </summary>
+public sealed partial class AlarmCardViewModel : ObservableObject
+{
+    private readonly CommandService _commands;
+    private readonly IDialogService _dialog;
+    private readonly AlarmInfo _info;
+
+    public AlarmCardViewModel(AlarmGroup group, CommandService commands, IDialogService dialog)
+    {
+        Group = group;
+        _commands = commands;
+        _dialog = dialog;
+        _info = AlarmCatalog.Get(group.Latest.Code);
+    }
+
+    public AlarmGroup Group { get; private set; }
+    public string Key => Group.Key;
+    public ActiveAlarm Alarm => Group.Latest;
+    public string AlarmId => Alarm.AlarmId;
+    public int Count => Group.Count;
+    public bool IsGrouped => Count > 1;
+    public string LevelText => DisplayText.Of(Alarm.Level);
+    public Tone Tone => Alarm.Level == AlarmLevel.Alarm ? Tone.Alarm : Tone.Warn;
+    public string Time => $"{Alarm.Ts:HH:mm:ss}";
+
+    /// <summary>묶인 경고면 "처음 10:16:20부터 47번".</summary>
+    public string GroupText => IsGrouped ? $"처음 {Group.First.Ts:HH:mm:ss}부터 {Count}번 · 최근 것을 보여 줌" : "";
+
+    /// <summary>걸린 지 얼마나 됐나 (예: "2분 12초째", 묶음이면 처음부터). 1초마다 UpdateElapsed로 갱신.</summary>
+    [ObservableProperty] private string _elapsed = "";
+
+    public void UpdateElapsed(DateTime now) => Elapsed = FormatElapsed(now - Group.First.Ts);
+
+    public static string FormatElapsed(TimeSpan t)
+    {
+        if (t < TimeSpan.FromSeconds(1)) return "방금";
+        if (t.TotalMinutes < 1) return $"{t.Seconds}초째";
+        if (t.TotalHours < 1) return $"{t.Minutes}분 {t.Seconds:00}초째";
+        return $"{(int)t.TotalHours}시간 {t.Minutes:00}분째";
+    }
+
+    public string Title => Alarm.Title + (IsGrouped ? $" ×{Count}" : Alarm.Disc is int n ? $" — 원판 #{n:00}" : "");
+    public string Detail => Alarm.Detail;
+    public string Fix => string.IsNullOrWhiteSpace(Alarm.Fix) ? _info.Fix : Alarm.Fix;
+
+    /// <summary>조치에 쓰는 작업자 신호 (예: 수거함 비움). 없으면 버튼 숨김.</summary>
+    public bool HasFixSignal => _info.FixSignal is not null;
+    public string FixSignalLabel => _info.FixSignal is { } s ? DisplayText.CommandLabel(s) : "";
+
+    /// <summary>원판을 손으로 빼야 하는 알람 (받침 도착 실패·집기 실패·게이트 통과 실패).</summary>
+    public bool HasDiscRemoved => _info.NeedsDiscRemoved && Alarm.Disc is not null && !IsGrouped;
+    public string DiscRemovedLabel => Alarm.Disc is int n ? $"#{n:00} 원판 뺌" : "";
+
+    /// <summary>이 카드에서 마지막으로 보낸 명령 (거부 이유 표시).</summary>
+    [ObservableProperty] private SentCommand? _result;
+
+    /// <summary>[확인]: 묶음이면 묶인 것 모두 ALARM_ACK (알람 번호마다 하나씩 — 라인 약속은 그대로).</summary>
+    [RelayCommand]
+    private void Ack()
+    {
+        foreach (var a in Group.Items)
+            Result = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = a.AlarmId },
+                IsGrouped ? $"경고 {Count}건 확인" : null);
+    }
+
+    [RelayCommand]
+    private void FixSignal()
+    {
+        if (_info.FixSignal is { } s) Result = _commands.Send(s);
+    }
+
+    [RelayCommand]
+    private void DiscRemoved()
+    {
+        if (Alarm.Disc is not int n) return;
+        if (!_dialog.Confirm("원판 뺌 신호", $"#{n:00} 원판을 손으로 뺐습니까?\n라인 대기열에서 이 원판을 지웁니다."))
+            return;
+        Result = _commands.Send(Cmds.DiscRemoved, new Dictionary<string, string> { ["disc"] = n.ToString() });
+    }
+
+    internal void Update(AlarmGroup g)
+    {
+        if (g.Items.SequenceEqual(Group.Items)) return;
+        Group = g;
+        OnPropertyChanged(string.Empty);
+    }
+}
+
+/// <summary>알람 이력 한 줄.</summary>
+public sealed record AlarmHistoryLine(AlarmHistoryRow Row)
+{
+    public string LevelText => DisplayText.Of(Row.Level);
+    public Tone Tone => Row.Level == AlarmLevel.Alarm ? Tone.Alarm : Tone.Warn;
+    public string Raised => $"{Row.RaisedAt:HH:mm:ss}";
+    public string Content => string.IsNullOrWhiteSpace(Row.Detail) ? Row.Title : $"{Row.Title} — {Row.Detail}";
+    public string Ack => Row.AckAt is { } t ? $"{t:HH:mm:ss}" : "-";
+    public string Cleared => Row.ClearedAt is { } t ? $"{t:HH:mm:ss}" : "(걸려 있음)";
+    public string Handler => Row.Handler;
+    public string Memo => Row.Memo;
+    public override string ToString() => $"{LevelText} {Raised} {Content}";
+}
+
+public enum HistoryRange { Today, LastHour }
+
+/// <summary>③ 알람: 지금 걸린 알람·경고(조치·확인) + 알람 이력(MES).</summary>
+public sealed partial class AlarmViewModel : PageViewModel
+{
+    private readonly LineStore _store;
+    private readonly CommandService _commands;
+    private readonly IDialogService _dialog;
+    private readonly IMesClient _mes;
+    private readonly IUiDispatcher _ui;
+    private readonly WaferViewModel? _wafer;
+    private bool _reloadQueued;
+
+    public AlarmViewModel(LineStore store, CommandService commands, IDialogService dialog, IMesClient mes, IUiDispatcher ui,
+        WaferViewModel? wafer = null) : base("알람")
+    {
+        _store = store;
+        _commands = commands;
+        _dialog = dialog;
+        _mes = mes;
+        _ui = ui;
+        _wafer = wafer;
+        _store.AlarmsChanged += SyncCards;
+        _mes.Changed += QueueReload;
+        SyncCards();
+        _clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _clock.Tick += (_, _) => Tick(DateTime.Now);
+        _clock.Start();
+    }
+
+    private readonly System.Windows.Threading.DispatcherTimer _clock;
+
+    /// <summary>카드의 "○분째"를 갱신 (테스트에서는 시각을 넣어 직접 부름).</summary>
+    public void Tick(DateTime now)
+    {
+        foreach (var c in Cards) c.UpdateElapsed(now);
+    }
+
+    // ---------- 지금 걸린 것 ----------
+    public ObservableCollection<AlarmCardViewModel> Cards { get; } = [];
+    public bool HasNoActive => Cards.Count == 0;
+
+    /// <summary>활성 목록이 바뀌어도 같은 알람·같은 경고 묶음의 카드(와 그 결과 줄)는 그대로 둔다.</summary>
+    private void SyncCards()
+    {
+        var byKey = Cards.ToDictionary(c => c.Key);
+        var next = new List<AlarmCardViewModel>();
+        foreach (var g in AlarmGroup.Make(_store.ActiveAlarms))
+        {
+            if (byKey.TryGetValue(g.Key, out var card)) card.Update(g);
+            else { card = new AlarmCardViewModel(g, _commands, _dialog); card.UpdateElapsed(DateTime.Now); }
+            next.Add(card);
+        }
+        if (next.SequenceEqual(Cards)) return;
+        Cards.Clear();
+        foreach (var c in next) Cards.Add(c);
+        OnPropertyChanged(nameof(HasNoActive));
+    }
+
+    [RelayCommand]
+    private async Task ShowDisc(AlarmCardViewModel card)
+    {
+        if (_wafer is not null && card.Alarm.Disc is int n) await _wafer.ShowDiscAsync(n);
+    }
+
+    // ---------- 이력 ----------
+    public ObservableCollection<AlarmHistoryLine> History { get; } = [];
+
+    [ObservableProperty] private HistoryRange _range = HistoryRange.Today;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowingAllLevels))]
+    private bool _onlyAlarms;
+
+    public bool IsToday { get => Range == HistoryRange.Today; set { if (value) Range = HistoryRange.Today; } }
+    public bool IsLastHour { get => Range == HistoryRange.LastHour; set { if (value) Range = HistoryRange.LastHour; } }
+    public bool ShowingAllLevels { get => !OnlyAlarms; set { if (value) OnlyAlarms = false; } }
+
+    partial void OnRangeChanged(HistoryRange value)
+    {
+        OnPropertyChanged(nameof(IsToday));
+        OnPropertyChanged(nameof(IsLastHour));
+        History.Clear();
+        _ = ReloadAsync();
+    }
+
+    partial void OnOnlyAlarmsChanged(bool value) { History.Clear(); _ = ReloadAsync(); }
+
+    [ObservableProperty] private string _historySummary = "";
+
+    protected override void OnSelectionChanged(bool selected) { if (selected) _ = ReloadAsync(); }
+
+    private void QueueReload()
+    {
+        if (_reloadQueued) return;
+        _reloadQueued = true;
+        _ui.Post(() => { _reloadQueued = false; if (IsSelected) _ = ReloadAsync(); });
+    }
+
+    /// <summary>[오늘] 0시부터 / [최근 1시간]. 바뀐 줄만 고쳐 스크롤 위치를 지킨다.</summary>
+    public async Task ReloadAsync()
+    {
+        var from = Range == HistoryRange.Today ? DateTime.Today : DateTime.Now.AddHours(-1);
+        var rows = (await _mes.GetAlarmsAsync(from)).Where(r => !OnlyAlarms || r.Level == AlarmLevel.Alarm).ToList();
+        HistorySummary = $"{rows.Count}건 · 알람 {rows.Count(r => r.Level == AlarmLevel.Alarm)} · 경고 {rows.Count(r => r.Level == AlarmLevel.Warn)}"
+                         + $" · 걸려 있음 {rows.Count(r => r.ClearedAt is null)}";
+
+        var want = rows.Select(r => r.AlarmId).ToHashSet();
+        for (var i = History.Count - 1; i >= 0; i--)
+            if (!want.Contains(History[i].Row.AlarmId)) History.RemoveAt(i);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var line = new AlarmHistoryLine(rows[i]);
+            if (i < History.Count && History[i].Row.AlarmId == rows[i].AlarmId)
+            {
+                if (History[i].Row != rows[i]) History[i] = line;
+            }
+            else History.Insert(i, line);
+        }
+    }
+
+    public string ExcelTodo => "엑셀 내보내기는 MES(R6) 기능 — TODO(R6) GET /export.xlsx";
+    public string MemoTodo => "원인·메모 입력은 MES(R6) 관리 웹에서 — TODO(R6)";
+}

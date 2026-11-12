@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet"><style>
+body{margin:0;background:#D6DAE0}
+a{color:#2B5BB8}a:hover{color:#1E4590}
+button{font-family:inherit}
+</style><title>웨이퍼 맵·원판 이력</title></head><body style="margin: 0px;"><div>
+
+<div style="width: 100%; min-height: 900px; box-sizing: border-box; background: #D6DAE0; font-family: 'Noto Sans KR', sans-serif; color: #1D2129; display: flex; flex-direction: column;">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 20px; background: #2A2F37; color: #F1F3F5;">
+    <div style="font-weight: 700; font-size: 17px;">웨이퍼 검사 라인 · 웨이퍼 맵·이력</div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">모드 <b>자동</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #2E7D4F; font-size: 13px; font-weight: 700;">운전 중</span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">레시피 <b>WAFER-8MM v3</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">로트 <b>L-1111-02</b></span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <div style="display: flex; gap: 10px; align-items: center; font-size: 12px; color: #C9CED6;"><span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #F1F3F5;">10:03:41</span><span>작업자 이성민</span></div>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <nav aria-label="화면 메뉴" style="flex: 1 1 180px; max-width: 200px; background: #E9ECF0; border-right: 1px solid #C3C8CF; padding: 12px 8px; display: flex; flex-direction: column; gap: 4px;">
+      <a href="Main.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">① 운전</a>
+      <a href="Wafer.dc.html" style="padding: 12px 14px; border-radius: 6px; background: #2B5BB8; color: #FFFFFF; text-decoration: none; font-weight: 700;">② 웨이퍼 맵·이력</a>
+      <a href="Alarm.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">③ 알람 <span style="background: #E0A100; color: #2A2100; border-radius: 10px; padding: 0 7px; font-size: 12px; font-weight: 700;">1</span></a>
+      <a href="Manual.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">④ 수동 점검</a>
+      <a href="Stats.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑤ 통계·OEE</a>
+      <a href="Recipe.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑥ 레시피·설비</a>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 16px; display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start;">
+
+      <section aria-label="원판 목록" style="flex: 1 1 420px; min-width: 0; background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px;">
+          <h2 style="margin: 0; font-size: 15px;">원판 목록</h2>
+          <div style="flex-grow: 1;"></div>
+          <label style="font-size: 13px; display: flex; gap: 6px; align-items: center;">번호 <input type="text" placeholder="예: 07" style="width: 70px; padding: 6px 8px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"></label>
+          <button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">전체</button>
+          <button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">NG만</button>
+          <button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">엑셀</button>
+        </div>
+        <div style="overflow-x: auto;">
+          <div style="display: grid; grid-template-columns: 50px 80px 60px minmax(0, 1fr) 110px; gap: 0; font-size: 13px; min-width: 460px;">
+            <div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">번호</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">시각</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">결과</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">불량 다이</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">현재 위치</div>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:03:05</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #5B6470; text-align: left;">검사 전</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">주 벨트</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">09</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:02:58</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #2E7D4F; text-align: left;">OK</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">받침</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">08</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:02:46</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #2E7D4F; text-align: left;">OK</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">팔레트 A-3</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: #DCE6F7; font-family: 'JetBrains Mono', monospace; text-align: left;">07</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: #DCE6F7; font-family: 'JetBrains Mono', monospace; text-align: left;">10:02:15</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: #DCE6F7; font-weight: 700; color: #B23A12; text-align: left;">NG</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: #DCE6F7; text-align: left;">D2 끊김</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: #DCE6F7; text-align: left;">보조 벨트(마킹)</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">06</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:01:52</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #2E7D4F; text-align: left;">OK</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">팔레트 A-2</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">05</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:01:30</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #B23A12; text-align: left;">NG</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">D1 브리지, D4 패드누락</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">수거함</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">04</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:01:02</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #2E7D4F; text-align: left;">OK</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">팔레트 A-1</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">03</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:00:41</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #5B6470; text-align: left;">판정 불가</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">기준 마크 못 찾음</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">수거함</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">02</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">10:00:20</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #2E7D4F; text-align: left;">OK</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">팔레트(반출)</span>
+              </button>
+            
+              <button onclick="() =&gt; this.setState({ picked: d.no })" style="display: contents; cursor: pointer;">
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">01</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-family: 'JetBrains Mono', monospace; text-align: left;">09:59:58</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; font-weight: 700; color: #2E7D4F; text-align: left;">OK</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">-</span>
+                <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; background: transparent; text-align: left;">팔레트(반출)</span>
+              </button>
+            
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="원판 상세" style="flex: 1 1 460px; min-width: 0; background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; align-items: baseline; gap: 10px;"><h2 style="margin: 0; font-size: 18px;">원판 #07</h2><span style="font-weight: 700; color: #B23A12;">NG</span><span style="font-size: 13px; color: #5B6470;">로트 L-1111-02 · 레시피 v3</span></div>
+        <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center;">
+          <div style="width: 200px; height: 200px; border-radius: 50%; background: #FFFFFF; border: 2px solid #6B7280; display: flex; align-items: center; justify-content: center; position: relative;">
+            <div style="position: absolute; top: -2px; left: 92px; width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 10px solid #6B7280;"></div>
+            <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 112px;">
+              
+                <div style="height: 52px; background: #FFFFFF; border: 2px solid #9AA3AE; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.3;"><b>D1</b><span>정상</span></div>
+              
+                <div style="height: 52px; background: #FBEDE7; border: 2px solid #B23A12; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.3;"><b>D2</b><span>끊김</span></div>
+              
+                <div style="height: 52px; background: #FFFFFF; border: 2px solid #9AA3AE; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.3;"><b>D4</b><span>정상</span></div>
+              
+                <div style="height: 52px; background: #FFFFFF; border: 2px solid #9AA3AE; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.3;"><b>D3</b><span>정상</span></div>
+              
+            </div>
+          </div>
+          <div style="flex: 1 1 200px; height: 200px; border-radius: 6px; background: #2A2F37; color: #9AA3AE; font-size: 13px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; box-sizing: border-box;">판정 순간 CAM1 사진<br>(불량 위치 표시)</div>
+        </div>
+        <div>
+          <h3 style="margin: 0 0 6px; font-size: 14px;">이력</h3>
+          <div style="display: grid; grid-template-columns: 80px 80px minmax(0, 1fr); gap: 5px 10px; font-size: 13px;">
+            
+              <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:02:05</span><span style="font-weight: 700;">투입</span><span>매거진 → 주 벨트 (출구 IR)</span>
+            
+              <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:02:15</span><span style="font-weight: 700;">검사</span><span>NG · D2 끊김 · 위치 (+5.3, +5.3) mm · 118 ms</span>
+            
+              <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:02:31</span><span style="font-weight: 700;">로봇</span><span>받침 → 보조 벨트 (PICK_NG)</span>
+            
+              <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:03:31</span><span style="font-weight: 700;">마킹</span><span>CAM2 보정 후 D2 점 1개</span>
+            
+              <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">-</span><span style="font-weight: 700;">수거</span><span>마킹 확인 대기</span>
+            
+          </div>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+          <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">마킹 확인 사진</button>
+          <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">판정 다시 보기(기준 마크·차이)</button>
+          <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #B23A12; background: #FFFFFF; color: #B23A12; font-size: 13px;">원판 뺌 신호</button>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</div></body></html>

@@ -1,0 +1,19 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:shell="clr-namespace:WpfHmi.App.Shell">
+    <!-- 화면 전체에서 같이 쓰는 변환기 -->
+    <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    <shell:ToneBrushConverter x:Key="ChipBrush" Part="chip" />
+    <shell:ToneBrushConverter x:Key="BgBrush" Part="bg" />
+    <shell:ToneBrushConverter x:Key="BorderBrush" Part="border" />
+    <shell:ToneBrushConverter x:Key="FgBrush" Part="fg" />
+    <shell:ToneBrushConverter x:Key="CellBg" Part="cellbg" />
+    <shell:ToneBrushConverter x:Key="CellBorder" Part="cellborder" />
+    <shell:ResultBrushConverter x:Key="ResultBrush" />
+    <shell:ResultFillConverter x:Key="ResultFill" />
+    <shell:ResultShortTextConverter x:Key="ResultShort" />
+    <shell:NotEmptyToVisibilityConverter x:Key="NotEmptyToVis" />
+    <shell:StarConverter x:Key="Star" />
+    <shell:ConnectedToDotConverter x:Key="ConnDot" />
+    <shell:ConnectedToBrushConverter x:Key="ConnBrush" />
+</ResourceDictionary>

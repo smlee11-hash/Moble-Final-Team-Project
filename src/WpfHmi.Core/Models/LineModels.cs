@@ -1,0 +1,96 @@
+namespace WpfHmi.Core.Models;
+
+// ============================================================================
+// 임시 모델 — R1 Contracts가 오기 전까지 사용. 필드는 docs/WPF_데이터목록_초안.md 기준.
+// TODO(R1): Contracts로 교체 (매핑 층 한 곳에서).
+// ============================================================================
+
+/// <summary>검사 결과 (신호표 4-3: OK / NG / UNKNOWN=판정 불가).</summary>
+public enum InspectResult { Ok, Ng, Unknown }
+
+/// <summary>다이 상태 (프로젝트_배경 1절의 불량 종류).</summary>
+public enum DieState { Normal, Open, Bridge, MissingPad, Other }
+
+/// <summary>원판이 지금 있는 곳 (데이터목록 line/discs.location).</summary>
+public enum DiscLocation { MainBelt, Gate, InFlight, Station, Robot, AuxBelt }
+
+/// <summary>설비 상태. 화면 색: Down=알람 빨강, Warn=경고 노랑, 나머지 회색.</summary>
+public enum EquipState { Idle, Run, Warn, Down }
+
+public enum AckStatus { Ack, Done, Err }
+
+public enum ConnectionState { Disconnected, Connecting, Connected }
+
+/// <summary>line/state (유지 메시지).</summary>
+public sealed record LineStateInfo(
+    RunState Run, ControlMode Mode, string Recipe, int RecipeVersion, string Lot, double UptimeSec);
+
+/// <summary>line/equip/{설비}. Sub는 화면에 그대로 쓰는 한 줄 상태(데이터목록 초안: R1이 한국어로 보냄).</summary>
+public sealed record EquipStatus(string Key, EquipState State, string Sub);
+
+public sealed record DieResult(string Name, DieState State, double? XMm = null, double? YMm = null);
+
+/// <summary>검사 한 건 (INSPECTED / INSPECT_FAIL).</summary>
+public sealed record InspectionRecord(
+    int Disc, DateTime Ts, InspectResult Result, IReadOnlyList<DieResult> Dies,
+    double AngleDeg, int ProcMs, string? FailReason = null);
+
+/// <summary>line/discs의 원판 하나. Pos는 그 구간 안 진행률 0~1 (벨트·이동 중일 때).</summary>
+public sealed record DiscPosition(int Disc, DiscLocation Location, double Pos, InspectResult? Result);
+
+/// <summary>line/event. Type은 신호표 이름(DISC_FED, INSPECTED, PLACED …). Text 조립은 EventText가 함.</summary>
+public sealed record LineEvent(
+    long Id, DateTime Ts, string Type, int? Disc = null,
+    InspectionRecord? Inspection = null, string? To = null, string? Detail = null,
+    AlarmLevel? Level = null, string? AlarmId = null, string? User = null);
+
+/// <summary>활성 알람·경고 한 건 (line/alarm 목록의 원소).</summary>
+public sealed record ActiveAlarm(
+    string AlarmId, string Code, AlarmLevel Level, DateTime Ts, string Title, string Detail, int? Disc, string Fix);
+
+/// <summary>line/counters.</summary>
+public sealed record LineCounters(
+    int Input, int Ok, int Ng, int Unknown, double YieldPct, double ThroughputPerMin,
+    double OeePct, double AvailPct, double PerfPct, double QualPct);
+
+public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string State);
+
+/// <summary>line/pallets.</summary>
+public sealed record PalletsInfo(IReadOnlyList<PalletInfo> Pallets, int Spare, int Bin, int BinMax);
+
+/// <summary>line/link 한 줄 — 장치·프로그램 연결 상태. 주소는 실물이 정해지면 R1이 보냄.</summary>
+public sealed record LinkStatus(string Device, string Owner, string Address, bool Connected, int? LatencyMs, DateTime? LastSeen);
+
+/// <summary>line/cmd (보낼 것).</summary>
+public sealed record LineCommand(string CmdId, DateTime Ts, string User, string Cmd, IReadOnlyDictionary<string, string>? Args = null);
+
+/// <summary>line/cmd/ack.</summary>
+public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null);
+
+// ---------- 받은 메시지 한 덩어리 (토픽 하나 = 종류 하나) ----------
+public abstract record LineMessage;
+public sealed record StateMessage(LineStateInfo State) : LineMessage;
+public sealed record EquipMessage(EquipStatus Equip) : LineMessage;
+public sealed record DiscsMessage(IReadOnlyList<DiscPosition> Discs) : LineMessage;
+public sealed record EventMessage(LineEvent Event) : LineMessage;
+public sealed record AlarmsMessage(IReadOnlyList<ActiveAlarm> Alarms) : LineMessage;
+public sealed record CountersMessage(LineCounters Counters) : LineMessage;
+public sealed record PalletsMessage(PalletsInfo Pallets) : LineMessage;
+public sealed record AckMessage(CommandAck Ack) : LineMessage;
+public sealed record LinksMessage(IReadOnlyList<LinkStatus> Links) : LineMessage;
+
+/// <summary>명령 이름 (데이터목록 2절). TODO(R1): Contracts 이름 확정.</summary>
+public static class Cmds
+{
+    public const string Run = "RUN";
+    public const string Pause = "PAUSE";
+    public const string Drain = "DRAIN";
+    public const string AlarmAck = "ALARM_ACK";
+    public const string DiscRemoved = "DISC_REMOVED";
+    public const string MagRefilled = "MAG_REFILLED";
+    public const string BinEmptied = "BIN_EMPTIED";
+    public const string PalletReturned = "PALLET_RETURNED";
+    public const string SetMode = "SET_MODE";
+    public const string Manual = "MANUAL";
+    public const string RecipeSelect = "RECIPE_SELECT";
+}

@@ -1,0 +1,198 @@
+<Window x:Class="WpfHmi.App.Shell.ShellWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:shell="clr-namespace:WpfHmi.App.Shell"
+        mc:Ignorable="d"
+        d:DataContext="{d:DesignInstance Type=shell:ShellViewModel}"
+        Title="{Binding WindowTitle}"
+        Width="1440" Height="900" MinWidth="1280" MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource B.Bg}"
+        FontFamily="{StaticResource F.Ui}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48" />   <!-- 위쪽 띠 -->
+            <RowDefinition Height="Auto" /> <!-- 위쪽 탭 -->
+            <RowDefinition Height="72" />   <!-- 공정 흐름 띠 + 알람 요약 -->
+            <RowDefinition Height="*" />    <!-- 화면 -->
+        </Grid.RowDefinitions>
+
+        <!-- ===== 위쪽 띠: 모드·운전 상태·레시피·로트 / 연결·시계·작업자 ===== -->
+        <Border Grid.Row="0" Background="{StaticResource B.TopBar}" Padding="20,0">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                    <TextBlock Text="웨이퍼 검사 라인" FontSize="18" FontWeight="Bold"
+                               Foreground="White" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <Border Style="{StaticResource Chip}">
+                        <TextBlock Style="{StaticResource T.Chip}">
+                            <Run Text="모드" /> <Run Text="{Binding ControlModeText, Mode=OneWay}" FontWeight="Bold" />
+                        </TextBlock>
+                    </Border>
+                    <Border Style="{StaticResource Chip}" Background="{Binding RunTone, Converter={StaticResource ChipBrush}}">
+                        <TextBlock Style="{StaticResource T.Chip}" Text="{Binding RunStateText}" FontWeight="Bold" Foreground="White" />
+                    </Border>
+                    <Border Style="{StaticResource Chip}">
+                        <TextBlock Style="{StaticResource T.Chip}">
+                            <Run Text="레시피" /> <Run Text="{Binding RecipeText, Mode=OneWay}" FontWeight="Bold" />
+                        </TextBlock>
+                    </Border>
+                    <Border Style="{StaticResource Chip}">
+                        <TextBlock Style="{StaticResource T.Chip}">
+                            <Run Text="로트" /> <Run Text="{Binding LotText, Mode=OneWay}" FontWeight="Bold" />
+                        </TextBlock>
+                    </Border>
+                    <Border Style="{StaticResource Chip}" Background="{StaticResource B.Warn}"
+                            Visibility="{Binding IsFakeMode, Converter={StaticResource BoolToVis}}"
+                            ToolTip="개발용 오류 넣기 (가짜 라인만): Ctrl+Shift+F1 받침 지연 · F2 받침 도착 실패 · F3 집기 1회 실패 · F4 집기 2회 실패 · F5 수거함 가득 · F6 공급 걸림 · F7 카메라1 끊김 · F8 통신 끊김 · F9 플로터 멈춤 · F10 번호 불일치 · F11 같은 위치 불량 연속 · F12 마킹 보정 / Ctrl+Shift+E 비상정지 누름 · Ctrl+Shift+R 비상정지 해제">
+                        <TextBlock Style="{StaticResource T.Chip}" Text="가짜 라인" FontWeight="Bold" Foreground="{StaticResource B.Text}" />
+                    </Border>
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,12,0"
+                               Foreground="{Binding LineControllerConnected, Converter={StaticResource ConnBrush}}">
+                        <Run Text="라인 컨트롤러" /> <Run Text="{Binding LineControllerConnected, Mode=OneWay, Converter={StaticResource ConnDot}}" />
+                    </TextBlock>
+                    <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,12,0"
+                               Foreground="{Binding MesConnected, Converter={StaticResource ConnBrush}}">
+                        <Run Text="MES" /> <Run Text="{Binding MesConnected, Mode=OneWay, Converter={StaticResource ConnDot}}" />
+                    </TextBlock>
+                    <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,14,0"
+                               Foreground="{Binding MqttConnected, Converter={StaticResource ConnBrush}}">
+                        <Run Text="MQTT" /> <Run Text="{Binding MqttConnected, Mode=OneWay, Converter={StaticResource ConnDot}}" />
+                    </TextBlock>
+                    <TextBlock Text="{Binding Now, StringFormat=HH:mm:ss}" FontFamily="{StaticResource F.Num}"
+                               FontSize="16" Foreground="White" VerticalAlignment="Center" Margin="0,0,14,0" />
+                    <TextBlock Style="{StaticResource T.Chip}">
+                        <Run Text="작업자" /> <Run Text="{Binding OperatorName, Mode=OneWay}" />
+                    </TextBlock>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ===== 위쪽 탭 6개 (항상 같은 자리) ===== -->
+        <Border Grid.Row="1" Background="{StaticResource B.Panel}"
+                BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="12,0">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Text="비상정지는 라인 옆 하드웨어 버튼"
+                           Style="{StaticResource T.Sub}" />
+                <ItemsControl ItemsSource="{Binding Pages}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <RadioButton Style="{StaticResource TabItem}" GroupName="tabs"
+                                         IsChecked="{Binding IsSelected}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Title}" />
+                                    <Border Style="{StaticResource Badge}"
+                                            Visibility="{Binding HasBadge, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding BadgeText}" FontSize="11" FontWeight="Bold"
+                                                   Foreground="{StaticResource B.Text}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                </StackPanel>
+                            </RadioButton>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </DockPanel>
+        </Border>
+
+        <!-- ===== 공정 흐름 띠 (모든 화면 고정) + 알람 요약 ===== -->
+        <Border Grid.Row="2" Background="{StaticResource B.White}"
+                BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="16,0">
+            <DockPanel>
+                <!-- 알람 요약: 늘 같은 자리·같은 폭. 없으면 회색, 경고 노랑, 알람 빨강. 누르면 알람 화면 -->
+                <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Link}" Width="260"
+                        Command="{Binding OpenAlarmPageCommand}" Margin="14,0,0,0" ToolTip="알람 화면 열기">
+                    <Border BorderThickness="2" Padding="12,6"
+                            Background="{Binding AlarmSummaryTone, Converter={StaticResource BgBrush}}"
+                            BorderBrush="{Binding AlarmSummaryTone, Converter={StaticResource BorderBrush}}">
+                        <!-- 아직 안 본 새 알람: 알람 화면을 열 때까지 깜빡임 (산업용 HMI 방식) -->
+                        <Border.Style>
+                            <Style TargetType="Border" BasedOn="{StaticResource FlowNode}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasUnseenAlarm}" Value="True">
+                                        <DataTrigger.EnterActions>
+                                            <BeginStoryboard x:Name="blink">
+                                                <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                                    <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:0.6" />
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </DataTrigger.EnterActions>
+                                        <DataTrigger.ExitActions>
+                                            <StopStoryboard BeginStoryboardName="blink" />
+                                        </DataTrigger.ExitActions>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" FontSize="12" TextDecorations="Underline"
+                                           Foreground="{StaticResource B.SubText}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource T.Base}">
+                                            <Setter Property="Text" Value="알람 화면 →" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasUnseenAlarm}" Value="True">
+                                                    <Setter Property="Text" Value="새 알람 · 열기 →" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock Style="{StaticResource T.Base}" FontSize="15" FontWeight="Bold"
+                                           Text="{Binding AlarmSummaryLevel}"
+                                           Foreground="{Binding AlarmSummaryTone, Converter={StaticResource FgBrush}}" />
+                            </DockPanel>
+                            <TextBlock Style="{StaticResource T.Base}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                       Text="{Binding AlarmSummaryText}" ToolTip="{Binding AlarmSummaryText}" />
+                        </StackPanel>
+                    </Border>
+                </Button>
+
+                <!-- 9칸이 폭을 고르게 나눔. 칸 앞 ▶ (OK/NG 갈림길은 화살표 자리만 비움) -->
+                <ItemsControl ItemsSource="{Binding FlowNodes}" VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Left" Text="▶" Foreground="{StaticResource B.Equip}" FontSize="11"
+                                           VerticalAlignment="Center" Width="14" TextAlignment="Center" x:Name="arrow" />
+                                <Border Style="{StaticResource FlowNode}" MinWidth="0"
+                                        Background="{Binding Equip.Tone, Converter={StaticResource BgBrush}}"
+                                        BorderBrush="{Binding Equip.Tone, Converter={StaticResource BorderBrush}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Text="{Binding Name}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Style="{StaticResource T.Base}" FontSize="13" Text="{Binding Equip.Status}"
+                                                   Foreground="{Binding Equip.Tone, Converter={StaticResource FgBrush}}"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Equip.Status}" />
+                                    </StackPanel>
+                                </Border>
+                            </DockPanel>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding ArrowBefore}" Value="False">
+                                    <Setter TargetName="arrow" Property="Text" Value="" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </DockPanel>
+        </Border>
+
+        <!-- ===== 화면 ===== -->
+        <ContentControl Grid.Row="3" Content="{Binding CurrentPage}" Margin="16" Focusable="False" />
+    </Grid>
+</Window>

@@ -1,0 +1,204 @@
+<UserControl x:Class="WpfHmi.App.Views.RecipeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:WpfHmi.App.ViewModels"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=vm:RecipeViewModel}">
+    <!-- ⑥ 레시피·설비 (화면설계 Recipe.png): 위 레시피 목록 | 값 / 아래 설비 연결 -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="14" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="260" />
+                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- ===== 레시피 목록 ===== -->
+            <Border Grid.Column="0" Style="{StaticResource Card}">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="레시피" Style="{StaticResource T.CardTitle}" Margin="0,0,0,10" />
+                    <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource T.Sub}" TextWrapping="Wrap" Margin="2,8,0,0"
+                               Text="레시피는 로트 시작 때 고정. 운전 중 바꾸면 다음 로트부터 적용 (MES에 버전 기록)" />
+                    <ListBox ItemsSource="{Binding Recipes}" SelectedItem="{Binding Selected}" BorderThickness="0" Background="Transparent"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Margin" Value="0,0,0,8" />
+                                <Setter Property="Cursor" Value="Hand" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="bd" Background="{StaticResource B.White}" BorderBrush="{StaticResource B.Border}"
+                                                    BorderThickness="1" CornerRadius="5" Padding="12,8">
+                                                <ContentPresenter />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource B.Select}" />
+                                                    <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                                                    <Setter TargetName="bd" Property="Background" Value="{StaticResource B.SelectBg}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource T.Base}" FontSize="15" FontWeight="Bold" />
+                                    <TextBlock Text="{Binding Sub}" Style="{StaticResource T.Sub}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <!-- ===== 레시피 값 ===== -->
+            <Border Grid.Column="2" Style="{StaticResource Card}">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <ToggleButton Content="{Binding CompareLabel}" IsChecked="{Binding Comparing}" IsEnabled="{Binding CanCompare}"
+                                          MinHeight="40" Padding="12,0" Margin="0,0,8,0" FontSize="14" />
+                            <Button Content="되돌리기" Style="{StaticResource Btn}" Margin="0,0,8,0" Command="{Binding ResetEditsCommand}" />
+                            <Button Content="새 버전으로 저장" Style="{StaticResource Btn.Primary}" Margin="0,0,8,0" Command="{Binding SaveNewVersionCommand}"
+                                    ToolTip="기존 버전은 고치지 않고 다음 버전으로 저장 (확인 창)" ToolTipService.ShowOnDisabled="True" />
+                            <Button Content="다음 로트에 사용" Style="{StaticResource Btn}" Command="{Binding UseForNextLotCommand}"
+                                    ToolTip="RECIPE_SELECT — 지금 쓰는 레시피면 꺼짐 (확인 창)" ToolTipService.ShowOnDisabled="True" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding SelectedTitle}" Style="{StaticResource T.PageTitle}" />
+                    </DockPanel>
+
+                    <!-- 상태 줄 -->
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <TextBlock Text="{Binding EditState}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.WarnText}"
+                                   Visibility="{Binding EditState, Converter={StaticResource NotEmptyToVis}}" />
+                        <TextBlock Text="{Binding SaveResult}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.Ok}"
+                                   Visibility="{Binding SaveResult, Converter={StaticResource NotEmptyToVis}}" />
+                        <TextBlock Style="{StaticResource T.Base}" FontSize="13"
+                                   Visibility="{Binding UseResult, Converter={StaticResource NotEmptyToVis}}"
+                                   Foreground="{Binding UseResult.Tone, Converter={StaticResource FgBrush}}">
+                            <Run Text="→" /> <Run Text="{Binding UseResult.Text, Mode=OneWay}" />
+                        </TextBlock>
+                    </StackPanel>
+
+                    <!-- 묶음(이송·검사·로봇·마킹·자동 보류) -->
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding Groups}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <GroupBox Header="{Binding Title}" Width="332" Margin="0,0,12,12" Padding="8,4" FontSize="14" FontWeight="Bold"
+                                              BorderBrush="{StaticResource B.Border}" Foreground="{StaticResource B.Text}">
+                                        <ItemsControl ItemsSource="{Binding Fields}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="44" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Label}" Style="{StaticResource T.Base}" FontWeight="Normal" TextWrapping="Wrap" />
+                                                            <!-- 비교: 이전 버전 값 (다르면 굵게) -->
+                                                            <TextBlock Style="{StaticResource T.Sub}" FontWeight="Normal" x:Name="cmp" TextWrapping="Wrap"
+                                                                       Visibility="{Binding HasCompare, Converter={StaticResource BoolToVis}}">
+                                                                <Run Text="이전:" /> <Run Text="{Binding CompareValue, Mode=OneWay}" />
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                        <!-- 숫자 칸 -->
+                                                        <TextBox Grid.Column="1" Style="{StaticResource Input}" Width="90" FontWeight="Normal"
+                                                                 Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                                 Background="{Binding Tone, Converter={StaticResource BgBrush}}"
+                                                                 BorderBrush="{Binding Tone, Converter={StaticResource BorderBrush}}"
+                                                                 Visibility="{Binding IsNumber, Converter={StaticResource BoolToVis}}" />
+                                                        <!-- 고르기 칸 -->
+                                                        <ComboBox Grid.Column="1" Width="160" Height="34" FontWeight="Normal" VerticalContentAlignment="Center"
+                                                                  ItemsSource="{Binding Choices}" SelectedItem="{Binding Value}"
+                                                                  Visibility="{Binding IsChoice, Converter={StaticResource BoolToVis}}" />
+                                                        <TextBlock Grid.Column="2" Text="{Binding Unit}" Style="{StaticResource T.Unit}" FontWeight="Normal" />
+                                                    </Grid>
+                                                    <DataTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding CompareDiffers}" Value="True">
+                                                            <Setter TargetName="cmp" Property="FontWeight" Value="Bold" />
+                                                            <Setter TargetName="cmp" Property="Foreground" Value="{StaticResource B.Select}" />
+                                                        </DataTrigger>
+                                                    </DataTemplate.Triggers>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </GroupBox>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- ===== 설비 연결 ===== -->
+        <Border Grid.Row="2" Style="{StaticResource Card}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource T.CardTitle}" Margin="0,0,0,8">
+                    <Run Text="설비 연결" /> <Run Text="{Binding LinkNote, Mode=OneWay}" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                </TextBlock>
+                <Grid Margin="6,0,6,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="260" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="100" />
+                        <ColumnDefinition Width="90" />
+                        <ColumnDefinition Width="110" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="장치·프로그램" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="1" Text="담당" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="2" Text="연결" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="3" Text="상태" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="4" Text="응답" Style="{StaticResource T.Head}" />
+                </Grid>
+                <Border Height="2" Background="{StaticResource B.Border}" />
+                <ItemsControl ItemsSource="{Binding Links}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="6,0">
+                                <Grid Height="28">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="260" />
+                                        <ColumnDefinition Width="70" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="100" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="110" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Device}" Style="{StaticResource T.Base}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Owner}" Style="{StaticResource T.Base}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Address}" Style="{StaticResource T.Base}" Foreground="{StaticResource B.SubText}" />
+                                    <TextBlock Grid.Column="3" Text="{Binding StateText}" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                               Foreground="{Binding Tone, Converter={StaticResource FgBrush}}" />
+                                    <TextBlock Grid.Column="4" Text="{Binding Latency}" Style="{StaticResource T.Num}" FontSize="14" />
+                                    <Button Grid.Column="5" Content="다시 연결" Style="{StaticResource Btn}" MinHeight="24" Height="24" MinWidth="80" FontSize="12"
+                                            IsEnabled="False" ToolTip="{Binding DataContext.ReconnectTodo, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            ToolTipService.ShowOnDisabled="True" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

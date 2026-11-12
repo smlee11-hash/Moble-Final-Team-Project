@@ -1,0 +1,210 @@
+<UserControl x:Class="WpfHmi.App.Views.ManualView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:WpfHmi.App.ViewModels"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=vm:ManualViewModel}">
+    <!-- ④ 수동 점검 (화면설계 Manual.png): 위 자동/수동 띠 + 장치 카드 6개. 장치 버튼은 수동 모드에서만 켜짐 -->
+    <UserControl.Resources>
+        <Style x:Key="CardHead" TargetType="TextBlock" BasedOn="{StaticResource T.CardTitle}">
+            <Setter Property="Margin" Value="0,0,0,10" />
+        </Style>
+        <Style x:Key="Act" TargetType="Button" BasedOn="{StaticResource Btn}">
+            <Setter Property="Margin" Value="0,0,8,8" />
+            <Setter Property="Command" Value="{Binding DataContext.DoCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+        </Style>
+        <Style x:Key="State" TargetType="TextBlock" BasedOn="{StaticResource T.Base}">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <!-- 카드 아래 명령 기록 (최근 3개) -->
+        <DataTemplate x:Key="LogTemplate">
+            <TextBlock FontFamily="{StaticResource F.Num}" FontSize="12" Foreground="{StaticResource B.TopBarText}">
+                <Run Text="→" /> <Run Text="{Binding Text, Mode=OneWay}" />
+            </TextBlock>
+        </DataTemplate>
+        <Style x:Key="Log" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource B.TopBar}" />
+            <Setter Property="CornerRadius" Value="3" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="0,8,0,0" />
+            <Setter Property="MinHeight" Value="24" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="14" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ===== 자동 / 수동 ===== -->
+        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="16,12"
+                Background="{Binding ModeTone, Converter={StaticResource BgBrush}}"
+                BorderBrush="{Binding ModeTone, Converter={StaticResource BorderBrush}}" BorderThickness="2">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="자동" Style="{StaticResource Btn}" Margin="0,0,8,0" MinWidth="96" Command="{Binding SetAutoCommand}"
+                            ToolTip="수동 점검을 끝내고 자동 모드로" ToolTipService.ShowOnDisabled="True" />
+                    <Button Content="수동" Style="{StaticResource Btn}" MinWidth="96" Command="{Binding SetManualCommand}"
+                            ToolTip="일시정지·정지 가능 상태에서만 (확인 창)" ToolTipService.ShowOnDisabled="True" />
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding ModeText}" Style="{StaticResource T.Base}" FontSize="16" FontWeight="Bold" TextWrapping="Wrap" />
+                    <TextBlock Style="{StaticResource T.Base}" FontSize="13" Margin="0,4,0,0"
+                               Visibility="{Binding ModeResult, Converter={StaticResource NotEmptyToVis}}"
+                               Foreground="{Binding ModeResult.Tone, Converter={StaticResource FgBrush}}">
+                        <Run Text="→" /> <Run Text="{Binding ModeResult.Text, Mode=OneWay}" />
+                    </TextBlock>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ===== 장치 카드 6개 ===== -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="14" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- 공급·주 벨트 -->
+            <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardHead}">
+                        <Run Text="공급·주 벨트" /> <Run Text=" 아두이노 · R2" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                    </TextBlock>
+                    <UniformGrid Columns="2">
+                        <Button Content="밀대 전진" Style="{StaticResource Act}" CommandParameter="feeder:push" />
+                        <Button Content="밀대 복귀" Style="{StaticResource Act}" CommandParameter="feeder:retract" />
+                        <Button Content="한 장 공급 (FEED)" Style="{StaticResource Act}" CommandParameter="feeder:feed" />
+                        <Button Content="주 벨트 운전/정지" Style="{StaticResource Btn}" Margin="0,0,8,8" Command="{Binding BeltToggleCommand}" />
+                    </UniformGrid>
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,6">
+                        <TextBlock Text="벨트 속도" Style="{StaticResource T.Base}" Margin="0,0,8,0" />
+                        <TextBox Style="{StaticResource Input}" Width="80" Text="{Binding BeltSpeedInput, UpdateSourceTrigger=PropertyChanged}"
+                                 IsEnabled="{Binding IsManual}" />
+                        <TextBlock Text="mm/s" Style="{StaticResource T.Unit}" Margin="6,0,8,0" />
+                        <Button Content="적용" Style="{StaticResource Btn}" MinWidth="64" Command="{Binding ApplySpeedCommand}"
+                                ToolTip="허용 범위는 R2와 정할 것 — TODO(R2)" ToolTipService.ShowOnDisabled="True" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource State}"><Run Text="공급:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[feeder].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="주 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[mainbelt].Status, Mode=OneWay}" /></TextBlock>
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[feeder]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 게이트·보조 벨트 -->
+            <Border Grid.Row="0" Grid.Column="2" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardHead}">
+                        <Run Text="게이트·보조 벨트" /> <Run Text=" 아두이노 · R2" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                    </TextBlock>
+                    <UniformGrid Columns="2">
+                        <Button Content="게이트 열기" Style="{StaticResource Act}" CommandParameter="gate:open" />
+                        <Button Content="게이트 닫기" Style="{StaticResource Act}" CommandParameter="gate:close" />
+                        <Button Content="보조 벨트 → 마킹 위치" Style="{StaticResource Act}" CommandParameter="auxbelt:toMark" />
+                        <Button Content="보조 벨트 → 수거함" Style="{StaticResource Act}" CommandParameter="auxbelt:toBin" />
+                    </UniformGrid>
+                    <TextBlock Style="{StaticResource State}"><Run Text="게이트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[gate].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="보조 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[auxbelt].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="받침:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[station].Status, Mode=OneWay}" /></TextBlock>
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[gate]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 로봇 -->
+            <Border Grid.Row="0" Grid.Column="4" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardHead}">
+                        <Run Text="로봇" /> <Run Text=" 로봇 서비스 · R4" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                    </TextBlock>
+                    <UniformGrid Columns="2">
+                        <Button Content="대기 자세로" Style="{StaticResource Act}" CommandParameter="robot:home" />
+                        <Button Content="그리퍼 열기/닫기" Style="{StaticResource Act}" CommandParameter="robot:gripper" />
+                    </UniformGrid>
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,6">
+                        <TextBlock Text="자세 이동" Style="{StaticResource T.Base}" Margin="0,0,8,0" />
+                        <ComboBox ItemsSource="{Binding Poses}" SelectedItem="{Binding SelectedPose}" Width="170" Height="36" FontSize="14"
+                                  VerticalContentAlignment="Center" IsEnabled="{Binding IsManual}" ToolTip="{Binding PoseTodo}" />
+                        <Button Content="이동" Style="{StaticResource Btn}" MinWidth="64" Margin="8,0,0,0" Command="{Binding MovePoseCommand}" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource State}"><Run Text="로봇:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[robot].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Text="관절 각도·세부 티칭·조그는 로봇 시험 프로그램(R4, dev/robot_teach)에서" Style="{StaticResource T.Sub}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[robot]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                </StackPanel>
+            </Border>
+
+            <!-- XY 플로터 -->
+            <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardHead}">
+                        <Run Text="XY 플로터" /> <Run Text=" 마킹 서비스 · R5" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                    </TextBlock>
+                    <UniformGrid Columns="2">
+                        <Button Content="원점 잡기" Style="{StaticResource Act}" CommandParameter="plotter:home" />
+                        <Button Content="대기 위치" Style="{StaticResource Act}" CommandParameter="plotter:park" />
+                        <Button Content="펜 올림/내림" Style="{StaticResource Act}" CommandParameter="plotter:pen" />
+                        <Button Content="시험 점 찍기" Style="{StaticResource Act}" CommandParameter="plotter:testDot" />
+                    </UniformGrid>
+                    <TextBlock Style="{StaticResource State}" FontFamily="{StaticResource F.Num}" Text="{Binding Store.Equip[plotter].Status}" />
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[plotter]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 카메라 -->
+            <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardHead}">
+                        <Run Text="카메라" /> <Run Text=" CAM1 R3 · CAM2 R5 · CAM3 R4" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                    </TextBlock>
+                    <UniformGrid Columns="3" Height="74" Margin="0,0,0,8">
+                        <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="0,0,6,0" ToolTip="{Binding CameraTodo}">
+                            <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
+                                <Run Text="CAM1" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam1].Status, Mode=OneWay}" />
+                            </TextBlock>
+                        </Border>
+                        <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="3,0,3,0" ToolTip="{Binding CameraTodo}">
+                            <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
+                                <Run Text="CAM2" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam2].Status, Mode=OneWay}" />
+                            </TextBlock>
+                        </Border>
+                        <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="6,0,0,0" ToolTip="{Binding CameraTodo}">
+                            <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
+                                <Run Text="CAM3" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam3].Status, Mode=OneWay}" />
+                            </TextBlock>
+                        </Border>
+                    </UniformGrid>
+                    <Button Content="한 장 찍어 판정해 보기 (CAM1)" Style="{StaticResource Act}" Margin="0" CommandParameter="cam1:snapTest" />
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[camera]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                </StackPanel>
+            </Border>
+
+            <!-- AGV -->
+            <Border Grid.Row="2" Grid.Column="4" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardHead}">
+                        <Run Text="AGV" /> <Run Text=" MES 배차 · R6" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                    </TextBlock>
+                    <UniformGrid Columns="2">
+                        <Button Content="도크 A 교환" Style="{StaticResource Act}" CommandParameter="agv:swapA" />
+                        <Button Content="도크 B 교환" Style="{StaticResource Act}" CommandParameter="agv:swapB" />
+                    </UniformGrid>
+                    <TextBlock Style="{StaticResource State}"><Run Text="AGV:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[agv].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="팔레트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[pallets].Status, Mode=OneWay}" /></TextBlock>
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[agv]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

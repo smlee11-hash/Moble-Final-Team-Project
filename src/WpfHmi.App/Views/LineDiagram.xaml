@@ -1,0 +1,149 @@
+<UserControl x:Class="WpfHmi.App.Views.LineDiagram"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:WpfHmi.App.ViewModels"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=vm:MainViewModel}">
+    <!--
+        라인 상태도 (원판 위치 중심). 설비 상태 글자는 위쪽 공정 흐름 띠가 맡고, 여기는 원판이 어디 있는지를 크게 그린다.
+        좌표는 ViewModels/MainParts.cs DiagramLayout과 같은 940 × 290 기준.
+    -->
+    <UserControl.Resources>
+        <Style x:Key="Lbl" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource F.Ui}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{StaticResource B.SubText}" />
+        </Style>
+        <Style x:Key="Name" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource F.Ui}" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="{StaticResource B.Text}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="Box" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource B.Panel}" />
+            <Setter Property="BorderBrush" Value="{StaticResource B.Equip}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+    </UserControl.Resources>
+
+    <Viewbox Stretch="Uniform">
+        <Canvas Width="940" Height="290">
+            <!-- ===== 주 벨트 줄 (y=100) ===== -->
+            <!-- 매거진 -->
+            <Border Canvas.Left="10" Canvas.Top="52" Width="80" Height="96" Style="{StaticResource Box}">
+                <TextBlock Text="매거진" Style="{StaticResource Name}" />
+            </Border>
+            <TextBlock Canvas.Left="10" Canvas.Top="152" Text="{Binding MagazineText}" Style="{StaticResource Lbl}" />
+
+            <Rectangle Canvas.Left="94" Canvas.Top="88" Width="584" Height="24" RadiusX="12" RadiusY="12" Fill="{StaticResource B.Belt}" />
+            <!-- 벨트 이름은 원판이 지나가지 않는 벨트 위쪽 왼편에 -->
+            <TextBlock Canvas.Left="112" Canvas.Top="60" Text="{Binding BeltText}" Style="{StaticResource Lbl}" />
+
+            <!-- CAM1: 원판 위치 비율 0.36 (180/500 mm) 지점 = x 304 -->
+            <Border Canvas.Left="248" Canvas.Top="14" Width="112" Height="40" Style="{StaticResource Box}">
+                <TextBlock Text="CAM1 검사" Style="{StaticResource Name}" />
+            </Border>
+            <Line X1="304" Y1="54" X2="304" Y2="88" Stroke="{StaticResource B.Equip}" StrokeThickness="2" />
+
+            <!-- 게이트 -->
+            <Rectangle Canvas.Left="654" Canvas.Top="66" Width="8" Height="54" Fill="{StaticResource B.TopBar}" />
+            <TextBlock Canvas.Left="636" Canvas.Top="44" Text="게이트" Style="{StaticResource Lbl}" />
+
+            <!-- CAM3 (점선) -->
+            <Rectangle Canvas.Left="696" Canvas.Top="8" Width="84" Height="36" Stroke="{StaticResource B.Equip}" StrokeDashArray="4 3" RadiusX="4" RadiusY="4" />
+            <TextBlock Canvas.Left="718" Canvas.Top="16" Text="CAM3" Style="{StaticResource Lbl}" />
+
+            <!-- 받침 -->
+            <Border Canvas.Left="758" Canvas.Top="76" Width="64" Height="48" Style="{StaticResource Box}" Background="Transparent" />
+            <TextBlock Canvas.Left="775" Canvas.Top="54" Text="받침" Style="{StaticResource Lbl}" />
+
+            <!-- 로봇 -->
+            <Border Canvas.Left="828" Canvas.Top="8" Width="104" Height="36" Style="{StaticResource Box}">
+                <TextBlock Text="로봇" Style="{StaticResource Name}" />
+            </Border>
+
+            <!-- ===== 보조 벨트 줄 (y=232) ===== -->
+            <Border Canvas.Left="170" Canvas.Top="208" Width="88" Height="50" Style="{StaticResource Box}">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="수거함" FontSize="13" HorizontalAlignment="Center" Foreground="{StaticResource B.Text}" />
+                    <TextBlock Text="{Binding BinText}" FontSize="15" FontWeight="Bold" FontFamily="{StaticResource F.Num}"
+                               HorizontalAlignment="Center" Foreground="{StaticResource B.Text}" />
+                </StackPanel>
+            </Border>
+            <Rectangle Canvas.Left="270" Canvas.Top="221" Width="480" Height="22" RadiusX="11" RadiusY="11" Fill="{StaticResource B.Belt}" />
+            <TextBlock Canvas.Left="290" Canvas.Top="190" Text="보조 벨트" Style="{StaticResource Lbl}" />
+            <Rectangle Canvas.Left="455" Canvas.Top="164" Width="110" Height="40" Stroke="{StaticResource B.Equip}" StrokeDashArray="4 3" RadiusX="4" RadiusY="4" />
+            <TextBlock Canvas.Left="466" Canvas.Top="174" Text="CAM2 · 플로터" Style="{StaticResource Lbl}" />
+
+            <!-- 팔레트 A·B (칸마다 원판 번호) -->
+            <TextBlock Canvas.Left="760" Canvas.Top="146" Text="{Binding PalletAText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" />
+            <TextBlock Canvas.Left="760" Canvas.Top="214" Text="{Binding PalletBText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" />
+            <ItemsControl ItemsSource="{Binding Slots}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><Canvas /></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemContainerStyle>
+                    <Style TargetType="ContentPresenter">
+                        <Setter Property="Canvas.Left" Value="{Binding X}" />
+                        <Setter Property="Canvas.Top" Value="{Binding Y}" />
+                    </Style>
+                </ItemsControl.ItemContainerStyle>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Width="36" Height="36" BorderThickness="1.5" CornerRadius="3" x:Name="cell"
+                                BorderBrush="{StaticResource B.Equip}" Background="{StaticResource B.Panel}">
+                            <TextBlock Text="{Binding Text}" FontSize="13" FontWeight="Bold" FontFamily="{StaticResource F.Num}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource B.Text}" />
+                        </Border>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Filled}" Value="True">
+                                <Setter TargetName="cell" Property="Background" Value="{StaticResource B.OkBg}" />
+                                <Setter TargetName="cell" Property="BorderBrush" Value="{StaticResource B.Ok}" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- ===== 원판 (움직임): 안쪽 색 + 테두리 + 아래 글자로 결과 ===== -->
+            <ItemsControl ItemsSource="{Binding DiscDots}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><Canvas /></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemContainerStyle>
+                    <Style TargetType="ContentPresenter">
+                        <Setter Property="Canvas.Left" Value="{Binding X}" />
+                        <Setter Property="Canvas.Top" Value="{Binding Y}" />
+                    </Style>
+                </ItemsControl.ItemContainerStyle>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Width="40" Height="40" Margin="-20,-20,0,0">
+                            <Ellipse StrokeThickness="3"
+                                     Fill="{Binding Result, Converter={StaticResource ResultFill}}"
+                                     Stroke="{Binding Result, Converter={StaticResource ResultBrush}}" />
+                            <TextBlock Text="{Binding Label}" FontSize="14" FontWeight="Bold" FontFamily="{StaticResource F.Num}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource B.Text}" />
+                            <TextBlock Text="{Binding Result, Converter={StaticResource ResultShort}}" FontSize="11" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,-15"
+                                       Foreground="{Binding Result, Converter={StaticResource ResultBrush}}" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- 범례 (색만으로 구분하지 않게 글자도) -->
+            <StackPanel Canvas.Left="10" Canvas.Top="268" Orientation="Horizontal">
+                <TextBlock Text="원판: 흰색 검사 전 · " Style="{StaticResource Lbl}" FontSize="12" />
+                <TextBlock Text="초록 OK" Style="{StaticResource Lbl}" FontSize="12" Foreground="{StaticResource B.Ok}" />
+                <TextBlock Text=" · " Style="{StaticResource Lbl}" FontSize="12" />
+                <TextBlock Text="주황빨강 NG" Style="{StaticResource Lbl}" FontSize="12" Foreground="{StaticResource B.Ng}" />
+                <TextBlock Text=" · 회색 판정 불가" Style="{StaticResource Lbl}" FontSize="12" />
+            </StackPanel>
+        </Canvas>
+    </Viewbox>
+</UserControl>

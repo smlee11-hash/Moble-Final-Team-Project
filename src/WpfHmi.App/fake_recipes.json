@@ -1,0 +1,38 @@
+{
+  "_설명": "가짜 MES 레시피. 항목과 값은 docs/화면설계/Recipe.png 예시를 옮긴 것이며 실물값이 아님. 실제 항목·값·범위는 각 담당과 MES(R6)가 정함 — TODO(R6·R2·R3·R4·R5)",
+  "fields": [
+    { "key": "mainBeltSpeed", "group": "이송", "owner": "R2", "label": "주 벨트 속도", "unit": "mm/s", "kind": "number" },
+    { "key": "feedJamSec", "group": "이송", "owner": "R2", "label": "공급 걸림 판정", "unit": "s", "kind": "number" },
+    { "key": "gateCloseDelaySec", "group": "이송", "owner": "R2", "label": "게이트 닫힘 지연", "unit": "s", "kind": "number" },
+    { "key": "exposureMs", "group": "검사", "owner": "R3", "label": "노출", "unit": "ms", "kind": "number" },
+    { "key": "minDefectAreaMm2", "group": "검사", "owner": "R3", "label": "최소 불량 넓이", "unit": "mm²", "kind": "number" },
+    { "key": "denoisePx", "group": "검사", "owner": "R3", "label": "잡음 제거", "unit": "px", "kind": "number" },
+    { "key": "robotSpeedPct", "group": "로봇", "owner": "R4", "label": "속도 비율", "unit": "%", "kind": "number" },
+    { "key": "notchWarnDeg", "group": "로봇", "owner": "R4", "label": "노치 오차 경고", "unit": "°", "kind": "number" },
+    { "key": "slotOrder", "group": "로봇", "owner": "R4", "label": "칸 순서", "unit": "", "kind": "choice", "choices": [ "A 가까운 칸 → B" ] },
+    { "key": "penDownMm", "group": "마킹", "owner": "R5", "label": "펜 내림 높이", "unit": "mm", "kind": "number" },
+    { "key": "markShape", "group": "마킹", "owner": "R5", "label": "마킹 모양", "unit": "", "kind": "choice", "choices": [ "다이 가운데 점 1개" ] },
+    { "key": "holdSameDie", "group": "자동 보류", "owner": "R6 MES", "label": "같은 위치 불량 연속", "unit": "장", "kind": "number" },
+    { "key": "holdUnknown", "group": "자동 보류", "owner": "R6 MES", "label": "판정 불가 연속", "unit": "장", "kind": "number" }
+  ],
+  "recipes": [
+    {
+      "name": "WAFER-8MM", "version": 3, "createdAt": "2026-11-11T09:00:00", "author": "이성민", "note": "",
+      "values": { "mainBeltSpeed": "50", "feedJamSec": "1.0", "gateCloseDelaySec": "0.3", "exposureMs": "5", "minDefectAreaMm2": "0.12",
+                  "denoisePx": "7", "robotSpeedPct": "50", "notchWarnDeg": "10", "slotOrder": "A 가까운 칸 → B", "penDownMm": "0.5",
+                  "markShape": "다이 가운데 점 1개", "holdSameDie": "3", "holdUnknown": "2" }
+    },
+    {
+      "name": "WAFER-8MM", "version": 2, "createdAt": "2026-11-10T09:00:00", "author": "-", "note": "노출 8 ms",
+      "values": { "mainBeltSpeed": "50", "feedJamSec": "1.0", "gateCloseDelaySec": "0.3", "exposureMs": "8", "minDefectAreaMm2": "0.12",
+                  "denoisePx": "7", "robotSpeedPct": "50", "notchWarnDeg": "10", "slotOrder": "A 가까운 칸 → B", "penDownMm": "0.5",
+                  "markShape": "다이 가운데 점 1개", "holdSameDie": "3", "holdUnknown": "2" }
+    },
+    {
+      "name": "TEST-SLOW", "version": 1, "createdAt": "2026-11-10T09:00:00", "author": "-", "note": "벨트 20 mm/s 시험용",
+      "values": { "mainBeltSpeed": "20", "feedJamSec": "1.0", "gateCloseDelaySec": "0.3", "exposureMs": "5", "minDefectAreaMm2": "0.12",
+                  "denoisePx": "7", "robotSpeedPct": "50", "notchWarnDeg": "10", "slotOrder": "A 가까운 칸 → B", "penDownMm": "0.5",
+                  "markShape": "다이 가운데 점 1개", "holdSameDie": "3", "holdUnknown": "2" }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:vm="clr-namespace:WpfHmi.App.ViewModels"
+                    xmlns:views="clr-namespace:WpfHmi.App.Views">
+    <!-- 화면 VM → View 연결. 단계마다 화면별 DataTemplate을 여기에 추가한다. -->
+
+    <!-- W-3 -->
+    <DataTemplate DataType="{x:Type vm:MainViewModel}">
+        <views:MainView />
+    </DataTemplate>
+
+    <!-- W-4 -->
+    <DataTemplate DataType="{x:Type vm:WaferViewModel}">
+        <views:WaferView />
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type vm:AlarmViewModel}">
+        <views:AlarmView />
+    </DataTemplate>
+
+    <!-- W-5 -->
+    <DataTemplate DataType="{x:Type vm:ManualViewModel}">
+        <views:ManualView />
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type vm:RecipeViewModel}">
+        <views:RecipeView />
+    </DataTemplate>
+
+    <!-- W-6 -->
+    <DataTemplate DataType="{x:Type vm:StatsViewModel}">
+        <views:StatsView />
+    </DataTemplate>
+</ResourceDictionary>

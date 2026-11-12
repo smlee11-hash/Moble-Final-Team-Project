@@ -1,0 +1,36 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <FontFamily x:Key="F.Ui">Malgun Gothic, Noto Sans KR, Segoe UI</FontFamily>
+    <FontFamily x:Key="F.Num">Consolas, JetBrains Mono, Courier New</FontFamily>
+
+    <Style x:Key="T.Base" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource F.Ui}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Foreground" Value="{StaticResource B.Text}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="T.PageTitle" TargetType="TextBlock" BasedOn="{StaticResource T.Base}">
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style x:Key="T.CardTitle" TargetType="TextBlock" BasedOn="{StaticResource T.Base}">
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style x:Key="T.Sub" TargetType="TextBlock" BasedOn="{StaticResource T.Base}">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{StaticResource B.SubText}" />
+    </Style>
+    <!-- 숫자는 고정폭 -->
+    <Style x:Key="T.Num" TargetType="TextBlock" BasedOn="{StaticResource T.Base}">
+        <Setter Property="FontFamily" Value="{StaticResource F.Num}" />
+    </Style>
+    <Style x:Key="T.NumBig" TargetType="TextBlock" BasedOn="{StaticResource T.Num}">
+        <Setter Property="FontSize" Value="24" />
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style x:Key="T.Unit" TargetType="TextBlock" BasedOn="{StaticResource T.Num}">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Margin" Value="4,0,0,0" />
+    </Style>
+</ResourceDictionary>

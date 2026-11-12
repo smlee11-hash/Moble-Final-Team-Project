@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>레이아웃 후보</title>
+<style>
+  :root{
+    --bg:#D6DAE0; --panel:#F4F5F7; --border:#C3C8CF; --text:#1D2129; --sub:#5B6470;
+    --top:#2A2F37; --chip:#3A404A; --sel:#2B5BB8; --ok:#2E7D4F; --ng:#B23A12;
+    --alarmbg:#FBE3E3; --warn:#E0A100; --warnbg:#FFF4D1; --equip:#6B7280; --belt:#9AA3AE; --menu:#E8EBEF;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1440px;height:900px;overflow:hidden}
+  body{font-family:"Malgun Gothic","Noto Sans KR",sans-serif;color:var(--text);background:var(--bg);font-size:14px}
+  .num{font-family:Consolas,"JetBrains Mono",monospace}
+  .app{display:flex;flex-direction:column;height:900px}
+  /* 위쪽 띠 */
+  .top{height:48px;background:var(--top);color:#E6E8EB;display:flex;align-items:center;padding:0 20px;gap:8px;flex:none}
+  .top .title{font-size:18px;font-weight:bold;color:#fff;margin-right:10px}
+  .chip{background:var(--chip);border-radius:3px;padding:4px 10px;font-size:13px}
+  .chip b{color:#fff}
+  .chip.run{background:var(--ok);color:#fff;font-weight:bold}
+  .top .right{margin-left:auto;display:flex;gap:14px;align-items:center;font-size:13px}
+  .top .clock{font-size:16px;color:#fff}
+  /* 알람 줄 */
+  .banner{height:36px;background:#F2C94C;display:flex;align-items:center;padding:0 20px;gap:14px;flex:none}
+  .banner .open{margin-left:auto;text-decoration:underline}
+  /* 카드 */
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:12px 14px}
+  .card h3{font-size:15px;margin-bottom:8px}
+  .card h3 small{font-weight:normal;color:var(--sub);font-size:12px;margin-left:6px}
+  .kpis{display:grid;grid-template-columns:repeat(8,1fr);gap:10px}
+  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:8px 12px}
+  .kpi .l{font-size:12px;color:var(--sub)} .kpi .v{font-size:22px;font-weight:bold}
+  .kpi .u{font-size:13px;font-weight:normal;margin-left:3px}
+  .btn{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--equip);background:#fff;border-radius:5px;font-size:15px}
+  .btn.run{background:var(--ok);border-color:var(--ok);color:#fff;font-weight:bold}
+  .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .ev{display:grid;grid-template-columns:80px 50px 1fr;gap:4px 10px;font-size:13px}
+  .ev .t{color:var(--sub)}
+  .cam{background:#2A2F37;color:#AEB4BD;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:13px}
+  .tag{position:absolute;bottom:90px;right:14px;background:#fff;border:2px solid var(--sel);color:var(--sel);font-weight:bold;padding:4px 10px;border-radius:4px;font-size:14px;z-index:9}
+  .wafer{display:flex;gap:14px;align-items:center}
+  .wafer .w{width:96px;height:96px;border-radius:50%;border:2px solid var(--equip);display:grid;grid-template-columns:30px 30px;gap:4px;justify-content:center;align-content:center}
+  .wafer .d{height:30px;border:1px solid var(--ok);background:#E3F1E8;font-size:10px;display:flex;align-items:center;justify-content:center}
+  .ngline{margin-top:8px;background:#FCEDE6;border:1px solid #E7B9A5;border-radius:4px;padding:6px 10px;font-size:13px}
+
+  /* ---- A: 하단 기능키 ---- */
+  .fkeys{height:78px;background:var(--top);display:grid;grid-template-columns:repeat(6,1fr) 170px;gap:6px;padding:8px 10px;flex:none}
+  .fk{background:#3A404A;color:#E6E8EB;border-radius:5px;display:flex;flex-direction:column;justify-content:center;padding:0 16px;position:relative;border-top:4px solid transparent}
+  .fk .k{font-size:12px;color:#AEB4BD} .fk .n{font-size:18px;font-weight:bold}
+  .fk.on{background:var(--panel);color:var(--text);border-top-color:var(--sel)} .fk.on .k{color:var(--sel)}
+  .fk .badge{position:absolute;top:10px;right:12px;background:var(--warn);color:var(--text);font-size:12px;font-weight:bold;border-radius:9px;padding:1px 8px}
+  .estop{color:#AEB4BD;font-size:12px;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.5}
+
+  /* ---- B: 상단 탭 + 라인 띠 ---- */
+  .tabs{height:50px;background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:stretch;padding:0 12px;flex:none}
+  .tab{display:flex;align-items:center;padding:0 22px;font-size:16px;color:var(--sub);border-bottom:3px solid transparent;gap:6px}
+  .tab.on{color:var(--text);font-weight:bold;border-bottom-color:var(--sel)}
+  .tab .badge{background:var(--warn);color:var(--text);font-size:11px;font-weight:bold;border-radius:8px;padding:0 7px}
+  .flow{height:64px;background:#fff;border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 16px;gap:6px;flex:none}
+  .node{border:1px solid var(--border);border-radius:5px;padding:5px 10px;background:var(--panel);min-width:96px}
+  .node .nm{font-size:13px;font-weight:bold} .node .st{font-size:12px;color:var(--sub)}
+  .node.warn{background:var(--warnbg);border-color:var(--warn)}
+  .node.busy .st{color:var(--text)}
+  .arr{color:var(--equip);font-size:14px}
+  .split{display:flex;flex-direction:column;gap:4px}
+
+  /* ---- C: 오른쪽 상시 알람·이벤트 열 ---- */
+  .navc{display:flex;gap:4px;margin-left:24px}
+  .navc .n{padding:7px 16px;border-radius:4px;color:#E6E8EB;font-size:15px;position:relative}
+  .navc .n.on{background:#fff;color:var(--text);font-weight:bold}
+  .navc .badge{background:var(--warn);color:var(--text);font-size:11px;font-weight:bold;border-radius:8px;padding:0 6px;margin-left:5px}
+  .status2{height:40px;background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 20px;gap:8px;flex:none;font-size:13px}
+  .s2{border:1px solid var(--border);background:#fff;border-radius:3px;padding:3px 10px}
+  .s2.run{background:var(--ok);color:#fff;border-color:var(--ok);font-weight:bold}
+  .rail{width:340px;flex:none;background:var(--menu);border-left:1px solid var(--border);display:flex;flex-direction:column;padding:12px;gap:10px}
+  .acard{border:2px solid var(--warn);background:var(--warnbg);border-radius:5px;padding:10px}
+  .acard .h{font-weight:bold} .acard .d{font-size:12px;color:var(--sub);margin-top:3px}
+  .acard .row{display:flex;gap:6px;margin-top:8px}
+  .acard .btn{min-height:36px;font-size:13px;flex:1}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const v = (location.hash || '#A').slice(1);
+
+const lineSvg = (h) => `
+<svg viewBox="0 0 820 ${h}" width="100%" height="${h}" style="display:block">
+  <g font-family="Malgun Gothic" font-size="12" fill="#1D2129">
+    <rect x="20" y="50" width="64" height="90" fill="#F4F5F7" stroke="#6B7280"/><text x="52" y="90" text-anchor="middle">매거진</text><text x="52" y="108" text-anchor="middle" font-weight="bold">6 장</text>
+    <rect x="84" y="96" width="560" height="20" rx="10" fill="#9AA3AE"/><text x="330" y="138" text-anchor="middle" fill="#5B6470" font-size="11">주 벨트 · 50 mm/s · 운전</text>
+    <rect x="250" y="30" width="92" height="44" rx="3" fill="#F4F5F7" stroke="#6B7280"/><text x="296" y="50" text-anchor="middle">CAM1 검사</text><text x="296" y="66" text-anchor="middle" font-size="10" fill="#5B6470">112 ms</text>
+    <line x1="296" y1="74" x2="296" y2="96" stroke="#6B7280" stroke-width="2"/>
+    <circle cx="200" cy="106" r="15" fill="#fff" stroke="#1D2129" stroke-width="2"/><text x="200" y="110" text-anchor="middle" font-size="10">10</text>
+    <circle cx="520" cy="106" r="15" fill="#fff" stroke="#2E7D4F" stroke-width="2"/><text x="520" y="110" text-anchor="middle" font-size="10">09</text>
+    <rect x="550" y="74" width="7" height="44" fill="#2A2F37"/><text x="553" y="66" text-anchor="middle" font-size="11" fill="#5B6470">게이트 닫힘</text>
+    <rect x="650" y="90" width="56" height="34" fill="#F4F5F7" stroke="#6B7280"/><text x="678" y="140" text-anchor="middle" font-size="11" fill="#5B6470">받침</text>
+    <rect x="690" y="24" width="110" height="40" rx="3" fill="#fff" stroke="#2B5BB8" stroke-width="2"/><text x="745" y="41" text-anchor="middle">로봇 · <tspan font-weight="bold">적재 중</tspan></text><text x="745" y="56" text-anchor="middle" font-size="10">#08 → A-3</text>
+    <rect x="270" y="${h-50}" width="380" height="18" rx="9" fill="#9AA3AE"/><text x="460" y="${h-14}" text-anchor="middle" font-size="11" fill="#5B6470">보조 벨트 · 정지(마킹)</text>
+    <circle cx="440" cy="${h-41}" r="14" fill="#fff" stroke="#B23A12" stroke-width="2"/><text x="440" y="${h-37}" text-anchor="middle" font-size="10">07</text>
+    <rect x="390" y="${h-104}" width="110" height="40" rx="3" fill="#FCEDE6" stroke="#B23A12" stroke-width="2"/><text x="445" y="${h-88}" text-anchor="middle">플로터 · <tspan font-weight="bold">마킹 중</tspan></text><text x="445" y="${h-73}" text-anchor="middle" font-size="10">#07 D2 · 1/1</text>
+    <rect x="190" y="${h-58}" width="62" height="34" fill="#F4F5F7" stroke="#6B7280"/><text x="221" y="${h-44}" text-anchor="middle" font-size="11">수거함</text><text x="221" y="${h-30}" text-anchor="middle" font-weight="bold">8</text>
+    <rect x="700" y="${h-118}" width="96" height="36" fill="#F4F5F7" stroke="#6B7280"/><text x="748" y="${h-102}" text-anchor="middle" font-size="11">팔레트 A</text><text x="748" y="${h-88}" text-anchor="middle" font-weight="bold">3/4</text>
+    <rect x="700" y="${h-74}" width="96" height="36" fill="#F4F5F7" stroke="#6B7280"/><text x="748" y="${h-58}" text-anchor="middle" font-size="11">팔레트 B</text><text x="748" y="${h-44}" text-anchor="middle" font-weight="bold">0/4</text>
+    <text x="748" y="${h-20}" text-anchor="middle" font-size="11" fill="#5B6470">AGV 대기 · 예비 2</text>
+  </g>
+</svg>`;
+
+const topBar = (extra='') => `
+<div class="top">
+  <span class="title">웨이퍼 검사 라인</span>
+  ${extra || `<span class="chip">모드 <b>자동</b></span><span class="chip run">운전 중</span><span class="chip">레시피 <b>WAFER-8MM v3</b></span><span class="chip">로트 <b>L-1111-02</b></span>`}
+  <span class="right"><span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span><span class="clock num">10:03:41</span><span>작업자 이성민</span></span>
+</div>`;
+const banner = `<div class="banner"><b>▲ 경고 1</b><span class="num">10:03:12</span><span>받침 도착 지연 — 원판 #09 (4.6 s, 기준 4 s)</span><span class="open">알람 화면 열기</span></div>`;
+const kpis = `<div class="kpis">
+  ${[['투입','42',''],['OK','31',''],['NG','<span style="color:var(--ng)">9</span>',''],['판정 불가','2',''],['수율','77.5','%'],['처리량','2.7','장/분'],['OEE','71','%'],['가동 시간','15:32','']]
+    .map(([l,v,u])=>`<div class="kpi"><div class="l">${l}</div><div class="v num">${v}<span class="u">${u}</span></div></div>`).join('')}</div>`;
+const runCard = `<div class="card"><h3>운전 조작</h3><div class="btns"><div class="btn run">운전</div><div class="btn">일시정지</div><div class="btn">비우기</div><div class="btn">작업자 신호 ▾</div></div></div>`;
+const inspCard = `<div class="card"><h3>최근 검사 <small class="num">10:03:38 · 112 ms</small></h3>
+  <div class="wafer"><div class="w"><div class="d">D1</div><div class="d">D2</div><div class="d">D4</div><div class="d">D3</div></div>
+  <div><div style="font-size:22px;font-weight:bold">#09 <span style="color:var(--ok)">OK</span></div><div style="font-size:13px;color:var(--sub)">다이 4/4 정상 · 각도 +12.4°</div></div></div>
+  <div class="ngline"><b>#07 NG</b> · D2 끊김 → 마킹 중</div></div>`;
+const camCard = (h) => `<div class="card"><h3>카메라 <small>CAM1 · CAM2 · CAM3</small></h3><div class="cam" style="height:${h}px">CAM1 실시간 영상</div></div>`;
+const events = (n) => `<div class="ev">${[
+  ['10:03:38','검사','#09 OK · 다이 4/4 정상'],['10:03:31','마킹','#07 D2 점 찍기 시작 (CAM2 보정 −0.4, +0.2 mm)'],
+  ['10:03:22','로봇','#08 집기 완료 → 팔레트 A-3'],['10:03:12','<b style="color:#9a6f00">경고</b>','받침 도착 지연 #09 (4.6 s)'],
+  ['10:03:05','공급','#10 투입 (출구 IR 확인)'],['10:02:51','검사','#08 OK · 다이 4/4 정상'],['10:02:46','로봇','#06 집기 완료 → 팔레트 A-2'],
+  ['10:02:31','로봇','#07 받침 → 보조 벨트 (PICK_NG)']].slice(0,n)
+  .map(([t,k,m])=>`<span class="t num">${t}</span><span>${k}</span><span>${m}</span>`).join('')}</div>`;
+
+let html = '';
+if (v === 'A') {
+  html = `<div class="app"><span class="tag">후보 A · 하단 기능키</span>
+  ${topBar()}${banner}
+  <div style="flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;min-height:0">
+    ${kpis}
+    <div style="display:grid;grid-template-columns:1fr 330px;gap:12px;flex:1;min-height:0">
+      <div class="card"><h3>라인 상태 <small>원판 위치·설비 상태 실시간</small></h3>${lineSvg(330)}</div>
+      <div style="display:flex;flex-direction:column;gap:12px">${runCard}${inspCard}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 330px;gap:12px;height:180px">
+      <div class="card"><h3>이벤트 기록 <small>최근 6건</small></h3>${events(6)}</div>${camCard(110)}
+    </div>
+  </div>
+  <div class="fkeys">
+    <div class="fk on"><span class="k">F1</span><span class="n">운전</span></div>
+    <div class="fk"><span class="k">F2</span><span class="n">웨이퍼 맵·이력</span></div>
+    <div class="fk"><span class="k">F3</span><span class="n">알람</span><span class="badge">▲ 1</span></div>
+    <div class="fk"><span class="k">F4</span><span class="n">수동 점검</span></div>
+    <div class="fk"><span class="k">F5</span><span class="n">통계·OEE</span></div>
+    <div class="fk"><span class="k">F6</span><span class="n">레시피·설비</span></div>
+    <div class="estop">비상정지는<br>라인 옆 하드웨어 버튼</div>
+  </div></div>`;
+}
+if (v === 'B') {
+  const node = (nm, st, cls='') => `<div class="node ${cls}"><div class="nm">${nm}</div><div class="st">${st}</div></div>`;
+  html = `<div class="app"><span class="tag">후보 B · 상단 탭 + 공정 흐름 띠</span>
+  ${topBar()}
+  <div class="tabs">
+    <div class="tab on">운전</div><div class="tab">웨이퍼 맵·이력</div><div class="tab">알람 <span class="badge">▲ 1</span></div>
+    <div class="tab">수동 점검</div><div class="tab">통계·OEE</div><div class="tab">레시피·설비</div>
+    <div style="margin-left:auto;display:flex;align-items:center;color:var(--sub);font-size:12px">비상정지는 라인 옆 하드웨어 버튼</div>
+  </div>
+  <div class="flow">
+    ${node('공급','매거진 6장')}<span class="arr">▶</span>${node('CAM1 검사','#10 대기 · 112 ms')}<span class="arr">▶</span>
+    ${node('게이트','닫힘')}<span class="arr">▶</span>${node('받침','▲ 도착 지연 #09','warn')}<span class="arr">▶</span>
+    ${node('로봇','적재 중 #08 → A-3','busy')}<span class="arr">▶</span>
+    <div class="split">${node('OK · 팔레트','A 3/4 · B 0/4')}</div>
+    ${node('NG · 마킹','#07 D2 마킹 중','busy')}<span class="arr">▶</span>${node('수거함','8 / 16')}<span class="arr">▶</span>${node('AGV','대기 · 예비 2')}
+  </div>
+  <div style="flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;min-height:0">
+    ${kpis}
+    <div style="display:grid;grid-template-columns:1fr 330px;gap:12px;flex:1;min-height:0">
+      <div class="card"><h3>라인 상태 <small>원판 위치</small></h3>${lineSvg(300)}</div>
+      <div style="display:flex;flex-direction:column;gap:12px">${runCard}${inspCard}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 330px;gap:12px;height:178px">
+      <div class="card"><h3>이벤트 기록 <small>최근 6건</small></h3>${events(6)}</div>${camCard(108)}
+    </div>
+  </div></div>`;
+}
+if (v === 'C') {
+  const nav = `<div class="navc"><span class="n on">운전</span><span class="n">웨이퍼 맵·이력</span><span class="n">알람<span class="badge">▲1</span></span><span class="n">수동 점검</span><span class="n">통계·OEE</span><span class="n">레시피·설비</span></div>`;
+  html = `<div class="app"><span class="tag">후보 C · 상단 메뉴 + 오른쪽 알람·이벤트 고정</span>
+  <div class="top" style="height:56px"><span class="title">웨이퍼 검사 라인</span>${nav}
+    <span class="right"><span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span><span class="clock num">10:03:41</span><span>작업자 이성민</span></span></div>
+  <div class="status2"><span class="s2">모드 <b>자동</b></span><span class="s2 run">운전 중</span><span class="s2">레시피 <b>WAFER-8MM v3</b></span><span class="s2">로트 <b>L-1111-02</b></span>
+    <span style="margin-left:auto;color:var(--sub)">가동 시간 <b class="num" style="color:var(--text)">15:32</b></span></div>
+  <div style="flex:1;display:flex;min-height:0">
+    <div style="flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;min-width:0">
+      <div class="kpis" style="grid-template-columns:repeat(7,1fr)">${kpis.replace('<div class="kpis">','').replace(/<div class="kpi"><div class="l">가동 시간[\s\S]*?<\/div><\/div>/,'')}
+      <div class="card" style="flex:1"><h3>라인 상태 <small>원판 위치·설비 상태 실시간</small></h3>${lineSvg(340)}</div>
+      <div style="display:grid;grid-template-columns:300px 1fr 1fr;gap:12px;height:226px">${runCard}${inspCard}${camCard(150)}</div>
+    </div>
+    <div class="rail">
+      <div style="font-weight:bold">지금 걸린 알람·경고 <span style="color:var(--sub);font-weight:normal;font-size:12px">모든 화면에 고정</span></div>
+      <div class="acard"><div class="h">▲ 경고 <span class="num" style="font-weight:normal">10:03:12</span></div><div style="font-weight:bold;margin-top:2px">받침 도착 지연 — 원판 #09</div>
+        <div class="d">게이트 연 뒤 4.6 s (기준 4 s). 반복되면 받침 표면·벨트 끝 높이 확인</div><div class="row"><div class="btn">확인</div><div class="btn">자세히</div></div></div>
+      <div style="font-weight:bold;margin-top:6px">이벤트 기록</div>
+      <div class="card" style="flex:1;padding:10px"><div class="ev" style="grid-template-columns:62px 36px 1fr;font-size:12px">${events(8).replace('<div class="ev">','').replace(/<\/div>$/,'')}</div></div>
+      <div style="color:var(--sub);font-size:12px;text-align:center">비상정지는 라인 옆 하드웨어 버튼</div>
+    </div>
+  </div></div>`;
+}
+document.getElementById('root').innerHTML = html;
+</script>
+</body>
+</html>

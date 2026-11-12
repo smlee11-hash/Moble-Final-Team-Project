@@ -1,0 +1,266 @@
+using Microsoft.Extensions.Options;
+using WpfHmi.App.Infrastructure;
+using WpfHmi.App.Shell;
+using WpfHmi.App.ViewModels;
+using WpfHmi.Core.Mes;
+using WpfHmi.Core.Models;
+using WpfHmi.Core.Options;
+using WpfHmi.Core.Sources;
+using WpfHmi.Core.Store;
+
+namespace WpfHmi.Tests;
+
+/// <summary>확인 창 대신: 미리 정한 대답을 돌려주고, 물어본 횟수를 센다.</summary>
+internal sealed class FakeDialog(bool answer) : IDialogService
+{
+    public int Asked { get; private set; }
+    public bool Confirm(string title, string message) { Asked++; return answer; }
+}
+
+internal sealed class Rig
+{
+    public StubSource Source { get; } = new();
+    public LineStore Store { get; }
+    public CommandService Commands { get; }
+    public FakeDialog Dialog { get; }
+    public FakeMesClient Mes { get; }
+    public WaferViewModel Wafer { get; }
+    public AlarmViewModel AlarmPage { get; }
+    public MainViewModel Main { get; }
+    public ManualViewModel Manual { get; }
+    public RecipeViewModel Recipe { get; }
+    public StatsViewModel Stats { get; }
+
+    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null)
+    {
+        var ui = new ImmediateDispatcher();
+        Store = new LineStore(Source, ui);
+        Mes = new FakeMesClient(Source, recipes);
+        Commands = new CommandService(Source, Store, ui, Options.Create(new LineOptions { CmdTimeoutSec = 60, Operator = "테스트" }));
+        Dialog = new FakeDialog(dialogAnswer);
+        Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
+        AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer);
+        Main = new MainViewModel(Store, Commands, Dialog, Wafer);
+        var opts = Options.Create(new LineOptions { Operator = "테스트", RobotPoses = ["대기자세", "받침_위"] });
+        Manual = new ManualViewModel(Store, Commands, Dialog, opts);
+        Recipe = new RecipeViewModel(Mes, Store, Commands, Dialog, opts);
+        Stats = new StatsViewModel(Mes, Options.Create(new WpfHmi.App.Infrastructure.UiOptions { YieldWarnPct = 70 }));
+    }
+
+    public void State(RunState run, ControlMode mode = ControlMode.Auto)
+        => Source.Push(new StateMessage(new LineStateInfo(run, mode, "WAFER-8MM", 3, "L-1111-02", 75)));
+
+    public ShellViewModel Shell() => new(Store, Options.Create(new LineOptions { Operator = "테스트" }),
+        Main, Wafer, AlarmPage, Manual, Stats, Recipe);
+
+    public static ActiveAlarm Alarm(string id, AlarmLevel level, string title, int sec, int? disc = null)
+        => new(id, title, level, DateTime.Today.AddHours(10).AddSeconds(sec), title, "내용", disc, "조치");   // 코드 = 제목 (경고는 같은 코드끼리 묶이므로)
+}
+
+public class MainViewModelTests
+{
+    [Theory]
+    // 계획서 9-1 표: 운전 상태별 [운전, 일시정지, 비우기]
+    [InlineData(RunState.Booting, false, false, false)]
+    [InlineData(RunState.Running, false, true, true)]
+    [InlineData(RunState.Paused, true, false, false)]
+    [InlineData(RunState.Draining, true, false, false)]
+    [InlineData(RunState.Idle, true, false, false)]
+    [InlineData(RunState.Alarm, false, false, false)]
+    [InlineData(RunState.EStop, false, false, false)]
+    public void 운전_상태별로_버튼이_켜지고_꺼진다(RunState run, bool canRun, bool canPause, bool canDrain)
+    {
+        var rig = new Rig();
+        rig.State(run);
+        Assert.Equal(canRun, rig.Main.StartRunCommand.CanExecute(null));
+        Assert.Equal(canPause, rig.Main.PauseCommand.CanExecute(null));
+        Assert.Equal(canDrain, rig.Main.DrainCommand.CanExecute(null));
+        Assert.Equal(run != RunState.EStop, rig.Main.BinEmptiedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void 수동_모드면_운전_버튼이_꺼진다()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Paused, ControlMode.Manual);
+        Assert.False(rig.Main.StartRunCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void 비우기는_확인_창에서_아니오면_명령을_보내지_않는다()
+    {
+        var rig = new Rig(dialogAnswer: false);
+        rig.State(RunState.Running);
+        rig.Main.DrainCommand.Execute(null);
+        Assert.Equal(1, rig.Dialog.Asked);
+        Assert.Empty(rig.Source.Sent);
+    }
+
+    [Fact]
+    public void 비우기는_확인_창에서_예면_DRAIN을_보내고_결과_줄에_보인다()
+    {
+        var rig = new Rig(dialogAnswer: true);
+        rig.State(RunState.Running);
+        rig.Main.DrainCommand.Execute(null);
+        var cmd = Assert.Single(rig.Source.Sent);
+        Assert.Equal(Cmds.Drain, cmd.Cmd);
+        Assert.Equal("비우기 · 보냄", rig.Main.LastCommand!.Text);
+        rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Err, "운전 또는 일시정지 중에만 비울 수 있습니다")));
+        Assert.Equal(Tone.Warn, rig.Main.LastCommand.Tone);
+    }
+
+    [Fact]
+    public void 작업자_신호는_확인_창_없이_바로_보낸다()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Alarm);
+        rig.Main.BinEmptiedCommand.Execute(null);
+        Assert.Equal(0, rig.Dialog.Asked);
+        Assert.Equal(Cmds.BinEmptied, Assert.Single(rig.Source.Sent).Cmd);
+    }
+
+    [Fact]
+    public void 지표_8칸이_바로_바뀌고_NG가_있으면_색이_든다()
+    {
+        var rig = new Rig();
+        rig.Source.Push(new CountersMessage(new LineCounters(42, 31, 9, 2, 77.5, 2.7, 71, 92, 81, 95)));
+        rig.State(RunState.Running);
+        var v = rig.Main.Kpis.ToDictionary(k => k.Label, k => k.Value);
+        Assert.Equal("42", v["투입"]);
+        Assert.Equal("9", v["NG"]);
+        Assert.Equal("77.5", v["수율"]);
+        Assert.Equal("2.7", v["처리량"]);
+        Assert.Equal("01:15", v["가동 시간"]);
+        Assert.Equal(Tone.Alarm, rig.Main.Kpis.Single(k => k.Label == "NG").Tone);
+        Assert.Equal(Tone.Neutral, rig.Main.Kpis.Single(k => k.Label == "OK").Tone);
+    }
+
+    [Theory]
+    [InlineData(59, "00:59")]
+    [InlineData(932, "15:32")]
+    [InlineData(3725, "1:02:05")]
+    public void 가동_시간은_한_시간_전에는_분초로(double sec, string text)
+        => Assert.Equal(text, MainViewModel.FormatUptime(sec));
+
+    [Fact]
+    public void 최근_검사_웨이퍼_맵은_D1_D2_D4_D3_순서로_불량_칸에_색()
+    {
+        var rig = new Rig();
+        var r = new InspectionRecord(7, DateTime.Today.AddHours(10), InspectResult.Ng,
+            [new("D1", DieState.Normal), new("D2", DieState.Open), new("D3", DieState.Normal), new("D4", DieState.Normal)], 3.2, 118);
+        rig.Source.Push(new EventMessage(new LineEvent(1, r.Ts, "INSPECTED", 7, r)));
+
+        Assert.Equal(["D1", "D2", "D4", "D3"], rig.Main.WaferCells.Select(c => c.Name));
+        Assert.Equal(Tone.Alarm, rig.Main.WaferCells.Single(c => c.Name == "D2").Tone);
+        Assert.Equal("끊김", rig.Main.WaferCells.Single(c => c.Name == "D2").StateText);
+        Assert.Equal("#07", rig.Main.InspDisc);
+        Assert.Equal("NG", rig.Main.InspResult);
+        Assert.Equal(Tone.Alarm, rig.Main.InspTone);
+        Assert.Equal("#07 NG · D2 끊김", rig.Main.LastNgText);
+        Assert.Equal("10:00:00 · 118 ms", rig.Main.InspTime);
+    }
+
+    [Fact]
+    public void 이벤트_기록은_알람_경고만_거를_수_있다()
+    {
+        var rig = new Rig();
+        rig.Source.Push(new EventMessage(new LineEvent(1, DateTime.Now, "DISC_FED", 1)));
+        rig.Source.Push(new EventMessage(new LineEvent(2, DateTime.Now, "ALARM", null, Detail: "수거함 가득", Level: AlarmLevel.Alarm)));
+        rig.Source.Push(new EventMessage(new LineEvent(3, DateTime.Now, "ALARM", null, Detail: "받침 지연", Level: AlarmLevel.Warn)));
+        Assert.Equal(3, rig.Main.EventsView.Count);
+        rig.Main.OnlyAlarms = true;
+        Assert.Equal(2, rig.Main.EventsView.Count);
+        rig.Main.OnlyAlarms = false;
+        Assert.Equal(3, rig.Main.EventsView.Count);
+    }
+
+    [Fact]
+    public void 카메라를_바꾸면_담당_표시가_바뀐다()
+    {
+        var rig = new Rig();
+        Assert.Equal("검사 · R3", rig.Main.CameraCaption);
+        rig.Main.SelectCameraCommand.Execute("CAM3");
+        Assert.Equal("받침·팔레트 · R4", rig.Main.CameraCaption);
+        Assert.Contains("R4", rig.Main.CameraTodo);
+    }
+}
+
+public class ShellViewModelTests
+{
+    [Fact]
+    public void 알람이_없으면_요약은_회색_알람_없음이고_배지는_없다()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        Assert.Equal("알람·경고 없음", shell.AlarmSummaryLevel);
+        Assert.Equal(Tone.Neutral, shell.AlarmSummaryTone);
+        Assert.False(shell.AlarmPage.HasBadge);
+    }
+
+    [Fact]
+    public void 경고만_있으면_노랑_세모와_개수()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        rig.Source.Push(new AlarmsMessage([Rig.Alarm("w1", AlarmLevel.Warn, "받침 도착 지연", 1, 9), Rig.Alarm("w2", AlarmLevel.Warn, "원판 번호 불일치", 2)]));
+        Assert.Equal("▲ 경고 2", shell.AlarmSummaryLevel);
+        Assert.Equal(Tone.Warn, shell.AlarmSummaryTone);
+        Assert.Equal("▲ 2", shell.AlarmPage.BadgeText);
+        Assert.Equal("10:00:02 원판 번호 불일치", shell.AlarmSummaryText);   // 가장 최근 경고
+    }
+
+    [Fact]
+    public void 알람이_있으면_빨강_네모가_먼저_나온다()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        rig.Source.Push(new AlarmsMessage([Rig.Alarm("w1", AlarmLevel.Warn, "받침 도착 지연", 30), Rig.Alarm("a1", AlarmLevel.Alarm, "보조 벨트 수거함 가득", 10)]));
+        Assert.Equal("■ 알람 1 · ▲ 경고 1", shell.AlarmSummaryLevel);
+        Assert.Equal(Tone.Alarm, shell.AlarmSummaryTone);
+        Assert.Equal("■ 2", shell.AlarmPage.BadgeText);
+        Assert.Contains("수거함 가득", shell.AlarmSummaryText);       // 경고가 더 최근이어도 알람을 보여 줌
+
+        rig.Source.Push(new AlarmsMessage([]));
+        Assert.Equal("알람·경고 없음", shell.AlarmSummaryLevel);
+        Assert.False(shell.AlarmPage.HasBadge);
+    }
+
+    [Fact]
+    public void 위쪽_띠는_라인_상태를_따라간다()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        Assert.Equal("시작 준비", shell.RunStateText);
+        rig.State(RunState.Running);
+        Assert.Equal("운전 중", shell.RunStateText);
+        Assert.Equal(Tone.Ok, shell.RunTone);
+        Assert.Equal("WAFER-8MM v3", shell.RecipeText);
+        Assert.Equal("L-1111-02", shell.LotText);
+        rig.State(RunState.Alarm, ControlMode.Manual);
+        Assert.Equal("■ 알람", shell.RunStateText);
+        Assert.Equal("수동", shell.ControlModeText);
+    }
+
+    [Fact]
+    public void 흐름_띠_칸은_설비_상태를_바로_보여_준다()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        rig.Source.Push(new EquipMessage(new EquipStatus("station", EquipState.Warn, "▲ 도착 지연")));
+        var node = shell.FlowNodes.Single(n => n.Name == "받침");
+        Assert.Equal("▲ 도착 지연", node.Equip.Status);
+        Assert.Equal(Tone.Warn, node.Equip.Tone);
+    }
+
+    [Fact]
+    public void 알람_요약을_누르면_알람_화면으로_간다()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        Assert.Equal("웨이퍼 검사 라인 · 운전", shell.WindowTitle);
+        shell.OpenAlarmPageCommand.Execute(null);
+        Assert.IsType<AlarmViewModel>(shell.CurrentPage);
+        Assert.Equal("웨이퍼 검사 라인 · 알람", shell.WindowTitle);
+        Assert.Single(shell.Pages, p => p.IsSelected);
+    }
+}

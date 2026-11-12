@@ -1,0 +1,41 @@
+using WpfHmi.Core.Models;
+
+namespace WpfHmi.Core.Sources;
+
+/// <summary>
+/// 라인 데이터 공급 하나. 가짜(FakeLineSource) ↔ 진짜(MqttLineSource, W-7)를 설정(Line:Mode)으로만 바꾼다.
+/// 이벤트는 백그라운드 스레드에서 올라온다 → 화면 반영은 LineStore가 UI 스레드로 넘겨서 한다.
+/// </summary>
+public interface ILineSource : IAsyncDisposable
+{
+    ConnectionState Connection { get; }
+    event Action<ConnectionState>? ConnectionChanged;
+    event Action<LineMessage>? MessageReceived;
+
+    /// <summary>소스 안에서 난 오류 (백그라운드). 화면은 로그를 남기고 연결 끊김으로 표시.</summary>
+    event Action<Exception>? Error;
+
+    Task StartAsync(CancellationToken ct = default);
+    Task StopAsync();
+
+    /// <summary>명령 보내기. 결과는 MessageReceived의 AckMessage로 온다.</summary>
+    Task SendAsync(LineCommand command);
+}
+
+/// <summary>개발용 오류 넣기 (가짜 라인에서만). 신호표 8-7절 오류를 바로 일으킨다.</summary>
+public interface IFaultInjector
+{
+    IReadOnlyList<string> FaultCodes { get; }
+    void Inject(string code);
+}
+
+/// <summary>UI 스레드로 넘기기. App은 WPF Dispatcher, 테스트는 바로 실행.</summary>
+public interface IUiDispatcher
+{
+    void Post(Action action);
+}
+
+public sealed class ImmediateDispatcher : IUiDispatcher
+{
+    public void Post(Action action) => action();
+}

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet"><style>
+body{margin:0;background:#D6DAE0}
+a{color:#2B5BB8}a:hover{color:#1E4590}
+button{font-family:inherit}
+</style><title>레시피·설비 연결</title></head><body style="margin: 0px;"><div>
+
+<div style="width: 100%; min-height: 900px; box-sizing: border-box; background: #D6DAE0; font-family: 'Noto Sans KR', sans-serif; color: #1D2129; display: flex; flex-direction: column;">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 20px; background: #2A2F37; color: #F1F3F5;">
+    <div style="font-weight: 700; font-size: 17px;">웨이퍼 검사 라인 · 레시피·설비</div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">모드 <b>자동</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #2E7D4F; font-size: 13px; font-weight: 700;">운전 중</span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">레시피 <b>WAFER-8MM v3</b></span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <div style="display: flex; gap: 10px; align-items: center; font-size: 12px; color: #C9CED6;"><span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #F1F3F5;">10:03:41</span><span>작업자 이성민</span></div>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <nav aria-label="화면 메뉴" style="flex: 1 1 180px; max-width: 200px; background: #E9ECF0; border-right: 1px solid #C3C8CF; padding: 12px 8px; display: flex; flex-direction: column; gap: 4px;">
+      <a href="Main.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">① 운전</a>
+      <a href="Wafer.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">② 웨이퍼 맵·이력</a>
+      <a href="Alarm.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">③ 알람</a>
+      <a href="Manual.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">④ 수동 점검</a>
+      <a href="Stats.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑤ 통계·OEE</a>
+      <a href="Recipe.dc.html" style="padding: 12px 14px; border-radius: 6px; background: #2B5BB8; color: #FFFFFF; text-decoration: none; font-weight: 700;">⑥ 레시피·설비</a>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+
+      <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start;">
+        <section aria-label="레시피 목록" style="flex: 1 1 220px; max-width: 280px; background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;">
+          <h2 style="margin: 0; font-size: 15px;">레시피</h2>
+          <button style="text-align: left; padding: 10px 12px; border-radius: 6px; border: 2px solid #2B5BB8; background: #E7EEFA; font-size: 14px;"><b>WAFER-8MM v3</b><br><span style="font-size: 12px; color: #3B424D;">사용 중 · 11-11 이성민</span></button>
+          <button style="text-align: left; padding: 10px 12px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 14px;">WAFER-8MM v2<br><span style="font-size: 12px; color: #5B6470;">11-10 · 노출 8 ms</span></button>
+          <button style="text-align: left; padding: 10px 12px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 14px;">TEST-SLOW v1<br><span style="font-size: 12px; color: #5B6470;">벨트 20 mm/s 시험용</span></button>
+          <div style="font-size: 12px; color: #5B6470; line-height: 1.5;">레시피는 로트 시작 때 고정. 운전 중 바꾸면 다음 로트부터 적용 (MES에 버전 기록)</div>
+        </section>
+
+        <section aria-label="레시피 값" style="flex: 999 1 520px; min-width: 0; background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px;"><h2 style="margin: 0; font-size: 15px;">WAFER-8MM v3</h2><div style="flex-grow: 1;"></div><button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">v2와 비교</button><button style="padding: 8px 14px; border-radius: 6px; border: 2px solid #2B5BB8; background: #2B5BB8; color: #FFFFFF; font-size: 13px; font-weight: 700;">새 버전으로 저장</button></div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px;">
+            <fieldset style="border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+              <legend style="font-weight: 700; padding: 0 4px;">이송 (R2)</legend>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">주 벨트 속도 <span><input type="number" value="50" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> mm/s</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">공급 걸림 판정 <span><input type="number" value="1.0" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> s</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">게이트 닫힘 지연 <span><input type="number" value="0.3" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> s</span></label>
+            </fieldset>
+            <fieldset style="border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+              <legend style="font-weight: 700; padding: 0 4px;">검사 (R3)</legend>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">노출 <span><input type="number" value="5" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> ms</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">최소 불량 넓이 <span><input type="number" value="0.12" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> mm²</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">잡음 제거 <span><input type="number" value="7" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> px</span></label>
+            </fieldset>
+            <fieldset style="border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+              <legend style="font-weight: 700; padding: 0 4px;">로봇 (R4)</legend>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">속도 비율 <span><input type="number" value="50" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> %</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">노치 오차 경고 <span><input type="number" value="10" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> °</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">칸 순서 <select style="padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px;"><option>A 가까운 칸 → B</option><option>A·B 번갈아</option></select></label>
+            </fieldset>
+            <fieldset style="border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+              <legend style="font-weight: 700; padding: 0 4px;">마킹 (R5)</legend>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">펜 내림 높이 <span><input type="number" value="0.5" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> mm</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">마킹 모양 <select style="padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px;"><option>다이 가운데 점 1개</option><option>다이 X 표시</option></select></label>
+            </fieldset>
+            <fieldset style="border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+              <legend style="font-weight: 700; padding: 0 4px;">자동 보류 (R6 MES)</legend>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">같은 위치 불량 연속 <span><input type="number" value="3" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> 장</span></label>
+              <label style="display: flex; justify-content: space-between; gap: 8px; align-items: center;">판정 불가 연속 <span><input type="number" value="2" style="width: 64px; padding: 5px; border: 1px solid #C3C8CF; border-radius: 4px; font-family: 'JetBrains Mono', monospace;"> 장</span></label>
+            </fieldset>
+          </div>
+        </section>
+      </div>
+
+      <section aria-label="설비 연결" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+        <div style="display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px;"><h2 style="margin: 0; font-size: 15px;">설비 연결</h2><span style="font-size: 12px; color: #5B6470;">PING/PONG 1 s · 3 s 없으면 통신 끊김 알람</span></div>
+        <div style="overflow-x: auto;">
+          <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) 60px minmax(0, 1.4fr) 90px 90px 110px; font-size: 13px; min-width: 700px;">
+            <div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">장치·프로그램</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">담당</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">연결</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">상태</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">응답</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;"></div>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">라인 컨트롤러 (C#)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R1</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">MQTT line/#</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">● 연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">8 ms</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;"></span>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">아두이노 (공급·벨트·게이트)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R2</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">COM3 115200</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">● 연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">12 ms</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;"><button style="padding: 4px 10px; border: 1px solid #C3C8CF; border-radius: 4px; background: #FFFFFF; font-size: 12px;">다시 연결</button></span>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">검사 서비스 (CAM1)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R3</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">MQTT · CAM 0</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">● 연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">112 ms</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;"></span>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">로봇 서비스 (myCobot·CAM3)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R4</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">192.168.0.21:9000</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">● 연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">35 ms</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;"></span>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">마킹 서비스 (플로터·CAM2)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R5</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">COM5 · CAM 1</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">● 연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">20 ms</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;"></span>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">MES 서버 (Pi 5)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R6</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">192.168.0.10 · MySQL</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">● 연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">15 ms</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;"></span>
+            <span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">AGV (Pi 4)</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">R6</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">MQTT agv/#</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; color: #5B6470;">○ 미연결</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6;">-</span><span style="padding: 8px 4px; border-bottom: 1px solid #DDE1E6; font-size: 12px; color: #5B6470;">가짜 장치 사용 중</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</div></body></html>

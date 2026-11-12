@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet"><style>
+body{margin:0;background:#D6DAE0}
+a{color:#2B5BB8}a:hover{color:#1E4590}
+button{font-family:inherit}
+</style><title>통계·OEE</title></head><body style="margin: 0px;"><div>
+
+<div style="width: 100%; min-height: 900px; box-sizing: border-box; background: #D6DAE0; font-family: 'Noto Sans KR', sans-serif; color: #1D2129; display: flex; flex-direction: column;">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 20px; background: #2A2F37; color: #F1F3F5;">
+    <div style="font-weight: 700; font-size: 17px;">웨이퍼 검사 라인 · 통계·OEE</div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">모드 <b>자동</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #2E7D4F; font-size: 13px; font-weight: 700;">운전 중</span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">로트 <b>L-1111-02</b></span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <div style="display: flex; gap: 10px; align-items: center; font-size: 12px; color: #C9CED6;"><span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #F1F3F5;">10:03:41</span><span>작업자 이성민</span></div>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <nav aria-label="화면 메뉴" style="flex: 1 1 180px; max-width: 200px; background: #E9ECF0; border-right: 1px solid #C3C8CF; padding: 12px 8px; display: flex; flex-direction: column; gap: 4px;">
+      <a href="Main.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">① 운전</a>
+      <a href="Wafer.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">② 웨이퍼 맵·이력</a>
+      <a href="Alarm.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">③ 알람</a>
+      <a href="Manual.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">④ 수동 점검</a>
+      <a href="Stats.dc.html" style="padding: 12px 14px; border-radius: 6px; background: #2B5BB8; color: #FFFFFF; text-decoration: none; font-weight: 700;">⑤ 통계·OEE</a>
+      <a href="Recipe.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑥ 레시피·설비</a>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+        <button style="padding: 8px 14px; border-radius: 6px; border: 2px solid #2B5BB8; background: #2B5BB8; color: #FFFFFF; font-size: 13px;">이번 로트</button>
+        <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">오늘</button>
+        <button style="padding: 8px 14px; border-radius: 6px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">전체</button>
+        <div style="flex-grow: 1;"></div>
+        <span style="font-size: 12px; color: #5B6470;">자세한 분석·엑셀은 Flask 관리 웹(R6)</span>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px;">
+
+        <section aria-label="OEE" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <h2 style="margin: 0 0 10px; font-size: 15px;">OEE (설비 종합 효율)</h2>
+          <div style="font-family: 'JetBrains Mono', monospace; font-size: 40px; font-weight: 600;">71<span style="font-size: 18px;"> %</span></div>
+          <div style="font-size: 12px; color: #5B6470; margin-bottom: 10px;">= 가용률 × 성능 × 품질</div>
+          <div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+            <div><div style="display: flex; justify-content: space-between;"><span>가용률 (멈추지 않은 시간)</span><b style="font-family: 'JetBrains Mono', monospace;">92 %</b></div><div style="height: 10px; background: #DDE1E6; border-radius: 5px;"><div style="width: 92%; height: 10px; background: #4A5563; border-radius: 5px;"></div></div></div>
+            <div><div style="display: flex; justify-content: space-between;"><span>성능 (목표 속도 대비)</span><b style="font-family: 'JetBrains Mono', monospace;">81 %</b></div><div style="height: 10px; background: #DDE1E6; border-radius: 5px;"><div style="width: 81%; height: 10px; background: #4A5563; border-radius: 5px;"></div></div></div>
+            <div><div style="display: flex; justify-content: space-between;"><span>품질 (판정 가능 비율)</span><b style="font-family: 'JetBrains Mono', monospace;">95 %</b></div><div style="height: 10px; background: #DDE1E6; border-radius: 5px;"><div style="width: 95%; height: 10px; background: #4A5563; border-radius: 5px;"></div></div></div>
+          </div>
+        </section>
+
+        <section aria-label="불량 종류" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <h2 style="margin: 0 0 10px; font-size: 15px;">불량 종류 (많은 순, 다이 11개)</h2>
+          <div style="display: flex; flex-direction: column; gap: 10px; font-size: 13px;">
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr) 30px; gap: 8px; align-items: center;"><span>끊김</span><div style="height: 18px; width: 100%; background: #B23A12; border-radius: 3px;"></div><b style="font-family: 'JetBrains Mono', monospace;">5</b></div>
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr) 30px; gap: 8px; align-items: center;"><span>브리지</span><div style="height: 18px; width: 60%; background: #B23A12; border-radius: 3px;"></div><b style="font-family: 'JetBrains Mono', monospace;">3</b></div>
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr) 30px; gap: 8px; align-items: center;"><span>패드누락</span><div style="height: 18px; width: 40%; background: #B23A12; border-radius: 3px;"></div><b style="font-family: 'JetBrains Mono', monospace;">2</b></div>
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr) 30px; gap: 8px; align-items: center;"><span>기타</span><div style="height: 18px; width: 20%; background: #9AA3AE; border-radius: 3px;"></div><b style="font-family: 'JetBrains Mono', monospace;">1</b></div>
+          </div>
+        </section>
+
+        <section aria-label="다이 위치별 불량" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <h2 style="margin: 0 0 10px; font-size: 15px;">다이 위치별 불량</h2>
+          <div style="display: flex; gap: 16px; align-items: center;">
+            <div style="width: 150px; height: 150px; border-radius: 50%; background: #FFFFFF; border: 2px solid #6B7280; display: flex; align-items: center; justify-content: center;">
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; width: 90px;">
+                <div style="height: 42px; background: #F3D3C6; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px;">D1<b style="font-family: 'JetBrains Mono', monospace; font-size: 14px;">2</b></div>
+                <div style="height: 42px; background: #B23A12; color: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px;">D2<b style="font-family: 'JetBrains Mono', monospace; font-size: 14px;">6</b></div>
+                <div style="height: 42px; background: #F3D3C6; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px;">D4<b style="font-family: 'JetBrains Mono', monospace; font-size: 14px;">2</b></div>
+                <div style="height: 42px; background: #FBEDE7; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px;">D3<b style="font-family: 'JetBrains Mono', monospace; font-size: 14px;">1</b></div>
+              </div>
+            </div>
+            <div style="font-size: 13px; line-height: 1.6;">D2에 몰림 → 같은 위치 3연속이면 <b>공급 자동 보류</b> (MES 규칙)<br>진할수록 많음</div>
+          </div>
+        </section>
+
+        <section aria-label="시간대별 수율" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <h2 style="margin: 0 0 10px; font-size: 15px;">5분 단위 수율</h2>
+          <div style="display: flex; align-items: flex-end; gap: 10px; height: 140px; border-bottom: 1px solid #9AA3AE; padding: 0 4px;">
+            <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px;"><span style="font-size: 11px; font-family: 'JetBrains Mono', monospace;">86</span><div style="width: 100%; height: 103px; background: #4A5563;"></div></div>
+            <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px;"><span style="font-size: 11px; font-family: 'JetBrains Mono', monospace;">80</span><div style="width: 100%; height: 96px; background: #4A5563;"></div></div>
+            <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px;"><span style="font-size: 11px; font-family: 'JetBrains Mono', monospace;">64</span><div style="width: 100%; height: 77px; background: #B23A12;"></div></div>
+            <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px;"><span style="font-size: 11px; font-family: 'JetBrains Mono', monospace;">78</span><div style="width: 100%; height: 94px; background: #4A5563;"></div></div>
+          </div>
+          <div style="display: flex; gap: 10px; padding: 4px 4px 0; font-size: 11px; color: #5B6470; font-family: 'JetBrains Mono', monospace;"><span style="flex: 1; text-align: center;">09:45</span><span style="flex: 1; text-align: center;">09:50</span><span style="flex: 1; text-align: center;">09:55</span><span style="flex: 1; text-align: center;">10:00</span></div>
+        </section>
+
+        <section aria-label="설비 상태" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <h2 style="margin: 0 0 10px; font-size: 15px;">설비 상태 시간 (15분)</h2>
+          <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: center;"><span>공급</span><div style="display: flex; height: 16px;"><div style="width: 70%; background: #4A5563;"></div><div style="width: 6%; background: #B23A12;"></div><div style="width: 24%; background: #C3C8CF;"></div></div></div>
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: center;"><span>로봇</span><div style="display: flex; height: 16px;"><div style="width: 62%; background: #4A5563;"></div><div style="width: 38%; background: #C3C8CF;"></div></div></div>
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: center;"><span>플로터</span><div style="display: flex; height: 16px;"><div style="width: 31%; background: #4A5563;"></div><div style="width: 69%; background: #C3C8CF;"></div></div></div>
+            <div style="display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: center;"><span>AGV</span><div style="display: flex; height: 16px;"><div style="width: 8%; background: #4A5563;"></div><div style="width: 92%; background: #C3C8CF;"></div></div></div>
+            <div style="display: flex; gap: 12px; color: #5B6470;"><span>■ 가동 <span style="color: #4A5563;">진회색</span></span><span>■ 대기 <span>연회색</span></span><span style="color: #B23A12;">■ 고장·알람</span></div>
+          </div>
+        </section>
+
+        <section aria-label="자동 보류 이력" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <h2 style="margin: 0 0 10px; font-size: 15px;">자동 보류(SPC) 이력</h2>
+          <div style="font-size: 13px; display: flex; flex-direction: column; gap: 6px;">
+            <div><span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">09:58:40</span> D2 3연속 (#03·#05·#07) → 보류 32 s</div>
+            <div style="color: #5B6470;">규칙: 같은 다이 위치 불량 3연속 · 판정 불가 2연속</div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+</div></body></html>

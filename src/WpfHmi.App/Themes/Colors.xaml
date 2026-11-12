@@ -1,0 +1,63 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- CLAUDE.md 5절 색 토큰. 평소엔 회색, 이상할 때만 색. -->
+    <Color x:Key="C.Bg">#D6DAE0</Color>
+    <Color x:Key="C.Panel">#F4F5F7</Color>
+    <Color x:Key="C.Border">#C3C8CF</Color>
+    <Color x:Key="C.Text">#1D2129</Color>
+    <Color x:Key="C.SubText">#5B6470</Color>
+    <Color x:Key="C.TopBar">#2A2F37</Color>
+    <Color x:Key="C.Select">#2B5BB8</Color>
+    <Color x:Key="C.Ok">#2E7D4F</Color>
+    <Color x:Key="C.Ng">#B23A12</Color>
+    <Color x:Key="C.AlarmBg">#FBE3E3</Color>
+    <Color x:Key="C.Warn">#E0A100</Color>
+    <Color x:Key="C.WarnBg">#FFF4D1</Color>
+    <Color x:Key="C.Equip">#6B7280</Color>
+    <Color x:Key="C.Belt">#9AA3AE</Color>
+    <!-- 보조 (화면설계 PNG에서 읽은 값): 메뉴 바탕, 위쪽 띠 칩·글자, 비활성, 경고 띠 -->
+    <Color x:Key="C.Menu">#E8EBEF</Color>
+    <Color x:Key="C.Chip">#3A404A</Color>
+    <Color x:Key="C.TopBarText">#E6E8EB</Color>
+    <Color x:Key="C.TopBarSub">#AEB4BD</Color>
+    <Color x:Key="C.Off">#8A919B</Color>
+    <Color x:Key="C.WarnBand">#F2C94C</Color>
+    <!-- 웨이퍼 맵 칸·NG 줄 바탕 (화면설계 Main.png에서 읽은 값) -->
+    <Color x:Key="C.OkBg">#E3F1E8</Color>
+    <Color x:Key="C.NgBg">#FCEDE6</Color>
+    <Color x:Key="C.CamBg">#2A2F37</Color>
+    <Color x:Key="C.NgLine">#E7B9A5</Color>
+    <!-- 경고 글자 (노랑 바탕 위에서 읽히게 어둡게) -->
+    <Color x:Key="C.WarnText">#8A6200</Color>
+
+    <SolidColorBrush x:Key="B.Bg" Color="{StaticResource C.Bg}" />
+    <SolidColorBrush x:Key="B.Panel" Color="{StaticResource C.Panel}" />
+    <SolidColorBrush x:Key="B.Border" Color="{StaticResource C.Border}" />
+    <SolidColorBrush x:Key="B.Text" Color="{StaticResource C.Text}" />
+    <SolidColorBrush x:Key="B.SubText" Color="{StaticResource C.SubText}" />
+    <SolidColorBrush x:Key="B.TopBar" Color="{StaticResource C.TopBar}" />
+    <SolidColorBrush x:Key="B.Select" Color="{StaticResource C.Select}" />
+    <SolidColorBrush x:Key="B.Ok" Color="{StaticResource C.Ok}" />
+    <SolidColorBrush x:Key="B.Ng" Color="{StaticResource C.Ng}" />
+    <SolidColorBrush x:Key="B.AlarmBg" Color="{StaticResource C.AlarmBg}" />
+    <SolidColorBrush x:Key="B.Warn" Color="{StaticResource C.Warn}" />
+    <SolidColorBrush x:Key="B.WarnBg" Color="{StaticResource C.WarnBg}" />
+    <SolidColorBrush x:Key="B.Equip" Color="{StaticResource C.Equip}" />
+    <SolidColorBrush x:Key="B.Belt" Color="{StaticResource C.Belt}" />
+    <SolidColorBrush x:Key="B.Menu" Color="{StaticResource C.Menu}" />
+    <SolidColorBrush x:Key="B.Chip" Color="{StaticResource C.Chip}" />
+    <SolidColorBrush x:Key="B.TopBarText" Color="{StaticResource C.TopBarText}" />
+    <SolidColorBrush x:Key="B.TopBarSub" Color="{StaticResource C.TopBarSub}" />
+    <SolidColorBrush x:Key="B.Off" Color="{StaticResource C.Off}" />
+    <SolidColorBrush x:Key="B.WarnBand" Color="{StaticResource C.WarnBand}" />
+    <SolidColorBrush x:Key="B.White" Color="White" />
+    <SolidColorBrush x:Key="B.OkBg" Color="{StaticResource C.OkBg}" />
+    <SolidColorBrush x:Key="B.NgBg" Color="{StaticResource C.NgBg}" />
+    <SolidColorBrush x:Key="B.CamBg" Color="{StaticResource C.CamBg}" />
+    <SolidColorBrush x:Key="B.NgLine" Color="{StaticResource C.NgLine}" />
+    <SolidColorBrush x:Key="B.WarnText" Color="{StaticResource C.WarnText}" />
+    <!-- 영상 위 글자 바탕 (반투명 검정) -->
+    <SolidColorBrush x:Key="B.CamLabel" Color="#000000" Opacity="0.6" />
+    <!-- 표에서 고른 줄 (화면설계 Wafer.png의 연파랑) -->
+    <SolidColorBrush x:Key="B.SelectBg" Color="#DCE6F5" />
+</ResourceDictionary>

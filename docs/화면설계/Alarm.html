@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet"><style>
+body{margin:0;background:#D6DAE0}
+a{color:#2B5BB8}a:hover{color:#1E4590}
+button{font-family:inherit}
+</style><title>알람</title></head><body style="margin: 0px;"><div>
+
+<div style="width: 100%; min-height: 900px; box-sizing: border-box; background: #D6DAE0; font-family: 'Noto Sans KR', sans-serif; color: #1D2129; display: flex; flex-direction: column;">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 20px; background: #2A2F37; color: #F1F3F5;">
+    <div style="font-weight: 700; font-size: 17px;">웨이퍼 검사 라인 · 알람</div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">모드 <b>자동</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #2E7D4F; font-size: 13px; font-weight: 700;">운전 중</span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">레시피 <b>WAFER-8MM v3</b></span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <div style="display: flex; gap: 10px; align-items: center; font-size: 12px; color: #C9CED6;"><span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span><span style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #F1F3F5;">10:03:41</span><span>작업자 이성민</span></div>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <nav aria-label="화면 메뉴" style="flex: 1 1 180px; max-width: 200px; background: #E9ECF0; border-right: 1px solid #C3C8CF; padding: 12px 8px; display: flex; flex-direction: column; gap: 4px;">
+      <a href="Main.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">① 운전</a>
+      <a href="Wafer.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">② 웨이퍼 맵·이력</a>
+      <a href="Alarm.dc.html" style="padding: 12px 14px; border-radius: 6px; background: #2B5BB8; color: #FFFFFF; text-decoration: none; font-weight: 700;">③ 알람</a>
+      <a href="Manual.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">④ 수동 점검</a>
+      <a href="Stats.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑤ 통계·OEE</a>
+      <a href="Recipe.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑥ 레시피·설비</a>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+
+      <section aria-label="지금 걸린 알람" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+        <div style="display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px;"><h2 style="margin: 0; font-size: 15px;">지금 걸린 알람·경고</h2><span style="font-size: 12px; color: #5B6470;">■ 알람: 공급·게이트·로봇 새 작업 멈춤, 확인 필요 · ▲ 경고: 기록하고 계속 운전</span></div>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          
+            <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 6px; background: #FBE3E3; border: 2px solid #B23A12;">
+              <span style="font-weight: 700; font-size: 15px; min-width: 70px;">■ 알람</span>
+              <span style="font-family: 'JetBrains Mono', monospace; color: #3B424D;">10:03:40</span>
+              <div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 2px;"><b>보조 벨트 수거함 가득 (8/8)</b><span style="font-size: 13px; color: #3B424D;">마킹 끝난 NG 원판을 더 보낼 수 없음 → 로봇 NG 작업 멈춤</span></div>
+              <div style="flex: 1 1 260px; font-size: 13px; background: #FFFFFF; border-radius: 4px; padding: 8px 10px; line-height: 1.5;"><b>조치</b> · 수거함을 비우고 [작업자 신호 → 수거함 비움]을 누른 뒤 확인</div>
+              <button onclick="() =&gt; this.setState({ acked: { ...this.state.acked, [a.id]: true } })" style="min-height: 44px; padding: 0 18px; border-radius: 6px; border: 2px solid #1D2129; background: #FFFFFF; font-size: 14px; font-weight: 700; cursor: pointer;">확인</button>
+            </div>
+          
+            <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 6px; background: #FFF4D1; border: 2px solid #E0A100;">
+              <span style="font-weight: 700; font-size: 15px; min-width: 70px;">▲ 경고</span>
+              <span style="font-family: 'JetBrains Mono', monospace; color: #3B424D;">10:03:12</span>
+              <div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 2px;"><b>받침 도착 지연 — 원판 #09</b><span style="font-size: 13px; color: #3B424D;">게이트 연 뒤 4.6 s (기준 4 s). 원판은 도착함</span></div>
+              <div style="flex: 1 1 260px; font-size: 13px; background: #FFFFFF; border-radius: 4px; padding: 8px 10px; line-height: 1.5;"><b>조치</b> · 계속 반복되면 받침 표면·벨트 끝 높이 확인 (R2)</div>
+              <button onclick="() =&gt; this.setState({ acked: { ...this.state.acked, [a.id]: true } })" style="min-height: 44px; padding: 0 18px; border-radius: 6px; border: 2px solid #1D2129; background: #FFFFFF; font-size: 14px; font-weight: 700; cursor: pointer;">확인</button>
+            </div>
+          
+          
+        </div>
+      </section>
+
+      <section aria-label="알람 이력" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px;"><h2 style="margin: 0; font-size: 15px;">알람 이력</h2><span style="font-size: 12px; color: #5B6470;">MES 기록 · 발생·확인·해제 시각과 처리자</span><div style="flex-grow: 1;"></div><button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">오늘</button><button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">엑셀</button></div>
+        <div style="overflow-x: auto;">
+          <div style="display: grid; grid-template-columns: 70px 90px minmax(0, 1.4fr) 90px 90px 80px minmax(0, 1fr); font-size: 13px; min-width: 760px;">
+            <div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">구분</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">발생</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">내용</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">확인</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">해제</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">처리자</div><div style="padding: 6px 4px; font-weight: 700; border-bottom: 2px solid #C3C8CF;">원인·메모</div>
+            <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; color: #B23A12; font-weight: 700;">■ 알람</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:58:40</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">공정 이상: D2 위치 불량 3연속 (#03·#05·#07) → 공급 보류</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:59:10</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:59:12</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">이성민</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">시험용 불량 스티커 연속 투입</span>
+            <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; color: #B23A12; font-weight: 700;">■ 알람</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:52:03</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">공급 걸림 FEED_JAM (재시도 1회 실패)</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:52:40</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:53:05</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">김승환</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">원판 두 장 겹침, 출구 틈 조정</span>
+            <span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; color: #8A6100; font-weight: 700;">▲ 경고</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6; font-family: 'JetBrains Mono', monospace;">09:47:21</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">원판 번호 못 읽음 #03 → 대기열 순서로 매칭</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">-</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">-</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">자동</span><span style="padding: 7px 4px; border-bottom: 1px solid #DDE1E6;">-</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</div></body></html>

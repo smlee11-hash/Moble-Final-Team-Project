@@ -1,0 +1,243 @@
+using System.ComponentModel;
+using System.Windows.Data;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using WpfHmi.App.Infrastructure;
+using WpfHmi.Core.Models;
+using WpfHmi.Core.Store;
+
+namespace WpfHmi.App.ViewModels;
+
+/// <summary>① 운전 화면: 지표 8 · 라인 상태도(원판 위치) · 운전 조작 · 최근 검사 · 카메라 · 이벤트 기록.</summary>
+public sealed partial class MainViewModel : PageViewModel
+{
+    private readonly LineStore _store;
+    private readonly CommandService _commands;
+    private readonly IDialogService _dialog;
+    private readonly WaferViewModel? _wafer;
+
+    public MainViewModel(LineStore store, CommandService commands, IDialogService dialog, WaferViewModel? wafer = null) : base("운전")
+    {
+        _wafer = wafer;
+        _store = store;
+        _commands = commands;
+        _dialog = dialog;
+        Kpis = [_input, _ok, _ng, _unknown, _yield, _tput, _oee, _uptime];
+        _store.PropertyChanged += OnStoreChanged;
+        _commands.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand)); };
+        WaferCells = DieCell.From(null);
+        EventsView = new ListCollectionView(_store.Events) { Filter = o => !OnlyAlarms || o is EventRow { Tone: not Tone.Neutral } };
+    }
+
+    // ---------- 이벤트 기록 ----------
+    /// <summary>이벤트 기록 보기 (최근이 위, 최대 200건). "알람·경고만" 거르기.</summary>
+    public ListCollectionView EventsView { get; }
+
+    [ObservableProperty] private bool _onlyAlarms;
+
+    partial void OnOnlyAlarmsChanged(bool value) => EventsView.Refresh();
+
+    public LineStore Store => _store;
+
+    // ---------- 지표 8 ----------
+    private readonly KpiTile _input = new("투입"), _ok = new("OK"), _ng = new("NG"), _unknown = new("판정 불가"),
+        _yield = new("수율", "%"), _tput = new("처리량", "장/분"), _oee = new("OEE", "%"), _uptime = new("가동 시간");
+    public IReadOnlyList<KpiTile> Kpis { get; }
+
+    // ---------- 상태도 ----------
+    [ObservableProperty] private IReadOnlyList<DiscDot> _discDots = [];
+    [ObservableProperty] private IReadOnlyList<SlotCell> _slots = [];
+    [ObservableProperty] private string _palletAText = "팔레트 A";
+    [ObservableProperty] private string _palletBText = "팔레트 B";
+    [ObservableProperty] private string _binText = "-";
+    [ObservableProperty] private string _magazineText = "-";
+    [ObservableProperty] private string _beltText = "주 벨트";
+
+    // ---------- 최근 검사 ----------
+    [ObservableProperty] private IReadOnlyList<DieCell> _waferCells;
+    [ObservableProperty] private string _inspDisc = "-";
+    [ObservableProperty] private string _inspResult = "";
+    [ObservableProperty] private Tone _inspTone = Tone.Neutral;
+    [ObservableProperty] private string _inspDetail = "검사 결과를 기다리는 중";
+    [ObservableProperty] private string _inspTime = "";
+    [ObservableProperty] private string _lastNgText = "";
+
+    // ---------- 카메라 ----------
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraCaption), nameof(CameraTodo))]
+    private string _camera = "CAM1";
+
+    /// <summary>카메라 담당 고정 (v0.3 약속 ②): CAM1 R3, CAM2 R5, CAM3 R4.</summary>
+    public string CameraCaption => Camera switch
+    {
+        "CAM1" => "검사 · R3",
+        "CAM2" => "마킹 위치 · R5",
+        _ => "받침·팔레트 · R4",
+    };
+
+    public string CameraTodo => Camera switch
+    {
+        "CAM1" => "TODO(R3) 영상 주소 합의",
+        "CAM2" => "TODO(R5) 영상 주소 합의",
+        _ => "TODO(R4) 영상 주소 합의",
+    };
+
+    [RelayCommand]
+    private void SelectCamera(string cam) => Camera = cam;
+
+    // ---------- 원판 이력 보기 (② 화면으로) ----------
+    private bool CanShowHistory() => _wafer is not null && _store.LastInspection is not null;
+
+    [RelayCommand(CanExecute = nameof(CanShowHistory))]
+    private async Task ShowHistory()
+    {
+        if (_wafer is not null && _store.LastInspection is { } r) await _wafer.ShowDiscAsync(r.Disc);
+    }
+
+    // ---------- 운전 조작 ----------
+    public SentCommand? LastCommand => _commands.Last;
+    private RunState Run => _store.State?.Run ?? RunState.Booting;
+    private bool Manual => _store.State?.Mode == ControlMode.Manual;
+
+    // 계획서 9-1 표: 운전 상태별 버튼 (최종 허가는 라인 컨트롤러가 ack로)
+    // 운전 명령(운전·일시정지·비우기)의 결과를 기다리는 동안은 세 버튼을 잠깐 잠금 (빠른 두 번 누름·엇갈린 명령 방지)
+    private SentCommand? _runCmd;
+    private bool RunCmdPending => _runCmd is { IsFinal: false };
+
+    private bool CanRun() => !RunCmdPending && !Manual && Run is RunState.Paused or RunState.Draining or RunState.Idle;
+    private bool CanPause() => !RunCmdPending && Run == RunState.Running;
+    private bool CanDrain() => !RunCmdPending && Run == RunState.Running;
+
+    private void SendRunCommand(string cmd)
+    {
+        var sent = _commands.Send(cmd);
+        _runCmd = sent;
+        sent.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(SentCommand.IsFinal)) NotifyRunButtons(); };
+        NotifyRunButtons();
+    }
+
+    private void NotifyRunButtons()
+    {
+        StartRunCommand.NotifyCanExecuteChanged();
+        PauseCommand.NotifyCanExecuteChanged();
+        DrainCommand.NotifyCanExecuteChanged();
+    }
+    private bool CanSignal() => Run != RunState.EStop;
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private void StartRun() => SendRunCommand(Cmds.Run);
+
+    [RelayCommand(CanExecute = nameof(CanPause))]
+    private void Pause() => SendRunCommand(Cmds.Pause);
+
+    [RelayCommand(CanExecute = nameof(CanDrain))]
+    private void Drain()
+    {
+        if (_dialog.Confirm("비우기", "공급을 멈추고, 라인에 들어간 원판은 끝까지 처리합니다.\n비우기를 시작할까요?"))
+            SendRunCommand(Cmds.Drain);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSignal))]
+    private void MagRefilled() => _commands.Send(Cmds.MagRefilled);
+
+    [RelayCommand(CanExecute = nameof(CanSignal))]
+    private void BinEmptied() => _commands.Send(Cmds.BinEmptied);
+
+    [RelayCommand(CanExecute = nameof(CanSignal))]
+    private void PalletReturned() => _commands.Send(Cmds.PalletReturned);
+
+    // ---------- 반영 ----------
+    private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(LineStore.State): UpdateState(); break;
+            case nameof(LineStore.Counters): UpdateCounters(); break;
+            case nameof(LineStore.Discs): UpdateDiscs(); break;
+            case nameof(LineStore.Pallets): UpdatePallets(); break;
+            case nameof(LineStore.LastInspection): UpdateInspection(); break;
+            case nameof(LineStore.LastNg): UpdateLastNg(); break;
+        }
+    }
+
+    private void UpdateState()
+    {
+        var s = _store.State;
+        if (s is null) return;
+        _uptime.Value = FormatUptime(s.UptimeSec);
+        // 주 벨트는 운전 중 멈추지 않음(상태기계 1절). TODO(R1): 속도 표시는 line/equip/mainbelt detail이 오면
+        BeltText = s.Run == RunState.EStop ? "주 벨트 · 정지" : "주 벨트 · 도는 중";
+        MagazineText = _store.Equip.TryGetValue("feeder", out var f) ? f.Status : "-";
+        StartRunCommand.NotifyCanExecuteChanged();
+        PauseCommand.NotifyCanExecuteChanged();
+        DrainCommand.NotifyCanExecuteChanged();
+        MagRefilledCommand.NotifyCanExecuteChanged();
+        BinEmptiedCommand.NotifyCanExecuteChanged();
+        PalletReturnedCommand.NotifyCanExecuteChanged();
+    }
+
+    public static string FormatUptime(double sec)
+    {
+        var t = TimeSpan.FromSeconds(sec);
+        return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
+    }
+
+    private void UpdateCounters()
+    {
+        var c = _store.Counters;
+        if (c is null) return;
+        _input.Value = c.Input.ToString();
+        _ok.Value = c.Ok.ToString();
+        _ng.Value = c.Ng.ToString();
+        _ng.Tone = c.Ng > 0 ? Tone.Alarm : Tone.Neutral;
+        _unknown.Value = c.Unknown.ToString();
+        _yield.Value = c.YieldPct.ToString("0.0");
+        _tput.Value = c.ThroughputPerMin.ToString("0.0");
+        _oee.Value = c.OeePct.ToString("0");
+    }
+
+    private void UpdateDiscs()
+        => DiscDots = _store.Discs.Select(d => { var (x, y) = DiagramLayout.Of(d); return new DiscDot(d.Disc, x, y, d.Result); }).ToList();
+
+    private void UpdatePallets()
+    {
+        var p = _store.Pallets;
+        if (p is null) return;
+        var cells = new List<SlotCell>();
+        foreach (var (pallet, i) in p.Pallets.Select((x, i) => (x, i)))
+        {
+            var top = i == 0 ? DiagramLayout.SlotAY : DiagramLayout.SlotBY;
+            for (var s = 0; s < pallet.Slots.Count; s++)
+                cells.Add(new SlotCell(pallet.Slots[s] is int n ? $"{n:00}" : "", pallet.Slots[s] is not null,
+                    DiagramLayout.SlotX + s * DiagramLayout.SlotPitch, top));
+        }
+        Slots = cells;
+        string Text(PalletInfo x) => x.State == "SWAPPING" ? $"팔레트 {x.Dock} · 교환 중"
+            : $"팔레트 {x.Dock} {x.Slots.Count(s => s is not null)}/{x.Slots.Count}" + (x.State == "FULL" ? " 가득" : "");
+        if (p.Pallets.Count > 0) PalletAText = Text(p.Pallets[0]);
+        if (p.Pallets.Count > 1) PalletBText = Text(p.Pallets[1]);
+        BinText = $"{p.Bin} / {p.BinMax}";
+    }
+
+    private void UpdateInspection()
+    {
+        var r = _store.LastInspection;
+        if (r is null) return;
+        WaferCells = DieCell.From(r);
+        InspDisc = EventText.Disc(r.Disc);
+        InspResult = EventText.Of(r.Result);
+        InspTone = r.Result switch { InspectResult.Ok => Tone.Ok, InspectResult.Ng => Tone.Alarm, _ => Tone.Neutral };
+        InspDetail = r.Result == InspectResult.Unknown
+            ? r.FailReason ?? "판정 불가"
+            : $"{EventText.DieSummary(r)} · 각도 {r.AngleDeg:+0.0;−0.0}°";
+        InspTime = r.ProcMs > 0 ? $"{r.Ts:HH:mm:ss} · {r.ProcMs} ms" : $"{r.Ts:HH:mm:ss}";
+        ShowHistoryCommand.NotifyCanExecuteChanged();
+    }
+
+    private void UpdateLastNg()
+    {
+        var r = _store.LastNg;
+        if (r is null) return;
+        LastNgText = $"{EventText.Disc(r.Disc)} NG · {EventText.DieSummary(r)}";
+    }
+}

@@ -1,0 +1,172 @@
+using System.ComponentModel;
+using System.Windows.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Options;
+using WpfHmi.App.ViewModels;
+using WpfHmi.Core.Models;
+using WpfHmi.Core.Options;
+using WpfHmi.Core.Store;
+
+namespace WpfHmi.App.Shell;
+
+/// <summary>공통 틀(B안): 위쪽 띠 · 위쪽 탭 · 공정 흐름 띠(+ 알람 요약) · 화면 전환. 데이터는 LineStore에서.</summary>
+public sealed partial class ShellViewModel : ObservableObject
+{
+    private readonly LineStore _store;
+    private readonly DispatcherTimer _clockTimer;
+
+    public ShellViewModel(
+        LineStore store,
+        IOptions<LineOptions> lineOptions,
+        MainViewModel main, WaferViewModel wafer, AlarmViewModel alarm,
+        ManualViewModel manual, StatsViewModel stats, RecipeViewModel recipe)
+    {
+        _store = store;
+        var line = lineOptions.Value;
+        OperatorName = string.IsNullOrWhiteSpace(line.Operator) ? "-" : line.Operator;
+        IsFakeMode = line.IsFake;
+        AlarmPage = alarm;
+
+        Pages = [main, wafer, alarm, manual, stats, recipe];
+        foreach (var p in Pages)
+            p.PropertyChanged += OnPagePropertyChanged;
+        main.IsSelected = true;
+
+        FlowNodes = LineFlow.Stations.Select(s => new FlowNodeViewModel(s, store.Equip[s.Key])).ToList();
+
+        _store.PropertyChanged += OnStoreChanged;
+        _store.AlarmsChanged += UpdateAlarms;
+        UpdateState();
+        UpdateAlarms();
+
+        Now = DateTime.Now;
+        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _clockTimer.Tick += (_, _) => Now = DateTime.Now;
+        _clockTimer.Start();
+    }
+
+    // ---------- 탭 · 화면 ----------
+    public IReadOnlyList<PageViewModel> Pages { get; }
+    public AlarmViewModel AlarmPage { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WindowTitle))]
+    private PageViewModel? _currentPage;
+
+    public string WindowTitle => $"웨이퍼 검사 라인 · {CurrentPage?.Title}";
+
+    private void OnPagePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(PageViewModel.IsSelected) || sender is not PageViewModel page || !page.IsSelected)
+            return;
+        foreach (var p in Pages)
+            if (!ReferenceEquals(p, page))
+                p.IsSelected = false;
+        CurrentPage = page;
+        if (ReferenceEquals(page, AlarmPage)) MarkAlarmsSeen();
+    }
+
+    [RelayCommand]
+    private void OpenAlarmPage() => AlarmPage.IsSelected = true;
+
+    // ---------- 위쪽 띠 ----------
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RunStateText), nameof(RunTone))]
+    private RunState _runState = RunState.Booting;
+
+    public string RunStateText => DisplayText.Of(RunState);
+    public Tone RunTone => DisplayText.ToneOf(RunState);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ControlModeText))]
+    private ControlMode _controlMode = ControlMode.Auto;
+
+    public string ControlModeText => DisplayText.Of(ControlMode);
+
+    [ObservableProperty] private string _recipeText = "-";
+    [ObservableProperty] private string _lotText = "-";
+
+    // 연결 표시 (●/○). MES·MQTT는 W-7·W-8에서 연결.
+    [ObservableProperty] private bool _lineControllerConnected;
+    [ObservableProperty] private bool _mesConnected;
+    [ObservableProperty] private bool _mqttConnected;
+
+    public bool IsFakeMode { get; }
+    public string OperatorName { get; }
+
+    [ObservableProperty] private DateTime _now;
+
+    private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection)) UpdateState();
+        if (e.PropertyName == nameof(LineStore.TopAlarm)) UpdateAlarms();
+    }
+
+    private void UpdateState()
+    {
+        LineControllerConnected = _store.Connection == ConnectionState.Connected;
+        var s = _store.State;
+        if (s is null) return;
+        var wasEStop = RunState == RunState.EStop;
+        RunState = s.Run;
+        ControlMode = s.Mode;
+        if (wasEStop != (RunState == RunState.EStop)) UpdateAlarms();
+        RecipeText = $"{s.Recipe} v{s.RecipeVersion}";
+        LotText = s.Lot;
+    }
+
+    // ---------- 공정 흐름 띠 + 알람 요약 ----------
+    public IReadOnlyList<FlowNodeViewModel> FlowNodes { get; }
+
+    [ObservableProperty] private bool _hasAlarmSummary;
+
+    /// <summary>작업자가 아직 알람 화면에서 보지 않은 새 알람·경고가 있음 → 알람 요약 깜빡임.</summary>
+    [ObservableProperty] private bool _hasUnseenAlarm;
+
+    private readonly HashSet<string> _seen = [];
+
+    private void MarkAlarmsSeen()
+    {
+        foreach (var a in _store.ActiveAlarms) _seen.Add(a.AlarmId);
+        HasUnseenAlarm = false;
+    }
+    [ObservableProperty] private Tone _alarmSummaryTone = Tone.Neutral;
+    [ObservableProperty] private string _alarmSummaryLevel = "";
+    [ObservableProperty] private string _alarmSummaryText = "";
+
+    private void UpdateAlarms()
+    {
+        if (AlarmPage.IsSelected) MarkAlarmsSeen();
+        else HasUnseenAlarm = _store.ActiveAlarms.Any(a => !_seen.Contains(a.AlarmId));
+
+        // 개수는 화면 묶음 기준: 알람은 한 건씩, 경고는 같은 종류를 하나로 (AlarmGroup)
+        var groups = AlarmGroup.Make(_store.ActiveAlarms);
+        var top = _store.TopAlarm;
+        var alarms = groups.Count(g => g.Level == AlarmLevel.Alarm);
+        var warns = groups.Count - alarms;
+        HasAlarmSummary = top is not null;
+        AlarmPage.BadgeText = alarms > 0 ? $"■ {alarms + warns}" : warns > 0 ? $"▲ {warns}" : "";
+        // 비상정지는 알람·경고보다 먼저, 가장 잘 보이는 자리에
+        if (RunState == RunState.EStop)
+        {
+            AlarmSummaryTone = Tone.Alarm;
+            AlarmSummaryLevel = "■ 비상정지";
+            AlarmSummaryText = "모든 장치 정지 — 라인 옆 버튼 해제 후 알람 확인";
+            return;
+        }
+        if (top is null)
+        {
+            AlarmSummaryTone = Tone.Neutral;
+            AlarmSummaryLevel = "알람·경고 없음";
+            AlarmSummaryText = "지난 기록은 알람 화면에서";
+            return;
+        }
+        AlarmSummaryTone = alarms > 0 ? Tone.Alarm : Tone.Warn;
+        AlarmSummaryLevel = alarms > 0
+            ? $"■ 알람 {alarms}" + (warns > 0 ? $" · ▲ 경고 {warns}" : "")
+            : $"▲ 경고 {warns}";
+        var topCount = groups.First(g => g.Items.Contains(top)).Count;
+        AlarmSummaryText = $"{top.Ts:HH:mm:ss} {top.Title}" + (topCount > 1 ? $" ×{topCount}" : top.Disc is int n ? $" #{n:00}" : "");
+    }
+}

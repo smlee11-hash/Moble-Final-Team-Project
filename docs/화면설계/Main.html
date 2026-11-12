@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet"><style>
+body{margin:0;background:#D6DAE0}
+a{color:#2B5BB8}a:hover{color:#1E4590}
+button{font-family:inherit}
+</style><title>운전 메인</title></head><body style="margin: 0px;"><div>
+
+<div style="width: 100%; min-height: 900px; box-sizing: border-box; background: #D6DAE0; font-family: 'Noto Sans KR', sans-serif; color: #1D2129; display: flex; flex-direction: column;">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 20px; background: #2A2F37; color: #F1F3F5;">
+    <div style="font-weight: 700; font-size: 17px; letter-spacing: 0.02em;">웨이퍼 검사 라인 · 운전</div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">모드 <b>자동</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #2E7D4F; font-size: 13px; font-weight: 700;">운전 중</span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">레시피 <b>WAFER-8MM v3</b></span>
+      <span style="padding: 4px 10px; border-radius: 4px; background: #3B424D; font-size: 13px;">로트 <b>L-1111-02</b></span>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <div style="display: flex; gap: 10px; align-items: center; font-size: 12px; color: #C9CED6;">
+      <span>라인 컨트롤러 ●</span><span>MES ●</span><span>MQTT ●</span>
+      <span style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #F1F3F5;">10:03:41</span>
+      <span>작업자 이성민</span>
+    </div>
+  </header>
+
+  <a href="Alarm.dc.html" style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 20px; background: #F2C744; color: #2A2100; text-decoration: none; font-size: 14px;">
+    <b>▲ 경고 1</b><span style="font-family: 'JetBrains Mono', monospace;">10:03:12</span><span>받침 도착 지연 — 원판 #09 (4.6 s, 기준 4 s)</span><span style="margin-left: auto; text-decoration: underline;">알람 화면 열기</span>
+  </a>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <nav aria-label="화면 메뉴" style="flex: 1 1 180px; max-width: 200px; background: #E9ECF0; border-right: 1px solid #C3C8CF; padding: 12px 8px; display: flex; flex-direction: column; gap: 4px;">
+      <a href="Main.dc.html" style="padding: 12px 14px; border-radius: 6px; background: #2B5BB8; color: #FFFFFF; text-decoration: none; font-weight: 700;">① 운전</a>
+      <a href="Wafer.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">② 웨이퍼 맵·이력</a>
+      <a href="Alarm.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">③ 알람 <span style="background: #E0A100; color: #2A2100; border-radius: 10px; padding: 0 7px; font-size: 12px; font-weight: 700;">1</span></a>
+      <a href="Manual.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">④ 수동 점검</a>
+      <a href="Stats.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑤ 통계·OEE</a>
+      <a href="Recipe.dc.html" style="padding: 12px 14px; border-radius: 6px; color: #1D2129; text-decoration: none;">⑥ 레시피·설비</a>
+      <div style="flex-grow: 1;"></div>
+      <div style="font-size: 11px; color: #5B6470; padding: 8px 6px; line-height: 1.5;">비상정지는 라인 옆 하드웨어 버튼</div>
+    </nav>
+
+    <main style="flex: 999 1 560px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+
+      <section aria-label="생산 지표" style="display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px;">
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">투입</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">42</div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">OK</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">31</div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">NG</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600; color: #B23A12;">9</div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">판정 불가</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">2</div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">수율</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">77.5<span style="font-size: 13px;"> %</span></div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">처리량</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">2.7<span style="font-size: 13px;"> 장/분</span></div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">OEE</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">71<span style="font-size: 13px;"> %</span></div></div>
+        <div style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 6px; padding: 8px 10px;"><div style="font-size: 12px; color: #5B6470;">가동 시간</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 600;">15:32</div></div>
+      </section>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 14px;">
+        <section aria-label="라인 상태도" style="flex: 999 1 560px; min-width: 0; background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+          <div style="display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px;"><h2 style="margin: 0; font-size: 15px;">라인 상태</h2><span style="font-size: 12px; color: #5B6470;">원판 위치·설비 상태 실시간</span></div>
+          <div style="overflow-x: auto;">
+            <div style="position: relative; width: 820px; height: 330px;">
+              <div style="position: absolute; left: 20px; top: 60px; width: 70px; height: 96px; border: 2px solid #6B7280; border-radius: 4px; background: #E9ECF0; font-size: 12px; text-align: center; padding-top: 6px; box-sizing: border-box;">매거진<br><b style="font-family: 'JetBrains Mono', monospace;">6</b> 장</div>
+              <div style="position: absolute; left: 22px; top: 162px; font-size: 11px; color: #5B6470;">공급 대기</div>
+              <div style="position: absolute; left: 90px; top: 132px; width: 560px; height: 22px; background: #9AA3AE; border-radius: 11px;"></div>
+              <div style="position: absolute; left: 300px; top: 160px; font-size: 11px; color: #5B6470;">주 벨트 · 50 mm/s · 운전</div>
+              <div style="position: absolute; left: 250px; top: 40px; width: 96px; height: 50px; border: 2px solid #6B7280; border-radius: 6px; background: #E9ECF0; font-size: 12px; text-align: center; padding-top: 6px; box-sizing: border-box;">CAM1 검사<br><span style="font-size: 11px; color: #5B6470;">112 ms</span></div>
+              <div style="position: absolute; left: 296px; top: 90px; width: 4px; height: 40px; background: #6B7280;"></div>
+              <div style="position: absolute; left: 545px; top: 108px; width: 8px; height: 46px; background: #3B424D;"></div>
+              <div style="position: absolute; left: 520px; top: 86px; font-size: 11px; color: #5B6470;">게이트 닫힘</div>
+              <div style="position: absolute; left: 650px; top: 126px; width: 56px; height: 34px; border: 2px solid #6B7280; border-radius: 4px; background: #E9ECF0;"></div>
+              <div style="position: absolute; left: 648px; top: 164px; font-size: 11px; color: #5B6470;">받침</div>
+              <div style="position: absolute; left: 186px; top: 128px; width: 30px; height: 30px; border-radius: 50%; background: #FFFFFF; border: 2px solid #1D2129; font-size: 10px; font-family: 'JetBrains Mono', monospace; display: flex; align-items: center; justify-content: center;">10</div>
+              <div style="position: absolute; left: 510px; top: 128px; width: 30px; height: 30px; border-radius: 50%; background: #FFFFFF; border: 2px solid #2E7D4F; font-size: 10px; font-family: 'JetBrains Mono', monospace; display: flex; align-items: center; justify-content: center;">09</div>
+              <div style="position: absolute; left: 380px; top: 104px; font-size: 11px; color: #2E7D4F; font-weight: 700;">#09 OK →</div>
+              <div style="position: absolute; left: 700px; top: 40px; width: 104px; height: 40px; border: 2px solid #2B5BB8; border-radius: 6px; background: #E7EEFA; font-size: 12px; text-align: center; padding-top: 3px; box-sizing: border-box;">로봇 · <b>적재 중</b><br><span style="font-size: 11px;">#08 → A-3</span></div>
+              <div style="position: absolute; left: 610px; top: 46px; width: 76px; height: 40px; border: 2px dashed #6B7280; border-radius: 6px; font-size: 11px; text-align: center; padding-top: 4px; box-sizing: border-box;">CAM3<br>받침·팔레트</div>
+              <div style="position: absolute; left: 720px; top: 196px; width: 84px; height: 44px; border: 2px solid #6B7280; border-radius: 4px; background: #E9ECF0; font-size: 12px; text-align: center; padding-top: 3px; box-sizing: border-box;">팔레트 A<br><b style="font-family: 'JetBrains Mono', monospace;">3/4</b></div>
+              <div style="position: absolute; left: 720px; top: 250px; width: 84px; height: 44px; border: 2px solid #6B7280; border-radius: 4px; background: #E9ECF0; font-size: 12px; text-align: center; padding-top: 3px; box-sizing: border-box;">팔레트 B<br><b style="font-family: 'JetBrains Mono', monospace;">0/4</b></div>
+              <div style="position: absolute; left: 720px; top: 302px; font-size: 11px; color: #5B6470;">AGV 대기 · 예비 2</div>
+              <div style="position: absolute; left: 280px; top: 262px; width: 380px; height: 18px; background: #9AA3AE; border-radius: 9px;"></div>
+              <div style="position: absolute; left: 470px; top: 284px; font-size: 11px; color: #5B6470;">보조 벨트 · 정지(마킹)</div>
+              <div style="position: absolute; left: 430px; top: 196px; width: 110px; height: 50px; border: 2px solid #B23A12; border-radius: 6px; background: #FBEDE7; font-size: 12px; text-align: center; padding-top: 4px; box-sizing: border-box;">플로터 · <b>마킹 중</b><br><span style="font-size: 11px;">#07 D2 · 1/1</span></div>
+              <div style="position: absolute; left: 470px; top: 256px; width: 30px; height: 30px; border-radius: 50%; background: #FFFFFF; border: 2px solid #B23A12; font-size: 10px; font-family: 'JetBrains Mono', monospace; display: flex; align-items: center; justify-content: center;">07</div>
+              <div style="position: absolute; left: 330px; top: 200px; width: 70px; height: 40px; border: 2px dashed #6B7280; border-radius: 6px; font-size: 11px; text-align: center; padding-top: 4px; box-sizing: border-box;">CAM2<br>마킹 위치</div>
+              <div style="position: absolute; left: 200px; top: 252px; width: 66px; height: 40px; border: 2px solid #6B7280; border-radius: 4px; background: #E9ECF0; font-size: 12px; text-align: center; padding-top: 3px; box-sizing: border-box;">수거함<br><b style="font-family: 'JetBrains Mono', monospace;">8</b></div>
+              <div style="position: absolute; left: 660px; top: 230px; width: 50px; height: 2px; background: #6B7280;"></div>
+            </div>
+          </div>
+        </section>
+
+        <aside style="flex: 1 1 320px; max-width: 400px; display: flex; flex-direction: column; gap: 14px;">
+          <section aria-label="운전 조작" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+            <h2 style="margin: 0 0 10px; font-size: 15px;">운전 조작</h2>
+            <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
+              <button onclick="() =&gt; this.setState({ running: true })" style="min-height: 48px; border-radius: 6px; border: 2px solid #2E7D4F; background: #2E7D4F; color: #FFFFFF; font-size: 15px; font-weight: 700; cursor: pointer;">운전</button>
+              <button onclick="() =&gt; this.setState({ running: false })" style="min-height: 48px; border-radius: 6px; border: 2px solid #6B7280; background: #FFFFFF; color: #1D2129; font-size: 15px; font-weight: 700; cursor: pointer;">일시정지</button>
+              <button style="min-height: 48px; border-radius: 6px; border: 2px solid #6B7280; background: #FFFFFF; color: #1D2129; font-size: 15px; cursor: pointer;">비우기</button>
+              <button style="min-height: 48px; border-radius: 6px; border: 2px solid #6B7280; background: #FFFFFF; color: #1D2129; font-size: 15px; cursor: pointer;">작업자 신호 ▾</button>
+            </div>
+            <div style="font-size: 12px; color: #5B6470; margin-top: 8px; line-height: 1.5;">일시정지: 지금 동작은 끝내고 새 작업만 멈춤 · 비우기: 공급만 멈추고 남은 원판 끝까지 처리 · 작업자 신호: 매거진 보충, 수거함 비움, 원판 뺌</div>
+          </section>
+
+          <section aria-label="최근 검사" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+            <div style="display: flex; align-items: baseline; gap: 8px;"><h2 style="margin: 0; font-size: 15px;">최근 검사</h2><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #5B6470;">10:03:38 · 112 ms</span></div>
+            <div style="display: flex; gap: 14px; align-items: center; margin-top: 10px;">
+              <div style="width: 120px; height: 120px; border-radius: 50%; background: #FFFFFF; border: 2px solid #6B7280; display: flex; align-items: center; justify-content: center;">
+                <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; width: 66px;">
+                  <div style="height: 30px; background: #DDEFE3; border: 1px solid #2E7D4F; font-size: 10px; display: flex; align-items: center; justify-content: center;">D1</div>
+                  <div style="height: 30px; background: #DDEFE3; border: 1px solid #2E7D4F; font-size: 10px; display: flex; align-items: center; justify-content: center;">D2</div>
+                  <div style="height: 30px; background: #DDEFE3; border: 1px solid #2E7D4F; font-size: 10px; display: flex; align-items: center; justify-content: center;">D4</div>
+                  <div style="height: 30px; background: #DDEFE3; border: 1px solid #2E7D4F; font-size: 10px; display: flex; align-items: center; justify-content: center;">D3</div>
+                </div>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 4px;">
+                <div style="font-size: 22px; font-weight: 700;">#09 <span style="color: #2E7D4F;">OK</span></div>
+                <div style="font-size: 13px; color: #5B6470;">다이 4/4 정상 · 각도 +12.4°</div>
+                <a href="Wafer.dc.html" style="font-size: 13px;">원판 이력 보기</a>
+              </div>
+            </div>
+            <div style="margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #FBEDE7; border: 1px solid #E3B5A3; font-size: 13px;"><b>#07 NG</b> · D2 끊김 → 마킹 중</div>
+          </section>
+
+          <section aria-label="카메라" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 12px 14px;">
+            <div style="display: flex; gap: 6px; margin-bottom: 8px;">
+              <button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #2B5BB8; background: #2B5BB8; color: #FFFFFF; font-size: 13px;">CAM1</button>
+              <button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">CAM2</button>
+              <button style="padding: 6px 12px; border-radius: 4px; border: 1px solid #C3C8CF; background: #FFFFFF; font-size: 13px;">CAM3</button>
+            </div>
+            <div style="height: 150px; border-radius: 6px; background: #2A2F37; color: #9AA3AE; font-size: 13px; display: flex; align-items: center; justify-content: center;">CAM1 실시간 영상 (기준 마크·다이 칸 표시)</div>
+          </section>
+        </aside>
+      </div>
+
+      <section aria-label="이벤트 기록" style="background: #F4F5F7; border: 1px solid #C3C8CF; border-radius: 8px; padding: 10px 14px;">
+        <div style="display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px;"><h2 style="margin: 0; font-size: 15px;">이벤트 기록</h2><span style="font-size: 12px; color: #5B6470;">최근 6건 · 전체는 원판 이력</span></div>
+        <div style="overflow-x: auto;">
+          <div style="display: grid; grid-template-columns: 90px 110px minmax(0, 1fr); gap: 4px 12px; font-size: 13px; min-width: 520px;">
+            <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:03:38</span><span>검사</span><span>#09 OK · 다이 4/4 정상</span>
+            <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:03:31</span><span>마킹</span><span>#07 D2 점 찍기 시작 (CAM2 위치 −0.4, +0.2 mm 보정)</span>
+            <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:03:22</span><span>로봇</span><span>#08 집기 완료 → 팔레트 A-3, 손목 −8.1°</span>
+            <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:03:12</span><span style="color: #8A6100; font-weight: 700;">경고</span><span>받침 도착 지연 #09 (4.6 s)</span>
+            <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:03:05</span><span>공급</span><span>#10 투입 (출구 IR 확인)</span>
+            <span style="font-family: 'JetBrains Mono', monospace; color: #5B6470;">10:02:51</span><span>검사</span><span>#08 OK · 다이 4/4 정상</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</div></body></html>
