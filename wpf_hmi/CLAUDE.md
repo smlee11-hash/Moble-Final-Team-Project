@@ -79,4 +79,6 @@ screenshots/ logs/   (git 제외)
 - 실행: `run_hmi_fake.bat`(가짜 라인), `run_hmi.bat`(MQTT). bat 안은 영어(ASCII)만.
 - 설정은 `appsettings.json`, 이 PC 전용 값은 `appsettings.Local.json`(git 제외).
 - 모르는 값(토픽 이름·필드·MES 주소·카메라 영상 방식)은 **지어내지 말고** 데이터목록 초안 기준 + `TODO(R1)`, `TODO(R6)` 표시.
-- 팀 저장소의 `wpf_hmi/` 폴더, 브랜치 `feature/wpf`. 병합은 R1 우지훈이 검토.
+- 팀 저장소 [Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project)의 `wpf_hmi/` 폴더 (이 PC: `C:\Moble_Lee\final_Project\team_repo\wpf_hmi`).
+- 작업은 개인 브랜치 `R7-leesungmin`에서 → `main`으로 PR. `main`에서 직접 작업하지 않음. 병합은 일반 Merge pull request (팀 README 11-12 기준, GitHub 관리·검토·병합 = R7 이성민).
+- `C:\Moble_Lee\final_Project\wpf_hmi`(팀 저장소 밖)는 이관 전 **옛 사본** — 고치지 말 것.

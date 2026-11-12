@@ -14,7 +14,7 @@
 | 남은 단계 | W-7 MQTT 연결(R1 Contracts·토픽 필요), W-8 MES REST·카메라(R6·R3·R4·R5 필요) — **팀원 결과 기다리는 중** |
 | 화면 | 6개 모두 동작 (가짜 라인 + 가짜 MES로) |
 | 품질 | 빌드 경고 0·오류 0, 테스트 134개 통과, 30분 오래 돌리기(5배속 원판 782장) 오류 0·메모리 안정 |
-| 코드 | `C:\Moble_Lee\final_Project\wpf_hmi` (72개 파일, 약 8,300줄). **로컬 git 저장소, 브랜치 `feature/wpf`** (첫 커밋 `6eb88d4`, 11-12). 원격 없음 — 팀 GitHub 저장소가 생기면 R1에게 연결해 push |
+| 코드 | 팀 저장소 [Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project)의 `wpf_hmi/` (72개 파일, 약 8,300줄). 이 PC: `C:\Moble_Lee\final_Project\team_repo\wpf_hmi`. 개인 브랜치 `R7-leesungmin` → `main` PR. 첫 커밋 `6eb88d4`·`d145ccd`가 `main` 히스토리에 그대로 이어짐. `C:\Moble_Lee\final_Project\wpf_hmi`는 이관 전 옛 사본 |
 | 팀원에게 보낼 문서 | `docs/WPF_데이터목록_v0.2.md` — **아직 안 보냄** |
 
 ---
@@ -23,7 +23,7 @@
 
 - 프로젝트: 웨이퍼 모형(Ø40 원판, 다이 2×2) 검사 라인. 공급 → 이동 중 CAM1 검사 → 게이트 → 받침 → 로봇 → OK는 팔레트, NG는 보조 벨트·플로터 마킹·수거 → 팔레트 4칸 차면 AGV 반출. 2026-11-12 ~ 12-17, 7명.
 - 4층 구조: ① 설비 ② 설비 제어(C# 라인 컨트롤러 = R1 + 담당별 Python 서비스) ③ 공장 서버(MQTT·MES·MySQL = R6) ④ 화면(**WPF = R7**, Flask 웹 = R6).
-- 역할: R1 우지훈(라인 컨트롤러·Contracts·병합) · R2 김승환(공급·벨트) · R3 양승희(CAM1 검사) · R4 김상원(로봇+CAM3) · R5 조영준(마킹+CAM2) · R6 조민경(MES·DB·웹→AGV) · R7 이성민(WPF)
+- 역할: R1 우지훈(라인 컨트롤러·Contracts) · R2 김승환(공급·벨트) · R3 양승희(CAM1 검사) · R4 김상원(로봇+CAM3) · R5 조영준(마킹+CAM2) · R6 조민경(MES·DB·웹→AGV) · R7 이성민(WPF, **팀 GitHub 관리·검토·병합** — 11-12 변경)
 - **WPF는 장비를 직접 움직이지 않는다.** 명령은 MQTT `line/cmd` → 라인 컨트롤러, 상태·이벤트는 MQTT로 받고, 지난 기록·통계는 MES REST로 조회.
 - 기준 문서: `docs/프로젝트_배경.md`, `docs/시스템구조_역할분담_v0.3.md`, `docs/7단계_신호표_v0.3.md`, `docs/7단계_상태기계_v0.1.md`
 
