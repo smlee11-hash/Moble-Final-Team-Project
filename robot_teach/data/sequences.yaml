@@ -1,0 +1,25 @@
+# 로봇 동작 순서. 단계: {move: 자세, speed: %} / {gripper: open|close|0~100} / {wait: 초} / {sequence: 이름}
+받침에서_집기:
+  memo: 받침 V 의 원판을 집어 올림 (신호표 4-5 PICK 앞부분)
+  steps:
+  - {move: 받침_위, speed: 40}
+  - {gripper: open}
+  - {move: 받침_집기, speed: 20}
+  - {gripper: close}
+  - {wait: 0.5}
+  - {move: 받침_위, speed: 30}
+팔레트A_칸1_놓기:
+  memo: 집은 원판을 팔레트 A 칸1 에 놓고 대기 자세로
+  steps:
+  - {move: 팔레트A_칸1_위, speed: 40}
+  - {move: 팔레트A_칸1_놓기, speed: 15}
+  - {gripper: open}
+  - {wait: 0.3}
+  - {move: 팔레트A_칸1_위, speed: 30}
+  - {move: 대기자세, speed: 40}
+OK_적재_A1:
+  memo: '예시: 받침 → 팔레트A 칸1 (손목 회전각 반영은 라인 연결 단계에서)'
+  steps:
+  - {move: 대기자세, speed: 40}
+  - {sequence: 받침에서_집기}
+  - {sequence: 팔레트A_칸1_놓기}

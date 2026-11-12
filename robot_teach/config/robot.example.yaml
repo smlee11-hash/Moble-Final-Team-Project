@@ -1,0 +1,62 @@
+# 로봇 티칭 설정 (예시)
+# 복사해서 robot.yaml 로 저장하면 그쪽이 우선한다. robot.yaml 은 git 에 올라가지 않는다.
+# 각도는 도(°), 길이는 mm, 속도는 % (pymycobot 속도 1~100).
+
+driver:
+  type: dry_run          # dry_run(가상 로봇) / socket(PC → Pi 소켓 서버) / serial(Pi 안에서 직접) — 실물은 B-4 단계
+  socket:
+    ip: ""               # TODO(B-4): 로봇 Pi 의 IP 주소
+    port: 9000           # pymycobot MyCobot280Socket 기본값
+  serial:
+    port: ""             # TODO(B-4): Pi 안에서 실행할 때 직렬 포트
+    baudrate: null       # TODO(B-4): 펌웨어 문서로 확인
+
+speed:
+  default_pct: 30        # 화면 처음 속도
+  max_pct: 50            # 화면·라이브러리 어디서든 이보다 빠르게 못 보냄
+  real_first_run_cap_pct: 20   # 실물 첫 연결 동안 상한 (B-4). 화면에서 '처음 실행 제한 해제'를 눌러야 풀림
+
+limits:
+  # 관절 한계 [최소, 최대]. 근거: pymycobot 4.0.7 robot_info.py 의 MyCobot280 값에서 양쪽 5° 안쪽.
+  #   라이브러리 값: 최소 [-168, -140, -150, -150, -155, -180], 최대 [168, 140, 150, 150, 160, 180]
+  # TODO(B-4): 실제 설치 후 카메라 기둥·벨트·팔레트와 부딪히지 않는 범위로 더 좁힐 것.
+  joints:
+    J1: [-163, 163]
+    J2: [-135, 135]
+    J3: [-145, 145]
+    J4: [-145, 145]
+    J5: [-150, 155]
+    J6: [-175, 175]
+  big_move_confirm_deg: 30     # 한 번에 이만큼 넘게 움직이는 관절이 있으면 확인 창
+
+jog:
+  steps_deg: [0.5, 1, 5, 10]
+  default_step_deg: 1
+
+gripper:
+  # pymycobot set_gripper_value: 0 ~ 100, gripper_type 1 = 어댑티브 그리퍼
+  type: 1
+  open_value: 100        # TODO(B-4): 실물에서 '완전히 열림' 값 확인
+  close_value: 0         # TODO(B-4): 실물에서 Ø40 원판을 잡는 값 확인 (최대 벌림 45 mm라 여유 5 mm)
+  speed_pct: 50
+
+watchdog:
+  poll_hz: 10            # 현재 각도 읽는 빈도
+  fail_count: 3          # 연속 읽기 실패 횟수 → '연결 끊김'으로 보고 정지·명령 잠금
+
+dry_run:
+  # 가상 로봇. 속도 100 % 일 때 관절 최대 속도 (°/s). 실제 로봇 값이 아니라 화면 확인용 — TODO(B-4) 실측과 비교
+  max_joint_speed_deg_s: 120
+  gripper_full_stroke_s: 1.0   # 그리퍼 0 ↔ 100 걸리는 시간 (속도 100 %)
+  start_angles: [0, 0, 0, 0, 0, 0]
+
+files:
+  poses: robot_teach/data/poses.yaml          # 티칭한 자세 (git 에 올려 팀이 공유)
+  sequences: robot_teach/data/sequences.yaml  # 동작 순서
+
+sequence:
+  default_speed_pct: 30        # 단계에 속도가 없을 때
+  arrive_tol_deg: 1.0          # 목표와 이만큼 안이면 도착으로 봄
+  move_timeout_s: 20           # 이 시간 안에 도착 못 하면 실패(ERR)
+  gripper_timeout_s: 3
+  gripper_settle_s: 0.4        # 그리퍼 값이 이 시간 동안 안 변하면 끝난 것으로 봄 (물건을 잡아 목표값까지 못 갈 때)
