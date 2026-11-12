@@ -1,0 +1,22 @@
+# 텍스트 여부는 Git이 판단하고, 새 텍스트는 저장 시 줄바꿈을 정규화
+* text=auto
+
+# Windows 실행 파일
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 여러 환경에서 함께 사용하는 문서·Python·설정
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+
+# 바이너리 자료는 줄바꿈을 바꾸지 않음
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.zip binary
+*.stl -text

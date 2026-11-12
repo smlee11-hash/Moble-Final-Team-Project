@@ -1,0 +1,57 @@
+# C# / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# 실행 결과물
+results/
+captures/
+screenshots/
+logs/
+*.log
+*.jsonl
+
+# 큰 학습 자료·모델·원본 영상의 로컬 보관 위치
+/local_data/
+
+# PC별 설정: 예시 파일은 공유
+appsettings.Local.json
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/config/*.yaml
+!**/config/*.example.yaml
+**/config/*.yml
+!**/config/*.example.yml
+
+# 편집기 / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# 자동 백업·임시 파일
+*.bak
+*.tmp
