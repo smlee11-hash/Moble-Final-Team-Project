@@ -1,66 +1,170 @@
-# 2팀 GitHub Desktop 사용법
+# 2팀 GitHub Desktop 사용법 — 처음 쓰는 팀원용
 
-> 팀장이 업로드·개인 브랜치 준비를 마치고 초대한 뒤 사용하는 안내서입니다. Git 명령어는 쓰지 않습니다.
-> 저장소: [Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project) · 문의·검토·병합 담당: **이성민**
+> 2026-11-12 운영 방식 반영. Git 명령어 없이 GitHub Desktop으로 작업합니다.
+> 팀 저장소: [Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project)
+> 문의·PR 생성·검토·병합·개인 브랜치에 최신 main 반영: **팀장 이성민**
 
-## 1. 처음 한 번만 준비
+**팀원은 자기 이름 브랜치에서 받기 → 코드 수정 → Commit → Push → 팀장에게 알리기까지만 합니다.** 팀장은 변경을 확인해 main에 합치고, 최신 main을 각 개인 브랜치에도 반영한 뒤 공지합니다. 팀원은 자기 브랜치에서 Pull해 받습니다.
+
+## 1. 내 PC와 GitHub는 서로 다른 두 곳입니다
+
+**내 PC에는 실제로 수정하고 실행하는 프로젝트 폴더가 있고, GitHub에는 팀이 인터넷으로 공유하는 저장소가 있습니다.** GitHub Desktop은 두 곳 사이에서 변경 내용을 주고받게 해주는 프로그램입니다.
+
+| 구분 | 어디에 있나? | 무엇을 하나? |
+|---|---|---|
+| 로컬 저장소 | 내 PC의 프로젝트 폴더와 그 변경 기록 | 코드를 수정·실행하고, 변경 내용을 기록합니다. |
+| 원격 저장소 | 위 링크의 GitHub 팀 저장소 | 각 팀원이 올린 변경을 공유합니다. |
+| GitHub Desktop | 내 PC에 설치한 프로그램 | 작업할 브랜치를 선택하고, 변경을 기록·받기·올리기 합니다. |
+
+팀원은 처음에 **Clone**으로 GitHub 저장소를 내 PC에 내려받습니다. 이후 실제로 코드를 고칠 곳은 **그때 내려받은 폴더 하나**입니다. 다른 팀원 PC에 있는 파일이 저절로 바뀌거나, 내 수정이 저장만으로 GitHub에 올라가는 것은 아닙니다.
+
+예를 들어 이성민 PC의 작업 폴더는 `C:\Moble_Lee\final_Project\team_repo`입니다. 다른 팀원은 자기 PC에서 Clone한 경로를 사용하면 됩니다. 모두 같은 경로일 필요는 없습니다. 이성민 PC의 `final_Project\wpf_hmi`와 `final_Project\dev`는 이관 전 사본이며, 팀 작업은 `team_repo` 안에서 합니다.
+
+## 2. 폴더는 하나인데, 왜 main과 개인 브랜치를 고르나요?
+
+**브랜치는 같은 프로젝트를 따로 수정할 수 있도록 Git이 관리하는 작업 버전입니다.** 내 PC에도 브랜치가 있고, GitHub에도 브랜치가 있습니다.
+
+- `main`: 팀장이 검토해 합친 팀 공통 버전입니다.
+- 내 이름 브랜치: 내 담당 코드를 수정하고 올리는 버전입니다. 예: 양승희는 `R3-yangseunghee`.
+
+**Desktop의 Current branch는 내 PC에서 지금 어느 브랜치로 작업할지 선택하는 버튼입니다.** 우리 저장소에서는 로컬 브랜치와 GitHub의 같은 이름 브랜치가 연결돼 있습니다. 이미 연결된 브랜치 쌍 중 어느 쌍으로 작업할지 고른다고 이해하면 됩니다.
+
+양승희가 사용하는 경우를 예로 들면 다음과 같습니다.
+
+| Current branch에서 선택 | Pull: 어디서 어디로 받나? | Push: 어디서 어디로 올리나? |
+|---|---|---|
+| `main` | GitHub main → 내 PC main | 내 PC main → GitHub main |
+| `R3-yangseunghee` | GitHub R3 → 내 PC R3 | 내 PC R3 → GitHub R3 |
+
+**브랜치를 바꿔도 작업 폴더의 경로와 이름은 그대로입니다. 그 안의 파일들이 선택한 브랜치에 기록된 버전으로 바뀝니다.** 두 브랜치 내용이 같으면 탐색기에서는 차이가 없어 보입니다. 브랜치를 선택하는 것만으로 GitHub가 바뀌지는 않습니다.
+
+예를 들어 main에는 버튼 글자가 `시작`, R3에는 `검사 시작`으로 수정해 Commit한 코드가 있다고 가정하면, main을 선택했을 때는 `시작`인 코드가, R3를 선택했을 때는 `검사 시작`인 코드가 같은 작업 폴더에 나타납니다. 별도의 main 폴더나 R3 폴더를 만드는 방식이 아닙니다.
+
+위 예시는 Commit해 기록한 버전 기준입니다. **아직 Commit하지 않은 수정이 있는 상태에서 브랜치를 바꾸면 수정이 따라가거나 전환이 막힐 수 있으므로, 작업 중에는 브랜치를 바꾸지 않습니다.** 우리 팀원은 처음에 자기 브랜치를 선택한 뒤 그대로 사용합니다.
+
+개인 브랜치에도 **팀 전체 프로그램 폴더가 모두 들어 있습니다.** 예를 들어 R3 브랜치에도 `inspection/`, `robot_teach/`, `wpf_hmi/`가 있습니다. 그중 내 담당 폴더를 주로 수정하는 방식입니다.
+
+## 3. 화면과 버튼은 이렇게 읽으면 됩니다
+
+| 화면·버튼 | 뜻 | 어디에 반영되나? |
+|---|---|---|
+| Current repository | 지금 관리하는 로컬 저장소 선택 | 어떤 프로젝트 폴더를 다루는지 정합니다. 폴더 위치는 Show in Explorer로 확인합니다. |
+| Current branch | 지금 내 PC에서 작업할 브랜치 선택 | 같은 작업 폴더의 파일들이 선택한 브랜치 버전으로 바뀝니다. |
+| Changes | 아직 Commit하지 않은 변경 목록 | 파일을 저장하면 수정 내용이 여기에 나타납니다. |
+| Summary | 이번 변경의 짧은 설명 | Commit할 때 함께 기록됩니다. 예: `카메라 번호 설정 추가` |
+| Commit to 내 브랜치 | 선택한 파일의 변경 내용을 현재 브랜치에 기록 | **내 PC에만 기록**됩니다. GitHub에는 아직 올라가지 않습니다. |
+| Push origin | 아직 올리지 않은 Commit을 GitHub에 전송 | **GitHub의 같은 이름 브랜치**에 올라갑니다. `origin`은 연결된 GitHub 팀 저장소의 별칭입니다. |
+| Fetch origin | GitHub에 새 변경이 있는지 확인 | GitHub 변경 정보를 확인합니다. 작업 폴더의 코드에 바로 합쳐지지는 않습니다. |
+| Pull origin | GitHub의 같은 이름 브랜치에서 새 변경을 받아 합치기 | **내 PC의 현재 브랜치와 작업 파일**에 반영됩니다. |
+
+**내 브랜치에서 Push했다고 main까지 바뀌지는 않습니다.** main 반영은 팀장의 별도 검토·병합 과정입니다. 내 브랜치에서 Pull해도 main을 직접 받는 것이 아니라 GitHub의 내 브랜치를 받습니다. 팀장이 최신 main을 그 브랜치에 먼저 반영해주므로 공통 변경도 함께 받을 수 있습니다.
+
+## 4. 처음 한 번만 준비하세요
 
 1. [GitHub Desktop](https://desktop.github.com/)을 설치하고 **본인 GitHub 계정**으로 로그인합니다.
-2. 이성민에게 받은 저장소 초대 링크에서 **Accept invitation**을 누릅니다. 저장소가 안 보이면 초대를 수락한 계정인지 확인합니다.
-3. Desktop에서 **File → Clone repository → URL**을 고르고 위 저장소 주소를 붙여 넣습니다.
-4. **Local Path**에 내 PC의 작업 위치를 정하고 **Clone**을 누릅니다. 이후에는 이 폴더의 코드를 수정합니다. 예전 복사본과 번갈아 작업하지 않습니다.
-5. 위쪽 **Current Branch**에서 아래의 **내 브랜치**를 고릅니다. 처음 보이는 `main`에서 작업을 시작하지 않습니다. 내 브랜치가 없으면 Fetch origin 후 확인하고, 계속 없으면 이성민에게 알립니다.
+2. 이성민에게 받은 저장소 초대에서 **Accept invitation**을 누릅니다. 초대를 수락한 계정과 Desktop 로그인 계정이 같아야 합니다.
+3. Desktop의 **File → Clone repository → URL**에서 아래 주소를 입력합니다.
 
-| 담당 | 선택할 브랜치 |
+   `https://github.com/smlee11-hash/Moble-Final-Team-Project`
+
+4. **Local path**에 내 PC의 작업 폴더 위치를 정하고 **Clone**을 누릅니다. Desktop의 **Show in Explorer**를 눌러 파일 탐색기에서 실제 위치를 확인합니다. 이후 이 폴더 안의 코드를 수정합니다.
+5. 위쪽 **Current branch**를 눌러 아래 표의 **내 이름 브랜치**를 선택합니다. 처음 표시되는 main에서 개발을 시작하지 않습니다.
+
+| 담당 | 선택할 개인 브랜치 | 주로 수정할 폴더 |
+|---|---|---|
+| R1 우지훈 | `R1-woojihun` | `line_controller/`, `contracts/` |
+| R2 김승환 | `R2-kimseunghwan` | `firmware/arduino/` |
+| R3 양승희 | `R3-yangseunghee` | `inspection/` |
+| R4 김상원 | `R4-kimsangwon` | `robot_teach/` |
+| R5 조영준 | `R5-choyoungjun` | `marking/` |
+| R6 조민경 | `R6-chominkyung` | `mes/`, `agv/` |
+| R7 이성민 | `R7-leesungmin` | `wpf_hmi/` |
+
+내 브랜치가 없으면 **Fetch origin** 후 목록을 다시 확인하고, 계속 없으면 팀장에게 알립니다. 새 개인 브랜치나 개인 Fork를 임의로 만들지 않습니다.
+
+**준비 완료 확인:** Current repository가 팀 저장소이고, Current branch가 내 이름이며, 왼쪽 아래 버튼이 `Commit to 내 이름 브랜치`로 표시되어야 합니다. 변경한 파일이 없으면 가운데 **No local changes**가 표시됩니다.
+
+프로그램 설치·실행 방법은 [전체 README](../README.md)의 담당 폴더 안내를 참고합니다. 가상환경·설치 패키지는 각 PC에서 따로 준비합니다.
+
+## 5. 매일 할 일 — 자기 브랜치에서만 진행
+
+### ① 작업 시작 전에 최신 내용 받기
+
+1. **Current repository**가 팀 저장소인지, **Current branch**가 내 이름인지 확인합니다.
+2. **Fetch origin**을 누릅니다.
+3. **Pull origin**이 나타나면 눌러 GitHub의 내 브랜치에 올라온 변경을 받습니다. Pull이 나타나지 않고 계속 Fetch로 표시되면 새로 받을 내용이 없는 상태입니다.
+4. 받아온 코드가 실행되는지 확인한 뒤 내 작업을 시작합니다.
+
+받기 전에 이미 수정 중인 파일이나 아직 Push하지 않은 Commit이 있으면 임의로 지우지 않습니다. 현재 상태를 팀장에게 알려 작업을 보존한 채 받는 순서를 확인합니다. 충돌 안내가 뜨면 멈추고 화면을 보냅니다.
+
+### ② 내 담당 코드 수정·확인
+
+Clone한 작업 폴더 안의 담당 코드를 수정하고 저장합니다. 실행하거나 테스트해 변경한 기능을 확인합니다. 이때 GitHub의 코드는 아직 바뀌지 않습니다.
+
+### ③ 내 PC에 기록하기 — Commit
+
+1. Desktop의 **Changes**에서 바뀐 파일과 내용을 확인합니다. 내가 의도한 파일만 선택합니다.
+2. 왼쪽 아래 **Summary**에 변경 이유를 짧게 씁니다. 예: `카메라 번호 설정 추가`.
+3. 버튼 끝이 **내 이름 브랜치**인지 확인하고 **Commit … to 내 브랜치**를 누릅니다. `Commit to main`이면 누르지 말고 팀장에게 알립니다.
+
+Commit하면 선택한 변경이 내 PC의 현재 브랜치에 기록됩니다. 선택하지 않은 변경은 Changes에 남습니다. **No local changes는 Commit 전 변경이 없다는 뜻이며, Push까지 끝났다는 뜻은 아닙니다.**
+
+### ④ GitHub에 올리기 — Push
+
+1. 위쪽 **Push origin**을 누릅니다. 예를 들어 R3에서 누르면 GitHub의 R3 브랜치에 올라갑니다.
+2. 오류 없이 끝나고 위쪽 버튼이 **Fetch origin**으로 돌아왔는지 확인합니다.
+3. 팀장에게 **내 브랜치 이름·바꾼 기능·확인한 결과·남은 문제**를 알려줍니다.
+
+예: “R3 브랜치에 카메라 번호 설정 기능 올렸습니다. 가상 영상으로 실행 확인했고, 실제 카메라는 내일 확인 예정입니다.”
+
+팀원은 여기까지 하면 됩니다. 팀장이 수정 요청을 하면 **같은 개인 브랜치에서** 수정 → Commit → Push하고 다시 알립니다.
+
+## 6. 내가 올린 코드는 다른 팀원에게 어떻게 전달되나요?
+
+양승희가 검사 코드를 바꿨다고 가정한 전체 과정입니다.
+
+| 순서 | 누가? | 하는 일 | 결과 |
+|---|---|---|---|
+| 1 | 양승희 | 로컬 R3에서 코드 수정 → Commit → Push | GitHub R3에 수정 내용이 올라옵니다. main과 다른 팀원 PC는 아직 그대로입니다. |
+| 2 | 이성민 | GitHub에서 **R3 → main PR** 생성 | main에 합칠 변경을 확인하는 요청이 만들어집니다. PR 생성만으로 코드는 합쳐지지 않습니다. |
+| 3 | 이성민 | 변경·구조·확인 결과를 검토하고 병합 | GitHub main이 갱신됩니다. 수정이 필요하면 담당자에게 요청합니다. |
+| 4 | 이성민 | 최신 main을 각 개인 브랜치에 Merge하고 GitHub에 반영 | GitHub의 각 개인 브랜치가 최신 공통 변경을 포함하게 됩니다. |
+| 5 | 이성민 | 개인 브랜치 반영 완료 공지 | 팀원에게 자기 브랜치에서 받아도 된다고 안내합니다. |
+| 6 | 각 팀원 | 자기 브랜치에서 Fetch → Pull | 내 PC에도 갱신된 공통 코드가 들어옵니다. |
+
+**팀원의 일:** 자기 브랜치에서 받기·개발·Commit·Push·결과 알리기.
+
+**팀장의 일:** PR 생성·검토·main 병합·개인 브랜치에 최신 main 반영·완료 공지.
+
+이 과정은 팀장이 수행하는 운영 절차입니다. Push하면 자동으로 main과 모든 개인 브랜치가 갱신되는 자동화가 설정된 것은 아닙니다.
+
+## 7. “개인 브랜치에 최신 main 반영 완료” 공지를 받으면
+
+**main으로 바꿀 필요가 없습니다. 내 이름 브랜치를 그대로 둡니다.**
+
+1. 작업 전 **Current branch가 내 이름인지** 확인합니다.
+2. **Fetch origin → Pull origin**으로 받습니다. Pull이 없으면 이미 같은 이름의 GitHub 브랜치와 최신 상태인지 확인하고 작업합니다.
+3. 변경된 프로그램을 실행·확인하고 계속 개발합니다.
+
+수정 중인 파일·미전송 Commit이 있거나 충돌이 뜨면 5절처럼 팀장에게 현재 상태를 알립니다. 팀장이 “main 병합 완료”만 알렸다면, **내 개인 브랜치 반영까지 끝났는지** 확인합니다. main에만 들어간 변경은 내 브랜치에서 Pull해도 아직 받지 못합니다.
+
+**팀원은 `Branch → Update from main`, PR 생성, Merge를 직접 할 필요가 없습니다.** 개인 브랜치는 병합 후에도 삭제하지 않고 계속 사용합니다.
+
+> 팀장 참고: 개인 브랜치 반영은 최신 main을 **Merge**하는 방식입니다. 각 브랜치의 미병합 작업을 유지하며 합칩니다. main과 같게 만들려고 Reset·Force push로 덮어쓰지 않습니다. 충돌은 해당 담당자와 확인하고, 서버 반영이 끝난 브랜치에 대해서만 완료 공지합니다. 팀 병합 방식은 일반 **Merge pull request**이며 Squash·Rebase merge는 사용하지 않습니다.
+
+## 8. 실수·오류가 생기면 여기서 멈추세요
+
+| 상황 | 할 일 |
 |---|---|
-| R1 우지훈 | `R1-woojihun` |
-| R2 김승환 | `R2-kimseunghwan` |
-| R3 양승희 | `R3-yangseunghee` |
-| R4 김상원 | `R4-kimsangwon` |
-| R5 조영준 | `R5-choyoungjun` |
-| R6 조민경 | `R6-chominkyung` |
-| R7 이성민 | `R7-leesungmin` |
+| Current branch가 main인데 파일을 수정함 | Commit·Push·브랜치 전환을 진행하지 말고 팀장에게 알립니다. 수정 파일은 그대로 둡니다. |
+| main에 Commit하거나 Push한 것을 뒤늦게 발견함 | 추가 조작을 멈추고 팀장에게 바로 알립니다. 혼자 되돌리거나 기록을 지우지 않습니다. |
+| Pull·Push 실패, 충돌, 브랜치 전환 안내 | 현재 브랜치·변경 파일·오류 화면을 팀장에게 보냅니다. |
+| Discard changes·Force push·Reset 같은 버튼이 보임 | 문제 해결 목적으로 임의로 누르지 않습니다. 작업이 사라지거나 다른 사람의 기록이 바뀔 수 있습니다. |
+| .venv·bin·obj·로그·캡처·실제 설정·비밀번호·토큰이 Changes에 보임 | Commit하지 말고 팀장에게 알립니다. |
+| 남의 담당 폴더나 contracts를 수정해야 함 | 해당 담당자와 팀장에게 먼저 협의합니다. |
 
-프로그램 설치·실행은 [전체 README](../README.md)의 담당 폴더 안내를 봅니다. 가상환경은 각 PC에서 준비합니다.
+**2026-11-12 확인 기준, 무료·비공개 팀 저장소는 GitHub 서버에서 main 직접 Push를 막는 보호 기능이 적용돼 있지 않습니다. 각 PC의 main Push 차단 보조 설정도 아직 배포하지 않았습니다.** main을 선택해 올려도 자동으로 막아줄 것이라고 생각하면 안 됩니다. 그래서 작업 시작과 Commit 전에 내 이름 브랜치인지 확인합니다.
 
-## 2. 매일 작업하는 순서
+큰 학습 자료·모델·원본 영상은 Clone한 저장소 루트의 `local_data/`에 둡니다. 여기는 Git에서 제외되며, 필요한 자료는 따로 공유합니다. 작은 시험 이미지·공유 자세 파일까지 임의로 옮기지는 않습니다. `.gitignore`는 파일 크기로 거르지 않으므로 Changes에 큰 파일이 섞이지 않았는지도 확인합니다.
 
-`main`은 팀이 함께 쓰는 기준 코드이고, 개인 브랜치는 내가 수정하는 작업 공간입니다.
-
-| 순서 | 할 일 |
-|---|---|
-| ① 시작 전 | Current Repository가 팀 저장소인지, **Current Branch가 내 이름인지** 확인합니다. |
-| ② 최신 내용 받기 | **Fetch origin**을 누릅니다. **Pull origin**이 나타나면 눌러 내 브랜치의 새 변경을 받습니다. |
-| ③ 작업·확인 | Clone한 폴더에서 내 담당 부분을 수정·저장하고 실행 또는 테스트로 확인합니다. |
-| ④ 내 PC에 기록 | Desktop의 **Changes**에서 올릴 파일을 확인합니다. **Summary**에 짧은 한국어 설명을 쓰고 **Commit … to 내 브랜치**를 누릅니다. 예: `카메라 번호 설정 추가` |
-| ⑤ 팀 저장소에 올리기 | **Push origin**을 누릅니다. Commit만 하면 내 PC에만 기록되고, Push까지 해야 팀장이 받을 수 있습니다. |
-
-`main`이 갱신됐다는 공지가 있으면 작업 전 아래 4절도 진행합니다. Pull만으로 다른 브랜치인 `main`의 변경까지 합쳐지는 것은 아닙니다.
-
-## 3. 내 변경을 main에 합쳐 달라고 요청하기
-
-1. Push를 마친 뒤 Desktop에서 **Preview Pull Request**를 누릅니다. 합칠 대상인 **base가 main**인지 확인하고 **Create Pull Request**를 누릅니다.
-2. 열린 GitHub 웹페이지에서 **base: main / compare: 내 브랜치**를 확인합니다.
-3. 제목과 설명에 **바꾼 것·확인한 결과·남은 문제**를 적고 **Create pull request**를 누릅니다. 이것이 PR, 즉 변경 검토 요청입니다.
-4. PR 주소를 이성민에게 알립니다. 팀장이 확인한 뒤 main에 병합합니다. 팀원은 직접 Merge하거나 브랜치를 삭제하지 않습니다.
-
-검토 중 같은 PR을 수정해야 하면 **같은 개인 브랜치**에서 수정·Commit·Push하면 됩니다.
-
-## 4. “main 갱신됐어요” 공지를 받으면
-
-1. **내 개인 브랜치**에서 작업 중인 내용을 확인합니다. 저장·확인 후 Commit할 수 있는 상태로 정리합니다. 수정 중이라 판단하기 어려우면 먼저 문의합니다.
-2. **Fetch origin**을 누르고, 내 브랜치에 **Pull origin**이 있으면 먼저 받습니다.
-3. 내 브랜치를 선택한 채 **Branch → Update from main**을 누릅니다. 팀 공통 변경을 내 브랜치에 가져오는 작업입니다.
-4. 변경 후 실행·테스트로 확인하고, **Push origin**이 나타나면 눌러 반영합니다. 충돌 메시지가 뜨면 멈추고 이성민에게 알립니다.
-
-**개인 브랜치는 병합 후에도 지우지 않고 계속 씁니다.** 새 브랜치를 매번 만들지 않습니다. 팀 병합 방식은 일반 **Merge pull request**이며 Squash·Rebase는 사용하지 않습니다. 메뉴가 안내와 다르면 임의로 다른 합치기 방법을 누르지 말고 문의합니다.
-
-## 5. 하지 말아야 할 것·문제 생겼을 때
-
-- `main`에서 작업하거나 main에 직접 올리지 않습니다. 남의 담당 폴더와 공통 `contracts/`를 바꿔야 하면 먼저 해당 담당·이성민과 협의합니다.
-- `.venv`, `bin`, `obj`, 자동 캡처·로그, 실제 로컬 설정·비밀번호·토큰은 올리지 않습니다. 이런 파일이 Changes에 보이면 Commit하지 말고 문의합니다.
-- 큰 학습 자료·모델·영상은 저장소 루트의 `local_data/`에 둡니다. 여기는 Git에서 제외됩니다. 필요한 작은 시험 이미지·공유 자세 파일까지 임의로 옮기지는 않습니다.
-- 권한 오류가 떠도 개인 Fork를 만들어 따로 진행하지 않습니다. 충돌 때 **Discard changes**, 강제 Push, 브랜치 삭제로 해결하려 하지 않습니다.
-- 실수로 main을 수정했거나, 오류·충돌·브랜치 전환 안내가 뜨면 더 진행하지 말고 **현재 브랜치 이름·오류 화면·바꾸던 파일 이름**을 이성민에게 보냅니다. 파일을 지우거나 덮어쓰지 않습니다.
-
-공식 도움말: [설치](https://docs.github.com/en/desktop/installing-and-authenticating-to-github-desktop/installing-github-desktop) · [Clone](https://docs.github.com/en/desktop/adding-and-cloning-repositories/cloning-and-forking-repositories-from-github-desktop) · [최신 변경 받기](https://docs.github.com/en/desktop/working-with-your-remote-repository-on-github-or-github-enterprise/syncing-your-branch-in-github-desktop?platform=windows) · [PR 만들기](https://docs.github.com/en/desktop/working-with-your-remote-repository-on-github-or-github-enterprise/creating-an-issue-or-pull-request-from-github-desktop?platform=windows)
+공식 도움말: [설치](https://docs.github.com/en/desktop/installing-and-authenticating-to-github-desktop/installing-github-desktop) · [Clone](https://docs.github.com/en/desktop/adding-and-cloning-repositories/cloning-and-forking-repositories-from-github-desktop) · [받기·올리기와 브랜치 동기화](https://docs.github.com/en/desktop/working-with-your-remote-repository-on-github-or-github-enterprise/syncing-your-branch-in-github-desktop?platform=windows) · [보호 브랜치 지원 범위](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
