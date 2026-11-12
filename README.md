@@ -76,7 +76,7 @@
 
 개인 브랜치는 병합 후에도 계속 사용합니다. 병합 방식은 일반 **Merge pull request**로 통일하고 Squash·Rebase merge와 병합 후 개인 브랜치 삭제는 사용하지 않습니다. `main`에서 직접 작업하거나 다른 담당 폴더·공통 규격을 임의로 바꾸지 않습니다.
 
-팀원용 쉬운 안내서는 저장소 준비 6단계에서 `docs/Git_사용법_팀원용.md`로 추가할 예정입니다.
+팀원은 [GitHub Desktop 사용법](docs/Git_사용법_팀원용.md)에 따라 초대 수락·Clone·개인 브랜치 선택·작업 공유·main 동기화를 진행합니다.
 
 - GitHub 공식: [Desktop으로 저장소 복제하기](https://docs.github.com/en/desktop/adding-and-cloning-repositories/cloning-and-forking-repositories-from-github-desktop)
 - GitHub 공식: [Desktop에서 브랜치 동기화하기](https://docs.github.com/en/desktop/working-with-your-remote-repository-on-github-or-github-enterprise/syncing-your-branch-in-github-desktop?platform=windows)
