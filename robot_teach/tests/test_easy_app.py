@@ -206,7 +206,7 @@ def test_easy_app_dry_run(app, cfg, yes):
     from robot_teach.ui.easy_app import EasyWindow
     w = EasyWindow(cfg)        # 가상 로봇 → 바로 연결
     w.show()
-    assert _wait_until(lambda: w.robot and w.robot.snapshot().connected)
+    assert _wait_until(lambda: w.robot and w.robot.snapshot().connected and not w._connecting)
     assert "가상 로봇 연결됨" in w.lbl_big.text()
 
     w.check_gripper("open")

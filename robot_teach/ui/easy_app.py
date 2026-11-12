@@ -336,6 +336,7 @@ class EasyWindow(QMainWindow):
                 self.robot.log(f"IP 저장: {ip}:{port} → {p.name}")
             except (OSError, ValueError) as e:
                 self.robot.log(f"IP 저장 실패: {e}")
+        self.refresh()
 
     # =============== 조작 ===============
     def speed(self) -> int:
