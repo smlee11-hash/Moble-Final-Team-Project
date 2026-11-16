@@ -1,0 +1,17 @@
+namespace LineController;
+
+internal sealed record R2Reply(
+    string? CmdId, string? Type, string? Status, string? Reason, string? Belt, bool? PulseOutput,
+    bool? ExitPassed, bool? ExitBlocked, bool? PusherOutput, string? ReturnState,
+    bool? MainPulseOutput, bool? AuxPulseOutput, string? ActiveCmdId, string? Fault,
+    string? TargetCmdId, string? TargetStatus)
+{
+    public bool FeederReady => ExitBlocked == false && PusherOutput == false &&
+        ReturnState is "CONFIRMED" or "ESTIMATED" && ActiveCmdId is null && Fault is null;
+
+    public void RequireBelt(string name, bool pulseOutput)
+    {
+        if (Belt != name || PulseOutput != pulseOutput)
+            throw new InvalidDataException($"R2의 {name} 벨트 펄스 출력 {pulseOutput} 상태를 확인하지 못했습니다.");
+    }
+}

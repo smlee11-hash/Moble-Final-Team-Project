@@ -1,0 +1,223 @@
+using System.Buffers;
+using System.Text.Json;
+using System.Threading.Channels;
+using Moble.LineContracts;
+using MQTTnet;
+using MQTTnet.Protocol;
+
+namespace LineController;
+
+internal sealed class MqttRunSession(RunSettings settings, RunController controller, IntegratedLine? line = null)
+{
+    // MQTT 수신 콜백은 본문만 넘긴다. 운전 상태와 명령 ID 기록은 한 곳에서 순서대로 처리한다.
+    private readonly Channel<RunEvent> _events = Channel.CreateUnbounded<RunEvent>(
+        new UnboundedChannelOptions { SingleReader = true });
+
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        var factory = new MqttClientFactory();
+        var options = new MqttClientOptionsBuilder()
+            .WithClientId($"r1-{Guid.NewGuid():N}")
+            .WithTcpServer(settings.Host, settings.Port)
+            .WithCleanSession()
+            .WithTimeout(TimeSpan.FromSeconds(5));
+
+        if (Environment.GetEnvironmentVariable("R1_MQTT_USERNAME") is { Length: > 0 } username)
+            options.WithCredentials(username, Environment.GetEnvironmentVariable("R1_MQTT_PASSWORD") ?? "");
+
+        if (settings.UseTls)
+            options.WithTlsOptions(tls => tls.UseTls());
+
+        using var client = factory.CreateMqttClient();
+        using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        client.DisconnectedAsync += _ =>
+        {
+            disconnected.Cancel();
+            return Task.CompletedTask;
+        };
+        client.ApplicationMessageReceivedAsync += args =>
+        {
+            // 브로커에 남아 있던 과거 명령은 구독할 때 장비 동작을 일으키지 않도록 건너뛴다.
+            if (!args.ApplicationMessage.Retain)
+                _events.Writer.TryWrite(new ReceivedMessage(
+                    args.ApplicationMessage.Topic, args.ApplicationMessage.Payload.ToArray()));
+
+            return Task.CompletedTask;
+        };
+
+        await client.ConnectAsync(options.Build(), cancellationToken);
+        var topics = line is null ? [LineTopics.Command, LineTopics.CommandResultRequest] : IntegratedLine.InputTopics;
+        var filters = factory.CreateSubscribeOptionsBuilder();
+        foreach (string topic in topics)
+            filters.WithTopicFilter(filter => filter.WithTopic(topic)
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce));
+        var subscription = await client.SubscribeAsync(filters.Build(), disconnected.Token);
+
+        if (subscription.Items.Any(item => (int)item.ResultCode >= 128))
+            throw new InvalidOperationException("MQTT 브로커가 운전 명령 또는 결과 조회 구독을 거부했습니다.");
+
+        await PublishAsync(client, LineTopics.State, line?.State ?? controller.State, retain: true, disconnected.Token);
+        Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · IDLE");
+
+        Task timer = line is null ? Task.CompletedTask : EnqueueTicksAsync(disconnected.Token);
+        try
+        {
+            await foreach (RunEvent item in _events.Reader.ReadAllAsync(disconnected.Token))
+            {
+                if (line is not null)
+                {
+                    var output = item is ReceivedMessage message
+                        ? line.Receive(message.Topic, message.Payload, disconnected.Token)
+                        : line.Tick(disconnected.Token);
+                    foreach (var entry in output)
+                        await PublishAsync(client, entry.Topic, entry.Body, entry.Retain, disconnected.Token);
+                    if (line.HasPendingOperator)
+                        _events.Writer.TryWrite(new LineTick());
+                    continue;
+                }
+                if (item is ReceivedMessage received)
+                {
+                    if (received.Topic == LineTopics.CommandResultRequest)
+                        await SendCommandResultAsync(client, received.Payload, disconnected.Token);
+                    else if (received.Topic == LineTopics.Command)
+                        await HandleCommandAsync(client, received.Payload, disconnected.Token);
+                    continue;
+                }
+
+                if (item is StartFinished result)
+                {
+                    CommandAck reply = controller.CompleteStart(result.CmdId, result.PulseOutput);
+                    await PublishAsync(client, LineTopics.CommandAck, reply, retain: false, disconnected.Token);
+                    if (reply.Status == AckStatus.Done)
+                        await PublishAsync(client, LineTopics.State, controller.State, retain: true, disconnected.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && disconnected.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("MQTT 연결이 끊겼습니다.");
+        }
+        finally
+        {
+            disconnected.Cancel();
+            await timer;
+        }
+    }
+
+    private async Task EnqueueTicksAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            _events.Writer.TryWrite(new LineTick());
+            while (await timer.WaitForNextTickAsync(token))
+                _events.Writer.TryWrite(new LineTick());
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private async Task SendCommandResultAsync(IMqttClient client, byte[] payload, CancellationToken cancellationToken)
+    {
+        var request = ReadJson<CommandResultRequest>(payload);
+        if (string.IsNullOrWhiteSpace(request?.CmdId))
+            return;
+
+        // WPF가 다시 접속해도 이 경로는 기존 응답만 읽는다. 구동 명령은 R2에 보내지 않는다.
+        var previous = controller.PreviousReply(request.CmdId);
+        var result = new CommandResult(request.CmdId, previous is not null, previous?.Status, previous?.Reason);
+        await PublishAsync(client, LineTopics.CommandResult, result, retain: false, cancellationToken);
+    }
+
+    private async Task HandleCommandAsync(IMqttClient client, byte[] payload, CancellationToken cancellationToken)
+    {
+        var command = ReadJson<LineCommand>(payload);
+        if (command is null || string.IsNullOrWhiteSpace(command.CmdId))
+        {
+            Console.WriteLine("[MQTT] cmdId가 없는 요청을 건너뜁니다.");
+            return;
+        }
+
+        if (command.Ts is null || string.IsNullOrWhiteSpace(command.User) || string.IsNullOrWhiteSpace(command.Cmd))
+        {
+            await PublishAsync(client, LineTopics.CommandAck,
+                new CommandAck(command.CmdId, AckStatus.Err, "운전 요청에 ts, user, cmd가 필요합니다."),
+                retain: false, cancellationToken);
+            return;
+        }
+
+        if (command.Cmd != "RUN")
+        {
+            await PublishAsync(client, LineTopics.CommandAck,
+                new CommandAck(command.CmdId, AckStatus.Err, "현재 단계에서는 RUN만 지원합니다."),
+                retain: false, cancellationToken);
+            return;
+        }
+
+        if (controller.PreviousReply(command.CmdId) is { } previous)
+        {
+            await PublishAsync(client, LineTopics.CommandAck, previous, retain: false, cancellationToken);
+            return;
+        }
+
+        // 이 응답은 R1의 접수 확인이다. R2 응답을 기다리기 전에 먼저 WPF 쪽으로 알린다.
+        await PublishAsync(client, LineTopics.CommandAck, new CommandAck(command.CmdId, AckStatus.Ack),
+            retain: false, cancellationToken);
+
+        if (controller.BeginStart(command.CmdId) is { } rejection)
+            await PublishAsync(client, LineTopics.CommandAck, rejection, retain: false, cancellationToken);
+        else
+            _ = WaitForBeltStartAsync(command.CmdId, cancellationToken);
+    }
+
+    private static T? ReadJson<T>(byte[] payload) where T : class
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(payload, LineMessageJson.Options);
+        }
+        catch (JsonException)
+        {
+            Console.WriteLine("[MQTT] JSON 형식이 잘못된 요청을 건너뜁니다.");
+            return null;
+        }
+    }
+
+    private async Task WaitForBeltStartAsync(string cmdId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            bool pulseOutput = await controller.RequestBeltStartAsync(cancellationToken);
+            _events.Writer.TryWrite(new StartFinished(cmdId, pulseOutput));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 콘솔 종료 또는 MQTT 연결 종료 시 모의 구동 대기를 함께 종료한다.
+        }
+    }
+
+    private static async Task PublishAsync<T>(IMqttClient client, string topic, T value, bool retain,
+        CancellationToken cancellationToken)
+    {
+        string payload = JsonSerializer.Serialize(value, LineMessageJson.Options);
+        var result = await client.PublishAsync(new MqttApplicationMessageBuilder()
+            .WithTopic(topic)
+            .WithPayload(payload)
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+            .WithRetainFlag(retain)
+            .Build(), cancellationToken);
+
+        if (!result.IsSuccess)
+            throw new InvalidOperationException($"MQTT 발행 실패 ({topic}): {result.ReasonCode}");
+
+        if (value is CommandAck reply)
+            Console.WriteLine($"[MQTT] {topic} {reply.CmdId} {reply.Status.ToString().ToUpperInvariant()} {reply.Reason}".TrimEnd());
+        else
+            Console.WriteLine($"[MQTT] {topic} {payload}");
+    }
+
+    private abstract record RunEvent;
+    private sealed record ReceivedMessage(string Topic, byte[] Payload) : RunEvent;
+    private sealed record StartFinished(string CmdId, bool PulseOutput) : RunEvent;
+    private sealed record LineTick : RunEvent;
+}

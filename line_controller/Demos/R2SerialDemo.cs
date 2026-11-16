@@ -1,0 +1,167 @@
+using System.Text;
+using System.Text.Json;
+
+namespace LineController;
+
+internal static class R2SerialDemo
+{
+    public static int Run()
+    {
+        try
+        {
+            Verify("정상 공급", FeedScenario.Normal);
+            Verify("FEED 완료 유실 · 같은 ID 조회", FeedScenario.LostDone);
+            Verify("FEED 완료 유실 · 통과 증거 미보고", FeedScenario.NoExitEvidence);
+            Verify("R2 공급 걸림 · EXIT_STUCK", FeedScenario.FeedError);
+            Verify("재연결 · 이전 공급 결과만 조회", FeedScenario.Reconnect);
+            Console.WriteLine("R2 시리얼 모의 시험 5건 통과");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"R2 시리얼 모의 시험 실패 · {error.Message}");
+            return 1;
+        }
+    }
+
+    private static void Verify(string title, FeedScenario scenario)
+    {
+        Console.WriteLine($"\n[모의 R2] {title}");
+        var link = new ScriptedLink(scenario);
+        var session = new R2SerialSession(link, TimeSpan.FromMilliseconds(300));
+        R2Reply initial = session.Query(null, CancellationToken.None);
+        if (scenario == FeedScenario.Reconnect)
+        {
+            VerifyReconnect(session, initial, link);
+            return;
+        }
+
+        string? errorText = null;
+        try
+        {
+            R2SerialBench.FeedOnce(session, initial, CancellationToken.None);
+        }
+        catch (Exception error) when (error is InvalidOperationException or InvalidDataException)
+        {
+            errorText = error.Message;
+        }
+
+        string? expectedError = scenario switch
+        {
+            FeedScenario.NoExitEvidence => "출구 IR 통과",
+            FeedScenario.FeedError => "EXIT_STUCK",
+            _ => null,
+        };
+        WaferCycleDemo.Check(expectedError is null ? errorText is null : errorText?.Contains(expectedError) == true,
+            $"공급 결과가 예상과 다릅니다 · {errorText}");
+        string[] expected = scenario is FeedScenario.LostDone or FeedScenario.NoExitEvidence
+            ? ["STATE?", "MAIN_RUN", "FEED", "STATE?", "MAIN_STOP"]
+            : ["STATE?", "MAIN_RUN", "FEED", "MAIN_STOP"];
+        WaferCycleDemo.Check(link.Commands.SequenceEqual(expected), "공급이 중복됐거나 실패 후 메인 벨트 정지 요청이 누락됐습니다.");
+    }
+
+    private static void VerifyReconnect(R2SerialSession session, R2Reply initial, ScriptedLink link)
+    {
+        bool disconnected = false;
+        try
+        {
+            R2SerialBench.FeedOnce(session, initial, CancellationToken.None);
+        }
+        catch (IOException)
+        {
+            disconnected = true;
+        }
+
+        WaferCycleDemo.Check(disconnected && link.FeedId is not null &&
+            link.Commands.SequenceEqual(["STATE?", "MAIN_RUN", "FEED"]),
+            "USB 단절을 공급 성공으로 처리했거나 공급을 다시 요청했습니다.");
+
+        var reopened = new ScriptedLink(FeedScenario.Reconnect);
+        var reconnected = new R2SerialSession(reopened, TimeSpan.FromMilliseconds(300));
+        reconnected.Query(null, CancellationToken.None);
+        R2Reply previous = reconnected.Query(link.FeedId, CancellationToken.None);
+        WaferCycleDemo.Check(previous.TargetStatus == "UNKNOWN" && reopened.Commands.SequenceEqual(["STATE?", "STATE?"]),
+            "재접속 상태 조회 중 이전 명령을 다시 실행했습니다.");
+    }
+
+    private enum FeedScenario { Normal, LostDone, NoExitEvidence, FeedError, Reconnect }
+
+    private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
+    {
+        private readonly Queue<byte> _bytes = new();
+        private bool _disconnected;
+        public string? FeedId { get; private set; }
+        public List<string> Commands { get; } = [];
+
+        public void Write(string line)
+        {
+            if (_disconnected)
+                throw new IOException("모의 USB가 끊겼습니다.");
+
+            using var json = JsonDocument.Parse(line);
+            JsonElement root = json.RootElement;
+            string id = root.GetProperty("cmdId").GetString()!;
+            string cmd = root.GetProperty("cmd").GetString()!;
+            Commands.Add(cmd);
+            switch (cmd)
+            {
+                case "STATE?":
+                    string? target = root.TryGetProperty("targetCmdId", out var value) ? value.GetString() : null;
+                    WaferCycleDemo.Check(target is null || FeedId is null || target == FeedId, "기존 FEED와 조회 ID를 잘못 연결했습니다.");
+                    Enqueue("R2 부팅 출력\r\n");
+                    Reply(new
+                    {
+                        cmdId = id, type = "STATE", exitBlocked = false, pusherOutput = false,
+                        returnState = "ESTIMATED", mainPulseOutput = FeedId is not null, auxPulseOutput = false,
+                        activeCmdId = (string?)null, fault = (string?)null, targetCmdId = target,
+                        targetStatus = target is null ? null : FeedId is null ? "UNKNOWN" : "DONE",
+                        exitPassed = target is not null && scenario == FeedScenario.LostDone ? true : (bool?)null,
+                    });
+                    break;
+                case "MAIN_RUN":
+                case "MAIN_STOP":
+                    Reply(new { cmdId = id, status = "ACK" });
+                    Reply(new { cmdId = id, status = "DONE", belt = "MAIN", pulseOutput = cmd == "MAIN_RUN" });
+                    break;
+                case "FEED":
+                    FeedId = id;
+                    // 이전 작업의 완료를 섞어 보내 현재 작업의 완료로 잡는지 확인한다.
+                    Reply(new { cmdId = "OLD", status = "DONE", exitPassed = true, pusherOutput = false, returnState = "ESTIMATED" });
+                    Reply(new { cmdId = id, status = "ACK" });
+                    if (scenario == FeedScenario.Normal)
+                        Reply(new { cmdId = id, status = "DONE", exitPassed = true, pusherOutput = false, returnState = "ESTIMATED" });
+                    if (scenario == FeedScenario.FeedError)
+                        Reply(new { cmdId = id, status = "ERR", reason = "EXIT_STUCK" });
+                    break;
+                default:
+                    throw new InvalidOperationException($"예상하지 않은 시리얼 명령 · {cmd}");
+            }
+        }
+
+        public int Read(byte[] buffer)
+        {
+            if (_bytes.Count == 0 && scenario == FeedScenario.Reconnect && FeedId is not null)
+            {
+                _disconnected = true;
+                throw new IOException("모의 USB가 끊겼습니다.");
+            }
+
+            if (_bytes.Count == 0)
+                Thread.Sleep(5);
+
+            // ACK와 DONE을 연달아 보내되 COM에서 여러 번 나뉘어 읽히는 상황을 재현한다.
+            int count = Math.Min(24, _bytes.Count);
+            for (int i = 0; i < count; i++)
+                buffer[i] = _bytes.Dequeue();
+            return count;
+        }
+
+        private void Reply<T>(T value) => Enqueue(JsonSerializer.Serialize(value) + "\r\n");
+
+        private void Enqueue(string text)
+        {
+            foreach (byte value in Encoding.UTF8.GetBytes(text))
+                _bytes.Enqueue(value);
+        }
+    }
+}
