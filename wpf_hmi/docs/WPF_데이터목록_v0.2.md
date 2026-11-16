@@ -55,7 +55,7 @@
 | `OPERATOR` | detail, user? | 작업자 신호·수동 동작 기록 |
 | `DRAIN_DONE` | – | "비우기 완료" |
 
-- 불량 위치 `xMm·yMm` 기준(지금 화면의 가정): **스티커 25 mm 중심, x 오른쪽 +, y 위쪽 +, 다이 한 칸 12.5 mm** → **R3 확인 필요**
+- 불량 위치 `xMm·yMm` 기준(지금 화면의 가정): **스티커 25 mm 중심, x 오른쪽 +, y 위쪽 +, 단위 mm**. 다이는 스티커 v0.2 실물 치수(한 변 8.5 mm, 간격 2 mm, 중심 ±5.25 mm)로 그림 → **R3 확인 필요**
 
 ### 1-3. 알람·경고 코드 (화면 문구는 WPF `AlarmCatalog`가 가짐)
 - ■ 알람: `FEED_JAM` `EXIT_STUCK` `CAM1_STALE` `GATE_PASS` `STATION_ARRIVE_FAIL` `PICK_FAIL` `PLOTTER_FAULT` `MARK_CAL` `BIN_FULL` `COMM_LOST` + **카메라2가 원판 못 찾음(이름 없음)**

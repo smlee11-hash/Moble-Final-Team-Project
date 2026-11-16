@@ -128,11 +128,13 @@ public class W4MoreTests
 
     // ---------- 4. 웨이퍼 맵 불량 위치 점 ----------
     [Theory]
-    [InlineData(0, 1, 6.25, 6.25, 50, 50)]      // D2 칸 가운데
-    [InlineData(0, 0, -12.5, 12.5, 0, 0)]       // D1 왼쪽 위 끝
-    [InlineData(1, 1, 12.5, -12.5, 100, 100)]   // D3 오른쪽 아래 끝
-    [InlineData(1, 0, -3.0, -9.0, 76, 72)]      // D4
-    [InlineData(0, 1, -5.0, 3.0, 0, 76)]        // 칸 밖 값은 칸 끝으로
+    // 스티커 v0.2: 다이 8.5 mm, 중심 ±5.25 mm → 다이는 중심에서 1.0~9.5 mm
+    [InlineData(0, 1, 5.25, 5.25, 50, 50)]      // D2 다이 한가운데
+    [InlineData(0, 0, -9.5, 9.5, 0, 0)]         // D1 다이 왼쪽 위 모서리
+    [InlineData(1, 1, 9.5, -9.5, 100, 100)]     // D3 다이 오른쪽 아래 모서리
+    [InlineData(1, 0, -3.0, -9.0, 76, 94)]      // D4
+    [InlineData(0, 1, -5.0, 3.0, 0, 76)]        // 다이 밖 값은 칸 끝으로
+    [InlineData(0, 0, -12.5, 12.5, 0, 0)]       // 스티커 모서리(다이 밖)도 칸 끝
     public void 불량_위치_mm를_칸_안_좌표로(int row, int col, double x, double y, double ex, double ey)
     {
         var p = DieCell.ToCell(row, col, x, y)!.Value;
@@ -164,10 +166,10 @@ public class W4MoreTests
         Assert.NotEmpty(dies);
         foreach (var d in dies)
         {
-            var (sx, sy) = d.Name switch { "D1" => (-1, 1), "D2" => (1, 1), "D3" => (1, -1), _ => (-1, -1) };
+            var (sx, sy) = StickerGeometry.Sign(d.Name);
             Assert.True(Math.Sign(d.XMm!.Value) == sx && Math.Sign(d.YMm!.Value) == sy, $"{d.Name} ({d.XMm}, {d.YMm})");
-            Assert.InRange(Math.Abs(d.XMm.Value), 0, DieCell.DieMm);
-            Assert.InRange(Math.Abs(d.YMm.Value), 0, DieCell.DieMm);
+            Assert.InRange(Math.Abs(d.XMm.Value), StickerGeometry.DieInnerMm, StickerGeometry.DieOuterMm);   // 다이 안 (1.0~9.5 mm)
+            Assert.InRange(Math.Abs(d.YMm.Value), StickerGeometry.DieInnerMm, StickerGeometry.DieOuterMm);
         }
     }
 }
