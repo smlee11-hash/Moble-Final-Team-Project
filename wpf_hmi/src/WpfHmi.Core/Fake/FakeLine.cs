@@ -192,13 +192,14 @@ public sealed partial class FakeLine
                     foreach (var i in Enumerable.Range(0, 4).OrderBy(_ => _rng.Next()).Take(count))
                     {
                         var kind = _rng.NextDouble() switch { < 0.45 => DieState.Open, < 0.75 => DieState.Bridge, < 0.95 => DieState.MissingPad, _ => DieState.Other };
-                        // 불량 위치: 스티커 중심 기준 mm, 그 다이 칸(12.5 mm) 안에서. 기준은 TODO(R3)
-                        var (sx, sy) = dies[i].Name switch { "D1" => (-1, 1), "D2" => (1, 1), "D3" => (1, -1), _ => (-1, -1) };
+                        // 불량 위치: 스티커 중심 기준 mm, 그 다이(8.5 mm, 스티커 v0.2) 안에서. 기준은 TODO(R3)
+                        var (sx, sy) = StickerGeometry.Sign(dies[i].Name);
+                        double InDie() => StickerGeometry.DieCenterMm + (_rng.NextDouble() - 0.5) * StickerGeometry.DieMm * 0.9;
                         dies[i] = dies[i] with
                         {
                             State = kind,
-                            XMm = Math.Round(sx * (1.5 + _rng.NextDouble() * 9.5), 1),
-                            YMm = Math.Round(sy * (1.5 + _rng.NextDouble() * 9.5), 1),
+                            XMm = Math.Round(sx * InDie(), 1),
+                            YMm = Math.Round(sy * InDie(), 1),
                         };
                     }
                 }

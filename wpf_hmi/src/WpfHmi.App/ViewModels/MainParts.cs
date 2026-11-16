@@ -18,11 +18,10 @@ public sealed partial class KpiTile(string label, string unit = "") : Observable
 public sealed record DieCell(string Name, string StateText, Tone Tone, int Row, int Col, double? DotX = null, double? DotY = null)
 {
     /// <summary>
-    /// 불량 위치(mm) → 칸 안 좌표. 가정: 스티커 25 mm 중심 기준, x 오른쪽 +, y 위쪽 +, 다이 한 칸 12.5 mm.
+    /// 불량 위치(mm) → 칸 안 좌표. 칸 하나 = 실제 다이 한 개(8.5 mm, 스티커 v0.2 — <see cref="StickerGeometry"/>).
+    /// 스티커 중심 기준, x 오른쪽 +, y 위쪽 +. 다이 밖(간격·테두리) 값은 칸 끝으로.
     /// TODO(R3): 검사 서비스가 보내는 위치 기준(원점·방향·단위)을 합의하면 여기만 고친다.
     /// </summary>
-    public const double DieMm = 12.5;
-
     public bool HasDot => DotX is not null;
     public double DotLeft => (DotX ?? 0) - 13;   // 점 지름 26 (캔버스 100 기준)
     public double DotTop => (DotY ?? 0) - 13;
@@ -30,9 +29,11 @@ public sealed record DieCell(string Name, string StateText, Tone Tone, int Row, 
     public static (double X, double Y)? ToCell(int row, int col, double? xMm, double? yMm)
     {
         if (xMm is not double x || yMm is not double y) return null;
-        var xMin = col == 0 ? -DieMm : 0;
-        var yMax = row == 0 ? DieMm : 0;
-        return (Math.Clamp((x - xMin) / DieMm, 0, 1) * 100, Math.Clamp((yMax - y) / DieMm, 0, 1) * 100);
+        const double half = StickerGeometry.DieMm / 2;
+        var left = (col == 0 ? -StickerGeometry.DieCenterMm : StickerGeometry.DieCenterMm) - half;
+        var top = (row == 0 ? StickerGeometry.DieCenterMm : -StickerGeometry.DieCenterMm) + half;
+        return (Math.Clamp((x - left) / StickerGeometry.DieMm, 0, 1) * 100,
+                Math.Clamp((top - y) / StickerGeometry.DieMm, 0, 1) * 100);
     }
 
     public static IReadOnlyList<DieCell> From(InspectionRecord? r)
