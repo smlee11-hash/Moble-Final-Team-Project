@@ -1,0 +1,75 @@
+# R4 로봇 프로그램 테스트: robot_teach/tests, bench_tests/tests, r4_comm_sim/tests.
+# 실물 로봇·카메라는 쓰지 않습니다 (가상 로봇, 가짜 pymycobot, amqtt 내장 브로커).
+# bench_tests/requirements.txt 는 Pi(Python 3.8)의 pymycobot 4.0.4b5 기록이라 설치하지 않습니다.
+# bench 시험은 pymycobot 을 가짜 모듈로 바꿔 넣으므로 robot_teach 환경에서 그대로 돕니다.
+name: CI 로봇
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'robot_teach/**'
+      - 'pytest.ini'
+      - '.github/workflows/ci-robot.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [main]
+    paths:
+      - 'robot_teach/**'
+      - 'pytest.ini'
+      - '.github/workflows/ci-robot.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  robot:
+    name: 로봇 테스트
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7
+
+      # requirements.txt 첫 줄에 적힌 Python 3.11
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            robot_teach/requirements.txt
+            robot_teach/r4_comm_sim/requirements.txt
+            robot_teach/r4_comm_sim/requirements-dev.txt
+
+      # ubuntu 러너에 없는 Qt(PySide6) 화면 라이브러리 libEGL.so.1
+      - name: Qt 화면 라이브러리 설치
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1
+
+      - name: 패키지 설치 (robot_teach)
+        run: python -m pip install -r robot_teach/requirements.txt
+
+      - name: robot_teach 테스트
+        run: python -m pytest robot_teach/tests
+
+      # 세 묶음은 앞 단계가 실패해도 각각 실행해 결과를 모두 보이게 함 (취소 시에는 멈춤)
+      - name: bench_tests 테스트 (실물 없이 순서·중단 조건)
+        if: success() || failure()
+        run: python -m pytest robot_teach/bench_tests/tests
+
+      # r4_comm_sim 은 따로 가상환경 (paho-mqtt + 시험용 amqtt 브로커)
+      - name: r4_comm_sim 테스트
+        if: success() || failure()
+        run: |
+          python -m venv "$RUNNER_TEMP/r4venv"
+          "$RUNNER_TEMP/r4venv/bin/python" -m pip install -r robot_teach/r4_comm_sim/requirements-dev.txt
+          cd robot_teach/r4_comm_sim
+          "$RUNNER_TEMP/r4venv/bin/python" -m unittest discover -s tests -v

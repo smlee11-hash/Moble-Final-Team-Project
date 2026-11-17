@@ -1,0 +1,57 @@
+# R3 검사 프로그램 테스트. 화면 테스트는 테스트 코드가 QT_QPA_PLATFORM=offscreen 을 직접 설정합니다.
+# 카메라 실물 시험은 넣지 않습니다.
+name: CI 검사
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'inspection/**'
+      - 'pytest.ini'
+      - '.github/workflows/ci-inspection.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [main]
+    paths:
+      - 'inspection/**'
+      - 'pytest.ini'
+      - '.github/workflows/ci-inspection.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  inspection:
+    name: 검사 테스트
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7
+
+      # requirements.txt 첫 줄에 적힌 Python 3.11
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: inspection/requirements.txt
+
+      # ubuntu 러너에 없는 Qt(PySide6) 화면 라이브러리 libEGL.so.1
+      - name: Qt 화면 라이브러리 설치
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1
+
+      - name: 패키지 설치
+        run: python -m pip install -r inspection/requirements.txt
+
+      # inspection/README.md "자동 시험 전체"와 같은 명령 (저장소 루트, pytest.ini 사용)
+      - name: 테스트
+        run: python -m pytest inspection/tests

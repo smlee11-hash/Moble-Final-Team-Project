@@ -1,0 +1,56 @@
+# WPF 운전 화면(R7) 빌드·테스트. net8.0-windows라서 Windows 러너(과금 2배)는 이 작업에만 씁니다.
+name: CI WPF
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'wpf_hmi/**'
+      - 'contracts/**'
+      - '.github/workflows/ci-wpf.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [main]
+    paths:
+      - 'wpf_hmi/**'
+      - 'contracts/**'
+      - '.github/workflows/ci-wpf.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  wpf:
+    name: WPF 빌드·테스트
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # 팀 PC와 같이 SDK 10으로 빌드하고, net8 테스트 실행용 런타임 8을 함께 설치
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-wpf-${{ hashFiles('wpf_hmi/**/*.csproj', 'wpf_hmi/Directory.Packages.props', 'contracts/dotnet/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-wpf-
+
+      - name: 테스트
+        run: dotnet test wpf_hmi/WpfHmi.sln
