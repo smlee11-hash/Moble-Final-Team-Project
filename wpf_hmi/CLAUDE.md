@@ -1,7 +1,7 @@
 # CLAUDE.md — WPF 운전 화면 (R7 이성민)
 
 > Claude Code가 매번 읽는 설명서. 결정이 바뀌면 여기부터 고친다.
-> **지금 상태 (2026-11-17): W-7(MQTT로 R1과 연결) 진행 중** — 계획 `docs/WPF_W7_계획.md`. 7-1 명령 규칙·7-2 MQTT 연결(공통 타입 포함) 완료, 다음은 7-4 첫 시험 준비(R1 제안 11-18). MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
+> **지금 상태 (2026-11-17): W-7(MQTT로 R1과 연결) 진행 중** — 계획 `docs/WPF_W7_계획.md`. 7-1 명령 규칙·7-2 MQTT 연결(공통 타입 포함)·7-4 첫 시험 준비 완료. 다음은 R1과 첫 시험(R1 제안 11-18, 순서 `docs/W7_첫시험_순서.md`) → 7-5 놓친 결과 조회. MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
 > **처음이면 `docs/프로젝트_배경.md`부터 읽기** — 라인 전체 흐름, 4층 구조, 7명 역할, 지금 상황이 정리돼 있다. 확정 문서 원본은 `docs/시스템구조_역할분담_v0.3.md`.
 
 ## 1. 무엇을 만드나
@@ -72,6 +72,7 @@ screenshots/ logs/   (git 제외)
 ## 7. 실행·시험
 - `run_hmi_fake.bat` 더블클릭 = 빌드 후 가짜 라인으로 실행. 뒤에 옵션을 붙일 수 있음 (예: `--Fake:SpeedFactor=3 --Fake:FastScenario=true`)
 - `run_hmi.bat` = 빌드 후 MQTT로 실행 (`Line:BrokerHost` 192.168.0.153:1883). 다른 브로커면 `run_hmi.bat --Line:BrokerHost=127.0.0.1`. 받은 JSON 원문까지 보려면 `--Logging:LogLevel:Default=Debug`
+- 연동 시험용: `run_hmi.bat --Dev:AllowResend=true` → Ctrl+Shift+D = 마지막 명령을 같은 번호로 다시 보내기 (평소엔 끔)
 - 명령 대기 시간: `Line:AckTimeoutSec`(응답 없음), `Line:DoneTimeoutSec`(명령별, 결과 확인 중) — 임시 값, TODO(R1) 연동 시험
 - 개발용 오류 넣기(가짜 라인만): Ctrl+Shift+F1~F12 — 목록은 위쪽 "가짜 라인" 칩에 마우스를 올리면 나옴
 - 로그: `wpf_hmi\logs\날짜.log` (시작·종료·연결·운전 상태·알람·명령 결과). 화면 오류는 안내 창 후 계속 동작

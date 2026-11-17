@@ -157,6 +157,24 @@ public class CommandServiceTests
     }
 
     [Fact]
+    public void 개발용_다시_보내기는_같은_번호와_같은_본문이고_결과를_따로_보여_준다()
+    {
+        var (src, svc) = Make(5);
+        Assert.Null(svc.ResendLast());                                          // 보낸 것이 없으면 아무것도 안 함
+        var first = svc.Send(Cmds.Run);
+        src.Push(new AckMessage(new CommandAck(first.CmdId, AckStatus.Done)));
+
+        var again = svc.ResendLast()!;
+        Assert.Equal(2, src.Sent.Count);
+        Assert.Same(src.Sent[0], src.Sent[1]);                                  // 번호·시각·본문 모두 같음
+        Assert.Equal(first.CmdId, again.CmdId);
+        Assert.Same(again, svc.Last);
+        src.Push(new AckMessage(new CommandAck(first.CmdId, AckStatus.Done)));  // R1: 기존 결과를 다시 보냄
+        Assert.Equal("운전 (같은 번호 다시) · 완료", again.Text);
+        Assert.True(first.Done);
+    }
+
+    [Fact]
     public void 완료_대기_시간은_명령별이고_없으면_기본값()
     {
         var o = new LineOptions();

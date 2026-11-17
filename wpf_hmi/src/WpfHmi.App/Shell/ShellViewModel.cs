@@ -21,8 +21,10 @@ public sealed partial class ShellViewModel : ObservableObject
         LineStore store, CommandService commands,
         IOptions<LineOptions> lineOptions,
         MainViewModel main, WaferViewModel wafer, AlarmViewModel alarm,
-        ManualViewModel manual, StatsViewModel stats, RecipeViewModel recipe)
+        ManualViewModel manual, StatsViewModel stats, RecipeViewModel recipe,
+        IOptions<DevOptions>? dev = null)
     {
+        IsResendEnabled = dev?.Value.AllowResend == true;
         _store = store;
         _commands = commands;
         _commands.PropertyChanged += (_, e) =>
@@ -105,6 +107,9 @@ public sealed partial class ShellViewModel : ObservableObject
 
     public bool IsFakeMode { get; }
     public bool IsMqttMode => !IsFakeMode;
+
+    /// <summary>개발 기능(같은 번호 다시 보내기)이 켜져 있음 → 위쪽에 표시해서 평소 운전에 켜 둔 채로 두지 않게.</summary>
+    public bool IsResendEnabled { get; }
 
     /// <summary>mqtt 모드의 위쪽 칩: 어느 브로커에 붙는지.</summary>
     public string BrokerText { get; }

@@ -98,7 +98,28 @@ public sealed partial class CommandService : ObservableObject
         var user = string.IsNullOrWhiteSpace(_options.Operator) ? "-" : _options.Operator;
         _log.LogInformation("명령 보냄 {CmdId} {Cmd} {Args} (작업자 {User})", id, cmd,
             args is null ? "" : string.Join(",", args.Select(a => $"{a.Key}={a.Value}")), user);
-        _ = _source.SendAsync(new LineCommand(id, DateTimeOffset.Now, user, cmd, args));
+        var command = new LineCommand(id, DateTimeOffset.Now, user, cmd, args);
+        _lastCommand = (command, sent.Label);
+        _ = _source.SendAsync(command);
+        _ = WatchAsync(sent);
+        UpdatePause();
+        return sent;
+    }
+
+    private (LineCommand Command, string Label)? _lastCommand;
+
+    /// <summary>
+    /// 개발용 (Dev:AllowResend): 마지막 명령을 같은 번호·같은 본문(시각 포함)으로 다시 보낸다 — R1 첫 시험 3번.
+    /// 화면 결과 줄은 "(같은 번호 다시)"로 따로 보여 준다. 보낸 명령이 없으면 null.
+    /// </summary>
+    public SentCommand? ResendLast()
+    {
+        if (_lastCommand is not { } last) return null;
+        var sent = new SentCommand(last.Command.CmdId, last.Command.Cmd, $"{last.Label} (같은 번호 다시)");
+        _pending[sent.CmdId] = sent;
+        Last = sent;
+        _log.LogWarning("개발용: 같은 번호로 다시 보냄 {CmdId} {Cmd}", last.Command.CmdId, last.Command.Cmd);
+        _ = _source.SendAsync(last.Command);
         _ = WatchAsync(sent);
         UpdatePause();
         return sent;

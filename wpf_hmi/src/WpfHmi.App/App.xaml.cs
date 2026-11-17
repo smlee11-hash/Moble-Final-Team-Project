@@ -72,6 +72,7 @@ public partial class App : Application
         // 가짜 로봇이 받는 자세 목록 = 화면의 자세 목록 (Line:RobotPoses)
         services.PostConfigure<FakeOptions>(o => o.RobotPoses = builder.Configuration.GetSection("Line:RobotPoses").Get<string[]>() ?? []);
         services.Configure<UiOptions>(builder.Configuration.GetSection(UiOptions.Section));
+        services.Configure<DevOptions>(builder.Configuration.GetSection(DevOptions.Section));
 
         // 데이터 공급: 설정(Line:Mode)으로만 가짜/진짜 교체. 화면·ViewModel 코드는 하나.
         var isFake = !string.Equals(builder.Configuration["Line:Mode"], "mqtt", StringComparison.OrdinalIgnoreCase);
@@ -119,6 +120,13 @@ public partial class App : Application
         var window = _host.Services.GetRequiredService<ShellWindow>();
         FitToScreen(window, _host.Services.GetRequiredService<IOptions<UiOptions>>().Value);
         AddFaultHotkeys(window, _host.Services.GetRequiredService<IFaultInjector>());
+        if (_host.Services.GetRequiredService<IOptions<DevOptions>>().Value.AllowResend)
+        {
+            // 개발용: 같은 번호 다시 보내기 (R1 첫 시험 3번). 평소에는 꺼짐
+            var commands = _host.Services.GetRequiredService<CommandService>();
+            window.InputBindings.Add(new KeyBinding(new RelayCommand(() => commands.ResendLast()), Key.D, ModifierKeys.Control | ModifierKeys.Shift));
+            _log.LogWarning("개발 기능 켜짐: Ctrl+Shift+D = 마지막 명령을 같은 번호로 다시 보내기");
+        }
         MainWindow = window;
         window.Show();
 
