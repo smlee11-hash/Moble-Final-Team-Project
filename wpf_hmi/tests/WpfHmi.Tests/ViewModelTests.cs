@@ -36,7 +36,10 @@ internal sealed class Rig
         var ui = new ImmediateDispatcher();
         Store = new LineStore(Source, ui);
         Mes = new FakeMesClient(Source, recipes);
-        Commands = new CommandService(Source, Store, ui, Options.Create(new LineOptions { CmdTimeoutSec = 60, Operator = "테스트" }));
+        Commands = new CommandService(Source, Store, ui, Options.Create(new LineOptions
+        {
+            AckTimeoutSec = 60, DoneTimeoutSec = new() { ["Default"] = 60 }, Operator = "테스트",
+        }));
         Dialog = new FakeDialog(dialogAnswer);
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
         AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer);
@@ -50,7 +53,7 @@ internal sealed class Rig
     public void State(RunState run, ControlMode mode = ControlMode.Auto)
         => Source.Push(new StateMessage(new LineStateInfo(run, mode, "WAFER-8MM", 3, "L-1111-02", 75)));
 
-    public ShellViewModel Shell() => new(Store, Options.Create(new LineOptions { Operator = "테스트" }),
+    public ShellViewModel Shell() => new(Store, Commands, Options.Create(new LineOptions { Operator = "테스트" }),
         Main, Wafer, AlarmPage, Manual, Stats, Recipe);
 
     public static ActiveAlarm Alarm(string id, AlarmLevel level, string title, int sec, int? disc = null)
@@ -60,11 +63,11 @@ internal sealed class Rig
 public class MainViewModelTests
 {
     [Theory]
-    // 계획서 9-1 표: 운전 상태별 [운전, 일시정지, 비우기]
+    // 계획서 9-1 표 + R1 11-17: 운전 상태별 [운전, 일시정지, 비우기]
     [InlineData(RunState.Booting, false, false, false)]
     [InlineData(RunState.Running, false, true, true)]
-    [InlineData(RunState.Paused, true, false, false)]
-    [InlineData(RunState.Draining, true, false, false)]
+    [InlineData(RunState.Paused, true, false, false)]        // 일시정지 중 비우기는 R1이 받지 않음
+    [InlineData(RunState.Draining, true, true, false)]       // 비우는 중 일시정지 허용
     [InlineData(RunState.Idle, true, false, false)]
     [InlineData(RunState.Alarm, false, false, false)]
     [InlineData(RunState.EStop, false, false, false)]

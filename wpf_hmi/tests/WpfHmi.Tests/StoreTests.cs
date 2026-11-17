@@ -84,13 +84,104 @@ public class StoreTests
 
 public class CommandServiceTests
 {
-    private static (StubSource, CommandService) Make(double timeoutSec)
+    private static (StubSource, CommandService) Make(double ackSec, double doneSec = 5)
     {
         var src = new StubSource();
         var store = new LineStore(src, new ImmediateDispatcher());
-        var svc = new CommandService(src, store, new ImmediateDispatcher(),
-            Options.Create(new LineOptions { CmdTimeoutSec = timeoutSec, Operator = "테스트" }));
+        var svc = new CommandService(src, store, new ImmediateDispatcher(), Options.Create(new LineOptions
+        {
+            AckTimeoutSec = ackSec, DoneTimeoutSec = new() { ["Default"] = doneSec }, Operator = "테스트",
+        }));
         return (src, svc);
+    }
+
+    [Fact]
+    public void 명령_번호는_날짜_시각_실행별_4자_순번이고_시각은_시간대를_담는다()
+    {
+        var (src, svc) = Make(5);
+        svc.Send(Cmds.Run);
+        var cmd = Assert.Single(src.Sent);
+        Assert.Matches(@"^W\d{8}T\d{6}-[0-9a-f]{4}-1$", cmd.CmdId);           // 예: W20261117T090000-a1b2-1
+        Assert.Contains($"-{svc.RunId}-", cmd.CmdId);
+        Assert.Equal(DateTimeOffset.Now.Offset, cmd.Ts.Offset);                 // +09:00 보존
+    }
+
+    [Fact]
+    public async Task 받음_뒤_완료가_늦으면_결과_확인_중이고_늦게_온_완료는_반영한다()
+    {
+        var (src, svc) = Make(0.1, 0.3);
+        var sent = svc.Send(Cmds.Run);
+        src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
+        await Task.Delay(700);
+        Assert.True(sent.Unconfirmed);
+        Assert.False(sent.Failed);
+        Assert.True(sent.IsFinal);                                             // 버튼 잠금은 풀림
+        Assert.Equal(Tone.Warn, sent.Tone);
+        Assert.StartsWith("운전 · 결과 확인 중", sent.Text);
+
+        src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Done)));
+        Assert.True(sent.Done);
+        Assert.False(sent.Unconfirmed);
+        Assert.Equal("운전 · 완료", sent.Text);
+    }
+
+    [Fact]
+    public async Task 응답_없음_뒤에_늦게_온_받음과_완료도_반영한다()
+    {
+        var (src, svc) = Make(0.1, 5);
+        var sent = svc.Send(Cmds.Run);
+        await Task.Delay(400);
+        Assert.True(sent.Failed);
+        src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
+        Assert.False(sent.Failed);
+        Assert.Equal("운전 · 받음", sent.Text);
+        src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Done)));
+        Assert.True(sent.Done);
+    }
+
+    [Fact]
+    public void 일시정지는_완료가_올_때까지_진행_중으로_표시된다()
+    {
+        var (src, svc) = Make(5);
+        var sent = svc.Send(Cmds.Pause);
+        Assert.True(svc.PauseInProgress);
+        src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
+        Assert.True(svc.PauseInProgress);
+        Assert.Equal("일시정지 · 받음 · 현재 원판 처리 후 정지", sent.Text);
+        src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Done)));
+        Assert.False(svc.PauseInProgress);
+
+        var refused = svc.Send(Cmds.Pause);
+        src.Push(new AckMessage(new CommandAck(refused.CmdId, AckStatus.Err, "운전 중이 아닙니다")));
+        Assert.False(svc.PauseInProgress);
+    }
+
+    [Fact]
+    public void 개발용_다시_보내기는_같은_번호와_같은_본문이고_결과를_따로_보여_준다()
+    {
+        var (src, svc) = Make(5);
+        Assert.Null(svc.ResendLast());                                          // 보낸 것이 없으면 아무것도 안 함
+        var first = svc.Send(Cmds.Run);
+        src.Push(new AckMessage(new CommandAck(first.CmdId, AckStatus.Done)));
+
+        var again = svc.ResendLast()!;
+        Assert.Equal(2, src.Sent.Count);
+        Assert.Same(src.Sent[0], src.Sent[1]);                                  // 번호·시각·본문 모두 같음
+        Assert.Equal(first.CmdId, again.CmdId);
+        Assert.Same(again, svc.Last);
+        src.Push(new AckMessage(new CommandAck(first.CmdId, AckStatus.Done)));  // R1: 기존 결과를 다시 보냄
+        Assert.Equal("운전 (같은 번호 다시) · 완료", again.Text);
+        Assert.True(first.Done);
+    }
+
+    [Fact]
+    public void 완료_대기_시간은_명령별이고_없으면_기본값()
+    {
+        var o = new LineOptions();
+        Assert.Equal(60, o.DoneTimeoutFor(Cmds.Pause));                         // R1 11-17 ②
+        Assert.Equal(3, o.DoneTimeoutFor(Cmds.Run));
+        Assert.Equal(3, o.DoneTimeoutFor(Cmds.MagRefilled));
+        Assert.Equal(1, o.AckTimeoutSec);
     }
 
     [Fact]
@@ -127,6 +218,7 @@ public class CommandServiceTests
         await Task.Delay(600);
         Assert.True(sent.Failed);
         Assert.StartsWith("일시정지 · 응답 없음", sent.Text);
+        Assert.False(svc.PauseInProgress);
     }
 
     [Fact]

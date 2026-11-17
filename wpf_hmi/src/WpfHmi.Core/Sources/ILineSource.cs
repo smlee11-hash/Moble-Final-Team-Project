@@ -29,6 +29,13 @@ public interface IFaultInjector
     void Inject(string code);
 }
 
+/// <summary>진짜 라인(MQTT)에서는 오류 넣기를 하지 않음 — 단축키를 눌러도 아무 일 없음.</summary>
+public sealed class NoFaultInjector : IFaultInjector
+{
+    public IReadOnlyList<string> FaultCodes { get; } = [];
+    public void Inject(string code) { }
+}
+
 /// <summary>UI 스레드로 넘기기. App은 WPF Dispatcher, 테스트는 바로 실행.</summary>
 public interface IUiDispatcher
 {

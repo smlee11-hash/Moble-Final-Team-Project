@@ -24,7 +24,11 @@ public sealed partial class MainViewModel : PageViewModel
         _dialog = dialog;
         Kpis = [_input, _ok, _ng, _unknown, _yield, _tput, _oee, _uptime];
         _store.PropertyChanged += OnStoreChanged;
-        _commands.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand)); };
+        _commands.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand));
+            if (e.PropertyName == nameof(CommandService.PauseInProgress)) NotifyRunButtons();
+        };
         WaferCells = DieCell.From(null);
         EventsView = new ListCollectionView(_store.Events) { Filter = o => !OnlyAlarms || o is EventRow { Tone: not Tone.Neutral } };
     }
@@ -99,19 +103,24 @@ public sealed partial class MainViewModel : PageViewModel
     private RunState Run => _store.State?.Run ?? RunState.Booting;
     private bool Manual => _store.State?.Mode == ControlMode.Manual;
 
-    // 계획서 9-1 표: 운전 상태별 버튼 (최종 허가는 라인 컨트롤러가 ack로)
-    // 운전 명령(운전·일시정지·비우기)의 결과를 기다리는 동안은 세 버튼을 잠깐 잠금 (빠른 두 번 누름·엇갈린 명령 방지)
+    // 계획서 9-1 표 + R1 11-17 회신: 운전 상태별 버튼 (최종 허가는 라인 컨트롤러가 ack로)
+    // 운전·비우기 결과를 기다리는 동안은 운전·비우기를 잠금 (빠른 두 번 누름·엇갈린 명령 방지).
+    // 일시정지는 기다리는 중에도 열어 둠. 단 내가 보낸 일시정지가 진행 중이면 운전·일시정지를 잠금 (R1이 거부함).
     private SentCommand? _runCmd;
     private bool RunCmdPending => _runCmd is { IsFinal: false };
+    private bool Pausing => _commands.PauseInProgress;
 
-    private bool CanRun() => !RunCmdPending && !Manual && Run is RunState.Paused or RunState.Draining or RunState.Idle;
-    private bool CanPause() => !RunCmdPending && Run == RunState.Running;
-    private bool CanDrain() => !RunCmdPending && Run == RunState.Running;
+    /// <summary>MQTT가 끊기면 보내도 R1에 닿지 않으므로 운전 버튼·작업자 신호를 잠금 (계획서 7-2).</summary>
+    private bool Online => _store.Connection == ConnectionState.Connected;
+
+    private bool CanRun() => Online && !RunCmdPending && !Pausing && !Manual && Run is RunState.Paused or RunState.Draining or RunState.Idle;
+    private bool CanPause() => Online && !Pausing && Run is RunState.Running or RunState.Draining;
+    private bool CanDrain() => Online && !RunCmdPending && !Pausing && Run == RunState.Running;
 
     private void SendRunCommand(string cmd)
     {
         var sent = _commands.Send(cmd);
-        _runCmd = sent;
+        if (cmd != Cmds.Pause) _runCmd = sent;
         sent.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(SentCommand.IsFinal)) NotifyRunButtons(); };
         NotifyRunButtons();
     }
@@ -122,7 +131,7 @@ public sealed partial class MainViewModel : PageViewModel
         PauseCommand.NotifyCanExecuteChanged();
         DrainCommand.NotifyCanExecuteChanged();
     }
-    private bool CanSignal() => Run != RunState.EStop;
+    private bool CanSignal() => Online && Run != RunState.EStop;
 
     [RelayCommand(CanExecute = nameof(CanRun))]
     private void StartRun() => SendRunCommand(Cmds.Run);
@@ -152,6 +161,12 @@ public sealed partial class MainViewModel : PageViewModel
         switch (e.PropertyName)
         {
             case nameof(LineStore.State): UpdateState(); break;
+            case nameof(LineStore.Connection):
+                NotifyRunButtons();
+                MagRefilledCommand.NotifyCanExecuteChanged();
+                BinEmptiedCommand.NotifyCanExecuteChanged();
+                PalletReturnedCommand.NotifyCanExecuteChanged();
+                break;
             case nameof(LineStore.Counters): UpdateCounters(); break;
             case nameof(LineStore.Discs): UpdateDiscs(); break;
             case nameof(LineStore.Pallets): UpdatePallets(); break;

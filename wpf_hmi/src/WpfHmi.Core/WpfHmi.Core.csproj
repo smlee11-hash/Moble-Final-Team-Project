@@ -8,5 +8,10 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.Options" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="MQTTnet" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- R1 공통 타입 (팀 저장소 contracts/dotnet, R1 회신: 프로젝트 참조) -->
+    <ProjectReference Include="..\..\..\contracts\dotnet\LineContracts.csproj" />
   </ItemGroup>
 </Project>

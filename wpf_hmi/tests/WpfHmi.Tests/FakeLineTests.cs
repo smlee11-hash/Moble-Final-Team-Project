@@ -34,6 +34,16 @@ public class FakeLineTests
     private static CommandAck Final(List<LineMessage> msgs)
         => msgs.OfType<AckMessage>().Select(m => m.Ack).Last(a => a.Status != AckStatus.Ack);
 
+    /// <summary>일시정지를 보내고 PAUSED가 될 때까지 (R1과 같게: 라인이 비면 PAUSED + DONE).</summary>
+    internal static (CommandAck Final, List<LineMessage> Msgs) PauseUntilPaused(FakeLine line, double maxSec = 120)
+    {
+        var c = new LineCommand($"P{++cmdNo}", DateTimeOffset.Now, "test", Cmds.Pause);
+        var msgs = line.Handle(c).ToList();
+        for (var t = 0.0; t < maxSec && line.Run != RunState.Paused; t += 0.1) msgs.AddRange(line.Step(0.1));
+        msgs.AddRange(Run(line, 0.2));
+        return (msgs.OfType<AckMessage>().Select(m => m.Ack).Last(a => a.CmdId == c.CmdId), msgs);
+    }
+
     private static IEnumerable<LineEvent> Events(IEnumerable<LineMessage> msgs) => msgs.OfType<EventMessage>().Select(m => m.Event);
 
     [Fact]
@@ -66,16 +76,87 @@ public class FakeLineTests
     }
 
     [Fact]
-    public void 일시정지하면_새_공급이_멈춘다()
+    public void 일시정지는_비우는_중을_거쳐_라인이_비면_PAUSED와_완료가_온다()
     {
         var line = new FakeLine(Quiet());
         Run(line, 30);
-        var ack = Final(Send(line, Cmds.Pause));
-        Assert.Equal(AckStatus.Done, ack.Status);
+        Assert.NotEmpty(line.Discs);
         var input = line.Input;
-        Run(line, 60);
+
+        var first = line.Handle(new LineCommand("PZ-1", DateTimeOffset.Now, "test", Cmds.Pause)).Concat(Run(line, 0.5)).ToList();
+        Assert.Equal(RunState.Draining, line.Run);                                    // 바로 PAUSED가 아님 (R1 11-17 ②)
+        Assert.DoesNotContain(first.OfType<AckMessage>(), m => m.Ack.Status != AckStatus.Ack);   // 완료는 아직
+
+        var rest = new List<LineMessage>();
+        for (var i = 0; i < 1200 && line.Run != RunState.Paused; i++) rest.AddRange(line.Step(0.1));
         Assert.Equal(RunState.Paused, line.Run);
+        Assert.Empty(line.Discs);
+        Assert.Contains(rest.OfType<AckMessage>(), m => m.Ack is { CmdId: "PZ-1", Status: AckStatus.Done });
+        Assert.DoesNotContain(Events(rest), e => e.Type == "DRAIN_DONE");
+        Assert.Equal(input, line.Input);                                               // 새 공급 없음
+        Run(line, 30);
         Assert.Equal(input, line.Input);
+    }
+
+    [Fact]
+    public void 일시정지_처리_중에는_운전_일시정지_비우기를_거부한다()
+    {
+        var line = new FakeLine(Quiet());
+        Run(line, 30);
+        line.Handle(new LineCommand("PZ-2", DateTimeOffset.Now, "test", Cmds.Pause));
+        Assert.Equal(AckStatus.Err, Final(Send(line, Cmds.Run)).Status);
+        Assert.Equal(AckStatus.Err, Final(Send(line, Cmds.Pause)).Status);
+        Assert.Equal(AckStatus.Err, Final(Send(line, Cmds.Drain)).Status);
+    }
+
+    [Fact]
+    public void 일시정지_중에는_비우기를_거부한다()
+    {
+        var line = new FakeLine(Quiet());
+        Run(line, 30);
+        Assert.Equal(AckStatus.Done, PauseUntilPaused(line).Final.Status);
+        var refused = Final(Send(line, Cmds.Drain));
+        Assert.Equal(AckStatus.Err, refused.Status);                                 // R1 11-17 ①: 운전 중에만
+        Assert.Equal("운전 중에만 비울 수 있습니다", refused.Reason);
+    }
+
+    [Fact]
+    public void 비우는_중_운전은_비우기를_취소하고_DRAIN_DONE을_보내지_않는다()
+    {
+        var line = new FakeLine(Quiet());
+        Run(line, 40);
+        Assert.Equal(AckStatus.Done, Final(Send(line, Cmds.Drain)).Status);
+        Assert.Equal(RunState.Draining, line.Run);
+        Assert.Equal(AckStatus.Done, Final(Send(line, Cmds.Run)).Status);
+        Assert.Equal(RunState.Running, line.Run);
+        var msgs = Run(line, 120);
+        Assert.DoesNotContain(Events(msgs), e => e.Type == "DRAIN_DONE");
+        Assert.Equal(RunState.Running, line.Run);
+    }
+
+    [Fact]
+    public void 비우는_중_일시정지는_PAUSED로_끝나고_DRAIN_DONE은_없다()
+    {
+        var line = new FakeLine(Quiet());
+        Run(line, 40);
+        Assert.Equal(AckStatus.Done, Final(Send(line, Cmds.Drain)).Status);
+        var (final, msgs) = PauseUntilPaused(line);
+        Assert.Equal(AckStatus.Done, final.Status);
+        Assert.Equal(RunState.Paused, line.Run);
+        Assert.DoesNotContain(Events(msgs), e => e.Type == "DRAIN_DONE");
+    }
+
+    [Fact]
+    public void 일시정지_처리_중_알람이_나면_일시정지는_거부로_끝난다()
+    {
+        var line = new FakeLine(Quiet());
+        Run(line, 30);
+        var msgs = line.Handle(new LineCommand("PZ-3", DateTimeOffset.Now, "test", Cmds.Pause)).ToList();
+        line.Inject("MARK_CAL");
+        msgs.AddRange(Run(line, 0.5));
+        var final = msgs.OfType<AckMessage>().Select(m => m.Ack).Last(a => a.CmdId == "PZ-3");
+        Assert.Equal(AckStatus.Err, final.Status);
+        Assert.Contains("알람", final.Reason);
     }
 
     [Fact]
@@ -161,7 +242,7 @@ public class FakeLineTests
         var line = new FakeLine(Quiet());
         Run(line, 3);
         Assert.Equal(AckStatus.Err, Final(Send(line, Cmds.SetMode, ("mode", "MANUAL"))).Status);
-        Send(line, Cmds.Pause);
+        PauseUntilPaused(line);
         Assert.Equal(AckStatus.Done, Final(Send(line, Cmds.SetMode, ("mode", "MANUAL"))).Status);
         Assert.Equal(ControlMode.Manual, line.Mode);
     }

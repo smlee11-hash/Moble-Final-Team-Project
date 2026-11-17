@@ -6,6 +6,9 @@
     <!-- Hosting 8.0.1이 쓰는 버전과 같게 (nuspec 확인) -->
     <PackageVersion Include="Microsoft.Extensions.Options" Version="8.0.2" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+    <!-- MQTT: R1 line_controller와 같은 버전 (R1 회신 11-16, nuget.org 확인 11-16). Server는 테스트 안 브로커용 -->
+    <PackageVersion Include="MQTTnet" Version="5.2.0.1603" />
+    <PackageVersion Include="MQTTnet.Server" Version="5.2.0.1603" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.1" />

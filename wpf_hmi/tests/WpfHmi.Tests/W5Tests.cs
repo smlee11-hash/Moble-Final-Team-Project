@@ -40,7 +40,7 @@ public class FakeManualTests
     {
         var line = new FakeLine(Opts());
         Run(line, 3);
-        Send(line, Cmds.Pause);
+        Assert.Equal(AckStatus.Done, FakeLineTests.PauseUntilPaused(line).Final.Status);
         Assert.Equal(AckStatus.Done, Send(line, Cmds.SetMode, ("mode", "MANUAL")).Status);
         return line;
     }
@@ -50,9 +50,12 @@ public class FakeManualTests
     {
         var line = new FakeLine(Opts());
         for (var i = 0; i < 400 && !line.Discs.Any(d => d.Location == DiscLocation.Gate); i++) line.Step(0.1);
-        // 게이트 앞에 원판이 생기면 바로 일시정지 → 수동
-        Send(line, Cmds.Pause);
-        Send(line, Cmds.SetMode, ("mode", "MANUAL"));
+        // 일시정지는 라인을 비운 뒤 멈추므로, 원판을 게이트 앞에 둔 채 멈추려면 비상정지 → 해제 → 확인 끝(원판 있음 = 일시정지)
+        line.Inject("ESTOP");
+        line.Inject("ESTOP_RELEASE");
+        Run(line, 3.5);
+        Assert.Equal(RunState.Paused, line.Run);
+        Assert.Equal(AckStatus.Done, Send(line, Cmds.SetMode, ("mode", "MANUAL")).Status);
         var waiting = line.Discs.FirstOrDefault(d => d.Location == DiscLocation.Gate);
         if (waiting is null) return;   // 이미 지나갔으면 이 시드에서는 확인할 게 없음
         Assert.Equal(AckStatus.Done, Manual(line, "gate", "open").Status);

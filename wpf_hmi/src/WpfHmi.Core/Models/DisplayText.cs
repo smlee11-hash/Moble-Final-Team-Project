@@ -15,6 +15,12 @@ public static class DisplayText
         _ => s.ToString(),
     };
 
+    /// <summary>위쪽 띠 운전 상태. 내가 보낸 일시정지가 진행 중인 DRAINING은 일시정지로 (R1 11-17 ②).</summary>
+    public const string PausingText = "일시정지 중 · 현재 원판 처리 후 정지";
+
+    public static string RunText(RunState s, bool pauseInProgress) =>
+        s == RunState.Draining && pauseInProgress ? PausingText : Of(s);
+
     public static Tone ToneOf(RunState s) => s switch
     {
         RunState.Running => Tone.Ok,

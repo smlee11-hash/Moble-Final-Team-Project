@@ -62,7 +62,7 @@ public sealed record PalletsInfo(IReadOnlyList<PalletInfo> Pallets, int Spare, i
 public sealed record LinkStatus(string Device, string Owner, string Address, bool Connected, int? LatencyMs, DateTime? LastSeen);
 
 /// <summary>line/cmd (보낼 것).</summary>
-public sealed record LineCommand(string CmdId, DateTime Ts, string User, string Cmd, IReadOnlyDictionary<string, string>? Args = null);
+public sealed record LineCommand(string CmdId, DateTimeOffset Ts, string User, string Cmd, IReadOnlyDictionary<string, string>? Args = null);
 
 /// <summary>line/cmd/ack.</summary>
 public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null);

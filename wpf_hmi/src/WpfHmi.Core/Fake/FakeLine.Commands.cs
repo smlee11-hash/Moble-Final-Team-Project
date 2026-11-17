@@ -45,17 +45,20 @@ public sealed partial class FakeLine
                 // 라인 옆 하드웨어 버튼을 누른 것처럼 (WPF에는 비상정지 버튼 없음)
                 if (Run != RunState.EStop)
                 {
+                    FailPause("비상정지로 일시정지가 중단됐습니다");
+                    _estopCheckUntil = -1;
                     SetRun(RunState.EStop);
                     Emit("OPERATOR", detail: "비상정지 버튼 눌림 — 모든 장치 정지");
                 }
                 break;
             case "ESTOP_RELEASE":
-                // 해제(RESUME) 뒤에는 알람 상태 → 작업자가 라인 점검 후 [확인] → 일시정지 (신호표 2절, 상태기계 1절)
-                if (Run == RunState.EStop)
+                // R1 11-17 ④: 해제해도 점검하는 동안은 ESTOP 유지, 해제 사실은 이벤트로.
+                // 점검이 끝나면 원판이 남았으면 PAUSED, 비었으면 IDLE → 작업자의 운전 요청을 기다림.
+                // TODO(R1): 점검 이벤트 type 이름 (정해질 때까지 OPERATOR)
+                if (Run == RunState.EStop && _estopCheckUntil < 0)
                 {
-                    SetRun(RunState.Alarm);
-                    _beforeAlarm = RunState.Paused;
-                    Raise("ESTOP", "비상정지가 해제됨. 라인 위 원판·장치 위치를 확인한 뒤 확인");
+                    _estopCheckUntil = _t + EStopCheckSec;
+                    Emit("OPERATOR", detail: "비상정지 해제 · 장비 상태 확인 중");
                 }
                 break;
         }
@@ -72,6 +75,13 @@ public sealed partial class FakeLine
         }
         _out.Add(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Ack)));
         var reason = Execute(cmd);
+        if (reason is null && cmd.Cmd == Cmds.Pause)
+        {
+            // R1과 같게: 완료(DONE)는 라인이 비어 PAUSED가 될 때 보낸다 (StepDrain)
+            _pauseCmdId = cmd.CmdId;
+            _done[cmd.CmdId] = new CommandAck(cmd.CmdId, AckStatus.Ack);
+            return Flush();
+        }
         var final = reason is null
             ? new CommandAck(cmd.CmdId, AckStatus.Done)
             : new CommandAck(cmd.CmdId, AckStatus.Err, reason);
@@ -92,14 +102,19 @@ public sealed partial class FakeLine
                 if (Run == RunState.Booting) return "시작 준비 중입니다";
                 if (Run == RunState.EStop) return "비상정지 해제가 먼저입니다";
                 if (Mode == ControlMode.Manual) return "수동 모드입니다. 자동으로 바꾼 뒤 운전하세요";
+                if (_pauseCmdId is not null) return "일시정지 처리 중입니다. 정지된 뒤 다시 운전하세요";
+                // 비우는 중 운전 = 비우기 취소, DRAIN_DONE은 보내지 않음 (R1 11-16 ③)
                 SetRun(RunState.Running);
                 return null;
             case Cmds.Pause:
+                // R1 11-17 ②: 공급을 멈추고(DRAINING) 진행 중인 원판을 처리한 뒤 PAUSED + DONE
+                if (_pauseCmdId is not null) return "이미 일시정지 처리 중입니다";
                 if (Run is not (RunState.Running or RunState.Draining)) return "운전 중이 아닙니다";
-                SetRun(RunState.Paused);
+                SetRun(RunState.Draining);
                 return null;
             case Cmds.Drain:
-                if (Run is not (RunState.Running or RunState.Paused)) return "운전 또는 일시정지 중에만 비울 수 있습니다";
+                // R1 11-17 ①: 비우기는 운전 중에만
+                if (Run != RunState.Running) return "운전 중에만 비울 수 있습니다";
                 SetRun(RunState.Draining);
                 return null;
             case Cmds.AlarmAck:
