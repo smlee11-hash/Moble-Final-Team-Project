@@ -57,14 +57,18 @@ jobs:
       - name: 패키지 설치 (robot_teach)
         run: python -m pip install -r robot_teach/requirements.txt
 
+      # 진단용 임시 명령 (원인 확인 뒤 python -m pytest robot_teach/tests 로 되돌림)
       - name: robot_teach 테스트
-        run: python -m pytest robot_teach/tests
+        run: python -X faulthandler -m pytest -v -s robot_teach/tests
 
+      # 세 묶음은 앞 단계가 실패해도 각각 실행해 결과를 모두 보이게 함 (취소 시에는 멈춤)
       - name: bench_tests 테스트 (실물 없이 순서·중단 조건)
+        if: success() || failure()
         run: python -m pytest robot_teach/bench_tests/tests
 
       # r4_comm_sim 은 따로 가상환경 (paho-mqtt + 시험용 amqtt 브로커)
       - name: r4_comm_sim 테스트
+        if: success() || failure()
         run: |
           python -m venv "$RUNNER_TEMP/r4venv"
           "$RUNNER_TEMP/r4venv/bin/python" -m pip install -r robot_teach/r4_comm_sim/requirements-dev.txt
