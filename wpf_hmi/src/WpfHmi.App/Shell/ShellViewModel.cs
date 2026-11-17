@@ -32,6 +32,7 @@ public sealed partial class ShellViewModel : ObservableObject
         var line = lineOptions.Value;
         OperatorName = string.IsNullOrWhiteSpace(line.Operator) ? "-" : line.Operator;
         IsFakeMode = line.IsFake;
+        BrokerText = $"MQTT {line.BrokerHost}";
         AlarmPage = alarm;
 
         Pages = [main, wafer, alarm, manual, stats, recipe];
@@ -103,6 +104,20 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] private bool _mqttConnected;
 
     public bool IsFakeMode { get; }
+    public bool IsMqttMode => !IsFakeMode;
+
+    /// <summary>mqtt 모드의 위쪽 칩: 어느 브로커에 붙는지.</summary>
+    public string BrokerText { get; }
+
+    /// <summary>
+    /// 라인 컨트롤러 ●/○/?. 가짜 라인은 연결 상태 그대로.
+    /// mqtt 모드는 R1이 살아 있는지 알 신호가 아직 없어 "?" (TODO(R1): 온라인 상태 + LWT 토픽, R1 11-17 후속).
+    /// </summary>
+    [ObservableProperty] private string _lineControllerDot = "○";
+
+    /// <summary>MQTT 연결이 끊겨 화면 값이 마지막으로 받은 값(오래됨)일 때.</summary>
+    [ObservableProperty] private bool _isStale;
+
     public string OperatorName { get; }
 
     [ObservableProperty] private DateTime _now;
@@ -115,7 +130,19 @@ public sealed partial class ShellViewModel : ObservableObject
 
     private void UpdateState()
     {
-        LineControllerConnected = _store.Connection == ConnectionState.Connected;
+        var connected = _store.Connection == ConnectionState.Connected;
+        if (IsFakeMode)
+        {
+            LineControllerConnected = connected;
+            LineControllerDot = connected ? "●" : "○";
+        }
+        else
+        {
+            MqttConnected = connected;
+            LineControllerConnected = connected;            // 글자 색만 (생존 신호가 오기 전까지 "?")
+            LineControllerDot = connected ? "?" : "○";
+            IsStale = !connected && _store.LastMessageAt is not null;
+        }
         var s = _store.State;
         if (s is null) return;
         var wasEStop = RunState == RunState.EStop;

@@ -10,9 +10,12 @@ public sealed class LineOptions
 
     public string Operator { get; set; } = "";
 
-    /// <summary>TODO(R1): 브로커 주소 확정.</summary>
+    /// <summary>MQTT 브로커 (R6 제공, R1 회신 11-16·11-17: 192.168.0.153:1883, 로그인 없음).</summary>
     public string BrokerHost { get; set; } = "";
     public int BrokerPort { get; set; } = 1883;
+
+    /// <summary>끊기면 1 → 2 → 4 … 이 초까지 늘려 가며 다시 연결. 임시 값.</summary>
+    public double ReconnectMaxSec { get; set; } = 10;
 
     /// <summary>TODO(R6): MES REST 주소 확정.</summary>
     public string MesBaseUrl { get; set; } = "";

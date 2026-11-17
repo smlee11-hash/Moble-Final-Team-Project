@@ -13,8 +13,10 @@ using WpfHmi.App.Shell;
 using WpfHmi.App.ViewModels;
 using WpfHmi.Core.Fake;
 using WpfHmi.Core.Mes;
+using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
 using WpfHmi.Core.Sources;
+using WpfHmi.Core.Sources.Mqtt;
 using WpfHmi.Core.Store;
 
 namespace WpfHmi.App;
@@ -71,11 +73,20 @@ public partial class App : Application
         services.PostConfigure<FakeOptions>(o => o.RobotPoses = builder.Configuration.GetSection("Line:RobotPoses").Get<string[]>() ?? []);
         services.Configure<UiOptions>(builder.Configuration.GetSection(UiOptions.Section));
 
-        // 데이터 공급: 설정으로만 가짜/진짜 교체. 진짜(MqttLineSource)는 W-7.
-        services.AddSingleton<FakeLineSource>();
-        services.AddSingleton<ILineSource>(sp => sp.GetRequiredService<FakeLineSource>());
-        services.AddSingleton<IFaultInjector>(sp => sp.GetRequiredService<FakeLineSource>());
-        // 지난 기록 조회: 가짜 MES (라인 메시지를 모아 둠). 진짜 MES REST는 W-8, TODO(R6)
+        // 데이터 공급: 설정(Line:Mode)으로만 가짜/진짜 교체. 화면·ViewModel 코드는 하나.
+        var isFake = !string.Equals(builder.Configuration["Line:Mode"], "mqtt", StringComparison.OrdinalIgnoreCase);
+        if (isFake)
+        {
+            services.AddSingleton<FakeLineSource>();
+            services.AddSingleton<ILineSource>(sp => sp.GetRequiredService<FakeLineSource>());
+            services.AddSingleton<IFaultInjector>(sp => sp.GetRequiredService<FakeLineSource>());
+        }
+        else
+        {
+            services.AddSingleton<ILineSource, MqttLineSource>();
+            services.AddSingleton<IFaultInjector, NoFaultInjector>();
+        }
+        // 지난 기록 조회: 가짜 MES (라인 메시지를 모아 둠 — mqtt 모드에서도 이번 실행 동안 받은 것). 진짜 MES REST는 W-8, TODO(R6)
         services.AddSingleton<IMesClient>(sp =>
         {
             var file = Path.Combine(AppContext.BaseDirectory, sp.GetRequiredService<IOptions<FakeOptions>>().Value.RecipeFile);
@@ -103,8 +114,7 @@ public partial class App : Application
         var line = _host.Services.GetRequiredService<IOptions<LineOptions>>().Value;
         _log.LogInformation("시작: 모드 {Mode}, 작업자 {Operator}, 로그 {Log}", line.Mode, line.Operator, _fileLog.CurrentPath);
         if (!line.IsFake)
-            MessageBox.Show("MQTT 연결(Line:Mode=mqtt)은 아직 만들지 않았습니다 (W-7 단계).\n가짜 라인으로 실행합니다.",
-                "웨이퍼 검사 라인", MessageBoxButton.OK, MessageBoxImage.Information);
+            _log.LogInformation("MQTT 브로커 {Host}:{Port}, 실행 {RunId}", line.BrokerHost, line.BrokerPort, AppRun.Id);
 
         var window = _host.Services.GetRequiredService<ShellWindow>();
         FitToScreen(window, _host.Services.GetRequiredService<IOptions<UiOptions>>().Value);

@@ -50,12 +50,23 @@
                             ToolTip="개발용 오류 넣기 (가짜 라인만): Ctrl+Shift+F1 받침 지연 · F2 받침 도착 실패 · F3 집기 1회 실패 · F4 집기 2회 실패 · F5 수거함 가득 · F6 공급 걸림 · F7 카메라1 끊김 · F8 통신 끊김 · F9 플로터 멈춤 · F10 번호 불일치 · F11 같은 위치 불량 연속 · F12 마킹 보정 / Ctrl+Shift+E 비상정지 누름 · Ctrl+Shift+R 비상정지 해제">
                         <TextBlock Style="{StaticResource T.Chip}" Text="가짜 라인" FontWeight="Bold" Foreground="{StaticResource B.Text}" />
                     </Border>
+                    <Border Style="{StaticResource Chip}"
+                            Visibility="{Binding IsMqttMode, Converter={StaticResource BoolToVis}}"
+                            ToolTip="실제 라인 컨트롤러(R1)와 MQTT로 연결. 끊기면 자동으로 다시 연결합니다.">
+                        <TextBlock Style="{StaticResource T.Chip}" Text="{Binding BrokerText}" />
+                    </Border>
+                    <Border Style="{StaticResource Chip}" Background="{StaticResource B.Ng}"
+                            Visibility="{Binding IsStale, Converter={StaticResource BoolToVis}}"
+                            ToolTip="MQTT 연결이 끊겨 화면 값은 마지막으로 받은 값입니다. 다시 연결되면 바로 새 값으로 바뀝니다. 끊긴 동안 운전 버튼은 잠깁니다.">
+                        <TextBlock Style="{StaticResource T.Chip}" Text="■ 연결 끊김 · 화면 값 오래됨" FontWeight="Bold" Foreground="White" />
+                    </Border>
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,12,0"
-                               Foreground="{Binding LineControllerConnected, Converter={StaticResource ConnBrush}}">
-                        <Run Text="라인 컨트롤러" /> <Run Text="{Binding LineControllerConnected, Mode=OneWay, Converter={StaticResource ConnDot}}" />
+                               Foreground="{Binding LineControllerConnected, Converter={StaticResource ConnBrush}}"
+                               ToolTip="가짜 라인: 연결 상태. MQTT: R1 생존 신호가 정해지기 전까지 ? (TODO(R1))">
+                        <Run Text="라인 컨트롤러" /> <Run Text="{Binding LineControllerDot, Mode=OneWay}" />
                     </TextBlock>
                     <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,12,0"
                                Foreground="{Binding MesConnected, Converter={StaticResource ConnBrush}}">

@@ -1,0 +1,113 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using WpfHmi.Core.Models;
+using C = Moble.LineContracts;
+
+namespace WpfHmi.Core.Sources.Mqtt;
+
+/// <summary>
+/// MQTT JSON ↔ 화면 모델 변환은 여기 한 곳에서만 한다 (계획서 W-7 2절).
+/// - R1 공통 타입이 있는 토픽(state·cmd·cmd/ack·equip·event·alarm)은 <c>Moble.LineContracts</c> + <c>LineMessageJson.Options</c>로 읽고 쓴다.
+/// - 공통 타입이 아직 없는 토픽(discs·counters·pallets·link)과 검사 결과(event.inspection)는 WPF 데이터목록 v0.2 필드 이름으로 읽는다.
+/// - 시각은 R1이 UTC로 보냄 (R1 11-17 ③) → 화면은 이 PC 시각(한국 시각)으로 바꿔서 쓴다.
+/// - 모르는 토픽은 null, 깨진 JSON·모르는 값은 예외 → 부르는 쪽이 로그만 남기고 버린다.
+/// </summary>
+public static class LineMapper
+{
+    public const string EquipPrefix = C.LineTopics.EquipmentPrefix;
+
+    /// <summary>WPF가 구독하는 토픽 (데이터목록 v0.2 1절 + 명령 응답).</summary>
+    public static IReadOnlyList<string> SubscribeTopics { get; } =
+    [
+        C.LineTopics.State, EquipPrefix + "+", C.LineTopics.Alarms, C.LineTopics.Event,
+        "line/discs", "line/counters", "line/pallets", "line/link", C.LineTopics.CommandAck,
+    ];
+
+    public static string CommandTopic => C.LineTopics.Command;
+
+    /// <summary>공통 타입이 없는 v0.2 토픽용: camelCase 키, 열거형은 대문자 + 밑줄 (MAIN_BELT, IN_FLIGHT, OK).</summary>
+    private static readonly JsonSerializerOptions V02 = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseUpper, allowIntegerValues: false) },
+    };
+
+    // ===================== 보내기 =====================
+
+    public static byte[] ToPayload(LineCommand cmd)
+    {
+        var body = new C.LineCommand(cmd.CmdId, cmd.Ts, cmd.User, cmd.Cmd, cmd.Args);
+        return JsonSerializer.SerializeToUtf8Bytes(body, C.LineMessageJson.Options);
+    }
+
+    // ===================== 받기 =====================
+
+    /// <summary>받은 메시지를 화면 모델로. 모르는 토픽이면 null.</summary>
+    public static LineMessage? Map(string topic, ReadOnlySpan<byte> payload)
+    {
+        if (topic.StartsWith(EquipPrefix, StringComparison.Ordinal))
+        {
+            var key = topic[EquipPrefix.Length..];
+            var e = Read<C.EquipmentStatus>(payload);
+            return new EquipMessage(new EquipStatus(key, Enum<EquipState>(e.State), e.Sub ?? ""));
+        }
+        return topic switch
+        {
+            C.LineTopics.State => new StateMessage(ToState(Read<C.LineStateInfo>(payload))),
+            C.LineTopics.CommandAck => new AckMessage(ToAck(Read<C.CommandAck>(payload))),
+            C.LineTopics.Event => new EventMessage(ToEvent(payload)),
+            C.LineTopics.Alarms => new AlarmsMessage(Read<C.ActiveAlarm[]>(payload).Select(ToAlarm).ToList()),
+            "line/discs" => new DiscsMessage(ReadV02<List<DiscPosition>>(payload)),
+            "line/counters" => new CountersMessage(ReadV02<LineCounters>(payload)),
+            "line/pallets" => new PalletsMessage(ReadV02<PalletsInfo>(payload)),
+            "line/link" => new LinksMessage(ReadV02<List<LinkStatus>>(payload).Select(l => l with { LastSeen = l.LastSeen?.ToLocalTime() }).ToList()),
+            _ => null,
+        };
+    }
+
+    public static string Text(ReadOnlySpan<byte> payload) => Encoding.UTF8.GetString(payload);
+
+    private static T Read<T>(ReadOnlySpan<byte> payload)
+        => JsonSerializer.Deserialize<T>(payload, C.LineMessageJson.Options) ?? throw new JsonException("빈 본문");
+
+    private static T ReadV02<T>(ReadOnlySpan<byte> payload)
+        => JsonSerializer.Deserialize<T>(payload, V02) ?? throw new JsonException("빈 본문");
+
+    /// <summary>R1 열거형 → 화면 열거형 (이름이 같음). 모르는 값이면 예외 → 그 메시지는 버림.</summary>
+    private static TTo Enum<TTo>(System.Enum value) where TTo : struct, System.Enum
+        => System.Enum.TryParse<TTo>(value.ToString(), out var r) ? r : throw new JsonException($"모르는 값 {value}");
+
+    private static DateTime Local(DateTimeOffset ts) => ts.ToLocalTime().DateTime;
+
+    private static LineStateInfo ToState(C.LineStateInfo s)
+        => new(Enum<RunState>(s.Run), Enum<ControlMode>(s.Mode), s.Recipe ?? "-", s.RecipeVersion, s.Lot ?? "-", s.UptimeSec);
+
+    private static CommandAck ToAck(C.CommandAck a) => new(a.CmdId, Enum<AckStatus>(a.Status), a.Reason);
+
+    private static ActiveAlarm ToAlarm(C.ActiveAlarm a)
+        => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "");
+
+    private static LineEvent ToEvent(ReadOnlySpan<byte> payload)
+    {
+        var e = Read<C.LineEvent>(payload);
+        // 공통 타입에 검사 결과가 아직 없음 → v0.2 1-2절 inspection 필드가 있으면 따로 읽음 (TODO(R1): 공통 타입에 추가)
+        InspectionRecord? inspection = null;
+        using (var doc = JsonDocument.Parse(payload.ToArray()))
+        {
+            if (doc.RootElement.TryGetProperty("inspection", out var i) && i.ValueKind == JsonValueKind.Object)
+            {
+                var v = i.Deserialize<InspectionV02>(V02) ?? throw new JsonException("inspection");
+                inspection = new InspectionRecord(e.Disc ?? 0, Local(e.Ts), v.Result,
+                    v.Dies?.Select(d => new DieResult(d.Name, d.State, d.XMm, d.YMm)).ToList() ?? [],
+                    v.AngleDeg, v.ProcMs, v.FailReason);
+            }
+        }
+        return new LineEvent(e.Id, Local(e.Ts), e.Type, e.Disc, inspection, e.To, e.Detail,
+            e.Level is { } l ? Enum<AlarmLevel>(l) : null, e.AlarmId, e.User);
+    }
+
+    private sealed record InspectionV02(InspectResult Result, List<DieV02>? Dies, double AngleDeg, int ProcMs, string? FailReason);
+    private sealed record DieV02(string Name, DieState State, double? XMm, double? YMm);
+}

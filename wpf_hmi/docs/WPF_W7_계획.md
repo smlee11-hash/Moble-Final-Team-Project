@@ -124,6 +124,8 @@
   - 명령 JSON 형식과 QoS
   - 깨진 JSON이 와도 화면이 멈추지 않음
 
+> **진행 (11-17)**: 7-1 완료. 7-2와 7-3은 공통 타입이 이미 main에 있어 한 번에 끝냄 (진행 기록: `WPF_계획_v0.1.md` 10절). R1 실제 프로그램 + 이 PC 브로커로 시험 1·2와 재연결 확인함. 다음은 7-4.
+
 ### 7-3. 공통 타입 연결 (R1이 `contracts/dotnet`을 push한 뒤)
 
 - 참조: Core에 `<ProjectReference Include="..\..\..\contracts\dotnet\LineContracts.csproj" />`

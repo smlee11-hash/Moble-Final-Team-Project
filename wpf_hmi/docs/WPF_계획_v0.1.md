@@ -392,3 +392,12 @@ interface ILineSource : IAsyncDisposable
 - 가짜 라인을 R1과 같게: 일시정지는 라인이 비면 PAUSED + 완료(알람·비상정지면 거부), 일시정지 중 비우기 거부, 비상정지 해제 → ESTOP 유지 + "해제 · 장비 상태 확인 중" → 3 s 뒤 원판 있으면 일시정지·없으면 정지 가능 (이벤트 type은 TODO(R1), 지금 OPERATOR)
 - 팔레트 칸 표기는 그대로 (`팔레트 A-1`, R1과 같음)
 - 테스트 148개 통과, 빌드 경고 0. 화면 확인: 일시정지 → 14초 뒤 일시정지 완료, 그동안 버튼 잠김
+
+### W-7 7-2 MQTT 연결 + 7-3 공통 타입 (11-17)
+- 공통 타입이 이미 main에 있어 7-2와 7-3을 한 번에: Core가 `contracts/dotnet/LineContracts.csproj` 참조, MQTTnet 5.2.0.1603
+- `Sources/Mqtt/MqttLineSource`: 접속(클라이언트 `wpf-hmi-{실행 4자}`), 끊기면 1→2→4…최대 `Line:ReconnectMaxSec`(10 s)로 다시 연결, 붙을 때마다 9개 토픽 다시 구독, `line/cmd` QoS 1·Retain 끔, 끊겨 있으면 안 보냄(자동 재전송 없음)
+- `Sources/Mqtt/LineMapper`: state·cmd·ack·equip·event·alarm은 공통 타입 + `LineMessageJson.Options`, discs·counters·pallets·link·event.inspection은 v0.2 이름. UTC 시각 → 이 PC 시각. 깨진 JSON·모르는 값은 로그만 남기고 버림
+- 화면: 위쪽 칩 "MQTT 192.168.0.153", MQTT ●○, 라인 컨트롤러는 생존 신호 전까지 "?"(TODO(R1)), 끊기면 "■ 연결 끊김 · 화면 값 오래됨" + 운전 버튼·작업자 신호 잠금. 시작 때 뜨던 "아직 안 만듦" 안내 창 삭제
+- `run_hmi.bat`(ASCII), `appsettings.json` 브로커 192.168.0.153:1883
+- 테스트 166개 통과 (변환 13개 + 테스트 안 브로커 6개: 유지 메시지, 명령 QoS·Retain, 깨진 JSON, 브로커 껐다 켜기, 브로커 없음, 주소 빔)
+- **R1 실제 프로그램으로 확인** (이 PC에 브로커를 띄우고 `line_controller` 기본 실행 + `run_hmi` 같은 설정): ① 준비됨 → 운전 → ACK·DONE·RUNNING, R1 콘솔 `MAIN_RUN` 1번 ② 준비 안 됨 → "거부: R2 공급·컨베이어가 준비되지 않았습니다.", 정지 가능 유지 ③ 브로커 끔 → "연결 끊김 · 오래됨"·버튼 잠김, 다시 켬 → 자동 재연결

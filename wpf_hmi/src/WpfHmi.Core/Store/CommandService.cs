@@ -71,7 +71,7 @@ public sealed partial class CommandService : ObservableObject
         _source = source;
         _ui = ui;
         _options = options.Value;
-        RunId = Random.Shared.Next(0x10000).ToString("x4");
+        RunId = AppRun.Id;
         _prefix = $"W{DateTime.Now:yyyyMMdd'T'HHmmss}-{RunId}";
         store.AckReceived += OnAck;
     }

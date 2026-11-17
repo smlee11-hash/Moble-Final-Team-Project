@@ -1,7 +1,7 @@
 # CLAUDE.md — WPF 운전 화면 (R7 이성민)
 
 > Claude Code가 매번 읽는 설명서. 결정이 바뀌면 여기부터 고친다.
-> **지금 상태 (2026-11-12): W-1~W-6 완료 후 개발 잠시 중단.** 팀원 결과(R1 Contracts·토픽, R6 MES REST, 카메라 방식)를 기다리는 중. 의논·방향·사용법은 Cowork에서 진행. 다시 시작할 때는 `docs/WPF_인계_Cowork_2026-11-12.md`부터 읽기.
+> **지금 상태 (2026-11-17): W-7(MQTT로 R1과 연결) 진행 중** — 계획 `docs/WPF_W7_계획.md`. 7-1 명령 규칙·7-2 MQTT 연결(공통 타입 포함) 완료, 다음은 7-4 첫 시험 준비(R1 제안 11-18). MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
 > **처음이면 `docs/프로젝트_배경.md`부터 읽기** — 라인 전체 흐름, 4층 구조, 7명 역할, 지금 상황이 정리돼 있다. 확정 문서 원본은 `docs/시스템구조_역할분담_v0.3.md`.
 
 ## 1. 무엇을 만드나
@@ -15,7 +15,8 @@
 ## 2. 기술 (버전은 `Directory.Packages.props` 한 곳에 고정, nuget.org에서 확인한 값)
 - 대상 `net8.0-windows`(Core는 `net8.0`). 이 PC는 .NET 8 SDK 없이 SDK 10.0.301로 빌드(런타임 8.0.28 있음)
 - MVVM: CommunityToolkit.Mvvm 8.4.2 / DI·설정·로그: Microsoft.Extensions.Hosting 8.0.1 (+ Options 8.0.2, Logging.Abstractions 8.0.2)
-- MQTT: **MQTTnet** — 아직 안 넣음(W-7). R1과 같은 주 버전으로 맞출 것 (5.x는 자동 재연결 클라이언트 없음)
+- MQTT: **MQTTnet 5.2.0.1603** (R1과 같은 버전, W-7). 5.x는 자동 재연결이 없어 `MqttLineSource`가 직접 다시 붙음. 테스트는 MQTTnet.Server 5.2.0.1603으로 테스트 안 브로커
+- R1 공통 타입: `..\contracts\dotnet\LineContracts.csproj` 프로젝트 참조 (네임스페이스 `Moble.LineContracts`). 화면 모델과의 변환은 `Sources/Mqtt/LineMapper` 한 곳
 - JSON: System.Text.Json
 - 그래프: 라이브러리 없이 XAML 도형(⑤ 통계 막대·다이 진하기)
 - 테스트: xUnit 2.9.3 + xunit.runner.visualstudio 4.0.1 + Microsoft.NET.Test.Sdk 18.11.1 (Core·가짜 라인·ViewModel)
@@ -26,6 +27,7 @@ WpfHmi.sln  Directory.Build.props  Directory.Packages.props  run_hmi_fake.bat
 src/WpfHmi.Core/   (WPF 없음 → 테스트 쉬움)
   Models/    임시 모델(LineModels), DisplayText(한국어 문구), AlarmCatalog(알람 코드→제목·조치), ManualActions, LineFlow
   Sources/   ILineSource · IFaultInjector · IUiDispatcher
+    Mqtt/    MqttLineSource(접속·재연결·구독·발행) · LineMapper(JSON ↔ 화면 모델, 공통 타입 사용)
   Fake/      FakeLine(한 걸음씩 도는 시뮬, 시드 재현) · FakeLineSource(타이머)
   Store/     LineStore(현재 상태) · CommandService(번호·ACK·완료/거부/응답 없음) · EventText
   Mes/       IMesClient · FakeMesClient(원판·알람 이력, 레시피, KPI) · Recipes · Kpi
@@ -69,6 +71,8 @@ screenshots/ logs/   (git 제외)
 
 ## 7. 실행·시험
 - `run_hmi_fake.bat` 더블클릭 = 빌드 후 가짜 라인으로 실행. 뒤에 옵션을 붙일 수 있음 (예: `--Fake:SpeedFactor=3 --Fake:FastScenario=true`)
+- `run_hmi.bat` = 빌드 후 MQTT로 실행 (`Line:BrokerHost` 192.168.0.153:1883). 다른 브로커면 `run_hmi.bat --Line:BrokerHost=127.0.0.1`. 받은 JSON 원문까지 보려면 `--Logging:LogLevel:Default=Debug`
+- 명령 대기 시간: `Line:AckTimeoutSec`(응답 없음), `Line:DoneTimeoutSec`(명령별, 결과 확인 중) — 임시 값, TODO(R1) 연동 시험
 - 개발용 오류 넣기(가짜 라인만): Ctrl+Shift+F1~F12 — 목록은 위쪽 "가짜 라인" 칩에 마우스를 올리면 나옴
 - 로그: `wpf_hmi\logs\날짜.log` (시작·종료·연결·운전 상태·알람·명령 결과). 화면 오류는 안내 창 후 계속 동작
 - 테스트: `dotnet test` (가짜 라인·상태 보관·명령·가짜 MES·화면 ViewModel)
