@@ -90,6 +90,14 @@ public sealed partial class FakeLine
         return Flush();
     }
 
+    /// <summary>결과 조회 (R1과 같게): 기록이 있으면 그 응답, 없으면 found=false. 명령은 다시 실행하지 않는다.</summary>
+    public IReadOnlyList<LineMessage> QueryResult(string cmdId)
+    {
+        var previous = _done.GetValueOrDefault(cmdId);
+        _out.Add(new ResultMessage(new CommandResult(cmdId, previous is not null, previous?.Status, previous?.Reason)));
+        return Flush();
+    }
+
     private string? Arg(LineCommand c, string key) => c.Args is not null && c.Args.TryGetValue(key, out var v) ? v : null;
 
     /// <summary>실행하고, 거부면 이유(한국어)를 돌려준다.</summary>

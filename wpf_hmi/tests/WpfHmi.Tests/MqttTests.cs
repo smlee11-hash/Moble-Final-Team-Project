@@ -161,7 +161,8 @@ public class MqttLineSourceTests
             };
             await _c.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", port).Build());
             await _c.SubscribeAsync(new MqttClientFactory().CreateSubscribeOptionsBuilder()
-                .WithTopicFilter(t => t.WithTopic("line/cmd").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)).Build());
+                .WithTopicFilter(t => t.WithTopic("line/cmd").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce))
+                .WithTopicFilter(t => t.WithTopic("line/cmd/result/get").WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)).Build());
         }
 
         public Task Publish(string topic, string json, bool retain = false) => _c.PublishAsync(new MqttApplicationMessageBuilder()
@@ -234,6 +235,39 @@ public class MqttLineSourceTests
 
         await r1.Publish("line/cmd/ack", $$"""{"cmdId":"{{sent.CmdId}}","status":"ACK"}""");
         await r1.Publish("line/cmd/ack", $$"""{"cmdId":"{{sent.CmdId}}","status":"DONE"}""");
+        await Until(() => sent.Done);
+        Assert.Equal("운전 · 완료", sent.Text);
+    }
+
+    [Fact]
+    public async Task 완료가_안_오면_결과를_조회하고_R1_답으로_완료가_된다()
+    {
+        var port = FreePort();
+        using var broker = await StartBroker(port);
+        await using var r1 = new FakeR1();
+        await r1.ConnectAsync(port);
+
+        await using var src = Source(port);
+        var store = new LineStore(src, new ImmediateDispatcher());
+        var commands = new CommandService(src, store, new ImmediateDispatcher(),
+            Options.Create(new LineOptions { Operator = "테스트", AckTimeoutSec = 2, DoneTimeoutSec = new() { ["Default"] = 2.5 } }));
+        await src.StartAsync();
+        await Until(() => src.Connection == ConnectionState.Connected);
+
+        var sent = commands.Send(Cmds.Run);
+        await Until(() => !r1.Commands.IsEmpty);
+        await r1.Publish("line/cmd/ack", $$"""{"cmdId":"{{sent.CmdId}}","status":"ACK"}""");   // DONE은 일부러 안 보냄
+
+        await Until(() => r1.Commands.Count >= 2);                             // 시간 초과 → 결과 조회
+        var all = r1.Commands.ToArray();
+        Assert.Single(all, c => c.Topic == "line/cmd");                        // 명령은 다시 보내지 않음
+        var get = Assert.Single(all, c => c.Topic == "line/cmd/result/get");
+        Assert.False(get.Retain);
+        Assert.Equal(MqttQualityOfServiceLevel.AtLeastOnce, get.Qos);
+        using (var doc = JsonDocument.Parse(get.Json))
+            Assert.Equal(sent.CmdId, doc.RootElement.GetProperty("cmdId").GetString());
+
+        await r1.Publish("line/cmd/result", $$"""{"cmdId":"{{sent.CmdId}}","found":true,"status":"DONE"}""");
         await Until(() => sent.Done);
         Assert.Equal("운전 · 완료", sent.Text);
     }

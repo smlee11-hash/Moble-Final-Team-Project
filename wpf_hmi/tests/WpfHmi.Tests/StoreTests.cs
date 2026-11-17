@@ -9,9 +9,25 @@ namespace WpfHmi.Tests;
 /// <summary>보낸 명령을 기록만 하고 응답은 테스트가 직접 넣는 소스.</summary>
 internal sealed class StubSource : ILineSource
 {
+    public StubSource(ConnectionState initial = ConnectionState.Connected) => Connection = initial;
+
     public List<LineCommand> Sent { get; } = [];
-    public ConnectionState Connection => ConnectionState.Connected;
-    public event Action<ConnectionState>? ConnectionChanged { add { } remove { } }
+
+    /// <summary>결과 조회로 물은 번호 (7-5).</summary>
+    public List<string> Queried { get; } = [];
+
+    /// <summary>결과 조회에 바로 답하기 (없으면 답 안 함 = 조회 응답 없음).</summary>
+    public Func<string, CommandResult?>? Answer { get; set; }
+
+    public ConnectionState Connection { get; private set; }
+    public event Action<ConnectionState>? ConnectionChanged;
+    public void SetConnection(ConnectionState c) { Connection = c; ConnectionChanged?.Invoke(c); }
+    public Task RequestResultAsync(string cmdId)
+    {
+        Queried.Add(cmdId);
+        if (Answer?.Invoke(cmdId) is { } r) Push(new ResultMessage(r));
+        return Task.CompletedTask;
+    }
     public event Action<LineMessage>? MessageReceived;
     public event Action<Exception>? Error { add { } remove { } }
     public void Push(LineMessage m) => MessageReceived?.Invoke(m);
@@ -107,17 +123,18 @@ public class CommandServiceTests
     }
 
     [Fact]
-    public async Task 받음_뒤_완료가_늦으면_결과_확인_중이고_늦게_온_완료는_반영한다()
+    public async Task 받음_뒤_완료가_늦으면_조회하고_답이_없으면_결과_미확인_늦게_온_완료는_반영한다()
     {
         var (src, svc) = Make(0.1, 0.3);
         var sent = svc.Send(Cmds.Run);
         src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
         await Task.Delay(700);
+        Assert.Equal([sent.CmdId], src.Queried);                               // 시간 초과 조회 1번
         Assert.True(sent.Unconfirmed);
         Assert.False(sent.Failed);
         Assert.True(sent.IsFinal);                                             // 버튼 잠금은 풀림
         Assert.Equal(Tone.Warn, sent.Tone);
-        Assert.StartsWith("운전 · 결과 확인 중", sent.Text);
+        Assert.StartsWith("운전 · 결과 미확인: 0.3 s 안에 완료가 오지 않음 · 조회 응답 없음 · 지금 라인:", sent.Text);
 
         src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Done)));
         Assert.True(sent.Done);

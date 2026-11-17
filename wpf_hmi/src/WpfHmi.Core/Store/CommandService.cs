@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,8 +11,9 @@ namespace WpfHmi.Core.Store;
 
 /// <summary>
 /// 보낸 명령 하나의 진행 상태.
-/// 보냄 → 받음 → 완료 / 거부. ACK가 안 오면 "응답 없음", ACK 뒤 완료가 안 오면 "결과 확인 중".
-/// 늦게 온 응답은 반영한다 (응답 없음 → 받음·완료·거부, 결과 확인 중 → 완료·거부).
+/// 보냄 → 받음 → 완료 / 거부. ACK가 안 오면 "응답 없음", 완료 대기 시간이 지나면 "결과 확인 중"(결과 조회)
+/// → 답이 없거나 R1에 기록이 없으면 "결과 미확인" (7-5).
+/// 늦게 온 응답은 언제든 반영한다.
 /// </summary>
 public sealed partial class SentCommand(string cmdId, string cmd, string label) : ObservableObject
 {
@@ -36,44 +38,62 @@ public sealed partial class SentCommand(string cmdId, string cmd, string label) 
     [NotifyPropertyChangedFor(nameof(Tone), nameof(IsFinal))]
     private bool _done;
 
-    /// <summary>ACK는 왔는데 완료 대기 시간 안에 DONE·ERR가 안 옴.</summary>
+    /// <summary>완료 대기 시간 안에 DONE·ERR가 안 옴 → 결과 확인 중 / 결과 미확인 / 받음(아직 처리 중).</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Tone), nameof(IsFinal))]
     private bool _unconfirmed;
 
     public bool Acked { get; internal set; }
 
-    /// <summary>더 기다리지 않는 상태 (버튼 잠금 해제 기준). 결과 확인 중도 포함.</summary>
+    /// <summary>더 기다리지 않는 상태 (버튼 잠금 해제 기준). 결과 확인 중·결과 미확인도 포함.</summary>
     public bool IsFinal => Done || Failed || Unconfirmed;
 
     public Tone Tone => Failed || Unconfirmed ? Tone.Warn : Done ? Tone.Ok : Tone.Neutral;
     public string Text => Reason is null ? $"{Label} · {Status}" : $"{Label} · {Status}: {Reason}";
+
+    // ---- 결과 조회 (7-5): 한 명령에 시간 초과 1번, 재연결 1번까지 ----
+    internal DateTime SentAt { get; } = DateTime.Now;
+    internal bool TimedOut { get; set; }
+    internal bool TimeoutQueried { get; set; }
+    internal bool ReconnectQueried { get; set; }
+    internal bool Querying { get; set; }
+    internal int QueryNo { get; set; }
 }
 
 /// <summary>
 /// 명령에 번호를 붙여 보내고 line/cmd/ack로 결과를 맞춘다.
 /// 번호: W{켠 날짜}T{켠 시각}-{실행별 4자}-{순번} (R1 11-16·11-17 합의).
+/// 놓친 결과는 line/cmd/result/get으로 조회한다 (7-5). <b>명령은 절대 다시 보내지 않는다.</b>
 /// </summary>
 public sealed partial class CommandService : ObservableObject
 {
+    /// <summary>결과를 기억하는 명령 수 (넘으면 끝난 것부터 잊음).</summary>
+    public const int MaxTracked = 20;
+
     private readonly ILineSource _source;
+    private readonly LineStore _store;
     private readonly IUiDispatcher _ui;
     private readonly LineOptions _options;
     private readonly ILogger _log;
     private readonly Dictionary<string, SentCommand> _pending = [];
     private readonly string _prefix;
     private int _seq;
+    private bool _everConnected;
 
     public CommandService(ILineSource source, LineStore store, IUiDispatcher ui, IOptions<LineOptions> options,
         ILogger<CommandService>? logger = null)
     {
         _log = logger ?? NullLogger<CommandService>.Instance;
         _source = source;
+        _store = store;
         _ui = ui;
         _options = options.Value;
         RunId = AppRun.Id;
         _prefix = $"W{DateTime.Now:yyyyMMdd'T'HHmmss}-{RunId}";
         store.AckReceived += OnAck;
+        store.ResultReceived += OnResult;
+        _everConnected = store.Connection == ConnectionState.Connected;
+        store.PropertyChanged += OnStoreChanged;
     }
 
     /// <summary>이번 실행을 구분하는 4자 (같은 초에 WPF가 여러 대 켜져도 번호가 겹치지 않게).</summary>
@@ -93,8 +113,7 @@ public sealed partial class CommandService : ObservableObject
     {
         var id = $"{_prefix}-{++_seq}";
         var sent = new SentCommand(id, cmd, label ?? DisplayText.CommandLabel(cmd));
-        _pending[id] = sent;
-        Last = sent;
+        Track(sent);
         var user = string.IsNullOrWhiteSpace(_options.Operator) ? "-" : _options.Operator;
         _log.LogInformation("명령 보냄 {CmdId} {Cmd} {Args} (작업자 {User})", id, cmd,
             args is null ? "" : string.Join(",", args.Select(a => $"{a.Key}={a.Value}")), user);
@@ -116,14 +135,29 @@ public sealed partial class CommandService : ObservableObject
     {
         if (_lastCommand is not { } last) return null;
         var sent = new SentCommand(last.Command.CmdId, last.Command.Cmd, $"{last.Label} (같은 번호 다시)");
-        _pending[sent.CmdId] = sent;
-        Last = sent;
+        Track(sent);
         _log.LogWarning("개발용: 같은 번호로 다시 보냄 {CmdId} {Cmd}", last.Command.CmdId, last.Command.Cmd);
         _ = _source.SendAsync(last.Command);
         _ = WatchAsync(sent);
         UpdatePause();
         return sent;
     }
+
+    private void Track(SentCommand sent)
+    {
+        // 기억하는 수를 넘으면 더 기다리지 않는 것 중 오래된 것부터 잊는다
+        while (_pending.Count >= MaxTracked)
+        {
+            var oldest = _pending.Values.Where(s => s.IsFinal).OrderBy(s => s.SentAt).FirstOrDefault()
+                         ?? _pending.Values.OrderBy(s => s.SentAt).First();
+            _pending.Remove(oldest.CmdId);
+        }
+        _pending[sent.CmdId] = sent;
+        Last = sent;
+    }
+
+    private bool IsCurrent(SentCommand sent) =>
+        _pending.TryGetValue(sent.CmdId, out var cur) && ReferenceEquals(cur, sent);
 
     private async Task WatchAsync(SentCommand sent)
     {
@@ -133,7 +167,7 @@ public sealed partial class CommandService : ObservableObject
         await Task.Delay(TimeSpan.FromSeconds(ackSec));
         _ui.Post(() =>
         {
-            if (sent.Acked || sent.IsFinal) return;
+            if (!IsCurrent(sent) || sent.Acked || sent.IsFinal || sent.Querying) return;
             sent.Status = "응답 없음";
             sent.Reason = $"{ackSec:0.#} s 안에 받음 응답이 없음";
             sent.Failed = true;
@@ -144,20 +178,135 @@ public sealed partial class CommandService : ObservableObject
         await Task.Delay(TimeSpan.FromSeconds(doneSec - ackSec));
         _ui.Post(() =>
         {
-            if (!_pending.ContainsKey(sent.CmdId)) return;   // 완료·거부로 이미 끝남
-            if (!sent.Acked)
+            if (!IsCurrent(sent)) return;   // 완료·거부로 이미 끝남
+            sent.TimedOut = true;
+            _log.LogWarning("명령 완료 대기 시간 지남 {CmdId} {Cmd} ({Sec} s)", sent.CmdId, sent.Cmd, doneSec);
+            if (sent.TimeoutQueried) return;
+            sent.TimeoutQueried = true;
+            if (sent.Querying)
             {
-                // 끝까지 ACK도 없음 → 더 기다리지 않음
-                _pending.Remove(sent.CmdId);
+                // 재연결 조회가 진행 중 → 그 답으로 판단 (조회를 겹쳐 보내지 않음)
+                sent.Unconfirmed = true;
+                UpdatePause();
                 return;
             }
-            sent.Status = "결과 확인 중";
-            sent.Reason = $"{doneSec:0.#} s 안에 완료가 오지 않음 — 라인 상태를 확인하세요";
-            sent.Unconfirmed = true;
-            _log.LogWarning("명령 결과 확인 중 {CmdId} {Cmd} ({Sec} s)", sent.CmdId, sent.Cmd, doneSec);
-            UpdatePause();
+            Query(sent, $"{doneSec:0.#} s 안에 완료가 오지 않음");
         });
     }
+
+    // ===================== 결과 조회 (7-5) =====================
+
+    private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(LineStore.Connection) || _store.Connection != ConnectionState.Connected) return;
+        if (!_everConnected)
+        {
+            _everConnected = true;   // 처음 연결은 조회하지 않음
+            return;
+        }
+        var targets = _pending.Values.Where(s => !s.ReconnectQueried).ToList();
+        if (targets.Count > 0)
+            _log.LogInformation("다시 연결됨 — 결과를 못 받은 명령 {Count}개 조회", targets.Count);
+        foreach (var sent in targets)
+        {
+            sent.ReconnectQueried = true;
+            Query(sent, "다시 연결됨");
+        }
+    }
+
+    private void Query(SentCommand sent, string why)
+    {
+        if (_store.Connection != ConnectionState.Connected)
+        {
+            MarkUnresolved(sent, $"{why} · 연결 끊김");
+            return;
+        }
+        sent.Querying = true;
+        var no = ++sent.QueryNo;
+        sent.Failed = false;
+        sent.Status = "결과 확인 중";
+        sent.Reason = $"{why} — 결과 조회 중";
+        if (sent.TimedOut) sent.Unconfirmed = true;   // 완료 대기가 끝났으면 버튼 잠금은 풂 (7-1과 같음)
+        UpdatePause();
+        _log.LogInformation("결과 조회 {CmdId} {Cmd} ({Why})", sent.CmdId, sent.Cmd, why);
+        _ = _source.RequestResultAsync(sent.CmdId);
+        _ = WaitQueryAsync(sent, no, why);
+    }
+
+    private async Task WaitQueryAsync(SentCommand sent, int no, string why)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(_options.AckTimeoutSec));
+        _ui.Post(() =>
+        {
+            if (!IsCurrent(sent) || !sent.Querying || sent.QueryNo != no) return;
+            sent.Querying = false;
+            if (sent.TimedOut)
+            {
+                MarkUnresolved(sent, $"{why} · 조회 응답 없음");
+                return;
+            }
+            // 아직 완료 대기 중 (재연결 조회) → 원래 상태로 두고 계속 기다림. 시간 초과 때 한 번 더 조회함
+            sent.Status = sent.Acked ? "받음" : "보냄";
+            sent.Reason = null;
+            _log.LogWarning("결과 조회 응답 없음 {CmdId} — 완료 대기 계속", sent.CmdId);
+        });
+    }
+
+    private void OnResult(CommandResult r)
+    {
+        // 내 목록에 없는 번호: 다른 WPF가 물은 답일 수 있음 → 무시
+        if (!_pending.TryGetValue(r.CmdId, out var sent)) return;
+        sent.Querying = false;
+        if (!r.Found)
+        {
+            MarkUnresolved(sent, "라인 컨트롤러에 기록 없음 (명령이 닿지 않았거나 R1이 다시 켜짐)");
+            return;
+        }
+        _log.LogInformation("결과 조회 답 {CmdId}: {Status} {Reason}", r.CmdId, r.Status, r.Reason);
+        switch (r.Status)
+        {
+            case AckStatus.Done or AckStatus.Err:
+                OnAck(new CommandAck(r.CmdId, r.Status.Value, r.Reason));
+                return;
+            case AckStatus.Ack:
+                sent.Acked = true;
+                sent.Failed = false;
+                sent.Reason = null;
+                if (sent.TimedOut)
+                {
+                    sent.Status = "받음 · 라인 컨트롤러가 아직 처리 중";
+                    sent.Unconfirmed = true;
+                }
+                else
+                {
+                    sent.Status = sent.Cmd == Cmds.Pause ? "받음 · 현재 원판 처리 후 정지" : "받음";
+                }
+                break;
+            default:
+                MarkUnresolved(sent, "조회 답에 상태가 없음");
+                return;
+        }
+        UpdatePause();
+    }
+
+    /// <summary>결과 미확인 (노랑) + 이유 + 지금 라인 상태. 목록에는 남겨 둠 → 늦게 온 응답·재연결 조회는 반영.</summary>
+    private void MarkUnresolved(SentCommand sent, string why)
+    {
+        sent.Querying = false;
+        sent.Failed = false;
+        sent.Status = "결과 미확인";
+        sent.Reason = $"{why} · 지금 라인: {LineNow(sent)}";
+        sent.Unconfirmed = true;
+        _log.LogWarning("명령 결과 미확인 {CmdId} {Cmd}: {Reason}", sent.CmdId, sent.Cmd, sent.Reason);
+        UpdatePause();
+    }
+
+    private string LineNow(SentCommand except) =>
+        _store.State is { } s
+            ? DisplayText.RunText(s.Run, _pending.Values.Any(p => p != except && p.Cmd == Cmds.Pause && !p.IsFinal))
+            : "알 수 없음";
+
+    // ===================== 응답 =====================
 
     private void OnAck(CommandAck ack)
     {
@@ -173,6 +322,7 @@ public sealed partial class CommandService : ObservableObject
                 break;
             case AckStatus.Done:
                 sent.Acked = true;
+                sent.Querying = false;
                 sent.Unconfirmed = false;
                 sent.Failed = false;
                 sent.Reason = null;
@@ -183,6 +333,7 @@ public sealed partial class CommandService : ObservableObject
                 break;
             case AckStatus.Err:
                 sent.Acked = true;
+                sent.Querying = false;
                 sent.Unconfirmed = false;
                 sent.Status = "거부";
                 sent.Reason = ack.Reason ?? "이유 없음";
