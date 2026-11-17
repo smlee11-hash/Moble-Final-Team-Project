@@ -10,7 +10,7 @@ namespace WaferMes.Services;
 /// MES 핵심: 라인 메시지를 받아 기록하고 판단한다.
 ///  · 원판 추적 (투입 → 검사 → 받침 → 로봇 → 팔레트 칸 / 보조 벨트 → 마킹 → 수거함 → 반출)
 ///  · 알람 관리 (발생·확인·해제, 처리자)
-///  · SPC 자동 보류 (같은 다이 위치 N장 연속 불량 → 공급 보류 명령 + 알람)
+///  · SPC (같은 다이 위치 N장 연속 불량): 기본은 경고만(SPC_WARN), SpcAutoHold=true면 공급 보류 명령 + 알람(SPC_HOLD)
 ///  · 팔레트·도크 맵, AGV 배차 (만재 → SWAP, ACK 재전송·시간 초과, AGV 1대 → 대기열)
 ///  · 설비 상태 구간 (SEMI E10 → OEE)
 ///  · R1(라인 컨트롤러)과의 약속 (R1↔R6 운전 설계): STATE? 응답, 이벤트 저장 확인(EVENT_SAVED), 교체 요청(SWAP_REQUEST) 진행 보고, 원판 보류(HOLD_DISC)
@@ -1032,16 +1032,19 @@ public sealed partial class MesService
 
     private void TriggerHold(Tx t, Lot? lot, string die, List<long> ids, int n, DateTime now)
     {
-        if (t.Scalar<long?>("SELECT id FROM holds WHERE released_at IS NULL AND die=@die LIMIT 1", new { die }) != null) return;
+        if (O.Rules.SpcAutoHold && t.Scalar<long?>("SELECT id FROM holds WHERE released_at IS NULL AND die=@die LIMIT 1", new { die }) != null) return;
         var nos = t.Q<int?>("SELECT disc_no FROM discs WHERE id IN @ids ORDER BY id", new { ids });
         var types = t.Q<string?>("SELECT defect_type FROM die_results WHERE disc_id IN @ids AND die=@die ORDER BY disc_id", new { ids, die });
         var detail = $"{die} 위치 {n}장 연속 불량 (원판 {string.Join(", ", nos)} / {string.Join(", ", types.Select(x => Names.DefectKo.GetValueOrDefault(x ?? "", x ?? "-")))})";
-        string? cmdId = null;
-        if (O.Rules.SpcAutoHold)
+        if (!O.Rules.SpcAutoHold)
         {
-            cmdId = NextCmdId();
-            LaterCmd(new { id = cmdId, cmd = "HOLD_FEED", reason = detail, ts = Fmt.IsoMs(now) });
+            // 경고만 (R1↔R6 협의 2026-11-17): 공급 계속, 원판 보류 표시·보류 기록 없음. 작업자가 「알람」에서 확인 → 해제
+            RaiseAlarm(t, "SPC_WARN", "WARN", "MES", $"inspect/{die}", null, detail, now);
+            Notify("hold", ("die", die), ("text", $"SPC 경고: {detail}"));
+            return;
         }
+        string? cmdId = NextCmdId();
+        LaterCmd(new { id = cmdId, cmd = "HOLD_FEED", reason = detail, ts = Fmt.IsoMs(now) });
         t.Exec("UPDATE discs SET on_hold=1 WHERE id IN @ids", new { ids });
         t.Exec("""
             INSERT INTO holds(rule_name,die,lot_id,disc_ids,detail,cmd_id,triggered_at)

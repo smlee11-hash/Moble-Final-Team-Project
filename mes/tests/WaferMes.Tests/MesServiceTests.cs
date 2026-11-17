@@ -17,6 +17,7 @@ public sealed class MesServiceTests : IDisposable
     }
 
     private readonly string _file = Path.Combine(Path.GetTempPath(), $"mes_test_{Guid.NewGuid():N}.db");
+    private readonly string _file2 = Path.Combine(Path.GetTempPath(), $"mes_test2_{Guid.NewGuid():N}.db");
     private DateTime _t = new(2026, 11, 12, 10, 0, 0);
     private readonly Capture _out = new();
     private readonly MesService _mes;
@@ -432,6 +433,46 @@ public sealed class MesServiceTests : IDisposable
     [Fact]
     public void Spc_auto_hold_is_off_by_default_until_policy_decided()
         => Assert.False(new RuleOptions().SpcAutoHold);
+
+    [Fact]
+    public async Task Spc_warn_only_keeps_feeding_and_marks_nothing_on_hold()
+    {
+        // 기본값(SpcAutoHold=false): 경고만 남기고 공급은 계속 (R1↔R6 협의 2026-11-17)
+        var o = new MesOptions { KpiPublishIntervalS = 0, Database = new DatabaseOptions { Provider = "sqlite", SqliteFile = _file2 } };
+        var db = new Db(o.Database);
+        db.Init(o, () => _t);
+        var outs = new Capture();
+        var mes = new MesService(o, db, outs, new LiveHub(), () => _t);
+        try
+        {
+            foreach (var no in new[] { 1, 2, 3 })
+            {
+                foreach (var (equip, name, extra) in new (string, string, object)[] {
+                    ("feeder", "EXIT_IR", new { value = 1 }),
+                    ("inspect", "INSPECTED", new { disc = no, result = "NG", angle_deg = 12.0, dies = NgDies() }) })
+                {
+                    Adv(0.5);
+                    var p = JsonNode.Parse(JsonSerializer.Serialize(extra))!.AsObject();
+                    p["name"] = name;
+                    await mes.HandleAsync($"line/{equip}/event", p.ToJsonString());
+                }
+            }
+            Assert.DoesNotContain(outs.Cmds("mes/line/cmd"), c => c.Str("cmd") == "HOLD_FEED");
+            Assert.Empty(outs.Cmds("line/cmd"));
+            using var t = db.BeginWrite();
+            var a = t.One<Alarm>("SELECT * FROM alarms WHERE code='SPC_WARN'")!;
+            Assert.Equal("WARN", a.Level);
+            Assert.Contains("D2", a.Message);
+            Assert.Null(t.One<Hold>("SELECT * FROM holds"));
+            Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE on_hold=1"));
+            Assert.Null(t.One<Alarm>("SELECT * FROM alarms WHERE code='SPC_HOLD'"));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            foreach (var f in new[] { _file2, _file2 + "-wal", _file2 + "-shm" }) try { File.Delete(f); } catch { }
+        }
+    }
 
     [Fact]
     public async Task Draft_topics_event_result_state_and_unknown_agv_state()
