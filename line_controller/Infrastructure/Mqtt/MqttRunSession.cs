@@ -16,11 +16,17 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         var factory = new MqttClientFactory();
+        var r1 = new LineLinkStatus("라인 컨트롤러 (C#)", "R1", $"MQTT {settings.Host}:{settings.Port}", true);
+        LineLinkStatus[] offline = [r1 with { Connected = false }];
         var options = new MqttClientOptionsBuilder()
             .WithClientId($"r1-{Guid.NewGuid():N}")
             .WithTcpServer(settings.Host, settings.Port)
             .WithCleanSession()
-            .WithTimeout(TimeSpan.FromSeconds(5));
+            .WithTimeout(TimeSpan.FromSeconds(5))
+            .WithWillTopic(LineTopics.Links)
+            .WithWillPayload(JsonSerializer.Serialize(offline, LineMessageJson.Options))
+            .WithWillQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+            .WithWillRetain(true);
 
         if (Environment.GetEnvironmentVariable("R1_MQTT_USERNAME") is { Length: > 0 } username)
             options.WithCredentials(username, Environment.GetEnvironmentVariable("R1_MQTT_PASSWORD") ?? "");
@@ -47,24 +53,30 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         };
 
         await client.ConnectAsync(options.Build(), cancellationToken);
-        var topics = line is null ? [LineTopics.Command, LineTopics.CommandResultRequest] : IntegratedLine.InputTopics;
-        var filters = factory.CreateSubscribeOptionsBuilder();
-        foreach (string topic in topics)
-            filters.WithTopicFilter(filter => filter.WithTopic(topic)
-                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce));
-        var subscription = await client.SubscribeAsync(filters.Build(), disconnected.Token);
-
-        if (subscription.Items.Any(item => (int)item.ResultCode >= 128))
-            throw new InvalidOperationException("MQTT 브로커가 운전 명령 또는 결과 조회 구독을 거부했습니다.");
-
-        await PublishAsync(client, LineTopics.State, line?.State ?? controller.State, retain: true, disconnected.Token);
-        if (line is not null)
-            await PublishAsync(client, LineTopics.Alarms, line.ActiveAlarms, retain: true, disconnected.Token);
-        Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · IDLE");
-
-        Task timer = line is null ? Task.CompletedTask : EnqueueTicksAsync(disconnected.Token);
+        Task timer = Task.CompletedTask;
         try
         {
+            var topics = line is null ? [LineTopics.Command, LineTopics.CommandResultRequest] : IntegratedLine.InputTopics;
+            var filters = factory.CreateSubscribeOptionsBuilder();
+            foreach (string topic in topics)
+                filters.WithTopicFilter(filter => filter.WithTopic(topic)
+                    .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce));
+            var subscription = await client.SubscribeAsync(filters.Build(), disconnected.Token);
+
+            if (subscription.Items.Any(item => (int)item.ResultCode >= 128))
+                throw new InvalidOperationException("MQTT 브로커가 운전 명령 또는 결과 조회 구독을 거부했습니다.");
+
+            await PublishAsync(client, LineTopics.State, line?.State ?? controller.State, retain: true, disconnected.Token);
+            if (line is not null)
+                await PublishAsync(client, LineTopics.Alarms, line.ActiveAlarms, retain: true, disconnected.Token);
+
+            // 운전 요청을 받을 준비가 된 뒤 R1을 온라인으로 표시한다.
+            r1 = r1 with { LastSeen = DateTimeOffset.UtcNow };
+            LineLinkStatus[] publishedLinks = line is null ? [r1] : [r1, .. line.DeviceLinks()];
+            await PublishAsync(client, LineTopics.Links, publishedLinks, retain: true, disconnected.Token);
+            Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · IDLE");
+            timer = line is null ? Task.CompletedTask : EnqueueTicksAsync(disconnected.Token);
+
             await foreach (RunEvent item in _events.Reader.ReadAllAsync(disconnected.Token))
             {
                 if (line is not null)
@@ -74,6 +86,12 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                         : line.Tick(disconnected.Token);
                     foreach (var entry in output)
                         await PublishAsync(client, entry.Topic, entry.Body, entry.Retain, disconnected.Token);
+                    LineLinkStatus[] links = [r1, .. line.DeviceLinks()];
+                    if (!publishedLinks.SequenceEqual(links))
+                    {
+                        await PublishAsync(client, LineTopics.Links, links, retain: true, disconnected.Token);
+                        publishedLinks = links;
+                    }
                     if (line.HasPendingOperator)
                         _events.Writer.TryWrite(new LineTick());
                     continue;
@@ -104,6 +122,20 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         {
             disconnected.Cancel();
             await timer;
+            if (client.IsConnected)
+            {
+                using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try
+                {
+                    // 정상 DISCONNECT를 보내면 브로커는 LWT를 발행하지 않는다. 종료 직전에 R1이 직접 알린다.
+                    await PublishAsync(client, LineTopics.Links, offline, retain: true, closeTimeout.Token);
+                    await client.DisconnectAsync(factory.CreateClientDisconnectOptionsBuilder().Build(), closeTimeout.Token);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"[MQTT] 종료 상태 전송 미확인 · {error.Message}");
+                }
+            }
         }
     }
 

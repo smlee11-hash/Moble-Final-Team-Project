@@ -6,11 +6,13 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args is ["--r2-demo"])
     return R2SerialDemo.Run();
 if (args is ["--r2-status", var statusPort])
-    return await R2SerialBench.RunAsync(false, statusPort, null);
+    return await R2SerialBench.RunAsync(R2SerialBench.Mode.Status, statusPort);
 if (args is ["--r2-status", var queryPort, var previousId])
-    return await R2SerialBench.RunAsync(false, queryPort, previousId);
+    return await R2SerialBench.RunAsync(R2SerialBench.Mode.Status, queryPort, previousId);
+if (args is ["--r2-main-belt", var beltPort])
+    return await R2SerialBench.RunAsync(R2SerialBench.Mode.MainBelt, beltPort);
 if (args is ["--r2-feed", var feedPort])
-    return await R2SerialBench.RunAsync(true, feedPort, null);
+    return await R2SerialBench.RunAsync(R2SerialBench.Mode.Feed, feedPort);
 
 if (args is ["--wafer-demo"])
     return WaferCycleDemo.Run();
@@ -37,7 +39,7 @@ if (!args.SequenceEqual(new[] { "--feed-demo" }))
     if (args.Length != 0)
     {
         Console.Error.WriteLine("사용법: 기본 실행은 MQTT 운전 시작 시험, --feed-demo는 투입, --slot-demo는 칸 상태, --wafer-demo는 원판 한 장 모의 시험입니다.");
-        Console.Error.WriteLine("R2 USB 시험: --r2-demo, --r2-status COM번호 [이전 요청 ID], --r2-feed COM번호");
+        Console.Error.WriteLine("R2 USB 시험: --r2-demo, --r2-status COM번호 [이전 요청 ID], --r2-main-belt COM번호, --r2-feed COM번호");
         Console.Error.WriteLine("MQTT 통합 초안: --line [COM번호]");
         return 2;
     }

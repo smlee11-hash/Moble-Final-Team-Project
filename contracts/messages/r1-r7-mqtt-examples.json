@@ -1,0 +1,42 @@
+{
+  "runRequest": {
+    "topic": "line/cmd",
+    "payload": {"cmdId":"W20261117T090000-1","ts":"2026-11-17T09:00:00+09:00","user":"시험 작업자","cmd":"RUN"}
+  },
+  "runAck": {
+    "topic": "line/cmd/ack",
+    "payload": {"cmdId":"W20261117T090000-1","status":"ACK"}
+  },
+  "runDone": {
+    "topic": "line/cmd/ack",
+    "payload": {"cmdId":"W20261117T090000-1","status":"DONE"}
+  },
+  "runNotReady": {
+    "topic": "line/cmd/ack",
+    "payload": {"cmdId":"W20261117T090000-1","status":"ERR","reason":"R2 공급·컨베이어가 준비되지 않았습니다."}
+  },
+  "running": {
+    "topic": "line/state",
+    "payload": {"run":"RUNNING","mode":"AUTO","recipe":"기본","recipeVersion":1,"lot":"LOT-01","uptimeSec":0.05}
+  },
+  "r1Online": {
+    "topic": "line/link",
+    "payload": [{"device":"라인 컨트롤러 (C#)","owner":"R1","address":"MQTT 127.0.0.1:1883","connected":true,"lastSeen":"2026-11-17T00:00:00+00:00"}]
+  },
+  "r1Offline": {
+    "topic": "line/link",
+    "payload": [{"device":"라인 컨트롤러 (C#)","owner":"R1","address":"MQTT 127.0.0.1:1883","connected":false}]
+  },
+  "resultRequest": {
+    "topic": "line/cmd/result/get",
+    "payload": {"cmdId":"W20261117T090000-1"}
+  },
+  "resultFound": {
+    "topic": "line/cmd/result",
+    "payload": {"cmdId":"W20261117T090000-1","found":true,"status":"DONE"}
+  },
+  "resultNotFound": {
+    "topic": "line/cmd/result",
+    "payload": {"cmdId":"W20261117T090000-1","found":false}
+  }
+}

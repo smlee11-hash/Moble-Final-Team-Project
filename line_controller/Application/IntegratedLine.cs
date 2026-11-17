@@ -6,18 +6,18 @@ namespace LineController;
 
 internal sealed record LineOutput(string Topic, object Body, bool Retain = false);
 
-internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
+internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, string r2Address, MesPendingStore pendingMes)
 {
+    private static readonly TimeSpan DeviceReplyLifetime = TimeSpan.FromSeconds(7);
     private readonly Stopwatch _uptime = new();
     private readonly Dictionary<string, CommandAck> _replies = new(StringComparer.Ordinal);
     private readonly Queue<LineCommand> _operatorRequests = new();
     private readonly Dictionary<string, LoadingSlot> _slots = new[] { "A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4" }
         .ToDictionary(id => id, id => new LoadingSlot(id), StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _camEmptySlots = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string Id, DateTimeOffset Sent)> _polls = new();
+    private readonly Dictionary<string, (string Id, long Sent)> _polls = new();
     private readonly Dictionary<string, DateTimeOffset> _readyUntil = new();
     private readonly List<LineOutput> _output = [];
-    private readonly Dictionary<string, (object Body, DateTimeOffset Sent)> _pendingMes = new();
     private readonly Dictionary<string, string> _swapJobs = new();
     private readonly Dictionary<string, DateTimeOffset> _swapStarted = new();
     private readonly HashSet<string> _blockedDocks = new();
@@ -176,7 +176,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             return;
         }
 
-        var state = _r2Observed = r2.State(token);
+        var state = ObserveR2(token);
         if (!state.FeederReady || state.AuxPulseOutput != _auxOn || state.MainPulseOutput != _mainOn)
         {
             Reply(id, AckStatus.Err, "R2 공급 준비와 벨트 출력을 확인할 수 없습니다.");
@@ -290,7 +290,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             IsCamSlotEmpty(candidate.SlotId) && !_blockedDocks.Contains(candidate.SlotId[..1]));
         if (slot is null)
             return;
-        var r2State = _r2Observed = r2.State(token);
+        var r2State = ObserveR2(token);
         if (_sequence!.TryRequestNextFeed(r2State.MainPulseOutput == true, r2State.FeederReady,
                 _cam1Session, _lastPassSeq, slot) is not { } next)
             return;
@@ -324,17 +324,17 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         foreach (string device in new[] { "r3", "r4", "r5", "mes" })
         {
             string id = NewId();
-            _polls[device] = (id, now);
+            _polls[device] = (id, Stopwatch.GetTimestamp());
             Send($"line/{device}/cmd", new { cmdId = id, cmd = "STATE?" });
         }
         if (_mesWritable && Ready("mes"))
         {
-            foreach (var pair in _pendingMes.ToArray())
+            foreach (var entry in pendingMes.InOrder())
             {
-                if (now - pair.Value.Sent < TimeSpan.FromSeconds(5))
+                if (now - entry.LastSent < TimeSpan.FromSeconds(5))
                     continue;
-                _pendingMes[pair.Key] = (pair.Value.Body, now);
-                Send("line/mes/event", pair.Value.Body);
+                entry.LastSent = now;
+                Send("line/mes/event", entry.Body);
             }
         }
         foreach (var pair in _swapStarted.ToArray())

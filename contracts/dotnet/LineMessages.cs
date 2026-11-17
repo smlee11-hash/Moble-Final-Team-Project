@@ -9,6 +9,7 @@ public static class LineTopics
     public const string State = "line/state";
     public const string Event = "line/event";
     public const string Alarms = "line/alarm";
+    public const string Links = "line/link";
     public const string EquipmentPrefix = "line/equip/";
 }
 
@@ -30,6 +31,11 @@ public sealed record LineStateInfo(
 
 // 설비 키는 MQTT 토픽의 마지막 부분에서 읽고, 본문은 화면 상태와 짧은 설명을 담는다.
 public sealed record EquipmentStatus(EquipmentState State, string Sub);
+
+// connected는 통신 연결 여부이며, 장비의 동작 준비 상태는 line/equip에서 읽는다.
+public sealed record LineLinkStatus(
+    string Device, string Owner, string Address, bool Connected,
+    int? LatencyMs = null, DateTimeOffset? LastSeen = null);
 
 public sealed record LineEvent(
     long Id, DateTimeOffset Ts, string Type, int? Disc = null, string? To = null,

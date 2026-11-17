@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Moble.LineContracts;
 
 namespace LineController;
@@ -6,6 +7,7 @@ internal sealed partial class IntegratedLine
 {
     private readonly Dictionary<string, EquipmentStatus> _publishedEquipment = new(StringComparer.Ordinal);
     private readonly HashSet<string> _devicesReported = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (DateTimeOffset SeenAt, int LatencyMs)> _linkObservations = new(StringComparer.Ordinal);
     private R2Reply? _r2Observed;
     private SlotAngle _lastLoadAngle;
     private bool _binConfirmed;
@@ -16,14 +18,46 @@ internal sealed partial class IntegratedLine
         try
         {
             // 화면용 조회가 작업자 명령 처리를 오래 막지 않도록 동작 명령보다 짧게 기다린다.
-            _r2Observed = r2.State(token, TimeSpan.FromMilliseconds(500));
+            ObserveR2(token, TimeSpan.FromMilliseconds(500));
         }
         catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException)
         {
-            _r2Observed = null;
             log.Write("r2-state-unavailable", error.Message);
         }
+    }
+
+    private R2Reply ObserveR2(CancellationToken token, TimeSpan? timeout = null)
+    {
+        var elapsed = Stopwatch.StartNew();
+        // 이전 확인값은 장애 뒤 남는 시각으로만 사용한다. 새 조회 실패를 연결로 표시하지 않는다.
+        _r2Observed = null;
+        var reply = r2.State(token, timeout);
+        _linkObservations["r2"] = (DateTimeOffset.UtcNow, (int)elapsed.ElapsedMilliseconds);
+        return _r2Observed = reply;
+    }
+
+    public LineLinkStatus[] DeviceLinks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        return
+        [
+            DeviceLink("r2", "아두이노 (공급·벨트·게이트)", "R2", r2Address, now, _r2Observed is not null),
+            DeviceLink("r3", "검사 서비스 (CAM1)", "R3", "MQTT", now),
+            DeviceLink("r4", "로봇 서비스 (myCobot·CAM3)", "R4", "MQTT", now),
+            DeviceLink("r5", "마킹 서비스 (플로터·CAM2)", "R5", "MQTT", now),
+            DeviceLink("mes", "MES 서버", "R6", "MQTT", now),
+        ];
+    }
+
+    private LineLinkStatus DeviceLink(string key, string name, string owner, string address, DateTimeOffset now,
+        bool allowConnected = true)
+    {
+        if (!_linkObservations.TryGetValue(key, out var observation))
+            return new(name, owner, address, false);
+
+        bool connected = allowConnected && now - observation.SeenAt < DeviceReplyLifetime;
+        return new(name, owner, address, connected, connected ? observation.LatencyMs : null, observation.SeenAt);
     }
 
     private void RecordBeltEquipment(string belt, bool? output)

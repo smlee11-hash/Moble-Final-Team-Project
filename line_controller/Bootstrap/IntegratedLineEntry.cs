@@ -15,6 +15,9 @@ internal static class IntegratedLineEntry
         {
             RunSettings settings = RunSettings.Load();
             string directory = Environment.GetEnvironmentVariable("R1_LOG_DIR") ?? Path.Combine(AppContext.BaseDirectory, "logs");
+            string pendingDirectory = Environment.GetEnvironmentVariable("R1_MES_PENDING_DIR") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Moble", "LineController", "mes-pending");
+            using var pendingMes = new MesPendingStore(pendingDirectory, settings);
             using var link = port is null ? null : new R2SerialLink(port, RunSettings.ReadPositiveSetting("R1_R2_BAUD", 115200));
             var timeout = TimeSpan.FromMilliseconds(RunSettings.ReadPositiveSetting("R1_R2_TIMEOUT_MS", 15000));
             if (link is not null)
@@ -22,10 +25,10 @@ internal static class IntegratedLineEntry
             IIntegratedR2 r2 = link is null
                 ? new IntegratedMockR2(settings.R2Ready, settings.R2StartSucceeds)
                 : new IntegratedSerialR2(new R2SerialSession(link, timeout));
-            var line = new IntegratedLine(r2, new LineJournal(directory));
+            var line = new IntegratedLine(r2, new LineJournal(directory), port is null ? "모의 R2" : $"USB {port}", pendingMes);
             try
             {
-                Console.WriteLine($"R1 통합 초안 · R2 {(port ?? "모의")} · 로그 {directory}");
+                Console.WriteLine($"R1 통합 초안 · R2 {(port ?? "모의")} · 로그 {directory} · MES 미확인 {pendingMes.Count}건 · 충돌 보류 {pendingMes.ConflictCount}건");
                 await new MqttRunSession(settings, new RunController(new SimulatedMainBelt(settings.R2Ready, settings.R2StartSucceeds)), line)
                     .RunAsync(stop.Token);
             }

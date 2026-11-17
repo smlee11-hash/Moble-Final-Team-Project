@@ -1,7 +1,32 @@
 # 메시지 명세·예제
 
-- 담당: R1 우지훈
-- 현재 상태: **R1이 채움.** 주고받는 메시지 이름·형식은 미정입니다.
-- 실행 방법: 작성 예정입니다.
+## R1 ↔ R7 MQTT
 
-참고: [7단계 신호표 v0.3](../../docs/7단계_신호표_v0.3.md), [WPF 데이터 목록 v0.2](../../wpf_hmi/docs/WPF_데이터목록_v0.2.md).
+JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시각은 ISO 8601 형식으로 보내며, 명령에 필요한 `args`의 값은 문자열입니다. 요청과 응답을 `cmdId`로 대조합니다.
+
+| 토픽 | 방향 | 유지 | 본문 |
+|---|---|---|---|
+| `line/cmd` | WPF → R1 | 끔 | `cmdId`, `ts`, `user`, `cmd`, 선택 `args` |
+| `line/cmd/ack` | R1 → WPF | 끔 | 같은 `cmdId`, `status`(ACK·DONE·ERR), 선택 `reason` |
+| `line/state` | R1 → WPF | 켬 | `run`, `mode`, `recipe`, 정수 `recipeVersion`, `lot`, 숫자 `uptimeSec` |
+| `line/link` | R1 → WPF | 켬 | 배열. `device`, `owner`, `address`, 불리언 `connected`, 선택 정수 `latencyMs`·시각 `lastSeen` |
+| `line/cmd/result/get` | WPF → R1 | 끔 | 조회할 `cmdId` |
+| `line/cmd/result` | R1 → WPF | 끔 | `cmdId`, 불리언 `found`, 기록이 있으면 `status`와 선택 `reason` |
+| `line/equip/{설비}` | R1 → WPF | 켬 | `state`(RUN·IDLE·WARN·DOWN), 설명 `sub` |
+| `line/alarm` | R1 → WPF | 켬 | 활성 알람 배열. 알람 없으면 `[]` |
+| `line/event` | R1 → WPF | 끔 | 숫자 `id`, `ts`, `type`과 이벤트별 필드 |
+
+**운전 시작.** `ACK`는 접수, `DONE`은 메인 벨트 펄스 출력 확인 후 운전 전환 완료, `ERR`는 실행 불가 또는 실패입니다. WPF는 실제 운전 상태를 `line/state`에서 읽습니다. 같은 ID를 다시 보내면 해당 실행 세션의 기존 상태나 결과를 받고, 구동은 중복되지 않습니다. 재접속 후 놓친 응답은 `line/cmd/result/get`으로 조회합니다. `found:false`는 현재 R1 실행 세션에 그 ID의 기록이 없다는 뜻입니다.
+
+**연결 상태.** WPF는 `line/link`의 `owner:"R1"` 항목으로 R1 연결을 표시합니다. R1 종료 시 오프라인 배열에는 R1 행만 들어갑니다. WPF와 브로커 연결이 끊기면 R1 상태를 확인 불가로 표시합니다. 장비의 연결 여부는 운전 준비 상태와 별개입니다.
+
+**통합 실행.** `--line`에서 `line/equip/{설비}`, `line/alarm`, `line/event`도 발행합니다. 예를 들어 `DRAIN`의 `DONE`은 DRAINING 진입 응답이고, 남은 원판 처리와 벨트 정지는 `DRAIN_DONE` 이벤트로 확인합니다. `line/discs`, `line/counters`, `line/pallets`는 후속 연동 항목입니다.
+
+## MQTTX 첫 시험
+
+1. [R1 실행 방법](../../line_controller/README.md#실행과-시험)에 따라 모의 R2로 기본 모드를 실행합니다.
+2. MQTTX에서 `line/cmd/ack`, `line/state`, `line/link`, `line/cmd/result`를 구독합니다. 새로 구독하면 최신 상태와 연결 정보가 표시됩니다.
+3. [JSON 예제](r1-r7-mqtt-examples.json)의 `runRequest`에서 `payload` 객체만 복사해 `line/cmd`로 QoS 1, Retain 끔을 지정해 발행합니다. `ACK → DONE`과 `RUNNING`을 확인합니다. 실패 예제는 모의 R2를 준비되지 않은 상태로 다시 실행해 확인합니다.
+4. 같은 ID를 재전송해 `DONE`이 돌아오고 R1 콘솔의 `MAIN_RUN` 요청이 한 번인지 확인합니다. 이어서 `resultRequest`로 조회하고 R1을 종료해 `connected:false`가 들어오는지 확인합니다. 새 시험 건에는 새 ID를 사용합니다.
+
+[7단계 신호표 v0.3](../../docs/7단계_신호표_v0.3.md) · [WPF 데이터 목록 v0.2](../../wpf_hmi/docs/WPF_데이터목록_v0.2.md)
