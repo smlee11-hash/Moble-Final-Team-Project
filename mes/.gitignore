@@ -1,0 +1,11 @@
+bin/
+obj/
+*.db
+*.db-shm
+*.db-wal
+.vs/
+*.user
+*.xlsx
+
+# MQTT 점검 도구 로그 (deploy/MQTT_LOG.bat 등)
+mqtt_logs/

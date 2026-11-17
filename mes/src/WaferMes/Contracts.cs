@@ -1,0 +1,134 @@
+namespace WaferMes;
+
+/// <summary>MQTT 토픽·이름 약속 (시스템구조 제안 v0.2 3-1절 + 신호표 v0.3). 표: docs/통신계약_MES_v0.1.md</summary>
+public static class Topics
+{
+    // 구독 (라인 → MES)
+    public const string LineEvent = "line/+/event";   // {"name":"INSPECTED","disc":7,...}
+    public const string LineState = "line/+/state";   // {"equip":"robot","state":"RUN"} (유지)
+    public const string LineAlarm = "line/alarm";     // {"code":"FEED_JAM","level":"ALARM","state":"RAISED"}
+    public const string LineCmdAck = "line/cmd/ack";
+    public const string AgvEvent = "agv/event";       // {"id":"M5","name":"AT_DOCK"}
+    public const string AgvState = "agv/state";
+    public const string LineReq = "line/req";         // R1 → MES 요청: {"type":"STATE?","reqId":"req-1"} · {"type":"SWAP_REQUEST","swapId":"swap-9","dock":"A"}
+    public const string LineEventAny = "line/event";  // (R1 단일 토픽으로 보낼 때) {"event":"MARK_RESULT","eventId":...}
+    // R1↔R6 연동규격 초안 토픽 (2026-11-14)
+    public const string LineMesEvent = "line/mes/event";          // R1 → MES 공정 기록 {"event":"MARK_RESULT","eventId":...,"runId":...,"discNo":5}
+    public const string LineMesCmd = "line/mes/cmd";              // R1 → MES 요청 {"cmd":"SWAP_REQUEST","jobId":"swap-9","dock":"A"} · {"cmd":"STATE?","cmdId":"c-1"}
+    public const string LineMesCmdResult = "line/mes/cmd/result"; // R1 → MES 보류 명령 결과 {"cmdId":"M13","result":"HOLD_APPLIED"}
+    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, AgvEvent, AgvState];
+
+    // 발행 (MES → 라인·화면)
+    public const string LineCmd = "line/cmd";          // (예전) MES → R1 명령 — Compat.LegacyTopics일 때 같이 보냄          // {"id":"M12","cmd":"HOLD_FEED"} · {"id":"M13","cmd":"HOLD_DISC","discNo":5,"runId":"run-018"}
+    public const string MesReply = "mes/reply";        // (예전) MES → R1 응답 전부 — Compat.LegacyTopics일 때 같이 보냄
+    public const string MesLineEventResult = "mes/line/event/result";   // MES → R1 저장 응답: EVENT_SAVED / EVENT_FAILED / EVENT_CONFLICT
+    public const string MesLineReply = "mes/line/reply";               // MES → R1 응답: STATE · SWAP_ACK/PROGRESS/DONE/ERR · REQ_ERR
+    public const string MesLineCmd = "mes/line/cmd";                   // MES → R1 명령: HOLD_DISC · RELEASE_DISC · HOLD_FEED · ALARM_ACK
+    public const string AgvCmd = "agv/cmd";            // {"id":"M5","cmd":"SWAP","dock":"A"}
+    public static string MesDisc(int? no) => $"mes/disc/{(no?.ToString() ?? "unknown")}";
+    public const string MesKpi = "mes/kpi";
+    public const string MesLot = "mes/lot";
+    public const string MesAlarms = "mes/alarms/active";
+    public const string MesPallets = "mes/pallets";
+    public const string MesStatus = "mes/status";
+}
+
+/// <summary>원판 한 번 통과(pass)의 상태 (상태기계 v0.1 2절)</summary>
+public static class DiscState
+{
+    public const string Inspected = "INSPECTED", InFlight = "IN_FLIGHT", AtStation = "AT_STATION", Robot = "ROBOT",
+        InPallet = "IN_PALLET", Aux = "AUX", Marking = "MARKING", InBin = "IN_BIN", Shipped = "SHIPPED",
+        Removed = "REMOVED", Lost = "LOST";
+
+    public static readonly string[] Final = [InPallet, InBin, Shipped, Removed, Lost];
+
+    public static readonly Dictionary<string, string> Label = new()
+    {
+        [Inspected] = "검사됨", [InFlight] = "이동 중", [AtStation] = "받침", [Robot] = "로봇 이송",
+        [InPallet] = "팔레트 적재", [Aux] = "보조 벨트", [Marking] = "마킹 중", [InBin] = "수거함",
+        [Shipped] = "반출됨", [Removed] = "작업자 제거", [Lost] = "유실",
+    };
+
+    public static string LabelOf(string s) => Label.GetValueOrDefault(s, s);
+}
+
+public static class Names
+{
+    /// <summary>이벤트 이름 → (바뀔 원판 상태 또는 null, 설명)</summary>
+    public static readonly Dictionary<string, (string? State, string Text)> EventState = new()
+    {
+        ["GATE_OPENED"] = (DiscState.InFlight, "게이트 통과"),
+        ["STATION_ARRIVED"] = (DiscState.AtStation, "받침 도착"),
+        ["PICK_OK"] = (DiscState.Robot, "로봇 OK 이송 시작"),
+        ["PICK_NG"] = (DiscState.Robot, "로봇 NG 이송 시작"),
+        ["GRIPPED"] = (null, "집음"),
+        ["LIFTED"] = (null, "들어 올림"),
+        ["CLEAR_STATION"] = (null, "받침에서 벗어남"),
+        ["RELEASED"] = (null, "놓음"),
+        ["CLEAR_AUX"] = (null, "보조 벨트에서 벗어남"),
+        ["AUX_AT_MARK"] = (DiscState.Marking, "마킹 구역 도착"),
+        ["MARK_MEASURED"] = (DiscState.Marking, "마킹 위치 측정"),
+        ["MARK_SKIPPED"] = (null, "마킹 생략"),
+    };
+
+    /// <summary>화면·이력에 보이는 이벤트 한글 이름</summary>
+    public static readonly Dictionary<string, string> EventKo = new()
+    {
+        ["INSPECTED"] = "검사", ["INSPECT_FAIL"] = "검사 실패(기준 마크)", ["GATE_OPENED"] = "게이트 통과",
+        ["STATION_ARRIVED"] = "받침 도착", ["PICK_OK"] = "로봇 OK 이송", ["PICK_NG"] = "로봇 NG 이송", ["GRIPPED"] = "집음",
+        ["LIFTED"] = "들어 올림", ["CLEAR_STATION"] = "받침 벗어남", ["RELEASED"] = "놓음", ["SLOT_VERIFIED"] = "칸 적재 확인",
+        ["CLEAR_AUX"] = "보조 벨트 벗어남", ["AUX_AT_MARK"] = "마킹 구역 도착", ["MARK_MEASURED"] = "마킹 위치 측정",
+        ["MARK_DOT"] = "점 찍음", ["MARK_VERIFIED"] = "마킹 확인", ["MARK_SKIPPED"] = "마킹 생략", ["AUX_EMPTY"] = "수거함 배출",
+        ["DISC_REMOVED"] = "작업자 제거", ["DISC_LOST"] = "유실", ["ID_MISMATCH"] = "번호 불일치", ["EXIT_IR"] = "투입",
+        ["PALLET_FULL"] = "팔레트 만재", ["PALLET_PRESENT"] = "팔레트 확인", ["PALLET_RETURNED"] = "빈 팔레트 반납",
+        ["DRAIN_DONE"] = "비우기 완료 · 로트 종료", ["BIN_EMPTIED"] = "수거함 비움", ["MAG_EMPTY"] = "매거진 비었음",
+        ["MAG_REFILLED"] = "매거진 보충", ["MODE"] = "운전 모드",
+        ["AGV_ACK"] = "AGV 명령 받음", ["AGV_AT_DOCK"] = "AGV 도크 도착", ["AGV_LIFTED"] = "AGV 들어 올림",
+        ["AGV_DROPPED"] = "AGV 내려놓음", ["AGV_AT_OUT"] = "AGV 반출 자리", ["AGV_AT_SPARE"] = "AGV 예비 자리",
+        ["AGV_DONE"] = "AGV 교환 완료", ["AGV_ERR"] = "AGV 실패",
+        ["ALARM_RAISED"] = "알람 발생", ["ALARM_CLEARED"] = "알람 해제", ["ALARM_ACKED"] = "알람 확인",
+    };
+
+    public static readonly Dictionary<string, string> AgvKo = new()
+    {
+        ["ACK"] = "명령 받음", ["AT_DOCK"] = "도크 도착", ["LIFTED"] = "팔레트 들어 올림", ["DROPPED"] = "팔레트 내려놓음",
+        ["AT_OUT"] = "반출 자리 도착", ["AT_SPARE"] = "예비 자리 도착", ["DONE"] = "교환 완료", ["ERR"] = "실패",
+        ["DEST_OCCUPIED"] = "반출 자리 참 → 대기", ["NO_SPARE"] = "예비 팔레트 없음",
+    };
+
+    /// <summary>알람 코드 설명 (신호표 8절, 상태기계 1절)</summary>
+    public static readonly Dictionary<string, string> AlarmText = new()
+    {
+        ["FEED_JAM"] = "공급 걸림", ["EXIT_STUCK"] = "출구 막힘", ["CAM1_STALE"] = "카메라1 영상 끊김",
+        ["CAM3_STALE"] = "카메라3 영상 끊김", ["GATE_PASS"] = "게이트 통과 실패", ["STATION_ARRIVE_FAIL"] = "받침 도착 실패",
+        ["PICK_FAIL"] = "집기 실패", ["PICK_FAIL_RETRY"] = "집기 재시도", ["PLOTTER_FAULT"] = "플로터 멈춤",
+        ["MARK_CAL"] = "마킹 보정 필요", ["BIN_FULL"] = "수거함 가득", ["COMM_LOST"] = "통신 끊김",
+        ["ID_MISMATCH"] = "번호 불일치", ["DISC_LOST"] = "원판 유실", ["SPC_ALARM"] = "SPC 경보(검사)",
+        ["SPC_HOLD"] = "SPC 자동 보류(MES)", ["MAG_EMPTY"] = "매거진 비었음", ["NOTCH_ERR"] = "노치 방향 오차",
+        ["AGV_COMM_LOST"] = "AGV 응답 없음", ["AGV_FAIL"] = "AGV 교환 실패", ["AGV_NO_SPARE"] = "예비 팔레트 없음",
+        ["AGV_DEST_OCCUPIED"] = "반출 자리 참", ["ESTOP"] = "비상정지",
+    };
+
+    public static string AlarmName(string code) => AlarmText.GetValueOrDefault(code, code);
+
+    /// <summary>설비 상태 → SEMI E10 6분류 (OEE·가동률 계산용)</summary>
+    public static readonly Dictionary<string, string> E10 = new()
+    {
+        ["RUN"] = "PRODUCTIVE", ["BUSY"] = "PRODUCTIVE", ["DRAIN"] = "PRODUCTIVE",
+        ["IDLE"] = "STANDBY", ["WAIT"] = "STANDBY", ["PAUSE"] = "STANDBY", ["READY"] = "STANDBY",
+        ["ALARM"] = "UNSCHEDULED_DOWN", ["DOWN"] = "UNSCHEDULED_DOWN", ["ESTOP"] = "UNSCHEDULED_DOWN",
+        ["COMM_LOST"] = "UNSCHEDULED_DOWN", ["PM"] = "SCHEDULED_DOWN", ["MAINT"] = "SCHEDULED_DOWN",
+        ["SETUP"] = "ENGINEERING", ["TEST"] = "ENGINEERING", ["OFF"] = "NON_SCHEDULED",
+    };
+
+    public static readonly Dictionary<string, string> DefectAlias = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["끊김"] = "OPEN", ["OPEN"] = "OPEN", ["브리지"] = "BRIDGE", ["BRIDGE"] = "BRIDGE",
+        ["패드누락"] = "PAD_MISSING", ["PAD_MISSING"] = "PAD_MISSING", ["기타"] = "OTHER", ["OTHER"] = "OTHER",
+    };
+
+    public static readonly Dictionary<string, string> DefectKo = new()
+    {
+        ["OPEN"] = "끊김", ["BRIDGE"] = "브리지", ["PAD_MISSING"] = "패드 누락", ["OTHER"] = "기타",
+    };
+}

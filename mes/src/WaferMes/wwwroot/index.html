@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wafer MES · 대시보드</title>
+<link rel="stylesheet" href="/static/app.css?v=1113e">
+<script src="/static/chart.umd.min.js?v=446"></script>
+<script src="/static/app.js?v=1113e"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
+      <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
+      <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
+    WAFER LINE MES <small>2팀 · R6</small>
+  </div>
+  <nav class="tabs">
+    <a href="/" class="on">대시보드</a>
+    <a href="/line" class="">공정 3D</a>
+    <a href="/trace" class="">원판 추적</a>
+    <a href="/pallets" class="">팔레트 · AGV</a>
+    <a href="/alarms" class="">알람 · 보류</a>
+    <a href="/lots" class="">로트 · 레시피</a>
+  </nav>
+  <div class="status">
+    <a href="/alarms" class="chip alarm" id="st-alarm" style="display:none">■ 알람 <b>0</b></a>
+    <span class="chip">로트 <b id="st-lot" class="mono">–</b></span>
+    <span class="chip"><i class="dot" id="st-mqtt"></i>MQTT</span>
+    <span class="chip"><i class="dot" id="st-db"></i>DB</span>
+    <span class="chip mono" id="clock">--:--:--</span>
+  </div>
+</header>
+<main>
+<div class="grid g-kpi">
+  <div class="panel kpi"><div class="label">투입</div><div class="val" id="k-fed">–</div><div class="sub">출구 IR</div></div>
+  <div class="panel kpi"><div class="label">검사</div><div class="val" id="k-insp">–</div><div class="sub" id="k-plan">계획 –</div></div>
+  <div class="panel kpi ok"><div class="label">OK</div><div class="val" id="k-ok">–</div><div class="sub" id="k-placed">적재 –</div></div>
+  <div class="panel kpi ng"><div class="label">NG</div><div class="val" id="k-ng">–</div><div class="sub" id="k-bin">수거함 –</div></div>
+  <div class="panel kpi unk"><div class="label">UNKNOWN</div><div class="val" id="k-unk">–</div><div class="sub">판정 불가</div></div>
+  <div class="panel kpi hero"><div class="label">수율</div><div class="val" id="k-yield">–</div><div class="sub">OK ÷ 검사</div></div>
+  <div class="panel kpi"><div class="label">UPH</div><div class="val" id="k-uph">–</div><div class="sub" id="k-takt">택트 –</div></div>
+  <div class="panel kpi hero"><div class="label">OEE</div><div class="val" id="k-oee">–</div>
+    <div class="bars"><div class="bar"><span>A</span><i><b id="b-a"></b></i><span id="t-a">–</span></div>
+      <div class="bar"><span>P</span><i><b id="b-p"></b></i><span id="t-p">–</span></div>
+      <div class="bar"><span>Q</span><i><b id="b-q"></b></i><span id="t-q">–</span></div></div></div>
+</div>
+
+<div class="grid g-3 mt">
+  <div class="panel"><h3>처리 추이 <span class="right muted" id="bucket"></span></h3><canvas id="c-series" height="150"></canvas></div>
+  <div class="panel"><h3>불량 종류 (파레토)</h3><canvas id="c-pareto" height="190"></canvas></div>
+  <div class="panel"><h3>다이 위치별 불량률 <span class="right muted" id="spc-streak"></span></h3><div id="diemap"></div></div>
+</div>
+
+<div class="grid g-3 mt">
+  <div class="panel"><h3>설비 상태 (SEMI E10) <span class="right muted" id="oee-basis"></span></h3>
+    <div class="tl" id="timeline"></div>
+    <div class="legend">
+      <span><i class="e10-PRODUCTIVE"></i>가동</span><span><i class="e10-STANDBY"></i>대기</span>
+      <span><i class="e10-UNSCHEDULED_DOWN"></i>고장·알람</span><span><i class="e10-SCHEDULED_DOWN"></i>정비</span>
+      <span><i class="e10-ENGINEERING"></i>시험</span></div>
+    <div class="form-row mt muted" style="font-size:12px" id="alarm-kpi"></div>
+  </div>
+  <div class="panel"><h3>진행 중 알람 · SPC 보류</h3><div id="alarms"></div></div>
+  <div class="panel"><h3>실시간 이벤트 <span class="right"><span class="dot on" style="display:inline-block"></span></span></h3><div class="feed" id="feed"></div></div>
+</div>
+
+<div class="panel mt"><h3>최근 원판 <span class="right muted">눌러서 추적</span></h3><div class="strip" id="strip"></div></div>
+
+<script>
+let chS, chP, lastKpi = null, tmr = null;
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+Chart.defaults.color = "#637487"; Chart.defaults.borderColor = "#e8edf2"; Chart.defaults.font.family = css("--font");
+
+function drawKpi(k) {
+  lastKpi = k; const c = k.counts || {}, o = k.oee || {};
+  $("#k-fed").textContent = c.fed ?? "–"; $("#k-insp").textContent = c.inspected ?? "–";
+  $("#k-plan").textContent = k.lot?.planned_qty ? `계획 ${k.lot.planned_qty} · 라인 안 ${c.in_line}` : `라인 안 ${c.in_line ?? "–"}`;
+  $("#k-ok").textContent = c.ok ?? "–"; $("#k-placed").textContent = `적재 ${c.placed ?? 0} · 반출 ${c.shipped ?? 0}`;
+  $("#k-ng").textContent = c.ng ?? "–"; $("#k-bin").textContent = `수거함 ${k.bin_count ?? 0}/${k.bin_max ?? "-"}`;
+  $("#k-unk").textContent = c.unknown ?? "–"; $("#k-yield").textContent = pct(k.yield);
+  $("#k-uph").textContent = num(k.uph, 0); $("#k-takt").textContent = `택트 ${num(k.takt_s, 1)}s · 리드 ${num(k.lead_time_s, 1)}s`;
+  $("#k-oee").textContent = pct(o.oee);
+  for (const [id, v] of [["a", o.availability], ["p", o.performance], ["q", o.quality]]) {
+    $("#b-" + id).style.width = pct(v ?? 0); $("#t-" + id).textContent = pct(v, 0);
+  }
+  $("#oee-basis").textContent = o.basis ? `OEE 기준: ${o.basis}` : "";
+  const a = k.alarms || {};
+  $("#alarm-kpi").innerHTML = `■ 정지 ${a.stops ?? 0}회 · 정지 시간 ${dur(a.downtime_s)} · MTTR ${dur(a.mttr_s)} · MTBF ${dur(a.mtbf_s)} · 마킹 점 다이 안 ${pct(k.marking?.inside_rate, 0)} · 노치 평균 오차 ${num(k.notch?.mean_abs_deg, 1)}°`;
+
+  // 처리 추이
+  const s = k.series || { labels: [] };
+  const ds = [["OK", css("--ok")], ["NG", css("--ng")], ["UNKNOWN", css("--unk")]].map(([n, col]) => ({ label: n, data: s[n] || [], backgroundColor: col, borderRadius: 3, stack: "a" }));
+  $("#bucket").textContent = s.bucket_s ? `${Math.round(s.bucket_s / 60)}분 단위` : "";
+  if (!chS) chS = new Chart($("#c-series"), { type: "bar", data: { labels: s.labels, datasets: ds },
+    options: { animation: false, plugins: { legend: { position: "bottom", labels: { boxWidth: 10 } } }, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } } } } });
+  else { chS.data.labels = s.labels; ds.forEach((d, i) => (chS.data.datasets[i].data = d.data)); chS.update("none"); }
+
+  // 파레토
+  const p = k.pareto || [], tot = p.reduce((a, b) => a + b.count, 0); let acc = 0;
+  const cum = p.map((x) => ((acc += x.count), Math.round((acc / tot) * 100)));
+  const pd = { labels: p.map((x) => DEFECT[x.type] || x.type), datasets: [
+    { type: "bar", label: "건수", data: p.map((x) => x.count), backgroundColor: css("--ng"), borderRadius: 4, yAxisID: "y" },
+    { type: "line", label: "누적 %", data: cum, borderColor: css("--accent"), backgroundColor: css("--accent"), yAxisID: "y2", tension: 0.2, pointRadius: 3 }] };
+  if (!chP) chP = new Chart($("#c-pareto"), { data: pd, options: { animation: false, plugins: { legend: { position: "bottom", labels: { boxWidth: 10 } } },
+    scales: { y: { beginAtZero: true, ticks: { precision: 0 } }, y2: { position: "right", min: 0, max: 100, grid: { display: false }, ticks: { callback: (v) => v + "%" } }, x: { grid: { display: false } } } } });
+  else { chP.data = pd; chP.update("none"); }
+
+  // 다이 위치 히트맵 (웨이퍼 모양)
+  const dies = k.dies || {}, max = Math.max(0.01, ...Object.values(dies).map((x) => x.rate));
+  let g = `<svg viewBox="-23 -23 46 46" style="width:100%;max-width:260px;display:block;margin:0 auto">`;
+  g += `<path d="M -1.6 -19.94 A 20 20 0 1 0 1.6 -19.94 L 0 -18.4 Z" fill="#eef2f6" stroke="#b9c4d1" stroke-width="0.4"/>`;
+  for (const [n, [cx, cy]] of Object.entries(DIE_POS)) {
+    const x = dies[n] || { ng: 0, total: 0, rate: 0 }, a = x.rate / max;
+    g += `<rect x="${cx - 4.6}" y="${cy - 4.6}" width="9.2" height="9.2" rx="0.6" fill="rgba(255,90,95,${0.12 + a * 0.75})" stroke="#d9363e" stroke-opacity="${0.25 + a * 0.6}" stroke-width="0.3"/>`;
+    g += `<text x="${cx}" y="${cy - 1.6}" text-anchor="middle" font-size="1.8" fill="#17212b" font-weight="700">${n}</text>`;
+    g += `<text x="${cx}" y="${cy + 1.2}" text-anchor="middle" font-size="2.6" fill="#17212b" font-weight="800">${pct(x.rate, 0)}</text>`;
+    g += `<text x="${cx}" y="${cy + 3.4}" text-anchor="middle" font-size="1.4" fill="#637487">${x.ng}/${x.total}</text>`;
+  }
+  $("#diemap").innerHTML = g + "</svg>";
+  const st = k.spc_streak || {}; $("#spc-streak").textContent = "연속 불량 " + Object.entries(st).map(([d, n]) => `${d}:${n}`).join(" ");
+
+  // 설비 타임라인
+  const tl = k.timeline || {}, el = k.lot?.elapsed_s || 1;
+  const order = ["line", "feeder", "inspect", "robot", "marking", "agv"];
+  const keys = Object.keys(tl).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99);
+  $("#timeline").innerHTML = keys.length ? keys.map((eq) => {
+    const prod = (k.e10?.[eq]?.PRODUCTIVE || 0) / el;
+    return `<div class="row"><span class="mono">${esc(eq)}</span><div class="track">${tl[eq].map((sg) =>
+      `<div class="seg e10-${sg.e10}" title="${esc(sg.state)} ${num(sg.to - sg.from)}s" style="left:${(sg.from / el) * 100}%;width:${Math.max(0.3, ((sg.to - sg.from) / el) * 100)}%"></div>`).join("")}</div><span class="muted">${pct(prod, 0)} 가동</span></div>`;
+  }).join("") : `<div class="empty">설비 상태 메시지(line/+/state)가 아직 없음</div>`;
+}
+
+async function drawAlarms() {
+  const [al, holds] = await Promise.all([api("/api/alarms?active=1"), api("/api/holds")]);
+  const open = holds.filter((h) => !h.released_at);
+  let h = open.map((x) => `<div class="alarm-card"><span class="tag ALARM">보류</span><div><b>SPC 자동 보류 · ${esc(x.die)}</b><div class="muted" style="font-size:12px">${esc(x.detail)}</div></div>
+    <button class="btn primary" onclick="releaseHold(${x.id})">보류 해제</button></div>`).join("");
+  h += al.filter((a) => a.code !== "SPC_HOLD").map((a) => `<div class="alarm-card ${a.level}"><span class="tag ${a.level}">${a.level === "ALARM" ? "■" : "▲"}</span>
+    <div><b>${esc(a.name)}</b> <span class="code">${esc(a.code)}</span><div class="muted" style="font-size:12px">${hms(a.raised_at)} · ${esc(a.equip || "")} ${a.disc != null ? "· " + a.disc + "번" : ""} · ${esc(a.message || "")}</div></div>
+    <button class="btn" onclick="ackAlarm(${a.id})">${a.acked_at ? "확인됨" : "확인"}</button></div>`).join("");
+  $("#alarms").innerHTML = h || `<div class="empty">진행 중인 알람 없음 ✓</div>`;
+}
+async function ackAlarm(id) { const r = await post(`/api/alarms/${id}/ack`, { by: "web" }); toast(r.msg); drawAlarms(); }
+async function releaseHold(id) {
+  const note = prompt("보류 해제 사유 (예: 조명 조정 후 재확인)"); if (note === null) return;
+  const r = await post(`/api/holds/${id}/release`, { by: "web", note }); toast(r.msg); drawAlarms();
+}
+
+async function drawStrip() {
+  const ds = await api("/api/discs?limit=24");
+  $("#strip").innerHTML = ds.length ? ds.map((d, i) => `<a href="/trace?disc=${d.disc ?? ""}" title="${d.result} · ${d.state_label}">${waferSVG(d, { id: "s" + i })}<span class="mono">${d.disc ?? "?"}</span><span class="muted" style="font-size:11px">${esc(d.state_label)}</span></a>`).join("")
+    : `<div class="empty" style="width:100%">아직 원판 기록 없음 — tools/fake_line.py 로 가짜 라인을 돌려 보세요</div>`;
+}
+
+function feed(text, ts) {
+  const f = $("#feed"), d = document.createElement("div"); d.className = "new";
+  d.innerHTML = `<span class="t">${hms(ts)}</span><span>${esc(text)}</span>`; f.prepend(d);
+  while (f.children.length > 200) f.lastChild.remove();
+}
+async function initFeed() {
+  const ev = await api("/api/events?limit=60");
+  ev.reverse().forEach((e) => feed(`${e.equip || ""} · ${e.label}${e.disc != null ? " · " + e.disc + "번" : ""}`, e.ts));
+}
+window.onLive = (m) => {
+  if (m.type === "kpi") drawKpi(m.kpi);
+  if (["event", "disc", "alarm", "hold", "agv_task", "state", "mqtt"].includes(m.type) && m.text) {
+    if (!(m.type === "disc")) feed(m.text + (m.disc != null && m.type === "event" ? ` · ${m.disc}번` : ""), m.ts);
+  }
+  if (["alarm", "hold"].includes(m.type)) drawAlarms();
+  if (m.type === "disc") { clearTimeout(tmr); tmr = setTimeout(drawStrip, 400); }
+};
+(async () => { drawKpi(await api("/api/kpi")); drawAlarms(); drawStrip(); initFeed();
+  setInterval(async () => drawKpi(await api("/api/kpi")), 10000); })();
+</script>
+</main>
+<div id="toast"></div>
+</body>
+</html>

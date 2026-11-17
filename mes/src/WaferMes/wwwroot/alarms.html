@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wafer MES · 알람 · 보류</title>
+<link rel="stylesheet" href="/static/app.css?v=1113e">
+<script src="/static/chart.umd.min.js?v=446"></script>
+<script src="/static/app.js?v=1113e"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
+      <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
+      <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
+    WAFER LINE MES <small>2팀 · R6</small>
+  </div>
+  <nav class="tabs">
+    <a href="/" class="">대시보드</a>
+    <a href="/line" class="">공정 3D</a>
+    <a href="/trace" class="">원판 추적</a>
+    <a href="/pallets" class="">팔레트 · AGV</a>
+    <a href="/alarms" class="on">알람 · 보류</a>
+    <a href="/lots" class="">로트 · 레시피</a>
+  </nav>
+  <div class="status">
+    <a href="/alarms" class="chip alarm" id="st-alarm" style="display:none">■ 알람 <b>0</b></a>
+    <span class="chip">로트 <b id="st-lot" class="mono">–</b></span>
+    <span class="chip"><i class="dot" id="st-mqtt"></i>MQTT</span>
+    <span class="chip"><i class="dot" id="st-db"></i>DB</span>
+    <span class="chip mono" id="clock">--:--:--</span>
+  </div>
+</header>
+<main>
+<div class="grid g-2">
+  <div class="panel"><h3>진행 중</h3><div id="active"></div></div>
+  <div class="panel"><h3>알람 종류별 횟수 (현재 로트) <span class="right muted" id="mttr"></span></h3><canvas id="c-al" height="170"></canvas></div>
+</div>
+<div class="panel mt"><h3>보류 기록 <span class="right muted">SPC: 같은 다이 위치 N장 연속 불량 → 공급 보류(HOLD_FEED) · 원판: 「원판 추적」에서 한 장만 보류(HOLD_DISC)</span></h3><table id="holds"></table></div>
+<div class="panel mt"><h3>알람 이력 <span class="right muted">발생 → 확인(누가) → 해제, 지속 시간</span></h3><table id="hist"></table></div>
+<script>
+let ch;
+async function draw() {
+  const [act, hist, holds, k] = await Promise.all([api("/api/alarms?active=1"), api("/api/alarms?limit=200"), api("/api/holds"), api("/api/kpi")]);
+  $("#active").innerHTML = act.map((a) => `<div class="alarm-card ${a.level}"><span class="tag ${a.level}">${a.level === "ALARM" ? "■ 알람" : "▲ 경고"}</span>
+     <div><b>${esc(a.name)}</b> <span class="code">${a.code} · ${a.source}</span><div class="muted" style="font-size:12px">${a.raised_at.replace("T", " ")} · ${esc(a.equip || "")} ${a.disc != null ? "· " + a.disc + "번" : ""}<br>${esc(a.message || "")}</div></div>
+     ${a.code === "SPC_HOLD" ? `<span class="muted" style="font-size:12px">아래 표에서 해제</span>` : `<button class="btn" onclick="ack(${a.id})">${a.acked_at ? "다시 확인" : "확인"}</button>`}</div>`).join("") || `<div class="empty">진행 중인 알람 없음 ✓</div>`;
+  $("#holds").innerHTML = `<tr><th>#</th><th>종류</th><th>대상</th><th>내용</th><th>명령 · 라인 응답</th><th>발생</th><th>해제</th><th></th></tr>` + (holds.map((h) =>
+    `<tr><td>${h.id}</td><td>${h.rule === "DISC" ? "원판 보류" : `SPC <span class="mono muted">${esc(h.rule)}</span>`}</td><td>${h.rule === "DISC" ? `<a href="/trace?disc=${h.disc_no}">${h.disc_no}번</a>` : esc(h.die || "")}</td><td>${esc(h.detail)}</td>
+     <td class="mono">${h.cmd_id || "–"}<div class="muted">${esc(ACK_KO(h.ack_result))}</div></td><td class="mono">${hms(h.triggered_at)}</td>
+     <td>${h.released_at ? `${hms(h.released_at)} · ${esc(h.released_by)}<div class="muted">${esc(h.release_note || "")}</div>` : '<span class="tag ALARM">보류 중</span>'}</td>
+     <td>${h.released_at ? "" : `<button class="btn primary" onclick="rel(${h.id})">보류 해제</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">보류 기록 없음</td></tr>`);
+  $("#hist").innerHTML = `<tr><th>발생</th><th>수준</th><th>코드</th><th>이름</th><th>출처</th><th>설비</th><th>원판</th><th>확인</th><th>해제</th><th>지속</th></tr>` + hist.map((a) =>
+    `<tr><td class="mono">${a.raised_at.replace("T", " ")}</td><td><span class="tag ${a.level}">${a.level}</span></td><td class="mono">${a.code}</td><td>${esc(a.name)}</td><td>${a.source}</td><td>${esc(a.equip || "")}</td>
+     <td>${a.disc ?? ""}</td><td>${a.acked_at ? hms(a.acked_at) + " · " + esc(a.acked_by || "") : "–"}</td><td>${a.cleared_at ? hms(a.cleared_at) : '<span class="tag ALARM">진행 중</span>'}</td><td>${dur(a.duration_s)}</td></tr>`).join("");
+  const by = Object.entries(k.alarms?.by_code || {});
+  $("#mttr").textContent = `MTTR ${dur(k.alarms?.mttr_s)} · 정지 시간 ${dur(k.alarms?.downtime_s)}`;
+  const data = { labels: by.map(([c]) => c), datasets: [{ data: by.map(([, n]) => n), backgroundColor: "#d9363e", borderRadius: 4, maxBarThickness: 22 }] };
+  if (!ch) ch = new Chart($("#c-al"), { type: "bar", data, options: { indexAxis: "y", animation: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { precision: 0 } } } } });
+  else { ch.data = data; ch.update("none"); }
+}
+async function ack(id) { const r = await post(`/api/alarms/${id}/ack`, { by: prompt("확인자 이름", "작업자") || "web" }); toast(r.msg); draw(); }
+// 라인 컨트롤러(R1)가 보류 명령에 답한 결과
+function ACK_KO(a) {
+  if (!a) return "응답 대기";
+  const [r, step] = a.split(":");
+  return ({ HOLD_APPLIED: "적용됨", DONE: "적용됨", IN_MOTION: "동작 중 → 다음 지점에서 적용", ALREADY_FINISHED: "이미 배출됨" }[r] || r) + (step ? ` (${step})` : "");
+}
+async function rel(id) { const note = prompt("보류 해제 사유"); if (note === null) return; const r = await post(`/api/holds/${id}/release`, { by: "web", note }); toast(r.msg); draw(); }
+Chart.defaults.color = "#637487"; Chart.defaults.borderColor = "#e8edf2";
+window.onLive = (m) => { if (["alarm", "hold"].includes(m.type)) draw(); };
+draw();
+</script>
+</main>
+<div id="toast"></div>
+</body>
+</html>

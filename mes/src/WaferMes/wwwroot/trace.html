@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wafer MES · 원판 추적</title>
+<link rel="stylesheet" href="/static/app.css?v=1113e">
+<script src="/static/chart.umd.min.js?v=446"></script>
+<script src="/static/app.js?v=1113e"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
+      <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
+      <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
+    WAFER LINE MES <small>2팀 · R6</small>
+  </div>
+  <nav class="tabs">
+    <a href="/" class="">대시보드</a>
+    <a href="/line" class="">공정 3D</a>
+    <a href="/trace" class="on">원판 추적</a>
+    <a href="/pallets" class="">팔레트 · AGV</a>
+    <a href="/alarms" class="">알람 · 보류</a>
+    <a href="/lots" class="">로트 · 레시피</a>
+  </nav>
+  <div class="status">
+    <a href="/alarms" class="chip alarm" id="st-alarm" style="display:none">■ 알람 <b>0</b></a>
+    <span class="chip">로트 <b id="st-lot" class="mono">–</b></span>
+    <span class="chip"><i class="dot" id="st-mqtt"></i>MQTT</span>
+    <span class="chip"><i class="dot" id="st-db"></i>DB</span>
+    <span class="chip mono" id="clock">--:--:--</span>
+  </div>
+</header>
+<main>
+<div class="panel">
+  <div class="search">
+    <span style="font-size:18px;font-weight:700">원판</span>
+    <input id="q" type="number" min="0" max="63" placeholder="7" autofocus>
+    <span style="font-size:18px;font-weight:700">번 어떻게 됐어?</span>
+    <button class="btn primary" onclick="go()">조회</button>
+    <span class="muted" style="margin-left:auto">최근:</span><span id="recent" class="form-row"></span>
+  </div>
+</div>
+<div id="out"></div>
+
+<script>
+function go(no, passId) {
+  no = no ?? $("#q").value; if (no === "" || no == null) return;
+  $("#q").value = no; history.replaceState(null, "", `/trace?disc=${no}`); load(no, passId);
+}
+async function load(no, passId) {
+  const r = await api(`/api/discs/${no}` + (passId ? `?pass_id=${passId}` : ""));
+  if (!r.ok) { $("#out").innerHTML = `<div class="panel mt empty">${esc(r.msg || "기록 없음")}</div>`; return; }
+  const d = r.disc;
+  const story = esc(r.story).replace(/^(\d+번 원판[^:]*)/, "<b>$1</b>");
+  const dies = d.dies.map((x) => `<tr><td class="mono">${x.die}</td><td><span class="tag ${x.status}">${x.status}</span></td><td>${x.type ? DEFECT[x.type] || x.type : "–"}</td>
+     <td class="mono">${x.x_mm != null ? `${num(x.x_mm, 2)}, ${num(x.y_mm, 2)}` : "–"}</td><td class="mono">${num(x.area_mm2, 2)}</td></tr>`).join("");
+  const marks = d.marks.length ? d.marks.map((m) => `<tr><td class="mono">${m.die}</td><td>${m.skipped ? "생략" : m.inside == null ? "확인 전" : m.inside ? "다이 안 ✓" : "다이 밖 ✗"}</td><td class="mono">${num(m.err_mm, 2)}</td></tr>`).join("") : `<tr><td colspan="3" class="muted">마킹 없음</td></tr>`;
+  const tl = r.timeline.map((e) => `<div class="it ${["INSPECTED", "SLOT_VERIFIED", "AUX_EMPTY", "MARK_VERIFIED"].includes(e.name) ? "k" : ""}"><div class="t">${e.ts.slice(11, 23)} · ${esc(e.equip || "")}</div>${esc(e.label)}
+      ${e.name === "SLOT_VERIFIED" ? ` <span class="muted">(${esc(e.payload?.pallet || "")} ${e.payload?.slot || ""}번 칸)</span>` : ""}</div>`).join("") || `<div class="muted">기록 없음</div>`;
+  const hist = r.history.map((h) => `<tr style="cursor:pointer" onclick="go(${d.disc},${h.id})"><td>${h.pass}${h.id === d.id ? " ◀" : ""}</td><td><span class="tag ${h.result}">${h.result}</span></td><td>${esc(h.state_label)}</td><td class="mono">${h.inspected_at.replace("T", " ")}</td></tr>`).join("");
+  const al = r.alarms.length ? r.alarms.map((a) => `<div><span class="tag ${a.level}">${a.level === "ALARM" ? "■" : "▲"}</span> ${esc(a.name)} <span class="muted">${hms(a.raised_at)}</span></div>`).join("") : `<span class="muted">이 원판 관련 알람 없음</span>`;
+  $("#out").innerHTML = `
+  <div class="answer mt">${story}</div>
+  <div class="grid g-12 mt">
+    <div class="panel"><h3>웨이퍼 맵 <span class="right"><span class="tag ${d.result}">${d.result}</span></span></h3>${waferSVG(d, { big: true, id: "big", cls: "wafer-big" })}
+      <div class="legend" style="justify-content:center"><span><i style="background:#fff;border:1px solid #b8c2cd"></i>정상 다이</span><span><i style="background:#fdeaea;border:1px solid #d9363e"></i>불량 다이</span>
+      <span><i style="border:1px solid #ff2d35;border-radius:50%"></i>불량 위치</span><span><i style="background:#1a2a6c;border-radius:50%"></i>마킹 점</span></div></div>
+    <div class="grid" style="gap:14px">
+      <div class="panel"><h3>요약</h3><table>
+        <tr><th>로트 · 공정 건</th><td class="mono">${esc(r.lot || "–")}${d.run_id ? `<div class="muted">${esc(d.run_id)}</div>` : ""}</td><th>판정</th><td><span class="tag ${d.result}">${d.result}</span> ${d.unknown_reason ? esc(d.unknown_reason) : ""}</td></tr>
+        <tr><th>지금 위치</th><td>${esc(d.state_label)}</td><th>팔레트 · 칸</th><td class="mono">${d.pallet ? `${d.pallet} · ${d.slot}` : "–"}</td></tr>
+        <tr><th>검사 각도</th><td class="mono">${num(d.angle_deg, 1)}°</td><th>적재 방향</th><td class="mono">${d.notch_err_deg != null ? num(d.notch_err_deg, 1) + "°" : "–"} ${d.slot_angle_ok === false ? '<span class="tag WARN">허용 범위 밖</span>' : d.slot_angle_ok ? '<span class="tag OK">범위 안</span>' : ""}</td></tr>
+        <tr><th>검사</th><td class="mono">${hms(d.inspected_at)}</td><th>완료</th><td class="mono">${hms(d.finished_at)}${d.bin_estimated ? ' <span class="tag WARN">배출 추정</span>' : ""}</td></tr>
+        <tr><th>보류</th><td>${d.on_hold ? '<span class="tag ALARM">보류 중</span>' : `<button class="btn" onclick="holdDisc(${d.disc})" title="라인 컨트롤러에 이 원판만 멈추라고 요청 (HOLD_DISC)">이 원판 보류</button>`}</td><th>알람</th><td>${al}</td></tr></table></div>
+      <div class="grid g-2"><div class="panel"><h3>다이 판정</h3><table><tr><th>다이</th><th>판정</th><th>종류</th><th>위치 mm</th><th>넓이</th></tr>${dies}</table></div>
+        <div class="panel"><h3>마킹 (카메라2 확인)</h3><table><tr><th>다이</th><th>결과</th><th>오차 mm</th></tr>${marks}</table></div></div>
+    </div>
+  </div>
+  <div class="grid g-2 mt">
+    <div class="panel"><h3>시간순 기록</h3><div class="timeline">${tl}</div></div>
+    <div class="panel"><h3>이 번호의 통과 이력 <span class="right muted">눌러서 보기</span></h3><table><tr><th>통과</th><th>판정</th><th>최종</th><th>검사 시각</th></tr>${hist}</table></div>
+  </div>`;
+}
+async function recent() {
+  const ds = await api("/api/discs?limit=12"); const seen = new Set();
+  $("#recent").innerHTML = ds.filter((d) => d.disc != null && !seen.has(d.disc) && seen.add(d.disc)).slice(0, 8)
+    .map((d) => `<button class="btn" onclick="go(${d.disc})"><span class="tag ${d.result}" style="padding:0 5px">${d.disc}</span></button>`).join("");
+}
+$("#q").addEventListener("keydown", (e) => e.key === "Enter" && go());
+window.onLive = (m) => { if (m.type === "disc" && String(m.disc) === $("#q").value) load(m.disc); if (m.type === "disc") recent(); };
+const p = new URLSearchParams(location.search).get("disc"); if (p) go(p); recent();
+async function holdDisc(no) {
+  const why = prompt(`${no}번 원판을 보류할 이유 (라인 컨트롤러에 HOLD_DISC를 보냅니다)`, "확인 필요");
+  if (why === null) return;
+  const r = await post(`/api/discs/${no}/hold`, { by: "web", note: why });
+  toast(r.msg); setTimeout(() => go(no), 400);
+}
+</script>
+</main>
+<div id="toast"></div>
+</body>
+</html>
