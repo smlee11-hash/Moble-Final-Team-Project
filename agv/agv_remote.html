@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGV</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:"Malgun Gothic",system-ui,sans-serif;background:#f4f6f9;color:#1d2733;font-size:15px}
+.wrap{max-width:760px;margin:0 auto;padding:14px}
+header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+header h1{font-size:20px;margin:0}
+#conn{font-size:13px;color:#7a8794}
+.tabs{display:flex;gap:6px;margin-bottom:10px}
+.tabs button{flex:1;padding:10px;border:1px solid #cfd8e3;background:#fff;border-radius:10px;font-size:15px;cursor:pointer}
+.tabs button.on{background:#1d2733;color:#fff;border-color:#1d2733}
+.card{background:#fff;border:1px solid #dde4ec;border-radius:14px;padding:14px;margin-bottom:10px}
+.big{display:flex;gap:10px}
+.big button{flex:1;padding:18px;font-size:20px;border:0;border-radius:12px;color:#fff;cursor:pointer;font-weight:bold}
+#go{background:#1f9d55}#stop,#mStop{background:#d64545}
+#go:disabled{background:#a9c9b5;cursor:not-allowed}
+#mode{font-size:14px;padding:4px 10px;border-radius:20px;background:#e8edf3}
+#mode.run{background:#d9f2e3;color:#16723d}
+.sens{display:flex;justify-content:center;gap:12px;margin:4px 0 10px}
+.dot{width:46px;height:46px;border-radius:50%;border:3px solid #c2ccd6;background:#fff}
+.dot.b{background:#1d2733;border-color:#1d2733}
+.dot.x{border-style:dashed;opacity:.4}
+.lbl{display:flex;justify-content:center;gap:12px;font-size:11px;color:#7a8794;margin-top:-6px}
+.lbl span{width:46px;text-align:center}
+#why{font-size:15px;line-height:1.5;min-height:46px;text-align:center}
+#reason{display:none;background:#fdecec;color:#a12b2b;border-radius:10px;padding:10px;margin-top:8px;font-size:14px}
+.sl{display:flex;align-items:center;gap:10px;margin:8px 0}
+.sl label{width:110px}
+.sl input{flex:1}
+.sl b{width:60px;text-align:right}
+.hint{font-size:12px;color:#7a8794;margin:-4px 0 6px 120px}
+#ev div{font-size:13px;padding:3px 0;border-bottom:1px solid #f0f3f6}
+#ev .t{color:#9aa6b2;margin-right:8px}
+details{background:#fff;border:1px solid #dde4ec;border-radius:14px;padding:10px 14px;margin-bottom:10px}
+summary{cursor:pointer;font-weight:bold}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
+.btn{padding:7px 12px;border:1px solid #cfd8e3;background:#fff;border-radius:8px;cursor:pointer;font-size:14px}
+.slot{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:14px}
+.slot .n{width:70px}
+#smsg{font-size:13px;color:#1f5fbf;min-height:18px}
+.pad{display:grid;grid-template-columns:repeat(3,80px);grid-template-rows:repeat(2,70px);gap:8px;justify-content:center;margin:6px 0}
+.pad button{font-size:26px;border:1px solid #cfd8e3;border-radius:12px;background:#fff;cursor:pointer;user-select:none;touch-action:none}
+.pad button.on{background:#1d2733;color:#fff}
+input[type=number]{width:70px;padding:5px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>AGV</h1><span id="mode">연결 중…</span><span id="conn"></span></header>
+  <div class="tabs"><button data-tab="line" class="on">라인 따라가기</button><button data-tab="man">손으로 조종</button></div>
+
+  <!-- ───── 라인 따라가기 ───── -->
+  <section id="tab-line">
+    <div class="card">
+      <div class="big"><button id="go">▶ 출발</button><button id="stop">■ 정지</button></div>
+      <div id="notReady" class="hint hide" style="margin:8px 0 0;text-align:center;color:#a12b2b">센서 설정이 아직 안 됐어요 → 아래 「처음 설정」을 먼저 해 주세요</div>
+    </div>
+
+    <div class="card">
+      <div class="sens" id="sens"></div>
+      <div class="lbl"><span>왼쪽 끝</span><span>왼쪽</span><span>가운데</span><span>오른쪽</span><span>오른쪽 끝</span></div>
+      <div id="why" style="margin-top:10px"></div>
+      <div id="reason"></div>
+    </div>
+
+    <div class="card">
+      <div class="sl"><label>속도</label><input type="range" id="spd" min="15" max="80" step="1"><b id="spdV"></b></div>
+      <div class="hint" style="margin-bottom:10px">지게차라 일정하게 천천히 가요. 출발은 하는데 가다가 서면 ↑, 빠르면 ↓ (굴러가는 가장 낮은 값이 제일 안전)</div>
+      <div class="sl"><label>가로선(교차점)</label><select id="xstop" style="flex:1;padding:6px"><option value="0">그냥 지나가기 (선 끝 정지선에서만 멈춤)</option><option value="1">1번째 가로선에서 멈춤</option><option value="2">2번째 가로선에서 멈춤</option><option value="3">3번째 가로선에서 멈춤</option><option value="4">4번째 가로선에서 멈춤</option></select><b id="xn" style="width:90px;font-size:13px"></b></div>
+      <div class="hint">가로선을 만나면 핸들 그대로 지나가 봐요. 앞에 선이 이어지면 교차점, 없으면 선 끝 정지선이라 멈춰요</div>
+
+    </div>
+
+    <div class="card"><div style="font-weight:bold;margin-bottom:4px">기록</div><div id="ev"></div></div>
+
+    <details>
+      <summary>처음 설정 (센서 찾기) — 한 번만 하면 돼요</summary>
+      <p class="hint" style="margin:8px 0">① 각 칸의 [찾기]를 누르고 4초 동안 그 센서 밑에서 테이프를 댔다 뗐다 → ② 다 찾으면 흰 바닥 위에 두고 [흰 바닥 기록]</p>
+      <div id="slots"></div>
+      <div class="row"><button class="btn" id="idle">흰 바닥 기록</button><button class="btn" id="swap">왼쪽 ↔ 오른쪽 바꾸기</button></div>
+      <div id="smsg"></div>
+    </details>
+
+    <details>
+      <summary>문제 생겼을 때</summary>
+      <div class="row"><button class="btn" id="steerOnly">핸들만 움직여 보기 (바퀴 안 돎)</button><span class="hint" style="margin:0">테이프를 센서 밑에서 움직이면 앞바퀴가 선 쪽으로 꺾여야 정상. 반대면 [왼쪽 ↔ 오른쪽 바꾸기]</span></div>
+      <div class="row">모터 시험 <input type="number" id="mtPct" value="30" min="5" max="100">% <button class="btn" id="mtGo">1초 앞으로</button><span class="hint" style="margin:0">5%씩 올려서 처음 굴러가는 값 − 5 정도가 속도 (출발할 땐 알아서 조금 더 줌)</span></div>
+      <div class="row"><button class="btn" id="reset">주행 설정 처음 값으로</button><span class="hint" style="margin:0" id="gain"></span></div>
+    </details>
+  </section>
+
+  <!-- ───── 손으로 조종 ───── -->
+  <section id="tab-man" class="hide">
+    <div class="card">
+      <div class="pad">
+        <span></span><button data-k="up">↑</button><span></span>
+        <button data-k="left">←</button><button data-k="down">↓</button><button data-k="right">→</button>
+      </div>
+      <p class="hint" style="margin:6px 0;text-align:center">누르고 있는 동안만 움직여요 · 키보드 W A S D / 방향키 · 스페이스 = 정지</p>
+      <div class="sl"><label>속도</label><input type="range" id="maxSpd" min="10" max="100" step="5"><b id="maxSpdV"></b></div>
+      <div class="big"><button id="mStop">■ 정지</button></div>
+    </div>
+    <div class="card">
+      <div class="row"><b>포크</b><button class="btn" id="fup">▲ 올리기</button><button class="btn" id="fdn">▼ 내리기</button><span id="fang" class="hint" style="margin:0"></span></div>
+    </div>
+    <details>
+      <summary>핸들·모터·포크 설정</summary>
+      <div class="sl"><label>핸들 가운데</label><input type="range" id="center" min="50" max="130" step="1"><b id="centerV"></b></div>
+      <div class="hint">앞바퀴가 똑바를 때까지 움직여요</div>
+      <div class="sl"><label>꺾는 폭</label><input type="range" id="range" min="10" max="70" step="1"><b id="rangeV"></b></div>
+      <div class="hint">바퀴가 끝에 닿기 직전까지 (서보가 '지잉' 소리 내면 줄이기)</div>
+      <div class="row"><label><input type="checkbox" id="sinv"> 핸들 좌우 반대</label><label><input type="checkbox" id="minv"> 앞뒤 반대</label></div>
+      <div class="row">포크 채널 <input type="number" id="fch"> 최소 <input type="number" id="fmin"> 최대 <input type="number" id="fmax"> <button class="btn" id="fsave">저장</button></div>
+    </details>
+  </section>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const NAMES = ["왼쪽 끝", "왼쪽", "가운데", "오른쪽", "오른쪽 끝"];
+const post = (u, b = {}) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json()).catch(() => ({}));
+let tab = "line", S = null, cfgDrawn = false, aliveT = null;
+
+// 탭
+document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("on", x === b));
+  $("#tab-line").classList.toggle("hide", tab !== "line"); $("#tab-man").classList.toggle("hide", tab !== "man");
+  post("/api/stop", { why: "화면 바꿈" });
+}));
+
+// 센서 칸
+$("#sens").innerHTML = NAMES.map(() => '<div class="dot"></div>').join("");
+$("#slots").innerHTML = NAMES.map((n, i) => `<div class="slot"><span class="n">${n}</span><span id="pin${i}" style="width:90px">-</span><button class="btn" data-learn="${i}">찾기</button><button class="btn" data-clear="${i}">비우기</button></div>`).join("");
+
+function draw(s) {
+  S = s;
+  $("#conn").textContent = "";
+  const run = s.mode !== "off";
+  $("#mode").textContent = s.mode === "run" ? "달리는 중" : s.mode === "steer_only" ? "핸들만 시험 중" : "멈춤";
+  $("#mode").className = run ? "run" : "";
+  $("#go").disabled = !s.ready || run;
+  $("#notReady").classList.toggle("hide", !!s.ready);
+  [...$("#sens").children].forEach((d, i) => { const v = s.sensors[i].black; d.className = "dot" + (v === null ? " x" : v ? " b" : ""); });
+  s.sensors.forEach((x, i) => { $("#pin" + i).textContent = x.pin == null ? "없음" : "GPIO " + x.pin; });
+  const w = (s.decision && s.decision.why) || "";
+  $("#why").textContent = run ? w.replace(/ \(꺾기 세기[^)]*\)/, "").replace(/P [^=]*= /, "") : (s.ready ? "준비됐어요. 선 위에 올려놓고 ▶ 출발" : "");
+  $("#reason").style.display = !run && s.reason && s.reason !== "대기" ? "block" : "none";
+  $("#reason").textContent = "멈춘 이유: " + s.reason;
+  $("#xn").textContent = run ? `지금 ${s.xing_n}번째` : "";
+  $("#gain").textContent = `지금 배운 꺾기 세기: ×${s.gain}`;
+  $("#fang").textContent = s.fork_angle != null ? `지금 ${Math.round(s.fork_angle)}°` : "";
+  if (!cfgDrawn) { drawCfg(s.config); cfgDrawn = true; }
+}
+function drawCfg(c) {
+  $("#xstop").value = String(Math.round(c.lf.stop_at_cross || 0));
+  $("#spd").value = c.lf.speed_straight; $("#spdV").textContent = c.lf.speed_straight + "%";
+  $("#maxSpd").value = c.max_speed; $("#maxSpdV").textContent = c.max_speed + "%";
+  $("#center").value = c.steer_center; $("#centerV").textContent = c.steer_center + "°";
+  $("#range").value = c.steer_range; $("#rangeV").textContent = "±" + c.steer_range + "°";
+  $("#sinv").checked = !!c.steer_invert; $("#minv").checked = !!c.invert.M1;
+  $("#fch").value = c.fork_channel ?? ""; $("#fmin").value = c.fork_min ?? ""; $("#fmax").value = c.fork_max ?? "";
+}
+async function poll() {
+  try { draw(await (await fetch("/api/status")).json()); }
+  catch { $("#mode").textContent = "AGV 연결 끊김"; $("#mode").className = ""; }
+}
+setInterval(poll, 150); poll();
+async function pollEv() {
+  try {
+    const d = await (await fetch("/api/history")).json();
+    $("#ev").innerHTML = d.events.slice(0, 6).map(([t, s]) => `<div><span class="t">${new Date(t * 1000).toLocaleTimeString("ko-KR", { hour12: false })}</span>${s}</div>`).join("") || '<div class="hint" style="margin:0">아직 기록 없음</div>';
+  } catch {}
+}
+setInterval(pollEv, 500);
+
+// 출발/정지
+async function start(mode) {
+  const r = await post("/api/mode", { mode }); if (!r.ok) return alert(r.msg);
+  clearInterval(aliveT); aliveT = setInterval(() => post("/api/alive"), 300);
+}
+const stopAll = () => { clearInterval(aliveT); post("/api/stop", { why: "정지 버튼" }); };
+$("#go").addEventListener("click", () => start("run"));
+$("#steerOnly").addEventListener("click", () => start("steer_only"));
+$("#stop").addEventListener("click", stopAll); $("#mStop").addEventListener("click", stopAll);
+
+// 속도
+$("#spd").addEventListener("input", () => ($("#spdV").textContent = $("#spd").value + "%"));
+$("#spd").addEventListener("change", () => { const v = +$("#spd").value; post("/api/lf", { speed_straight: v, speed_curve: v, back_speed: v }); });
+$("#xstop").addEventListener("change", () => post("/api/lf", { stop_at_cross: +$("#xstop").value }));
+$("#reset").addEventListener("click", async () => { if (!confirm("속도 등 주행 설정을 처음 값으로 되돌릴까요? (센서 설정은 그대로)")) return; const r = await post("/api/lf_reset"); if (r.ok) { cfgDrawn = false; } });
+$("#mtGo").addEventListener("click", () => post("/api/motor_test", { pct: +$("#mtPct").value, secs: 1 }));
+
+// 센서 찾기
+$("#slots").addEventListener("click", async (e) => {
+  const L = e.target.dataset.learn, C = e.target.dataset.clear;
+  if (L != null) {
+    document.querySelectorAll("[data-learn]").forEach((b) => (b.disabled = true));
+    let n = 4; const say = () => ($("#smsg").textContent = `${NAMES[L]}: 지금 테이프를 댔다 뗐다! (${n})`); say();
+    const t = setInterval(() => { n--; if (n > 0) say(); }, 1000);
+    const r = await post("/api/learn", { slot: +L }); clearInterval(t);
+    document.querySelectorAll("[data-learn]").forEach((b) => (b.disabled = false));
+    $("#smsg").textContent = r.ok ? `${NAMES[L]} = GPIO ${r.pin} ✓` : r.msg;
+  }
+  if (C != null) await post("/api/clear_slot", { slot: +C });
+});
+$("#idle").addEventListener("click", async () => { const r = await post("/api/idle"); $("#smsg").textContent = `흰 바닥 기록됨 (${Object.keys(r.idle || {}).length}개 센서)`; });
+$("#swap").addEventListener("click", async () => { if (confirm("왼쪽·오른쪽 센서를 서로 바꿀까요?")) await post("/api/swap_lr"); });
+
+// 손 조종
+const held = new Set(); let mt = null;
+const cmd = () => ({ throttle: (held.has("up") ? 1 : 0) - (held.has("down") ? 1 : 0), steer: (held.has("right") ? 1 : 0) - (held.has("left") ? 1 : 0) });
+function press(k) { held.add(k); document.querySelector(`[data-k=${k}]`)?.classList.add("on"); if (!mt) { post("/api/drive", cmd()); mt = setInterval(() => held.size && post("/api/drive", cmd()), 100); } }
+function release(k) { held.delete(k); document.querySelector(`[data-k=${k}]`)?.classList.remove("on"); if (!held.size) { clearInterval(mt); mt = null; post("/api/stop", { why: "손 뗌" }); } }
+document.querySelectorAll("[data-k]").forEach((b) => {
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); press(b.dataset.k); });
+  ["pointerup", "pointercancel", "lostpointercapture"].forEach((ev) => b.addEventListener(ev, () => release(b.dataset.k)));
+});
+const KEYS = { w: "up", s: "down", a: "left", d: "right", arrowup: "up", arrowdown: "down", arrowleft: "left", arrowright: "right" };
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === " ") { e.preventDefault(); stopAll(); return; }
+  const k = KEYS[e.key.toLowerCase()]; if (k && tab === "man" && !e.repeat) { e.preventDefault(); press(k); }
+});
+addEventListener("keyup", (e) => { const k = KEYS[e.key.toLowerCase()]; if (k && held.has(k)) release(k); });
+addEventListener("blur", () => [...held].forEach(release));
+$("#maxSpd").addEventListener("input", () => ($("#maxSpdV").textContent = $("#maxSpd").value + "%"));
+$("#maxSpd").addEventListener("change", () => post("/api/cfg", { max_speed: +$("#maxSpd").value }));
+$("#center").addEventListener("input", () => { $("#centerV").textContent = $("#center").value + "°"; post("/api/steer_raw", { angle: +$("#center").value }); });
+$("#center").addEventListener("change", () => post("/api/cfg", { steer_center: +$("#center").value }));
+$("#range").addEventListener("input", () => ($("#rangeV").textContent = "±" + $("#range").value + "°"));
+$("#range").addEventListener("change", () => post("/api/cfg", { steer_range: +$("#range").value }));
+$("#sinv").addEventListener("change", () => post("/api/cfg", { steer_invert: $("#sinv").checked }));
+$("#minv").addEventListener("change", () => { const v = $("#minv").checked; post("/api/cfg", { invert: { M1: v, M2: v, M3: v, M4: v } }); });
+const nv = (id) => ($(id).value === "" ? null : +$(id).value);
+$("#fsave").addEventListener("click", () => post("/api/cfg", { fork_channel: nv("#fch"), fork_min: nv("#fmin"), fork_max: nv("#fmax") }).then(() => alert("저장했어요")));
+$("#fup").addEventListener("click", () => post("/api/fork", { delta: 2 }).then((r) => r.ok === false && alert(r.msg)));
+$("#fdn").addEventListener("click", () => post("/api/fork", { delta: -2 }).then((r) => r.ok === false && alert(r.msg)));
+</script>
+</body>
+</html>

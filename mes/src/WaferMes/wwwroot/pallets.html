@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wafer MES · 팔레트 · AGV</title>
+<link rel="stylesheet" href="/static/app.css?v=1113e">
+<script src="/static/chart.umd.min.js?v=446"></script>
+<script src="/static/app.js?v=1113e"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
+      <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
+      <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
+    WAFER LINE MES <small>2팀 · R6</small>
+  </div>
+  <nav class="tabs">
+    <a href="/" class="">대시보드</a>
+    <a href="/line" class="">공정 3D</a>
+    <a href="/trace" class="">원판 추적</a>
+    <a href="/pallets" class="on">팔레트 · AGV</a>
+    <a href="/alarms" class="">알람 · 보류</a>
+    <a href="/lots" class="">로트 · 레시피</a>
+  </nav>
+  <div class="status">
+    <a href="/alarms" class="chip alarm" id="st-alarm" style="display:none">■ 알람 <b>0</b></a>
+    <span class="chip">로트 <b id="st-lot" class="mono">–</b></span>
+    <span class="chip"><i class="dot" id="st-mqtt"></i>MQTT</span>
+    <span class="chip"><i class="dot" id="st-db"></i>DB</span>
+    <span class="chip mono" id="clock">--:--:--</span>
+  </div>
+</header>
+<main>
+<div class="panel"><h3>도크 · 팔레트 맵 <span class="right muted">LINE = 로봇이 적재 · SPARE = 예비 빈 팔레트 · OUT = 다음 공정(반출)</span></h3>
+  <div class="docks" id="docks"></div>
+  <div id="moving" class="mt"></div>
+</div>
+<div class="grid g-12 mt">
+  <div class="panel"><h3>AGV</h3>
+    <div class="agv-box">
+      <svg class="agv-ico" viewBox="0 0 64 44"><rect x="6" y="10" width="44" height="20" rx="4" fill="#e3f4f2" stroke="#0b8f88"/><rect x="50" y="18" width="12" height="4" fill="#0b8f88"/>
+        <circle cx="16" cy="34" r="6" fill="#fff" stroke="#637487"/><circle cx="40" cy="34" r="6" fill="#fff" stroke="#637487"/></svg>
+      <div><div id="agv-state" style="font-size:18px;font-weight:700">–</div><div class="muted" id="agv-seen">–</div></div>
+    </div>
+    <p class="muted" style="font-size:12.5px;line-height:1.6">팔레트가 4칸 차면 라인 컨트롤러가 <span class="mono">PALLET_FULL</span>(도크 예약)을 보내고,
+      MES가 예비 빈 팔레트를 골라 <span class="mono">agv/cmd SWAP</span>을 보냄. ACK가 3초 안에 없으면 같은 번호로 1회 재전송 → 또 없으면 알람.</p>
+  </div>
+  <div class="panel"><h3>배차 기록</h3><table id="tasks"></table></div>
+</div>
+<script>
+const KIND = { LINE: "라인", SPARE: "예비", OUT: "반출" };
+const PST = { FILLING: "적재 중", FULL: "만재", MOVING: "이동 중", SHIPPED: "반출됨", SPARE: "예비(빈)", RESERVED: "예비 · 배차됨" };
+const TST = { QUEUED: "대기", SENT: "보냄", ACKED: "받음", RUNNING: "수행 중", DONE: "완료", ERR: "실패", WAIT_SPARE: "예비 대기", CANCELLED: "취소" };
+function palletCard(p, n) {
+  if (!p) return `<div class="empty">비어 있음</div>`;
+  const slots = p.slots.map((s, i) => `<div class="slot ${s ? "full" : ""}" title="${s ? `${s.disc}번 · ${hms(s.placed_at)}` : i + 1 + "번 칸"}">${s ? (s.disc ?? "?") : i + 1}</div>`).join("");
+  return `<div class="pallet"><div style="display:flex;justify-content:space-between"><b class="mono">${p.code}</b><span class="tag ${p.status === "FULL" ? "WARN" : "s"}">${PST[p.status] || p.status}</span></div>
+    <div class="slots">${slots}</div><div class="pstat muted mt">${p.filled}/${n} · 반출 ${p.trips}회</div></div>`;
+}
+async function draw() {
+  const m = await api("/api/pallets"), n = m.slots_per_pallet;
+  $("#docks").innerHTML = m.docks.map((d) => `<div class="dock ${d.kind}"><div class="dn"><span>도크 ${d.dock}</span><span class="tag s">${KIND[d.kind]}</span></div>
+     ${palletCard(d.pallet, n)}
+     ${d.kind === "LINE" ? `<button class="btn" onclick="swap('${d.dock}')">AGV 교환 요청</button>` : ""}
+     ${d.kind === "OUT" && d.pallet ? `<button class="btn" onclick="ret('${d.pallet.code}')">비우고 예비로 반납</button>` : ""}</div>`).join("");
+  $("#moving").innerHTML = m.moving.length ? `<b>AGV 위:</b> ` + m.moving.map((p) => `<span class="tag WARN mono">${p.code}</span>`).join(" ") : "";
+  $("#tasks").innerHTML = `<tr><th>번호</th><th>도크</th><th>가득 찬</th><th>예비</th><th>상태</th><th>단계</th><th>방식</th><th>시각</th></tr>` +
+    (m.tasks.map((t) => `<tr><td class="mono">${t.cmd_id}</td><td>${t.dock}</td><td class="mono">${t.full || "–"}</td><td class="mono">${t.spare || "–"}</td>
+       <td><span class="tag ${t.status === "ERR" ? "ALARM" : t.status === "DONE" ? "OK" : "WARN"}">${TST[t.status] || t.status}</span>${t.retries ? " ↻" : ""}</td>
+       <td class="mono">${t.step || "–"}</td><td>${t.trigger === "AUTO" ? "자동" : "버튼"}</td><td class="mono">${hms(t.created_at)}${t.done_at ? " → " + hms(t.done_at) : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">배차 기록 없음</td></tr>`);
+}
+async function agv() {
+  const h = await api("/api/health"); const s = h.agv || {};
+  $("#agv-state").textContent = s.state ? `${s.state}${s.pos ? " · " + s.pos : ""}${s.battery != null ? " · 배터리 " + s.battery + "%" : ""}` : "상태 메시지 없음";
+  $("#agv-seen").textContent = h.last_seen_s?.agv != null ? `마지막 응답 ${h.last_seen_s.agv}초 전` : "아직 연결 기록 없음";
+}
+async function swap(dock) { const r = await post("/api/agv/dispatch", { dock }); toast(r.ok ? `배차 ${r.cmd_id} (${r.status})` : r.msg || "실패"); draw(); }
+async function ret(code) { const r = await post("/api/pallets/return", { pallet: code }); toast(r.ok ? `${r.pallet} → ${r.dock} 반납` : "반납할 팔레트 없음"); draw(); }
+window.onLive = (m) => { if (["agv_task", "disc", "event", "agv"].includes(m.type)) { draw(); agv(); } };
+draw(); agv(); setInterval(agv, 3000);
+</script>
+</main>
+<div id="toast"></div>
+</body>
+</html>
