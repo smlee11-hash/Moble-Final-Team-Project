@@ -109,7 +109,7 @@ sql/  docs/  deploy/             DB 계정 · 표 정의 / 통신 계약 · DB �
 
 **동시성 설계**: MQTT 메시지와 웹 명령(알람 확인·보류 해제·배차)이 동시에 와도 `MesService`의 `SemaphoreSlim`으로 한 번에 하나씩 처리 → DB 경합·이중 배차 없음. 화면 조회는 읽기 트랜잭션이라 기록을 막지 않음.
 
-## R1(라인 컨트롤러)과의 약속 → `docs/R1_R6_연동_MES구현_v0.2.md`
+## R1(라인 컨트롤러)과의 약속 → [`../docs/협의/R1_R6_연동_MES구현_v0.2.md`](../docs/협의/R1_R6_연동_MES구현_v0.2.md)
 
 R1 「운전 설계 초안」 반영: `STATE?` 상태 응답 · 이벤트마다 `EVENT_SAVED` 저장 확인(같은 ID 재전송 = 한 번만 기록, 다른 내용 = 충돌) ·
 `runId`로 원판 추적 · `SWAP_REQUEST` → `SWAP_ACK/PROGRESS/DONE/ERR` · `HOLD_DISC`(원판 하나 보류) · 적재 방향 판정 · 배출 추정.
