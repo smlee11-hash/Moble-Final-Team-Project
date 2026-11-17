@@ -22,9 +22,11 @@ public static class LineMapper
     [
         C.LineTopics.State, EquipPrefix + "+", C.LineTopics.Alarms, C.LineTopics.Event,
         "line/discs", "line/counters", "line/pallets", "line/link", C.LineTopics.CommandAck,
+        C.LineTopics.CommandResult,
     ];
 
     public static string CommandTopic => C.LineTopics.Command;
+    public static string ResultRequestTopic => C.LineTopics.CommandResultRequest;
 
     /// <summary>공통 타입이 없는 v0.2 토픽용: camelCase 키, 열거형은 대문자 + 밑줄 (MAIN_BELT, IN_FLIGHT, OK).</summary>
     private static readonly JsonSerializerOptions V02 = new()
@@ -42,6 +44,10 @@ public static class LineMapper
         return JsonSerializer.SerializeToUtf8Bytes(body, C.LineMessageJson.Options);
     }
 
+    /// <summary>결과 조회 요청 본문 {"cmdId": …} (line/cmd/result/get).</summary>
+    public static byte[] ToResultRequestPayload(string cmdId)
+        => JsonSerializer.SerializeToUtf8Bytes(new C.CommandResultRequest(cmdId), C.LineMessageJson.Options);
+
     // ===================== 받기 =====================
 
     /// <summary>받은 메시지를 화면 모델로. 모르는 토픽이면 null.</summary>
@@ -57,6 +63,7 @@ public static class LineMapper
         {
             C.LineTopics.State => new StateMessage(ToState(Read<C.LineStateInfo>(payload))),
             C.LineTopics.CommandAck => new AckMessage(ToAck(Read<C.CommandAck>(payload))),
+            C.LineTopics.CommandResult => new ResultMessage(ToResult(Read<C.CommandResult>(payload))),
             C.LineTopics.Event => new EventMessage(ToEvent(payload)),
             C.LineTopics.Alarms => new AlarmsMessage(Read<C.ActiveAlarm[]>(payload).Select(ToAlarm).ToList()),
             "line/discs" => new DiscsMessage(ReadV02<List<DiscPosition>>(payload)),
@@ -85,6 +92,10 @@ public static class LineMapper
         => new(Enum<RunState>(s.Run), Enum<ControlMode>(s.Mode), s.Recipe ?? "-", s.RecipeVersion, s.Lot ?? "-", s.UptimeSec);
 
     private static CommandAck ToAck(C.CommandAck a) => new(a.CmdId, Enum<AckStatus>(a.Status), a.Reason);
+
+    private static CommandResult ToResult(C.CommandResult r)
+        => new(r.CmdId ?? throw new JsonException("cmdId 없음"), r.Found,
+            r.Found && r.Status is { } s ? Enum<AckStatus>(s) : null, r.Reason);
 
     private static ActiveAlarm ToAlarm(C.ActiveAlarm a)
         => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "");

@@ -67,6 +67,9 @@ public sealed record LineCommand(string CmdId, DateTimeOffset Ts, string User, s
 /// <summary>line/cmd/ack.</summary>
 public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null);
 
+/// <summary>line/cmd/result — 놓친 결과 조회의 답 (7-5). Found=false면 R1에 그 번호 기록이 없음 (전달 안 됐거나 R1 재시작).</summary>
+public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status = null, string? Reason = null);
+
 // ---------- 받은 메시지 한 덩어리 (토픽 하나 = 종류 하나) ----------
 public abstract record LineMessage;
 public sealed record StateMessage(LineStateInfo State) : LineMessage;
@@ -77,6 +80,7 @@ public sealed record AlarmsMessage(IReadOnlyList<ActiveAlarm> Alarms) : LineMess
 public sealed record CountersMessage(LineCounters Counters) : LineMessage;
 public sealed record PalletsMessage(PalletsInfo Pallets) : LineMessage;
 public sealed record AckMessage(CommandAck Ack) : LineMessage;
+public sealed record ResultMessage(CommandResult Result) : LineMessage;
 public sealed record LinksMessage(IReadOnlyList<LinkStatus> Links) : LineMessage;
 
 /// <summary>명령 이름 (데이터목록 2절). TODO(R1): Contracts 이름 확정.</summary>

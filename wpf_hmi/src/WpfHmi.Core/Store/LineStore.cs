@@ -86,6 +86,9 @@ public sealed partial class LineStore : ObservableObject
     /// <summary>명령 응답 (CommandService가 구독).</summary>
     public event Action<CommandAck>? AckReceived;
 
+    /// <summary>결과 조회의 답 (CommandService가 구독, 7-5).</summary>
+    public event Action<CommandResult>? ResultReceived;
+
     // ---------- 반영 ----------
     public void Apply(LineMessage message)
     {
@@ -127,6 +130,9 @@ public sealed partial class LineStore : ObservableObject
                 break;
             case AckMessage m:
                 AckReceived?.Invoke(m.Ack);
+                break;
+            case ResultMessage m:
+                ResultReceived?.Invoke(m.Result);
                 break;
         }
     }

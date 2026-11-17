@@ -138,30 +138,54 @@ public sealed class MqttLineSource : ILineSource
 
     public async Task SendAsync(LineCommand command)
     {
-        var client = _client;
-        if (client is null || !client.IsConnected)
+        if (_client is not { IsConnected: true })
         {
             _log.LogWarning("MQTT에 연결되지 않아 명령을 보내지 못함 {CmdId} {Cmd}", command.CmdId, command.Cmd);
             return;
         }
         try
         {
-            var payload = LineMapper.ToPayload(command);
-            var result = await client.PublishAsync(new MqttApplicationMessageBuilder()
-                .WithTopic(LineMapper.CommandTopic)
-                .WithPayload(payload)
-                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
-                .WithRetainFlag(false)
-                .Build());
-            if (!result.IsSuccess)
-                throw new InvalidOperationException($"발행 실패 ({result.ReasonCode})");
-            _log.LogDebug("보냄 {Topic} {Json}", LineMapper.CommandTopic, LineMapper.Text(payload));
+            await PublishAsync(LineMapper.CommandTopic, LineMapper.ToPayload(command));
         }
         catch (Exception ex)
         {
             _log.LogWarning("명령 발행 실패 {CmdId} {Cmd}: {Message}", command.CmdId, command.Cmd, ex.Message);
             Error?.Invoke(ex);
         }
+    }
+
+    /// <summary>놓친 결과 조회: line/cmd/result/get에 {cmdId}, QoS 1·Retain 끔. 답은 line/cmd/result (7-5).</summary>
+    public async Task RequestResultAsync(string cmdId)
+    {
+        if (_client is not { IsConnected: true })
+        {
+            _log.LogWarning("MQTT에 연결되지 않아 결과 조회를 보내지 못함 {CmdId}", cmdId);
+            return;
+        }
+        try
+        {
+            await PublishAsync(LineMapper.ResultRequestTopic, LineMapper.ToResultRequestPayload(cmdId));
+            _log.LogInformation("결과 조회 보냄 {CmdId}", cmdId);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("결과 조회 발행 실패 {CmdId}: {Message}", cmdId, ex.Message);
+            Error?.Invoke(ex);
+        }
+    }
+
+    private async Task PublishAsync(string topic, byte[] payload)
+    {
+        var client = _client ?? throw new InvalidOperationException("연결 끊김");
+        var result = await client.PublishAsync(new MqttApplicationMessageBuilder()
+            .WithTopic(topic)
+            .WithPayload(payload)
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+            .WithRetainFlag(false)
+            .Build());
+        if (!result.IsSuccess)
+            throw new InvalidOperationException($"발행 실패 ({result.ReasonCode})");
+        _log.LogDebug("보냄 {Topic} {Json}", topic, LineMapper.Text(payload));
     }
 
     public async Task StopAsync()
