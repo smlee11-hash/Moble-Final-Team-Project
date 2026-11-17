@@ -1,0 +1,2 @@
+# Only needed for real MQTT transport. Offline demo uses Python standard library.
+paho-mqtt==2.1.0
