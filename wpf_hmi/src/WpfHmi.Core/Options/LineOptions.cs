@@ -20,23 +20,28 @@ public sealed class LineOptions
     /// <summary>TODO(R6): MES REST 주소 확정.</summary>
     public string MesBaseUrl { get; set; } = "";
 
-    /// <summary>보낸 뒤 ACK(받음)를 기다리는 시간. 넘으면 "응답 없음". TODO(R1): 연동 시험의 실제 응답 시간으로 정함 (R1 예시 1 s).</summary>
-    public double AckTimeoutSec { get; set; } = 1;
+    /// <summary>
+    /// 보낸 뒤 ACK(R1이 접수함)를 기다리는 시간. 넘으면 "응답 없음".
+    /// R1·R7 11-17 정함: 3 s (첫 시험 실측 1 s 미만, 모의 R2).
+    /// </summary>
+    public double AckTimeoutSec { get; set; } = 3;
 
     /// <summary>
     /// 보낸 뒤 완료(DONE·ERR)를 기다리는 시간 (명령 이름별, 없으면 "Default"). 넘으면 "결과 확인 중".
-    /// PAUSE는 진행 중인 원판을 처리한 뒤 멈추므로 길게 (R1 11-17: 초기값 60 s). TODO(R1): 실제 응답 시간으로 정함.
+    /// R1·R7 11-17 정함: RUN 5 (벨트 켜짐·RUNNING), DRAIN 5 (DRAINING 진입, 비우기 끝은 DRAIN_DONE 이벤트),
+    /// PAUSE 60 (원판 처리·벨트 정지 확인), 기본 5.
+    /// TODO(R1): RUN·PAUSE는 실물 R2 연결 뒤 다시 잼 (R2 시리얼 응답 대기 기본 15 s 구간).
     /// </summary>
     public Dictionary<string, double> DoneTimeoutSec { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Default"] = 3,
-        ["RUN"] = 3,
+        ["Default"] = 5,
+        ["RUN"] = 5,
         ["PAUSE"] = 60,
-        ["DRAIN"] = 3,
+        ["DRAIN"] = 5,
     };
 
     public double DoneTimeoutFor(string cmd) =>
-        DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 3;
+        DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 5;
 
     /// <summary>수동 점검 "자세 이동" 목록. 지금은 dev/robot_teach/data/poses.yaml 이름(가상 예시). TODO(R4): 로봇 서비스가 목록을 보내게</summary>
     public string[] RobotPoses { get; set; } = [];

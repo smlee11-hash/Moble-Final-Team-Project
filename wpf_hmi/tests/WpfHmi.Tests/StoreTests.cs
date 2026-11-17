@@ -179,9 +179,10 @@ public class CommandServiceTests
     {
         var o = new LineOptions();
         Assert.Equal(60, o.DoneTimeoutFor(Cmds.Pause));                         // R1 11-17 ②
-        Assert.Equal(3, o.DoneTimeoutFor(Cmds.Run));
-        Assert.Equal(3, o.DoneTimeoutFor(Cmds.MagRefilled));
-        Assert.Equal(1, o.AckTimeoutSec);
+        Assert.Equal(5, o.DoneTimeoutFor(Cmds.Run));                            // R1·R7 11-17
+        Assert.Equal(5, o.DoneTimeoutFor(Cmds.Drain));
+        Assert.Equal(5, o.DoneTimeoutFor(Cmds.MagRefilled));
+        Assert.Equal(3, o.AckTimeoutSec);
     }
 
     [Fact]
