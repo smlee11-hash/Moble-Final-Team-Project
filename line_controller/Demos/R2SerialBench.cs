@@ -2,7 +2,9 @@ namespace LineController;
 
 internal static class R2SerialBench
 {
-    public static async Task<int> RunAsync(bool feed, string portName, string? previousId)
+    internal enum Mode { Status, MainBelt, Feed }
+
+    public static async Task<int> RunAsync(Mode mode, string portName, string? previousId = null)
     {
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, e) =>
@@ -21,15 +23,23 @@ internal static class R2SerialBench
             await Task.Delay(TimeSpan.FromSeconds(2), stop.Token);
             var session = new R2SerialSession(link, timeout);
             R2Reply initial = session.Query(null, stop.Token);
-            if (feed)
-                FeedOnce(session, initial, stop.Token);
-            else
-                PrintState(previousId is null ? initial : session.Query(previousId, stop.Token));
+            switch (mode)
+            {
+                case Mode.Status:
+                    PrintState(previousId is null ? initial : session.Query(previousId, stop.Token));
+                    break;
+                case Mode.MainBelt:
+                    await TestMainBeltAsync(session, initial, TimeSpan.FromSeconds(1), stop.Token);
+                    break;
+                case Mode.Feed:
+                    FeedOnce(session, initial, stop.Token);
+                    break;
+            }
             return 0;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
-            Console.Error.WriteLine("R2 시험 중단 · 공급 완료와 장비 상태를 다시 확인하세요.");
+            Console.Error.WriteLine("R2 시험 중단 · 장비 상태를 다시 확인하세요.");
             return 1;
         }
         catch (Exception error)
@@ -40,6 +50,38 @@ internal static class R2SerialBench
         finally
         {
             Console.CancelKeyPress -= cancel;
+        }
+    }
+
+    internal static async Task TestMainBeltAsync(
+        R2SerialSession session, R2Reply initial, TimeSpan runTime, CancellationToken token)
+    {
+        PrintState(initial);
+        if (initial.MainPulseOutput != false || initial.AuxPulseOutput != false ||
+            initial.PusherOutput != false || initial.ExitBlocked != false ||
+            initial.ActiveCmdId is not null || initial.Fault is not null)
+            throw new InvalidOperationException("빈 벨트 시험은 벨트·밀대 출력이 꺼지고 출구가 비어 있으며 진행 작업과 오류가 없어야 합니다.");
+
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            // 벨트 단독 시험은 공급 명령 없이 R2의 메인 벨트 펄스 출력만 확인한다.
+            session.Execute(R2SerialSession.NewCommandId(), "MAIN_RUN", token).RequireBelt("MAIN", true);
+            Console.WriteLine("[R1] 메인 벨트 펄스 출력 켜짐 확인");
+            await Task.Delay(runTime, token);
+        }
+        finally
+        {
+            // 시작 응답이 유실되거나 Ctrl+C를 눌러도 실제 출력이 켜졌을 수 있어 정지를 요청한다.
+            try
+            {
+                session.Execute(R2SerialSession.NewCommandId(), "MAIN_STOP", CancellationToken.None).RequireBelt("MAIN", false);
+                Console.WriteLine("[R1] 메인 벨트 펄스 출력 꺼짐 확인");
+            }
+            catch (Exception error)
+            {
+                throw new InvalidOperationException("메인 벨트 정지 미확인 · 장비에서 직접 정지 상태를 확인하세요.", error);
+            }
         }
     }
 

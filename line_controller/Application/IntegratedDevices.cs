@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Moble.LineContracts;
 
@@ -16,13 +17,19 @@ internal sealed partial class IntegratedLine
             && poll.Id == body.Str("cmdId") && body.Str("status") != "ACK")
         {
             _polls.Remove(device);
-            ReportReady(device, body);
+            ReportReady(device, body, poll.Sent);
             return;
         }
         if (topic == "mes/line/event/result")
         {
-            if (body.Str("type") == "EVENT_SAVED" && body.Str("eventId") is { } eventId)
-                _pendingMes.Remove(eventId);
+            if (body.Str("eventId") is { } eventId)
+            {
+                // R6의 DB 저장 완료 응답만 재전송 대기 파일을 지운다. 일반 저장 실패는 기존 재전송을 유지한다.
+                if (body.Str("type") == "EVENT_SAVED")
+                    pendingMes.Confirm(eventId);
+                else if (body.Str("type") == "EVENT_CONFLICT" && pendingMes.HoldConflict(eventId))
+                    log.Write("mes-event-conflict", new { eventId, reason = body.Str("reason") ?? "동일 이벤트 ID에 다른 본문이 이미 저장됐습니다." });
+            }
             return;
         }
         if (topic == "mes/line/reply")
@@ -53,14 +60,16 @@ internal sealed partial class IntegratedLine
             ReportMark(wafer, body);
     }
 
-    private void ReportReady(string device, JsonElement body)
+    private void ReportReady(string device, JsonElement body, long requestTimestamp)
     {
+        var receivedAt = DateTimeOffset.UtcNow;
+        _linkObservations[device] = (receivedAt, (int)Stopwatch.GetElapsedTime(requestTimestamp).TotalMilliseconds);
         _devicesReported.Add(device);
         bool ready = device == "mes" ? body.IsTrue("mesOnline") : body.IsTrue("ready");
         if (!ready)
             _readyUntil.Remove(device);
         else
-            _readyUntil[device] = DateTimeOffset.UtcNow.AddSeconds(7);
+            _readyUntil[device] = receivedAt + DeviceReplyLifetime;
         switch (device)
         {
             case "r3":
@@ -275,8 +284,10 @@ internal sealed partial class IntegratedLine
         };
         foreach (var field in document.RootElement.EnumerateObject())
             record.TryAdd(field.Name, field.Value.Clone());
-        _pendingMes[eventId] = (record, DateTimeOffset.UtcNow);
-        Send("line/mes/event", record);
+        // R6가 처음 발행과 재전송을 같은 저장 건으로 판단하도록 ID와 본문을 그대로 보관한다.
+        var entry = pendingMes.Save(eventId, JsonSerializer.SerializeToElement(record, LineMessageJson.Options));
+        entry.LastSent = DateTimeOffset.UtcNow;
+        Send("line/mes/event", entry.Body);
     }
 
     private void RequestSwaps()

@@ -14,7 +14,10 @@ internal static class R2SerialDemo
             Verify("FEED 완료 유실 · 통과 증거 미보고", FeedScenario.NoExitEvidence);
             Verify("R2 공급 걸림 · EXIT_STUCK", FeedScenario.FeedError);
             Verify("재연결 · 이전 공급 결과만 조회", FeedScenario.Reconnect);
-            Console.WriteLine("R2 시리얼 모의 시험 5건 통과");
+            VerifyMainBelt(FeedScenario.Normal, null);
+            VerifyMainBelt(FeedScenario.BeltStartReplyLost, "MAIN_RUN 최종 응답 미확인");
+            VerifyMainBelt(FeedScenario.BeltStopUnconfirmed, "메인 벨트 정지 미확인");
+            Console.WriteLine("R2 시리얼 모의 시험 8건 통과");
             return 0;
         }
         catch (Exception error)
@@ -22,6 +25,28 @@ internal static class R2SerialDemo
             Console.Error.WriteLine($"R2 시리얼 모의 시험 실패 · {error.Message}");
             return 1;
         }
+    }
+
+    private static void VerifyMainBelt(FeedScenario scenario, string? expectedError)
+    {
+        Console.WriteLine("\n[모의 R2] 메인 벨트 단독 시험");
+        var link = new ScriptedLink(scenario);
+        var session = new R2SerialSession(link, TimeSpan.FromMilliseconds(300));
+        R2Reply initial = session.Query(null, CancellationToken.None);
+        string? errorText = null;
+        try
+        {
+            R2SerialBench.TestMainBeltAsync(session, initial, TimeSpan.Zero, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (error is TimeoutException or InvalidOperationException)
+        {
+            errorText = error.Message;
+        }
+
+        WaferCycleDemo.Check(expectedError is null ? errorText is null : errorText?.Contains(expectedError) == true,
+            $"벨트 시험 결과가 예상과 다릅니다 · {errorText}");
+        WaferCycleDemo.Check(link.Commands.SequenceEqual(["STATE?", "MAIN_RUN", "MAIN_STOP"]),
+            "벨트 시험에서 공급 명령이 나갔거나 정지 요청이 누락됐습니다.");
     }
 
     private static void Verify(string title, FeedScenario scenario)
@@ -84,7 +109,7 @@ internal static class R2SerialDemo
             "재접속 상태 조회 중 이전 명령을 다시 실행했습니다.");
     }
 
-    private enum FeedScenario { Normal, LostDone, NoExitEvidence, FeedError, Reconnect }
+    private enum FeedScenario { Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed }
 
     private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
     {
@@ -121,7 +146,9 @@ internal static class R2SerialDemo
                 case "MAIN_RUN":
                 case "MAIN_STOP":
                     Reply(new { cmdId = id, status = "ACK" });
-                    Reply(new { cmdId = id, status = "DONE", belt = "MAIN", pulseOutput = cmd == "MAIN_RUN" });
+                    if (cmd == "MAIN_RUN" && scenario == FeedScenario.BeltStartReplyLost)
+                        break;
+                    Reply(new { cmdId = id, status = "DONE", belt = "MAIN", pulseOutput = cmd == "MAIN_RUN" || scenario == FeedScenario.BeltStopUnconfirmed });
                     break;
                 case "FEED":
                     FeedId = id;

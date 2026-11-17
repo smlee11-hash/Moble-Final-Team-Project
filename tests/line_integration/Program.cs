@@ -19,10 +19,14 @@ var factory = new MqttClientFactory();
 using var client = factory.CreateMqttClient();
 var incoming = Channel.CreateUnbounded<(string Topic, JsonElement Body)>();
 string logDir = Path.Combine(Path.GetTempPath(), "r1-integrated-test-" + Guid.NewGuid().ToString("N"));
+string pendingDir = Path.Combine(logDir, "mes-pending");
 var seen = new List<(string Topic, JsonElement Body)>();
 int pass = 0;
 bool allowFeed = true;
 bool markingReady = true;
+bool cam1Responds = true;
+string? unconfirmedEventId = null;
+string? conflictEventId = null;
 
 client.ApplicationMessageReceivedAsync += evt =>
 {
@@ -49,6 +53,7 @@ info.Environment["R1_MQTT_PORT"] = port.ToString();
 info.Environment["R1_MQTT_TLS"] = "false";
 info.Environment["R1_SIM_R2_READY"] = "true";
 info.Environment["R1_LOG_DIR"] = logDir;
+info.Environment["R1_MES_PENDING_DIR"] = pendingDir;
 info.Environment.Remove("R1_MQTT_USERNAME");
 info.Environment.Remove("R1_MQTT_PASSWORD");
 using var process = Process.Start(info)!;
@@ -148,12 +153,35 @@ try
     await WaitAck("W6", "ERR");
     Assert(seen.Any(x => x.Topic == "line/event" && Str(x.Body, "type") == "OPERATOR"
         && Str(x.Body, "alarmId") == alarmId && Str(x.Body, "user") == "test"), "alarm ACK history");
-    await CheckRetainedWpf(alarmId);
+    var snapshots = await ReadRetained("line/alarm", "line/equip/feeder", "line/equip/mainbelt", "line/link");
+    Assert(Str(snapshots["line/alarm"][0], "alarmId") == alarmId &&
+        Str(snapshots["line/equip/feeder"], "state") == "IDLE" &&
+        Str(snapshots["line/equip/mainbelt"], "state") == "IDLE", "WPF reconnect retained snapshots");
+    var links = snapshots["line/link"];
+    Assert(LinkIsConnected(links, "R1", true) && LinkIsConnected(links, "R2", true) && LinkIsConnected(links, "R5", true),
+        "R1/R2 link missing or R5 not-ready response was treated as a disconnection");
     Assert(seen.Count(x => x.Topic == "line/event" && Str(x.Body, "type") == "PLACED") == 5 &&
         !seen.Any(x => x.Topic == "line/event" && Str(x.Body, "type") == "DISC_COMPLETED"), "WPF completion events were duplicated");
     Assert(FeedCount() == 5, "pause and alarm did not start a feed");
+    cam1Responds = false;
+    var staleLinks = await Wait("line/link", j => LinkIsConnected(j, "R3", false));
+    var staleCam1 = staleLinks.EnumerateArray().Single(row => Str(row, "owner") == "R3");
+    Assert(staleCam1.TryGetProperty("lastSeen", out var lastSeen) && lastSeen.TryGetDateTimeOffset(out _) &&
+        !staleCam1.TryGetProperty("latencyMs", out _), "expired R3 link must keep the last observation only");
+
+    // 정상 종료 경로를 거치지 않고 프로세스를 끊어야 브로커의 LWT를 실제로 확인할 수 있다.
+    process.Kill();
+    await process.WaitForExitAsync(token);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    var afterLoss = await ReadRetained("line/link");
+    Assert(afterLoss["line/link"].GetArrayLength() == 1 && LinkIsConnected(afterLoss["line/link"], "R1", false),
+        "R1 LWT was not retained or left stale device states");
+    await VerifyMesRestart();
+    Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: RUN dedup, 4 OK, AGV swap, NG mark, 5 MES completions, DRAIN/result");
+    Console.WriteLine("PASS integrated MQTT: pending MES event survives kill, replays unchanged, clears only after EVENT_SAVED");
+    Console.WriteLine("PASS integrated MQTT: MES conflict is logged, retained on disk and excluded from retransmission");
     passed = true;
 }
 finally
@@ -166,6 +194,64 @@ finally
         Console.WriteLine(await stderr);
     }
     await server.StopAsync();
+}
+
+async Task VerifyMesRestart()
+{
+    Assert(unconfirmedEventId is not null, "No unconfirmed MES event captured");
+    Assert(conflictEventId is not null, "No conflicting MES event captured");
+    string eventId = unconfirmedEventId!;
+    var original = seen.First(x => x.Topic == "line/mes/event" && Str(x.Body, "eventId") == eventId).Body;
+    var conflictMessages = seen.Where(x => x.Topic == "line/mes/event" && Str(x.Body, "eventId") == conflictEventId).ToArray();
+    Assert(conflictMessages.Length == 1, "A conflicting event was retransmitted before restart");
+    var files = Directory.GetFiles(pendingDir, "*.json", SearchOption.AllDirectories);
+    var held = Directory.GetFiles(pendingDir, "*.conflict", SearchOption.AllDirectories);
+    Assert(files.Length == 1 && File.ReadAllText(files[0]) == original.GetRawText(),
+        "EVENT_FAILED must leave the original payload on disk and confirmed events must be removed");
+    Assert(held.Length == 1 && File.ReadAllText(held[0]) == conflictMessages[0].Body.GetRawText(),
+        "EVENT_CONFLICT did not preserve the original payload");
+    Assert(Directory.EnumerateFiles(logDir, "*.log").SelectMany(File.ReadLines).Any(line =>
+        line.Contains("mes-event-conflict", StringComparison.Ordinal) &&
+        line.Contains(conflictEventId!, StringComparison.Ordinal) &&
+        line.Contains("fixture-conflicting-body", StringComparison.Ordinal)), "Conflict event ID and reason were not logged");
+
+    int seenBeforeRestart = seen.Count;
+    using var restarted = Process.Start(info)!;
+    var restartedStdout = restarted.StandardOutput.ReadToEndAsync();
+    var restartedStderr = restarted.StandardError.ReadToEndAsync();
+    bool passedRestart = false;
+    try
+    {
+        await Wait("line/link", j => LinkIsConnected(j, "R1", true));
+        var replay = await Wait("line/mes/event");
+        Assert(replay.GetRawText() == original.GetRawText(), "Restart replay changed the saved MES event or replayed a confirmed event");
+
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = eventId + "-wrong" });
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = conflictEventId });
+        // 결과 조회는 같은 연결로 보낸 앞선 응답의 처리 완료를 확인하는 용도로 사용한다.
+        await Send("line/cmd/result/get", new { cmdId = "restart-check" });
+        await Wait("line/cmd/result", j => Str(j, "cmdId") == "restart-check");
+        Assert(File.Exists(files[0]), "An unrelated EVENT_SAVED removed the pending event");
+        Assert(File.Exists(held[0]), "A late EVENT_SAVED deleted the held conflict");
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId });
+        await Send("line/cmd/result/get", new { cmdId = "restart-saved" });
+        await Wait("line/cmd/result", j => Str(j, "cmdId") == "restart-saved");
+        Assert(!File.Exists(files[0]) && seen.Skip(seenBeforeRestart)
+            .Where(x => x.Topic == "line/mes/event").All(x => Str(x.Body, "eventId") == eventId),
+            "Restart kept a confirmed event or replayed a previously confirmed event");
+        Assert(File.Exists(held[0]), "Confirming another event removed the held conflict");
+        passedRestart = true;
+    }
+    finally
+    {
+        if (!restarted.HasExited) restarted.Kill();
+        await restarted.WaitForExitAsync();
+        if (!passedRestart)
+        {
+            Console.WriteLine(await restartedStdout);
+            Console.WriteLine(await restartedStderr);
+        }
+    }
 }
 
 async Task Inspect(int disc, bool ng)
@@ -225,7 +311,8 @@ async Task React((string Topic, JsonElement Body) msg)
     if (Str(body, "cmd") == "STATE?")
     {
         var cmdId = Str(body, "cmdId");
-        if (topic == "line/r3/cmd") await Send("line/r3/reply", new { cmdId, ready = true, zoneEmpty = allowFeed, sessionId = cursor, lastPassSeq = pass });
+        if (topic == "line/r3/cmd" && cam1Responds)
+            await Send("line/r3/reply", new { cmdId, ready = true, zoneEmpty = allowFeed, sessionId = cursor, lastPassSeq = pass });
         if (topic == "line/r4/cmd")
         {
             await Send("line/r4/reply", new { cmdId, ready = true });
@@ -235,14 +322,30 @@ async Task React((string Topic, JsonElement Body) msg)
         if (topic == "line/r5/cmd") await Send("line/r5/reply", new { cmdId, ready = markingReady, penClear = true, loadPositionClear = true });
         if (topic == "line/mes/cmd") await Send("mes/line/reply", new { cmdId, mesOnline = true, dbWritable = true, agvState = "IDLE" });
     }
-    if (topic == "line/mes/event") await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = Str(body, "eventId") });
+    if (topic == "line/mes/event")
+    {
+        var eventId = Str(body, "eventId");
+        if (Str(body, "event") == "LOAD_RESULT" && body.GetProperty("discNo").GetInt32() == 4)
+        {
+            conflictEventId = eventId;
+            await Send("mes/line/event/result", new { type = "EVENT_CONFLICT", eventId, reason = "fixture-conflicting-body" });
+        }
+        else if (Str(body, "event") == "DISC_COMPLETED" && body.GetProperty("discNo").GetInt32() == 5)
+        {
+            if (unconfirmedEventId is null)
+                await Send("mes/line/event/result", new { type = "EVENT_FAILED", eventId, reason = "시험용 DB 저장 실패" });
+            unconfirmedEventId = eventId;
+        }
+        else
+            await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId });
+    }
 }
 
 Task Command(string cmdId, string cmd) => Send("line/cmd", new { cmdId, cmd, ts = DateTimeOffset.UtcNow, user = "test" });
 Task<JsonElement> WaitAck(string id, string status) => Wait("line/cmd/ack", p => Str(p, "cmdId") == id && Str(p, "status") == status);
 async Task Send(string topic, object payload) => await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic)
     .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).WithPayload(JsonSerializer.Serialize(payload)).Build(), token);
-async Task CheckRetainedWpf(string alarmId)
+async Task<Dictionary<string, JsonElement>> ReadRetained(params string[] topics)
 {
     using var reconnect = factory.CreateMqttClient();
     var retained = Channel.CreateUnbounded<(string Topic, JsonElement Body)>();
@@ -257,19 +360,23 @@ async Task CheckRetainedWpf(string alarmId)
         return Task.CompletedTask;
     };
     await reconnect.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", port).Build(), token);
-    var subscriptions = factory.CreateSubscribeOptionsBuilder().WithTopicFilter("line/alarm")
-        .WithTopicFilter("line/equip/feeder").WithTopicFilter("line/equip/mainbelt");
+    var subscriptions = factory.CreateSubscribeOptionsBuilder();
+    foreach (string topic in topics)
+        subscriptions.WithTopicFilter(topic);
     await reconnect.SubscribeAsync(subscriptions.Build(), token);
     var snapshots = new Dictionary<string, JsonElement>();
-    while (snapshots.Count < 3)
+    while (snapshots.Count < topics.Length)
     {
         var msg = await retained.Reader.ReadAsync(token);
         snapshots[msg.Topic] = msg.Body;
     }
-    Assert(Str(snapshots["line/alarm"][0], "alarmId") == alarmId &&
-        Str(snapshots["line/equip/feeder"], "state") == "IDLE" &&
-        Str(snapshots["line/equip/mainbelt"], "state") == "IDLE", "WPF reconnect retained snapshots");
+    return snapshots;
 }
+
+static bool LinkIsConnected(JsonElement links, string owner, bool connected) =>
+    links.ValueKind == JsonValueKind.Array && links.EnumerateArray().Any(row => Str(row, "owner") == owner
+        && row.TryGetProperty("connected", out var value) &&
+        value.ValueKind == (connected ? JsonValueKind.True : JsonValueKind.False));
 
 static string? Str(JsonElement j, string k) =>
     j.ValueKind == JsonValueKind.Object && j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
