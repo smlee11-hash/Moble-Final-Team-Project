@@ -104,7 +104,7 @@ public static class Names
         ["PICK_FAIL"] = "집기 실패", ["PICK_FAIL_RETRY"] = "집기 재시도", ["PLOTTER_FAULT"] = "플로터 멈춤",
         ["MARK_CAL"] = "마킹 보정 필요", ["BIN_FULL"] = "수거함 가득", ["COMM_LOST"] = "통신 끊김",
         ["ID_MISMATCH"] = "번호 불일치", ["DISC_LOST"] = "원판 유실", ["SPC_ALARM"] = "SPC 경보(검사)",
-        ["SPC_HOLD"] = "SPC 자동 보류(MES)", ["MAG_EMPTY"] = "매거진 비었음", ["NOTCH_ERR"] = "노치 방향 오차",
+        ["SPC_HOLD"] = "SPC 자동 보류(MES)", ["SPC_WARN"] = "SPC 연속 불량 경고(MES)", ["MAG_EMPTY"] = "매거진 비었음", ["NOTCH_ERR"] = "노치 방향 오차",
         ["AGV_COMM_LOST"] = "AGV 응답 없음", ["AGV_FAIL"] = "AGV 교환 실패", ["AGV_NO_SPARE"] = "예비 팔레트 없음",
         ["AGV_DEST_OCCUPIED"] = "반출 자리 참", ["ESTOP"] = "비상정지",
     };
