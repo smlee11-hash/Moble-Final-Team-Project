@@ -192,9 +192,10 @@ public class FaultRecoveryTests
 
     // ---------- 비상정지 ----------
     [Fact]
-    public void 비상정지는_모두_멈추고_해제_뒤_확인하면_일시정지로_돌아간다()
+    public void 비상정지는_모두_멈추고_해제_뒤_장비_확인이_끝나면_일시정지로_돌아간다()
     {
         var line = Started();
+        Assert.NotEmpty(line.L.Discs);
         line.L.Inject("ESTOP");
         Assert.Equal(RunState.EStop, line.L.Run);
         var pos = line.L.Discs.Select(d => (d.No, d.Location, d.Mm, d.Pos)).ToList();
@@ -205,13 +206,29 @@ public class FaultRecoveryTests
         Assert.Equal(AckStatus.Err, line.Send(Cmds.Run).Status);
         Assert.Equal(AckStatus.Err, line.Send(Cmds.SetMode, ("mode", "MANUAL")).Status);
 
-        line.L.Inject("ESTOP_RELEASE");
-        Assert.Equal(RunState.Alarm, line.L.Run);
-        Assert.NotNull(line.Alarm("ESTOP"));
-        Assert.Equal(AckStatus.Done, line.Ack("ESTOP").Status);
-        Assert.Equal(RunState.Paused, line.L.Run);          // 바로 운전하지 않고 일시정지로
+        // R1 11-17 ④: 해제해도 점검하는 동안은 ESTOP 유지, 해제 사실은 이벤트로
+        line.Events.AddRange(line.L.Inject("ESTOP_RELEASE").OfType<EventMessage>().Select(m => m.Event));
+        line.Run(1);
+        Assert.Equal(RunState.EStop, line.L.Run);
+        Assert.Contains(line.Events, e => e.Detail == "비상정지 해제 · 장비 상태 확인 중");
+        Assert.Empty(line.L.Alarms);                        // 알람을 따로 만들지 않음
+        Assert.Equal(AckStatus.Err, line.Send(Cmds.Run).Status);
+
+        line.Run(3);
+        Assert.Equal(RunState.Paused, line.L.Run);          // 원판이 남음 → 일시정지, 바로 운전하지 않음
         Assert.Equal(AckStatus.Done, line.Send(Cmds.Run).Status);
         line.AssertKeepsWorking();
+    }
+
+    [Fact]
+    public void 라인이_빈_채로_비상정지_해제하면_정지_가능이_된다()
+    {
+        var line = new Line(Quiet());                       // 시작 준비 중, 원판 없음
+        line.L.Inject("ESTOP");
+        line.L.Inject("ESTOP_RELEASE");
+        line.Run(4);
+        Assert.Empty(line.L.Discs);
+        Assert.Equal(RunState.Idle, line.L.Run);
     }
 
     [Fact]
@@ -239,9 +256,10 @@ public class FaultRecoveryTests
 public class RunButtonLockTests
 {
     [Fact]
-    public void 운전_명령_결과를_기다리는_동안은_운전_버튼이_잠긴다()
+    public void 일시정지가_진행되는_동안은_운전_일시정지_비우기가_잠기고_위쪽_띠는_일시정지_중()
     {
         var rig = new Rig();
+        var shell = rig.Shell();
         rig.State(RunState.Running);
         rig.Main.PauseCommand.Execute(null);
         var cmd = Assert.Single(rig.Source.Sent);
@@ -249,10 +267,37 @@ public class RunButtonLockTests
         Assert.False(rig.Main.DrainCommand.CanExecute(null));
 
         rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Ack)));
-        Assert.False(rig.Main.PauseCommand.CanExecute(null));      // 받음만으로는 아직
+        Assert.Equal("일시정지 · 받음 · 현재 원판 처리 후 정지", rig.Main.LastCommand!.Text);
+        rig.State(RunState.Draining);                              // R1: 진행 중 원판 처리 (R1 11-17 ②)
+        Assert.Equal(DisplayText.PausingText, shell.RunStateText);  // "비우기 중"이 아님
+        Assert.False(rig.Main.StartRunCommand.CanExecute(null));   // R1이 거부하므로 잠금
+        Assert.False(rig.Main.PauseCommand.CanExecute(null));
+
         rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Done)));
         rig.State(RunState.Paused);
+        Assert.Equal("일시정지", shell.RunStateText);
         Assert.True(rig.Main.StartRunCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void 남이_보낸_비우기는_그대로_비우기_중으로_보인다()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        rig.State(RunState.Draining);
+        Assert.Equal("비우기 중", shell.RunStateText);
+        Assert.True(rig.Main.PauseCommand.CanExecute(null));       // 비우는 중 일시정지 허용 (R1 11-16 ②)
+        Assert.True(rig.Main.StartRunCommand.CanExecute(null));    // 비우는 중 운전 = 비우기 취소
+    }
+
+    [Fact]
+    public void 운전_비우기_결과를_기다리는_동안에도_일시정지는_열려_있다()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Running);
+        rig.Main.DrainCommand.Execute(null);
+        Assert.False(rig.Main.DrainCommand.CanExecute(null));      // 비우기 두 번 막힘
+        Assert.True(rig.Main.PauseCommand.CanExecute(null));       // 일시정지는 잠그지 않음 (R7 회신 2-1)
     }
 
     [Fact]
@@ -262,7 +307,8 @@ public class RunButtonLockTests
         rig.State(RunState.Running);
         rig.Main.DrainCommand.Execute(null);
         var cmd = rig.Source.Sent[^1];
-        rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Err, "운전 또는 일시정지 중에만 비울 수 있습니다")));
+        rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Err, "운전 중에만 비울 수 있습니다")));
+        Assert.True(rig.Main.DrainCommand.CanExecute(null));
         Assert.True(rig.Main.PauseCommand.CanExecute(null));
     }
 }

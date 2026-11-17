@@ -14,15 +14,21 @@ namespace WpfHmi.App.Shell;
 public sealed partial class ShellViewModel : ObservableObject
 {
     private readonly LineStore _store;
+    private readonly CommandService _commands;
     private readonly DispatcherTimer _clockTimer;
 
     public ShellViewModel(
-        LineStore store,
+        LineStore store, CommandService commands,
         IOptions<LineOptions> lineOptions,
         MainViewModel main, WaferViewModel wafer, AlarmViewModel alarm,
         ManualViewModel manual, StatsViewModel stats, RecipeViewModel recipe)
     {
         _store = store;
+        _commands = commands;
+        _commands.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(CommandService.PauseInProgress)) OnPropertyChanged(nameof(RunStateText));
+        };
         var line = lineOptions.Value;
         OperatorName = string.IsNullOrWhiteSpace(line.Operator) ? "-" : line.Operator;
         IsFakeMode = line.IsFake;
@@ -75,7 +81,11 @@ public sealed partial class ShellViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(RunStateText), nameof(RunTone))]
     private RunState _runState = RunState.Booting;
 
-    public string RunStateText => DisplayText.Of(RunState);
+    /// <summary>
+    /// 운전 상태 글자. R1은 일시정지를 받으면 DRAINING을 거쳐 PAUSED로 가므로,
+    /// 내가 보낸 일시정지가 진행 중이면 "비우기 중" 대신 일시정지로 보여 준다 (R1 11-17 ②).
+    /// </summary>
+    public string RunStateText => DisplayText.RunText(RunState, _commands.PauseInProgress);
     public Tone RunTone => DisplayText.ToneOf(RunState);
 
     [ObservableProperty]
@@ -152,7 +162,7 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             AlarmSummaryTone = Tone.Alarm;
             AlarmSummaryLevel = "■ 비상정지";
-            AlarmSummaryText = "모든 장치 정지 — 라인 옆 버튼 해제 후 알람 확인";
+            AlarmSummaryText = "모든 장치 정지 — 라인 옆 버튼을 해제하면 장비 확인 뒤 일시정지 또는 정지 가능";
             return;
         }
         if (top is null)

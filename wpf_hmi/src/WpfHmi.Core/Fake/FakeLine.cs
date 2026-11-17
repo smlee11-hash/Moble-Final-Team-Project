@@ -80,6 +80,9 @@ public sealed partial class FakeLine
     private readonly Dictionary<string, EquipStatus> _lastEquip = [];
     private readonly Dictionary<string, CommandAck> _done = [];
     private readonly List<(double At, CommandAck Ack)> _pendingAcks = [];
+    private string? _pauseCmdId;              // 처리 중인 일시정지 명령 (라인이 비면 PAUSED + DONE)
+    private double _estopCheckUntil = -1;     // 비상정지 해제 뒤 장비 확인이 끝나는 시각
+    private const double EStopCheckSec = 3;
 
     private bool AlarmActive => Alarms.Any(a => a.Level == AlarmLevel.Alarm);
     private bool CanFeed => Run == RunState.Running && !AlarmActive && Magazine > 0 && _t >= _commLostUntil;
@@ -112,6 +115,13 @@ public sealed partial class FakeLine
             StepAux(dt);
             StepAgv(dt);
             StepDrain();
+        }
+        else if (_estopCheckUntil >= 0 && _t >= _estopCheckUntil)
+        {
+            // 비상정지 해제 뒤 장비 확인 끝 → 원판이 남았으면 일시정지, 비었으면 정지 가능 (R1 11-17 ④)
+            _estopCheckUntil = -1;
+            SetRun(Discs.Count > 0 ? RunState.Paused : RunState.Idle);
+            Emit("OPERATOR", detail: $"장비 상태 확인 끝 → {DisplayText.Of(Run)}");
         }
 
         // 명령 결과는 비상정지 중에도 보냄 (안 보내면 화면에 "응답 없음"이 뜸)
@@ -320,9 +330,31 @@ public sealed partial class FakeLine
     {
         if (Run == RunState.Draining && _feedTimer < 0 && Discs.Count == 0)
         {
+            if (_pauseCmdId is { } id)
+            {
+                // 일시정지로 비운 것 → PAUSED + 일시정지 완료, DRAIN_DONE은 안 보냄 (R1 11-17 ②)
+                _pauseCmdId = null;
+                SetRun(RunState.Paused);
+                Finish(new CommandAck(id, AckStatus.Done));
+                return;
+            }
             SetRun(RunState.Idle);
             Emit("DRAIN_DONE");
         }
+    }
+
+    /// <summary>처리 중인 일시정지를 거부로 끝냄 (알람·비상정지).</summary>
+    private void FailPause(string reason)
+    {
+        if (_pauseCmdId is not { } id) return;
+        _pauseCmdId = null;
+        Finish(new CommandAck(id, AckStatus.Err, reason));
+    }
+
+    private void Finish(CommandAck ack)
+    {
+        _done[ack.CmdId] = ack;
+        _pendingAcks.Add((_t, ack));
     }
 
     // ===================== 알람 =====================
@@ -340,6 +372,7 @@ public sealed partial class FakeLine
         Emit("ALARM", disc, detail: $"{info.Title} — {detail}", level: info.Level, alarmId: a.AlarmId);
         if (info.Level == AlarmLevel.Alarm && Run is RunState.Running or RunState.Draining or RunState.Paused)
         {
+            FailPause($"알람 발생으로 일시정지가 중단됐습니다 ({info.Title})");
             _beforeAlarm = Run;
             SetRun(RunState.Alarm);
         }
