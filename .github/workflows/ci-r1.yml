@@ -38,19 +38,19 @@ env:
 jobs:
   r1:
     name: R1 빌드·통합 시험
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 팀 PC와 같이 SDK 10으로 빌드하고, net8 실행용 런타임 8을 함께 설치
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             8.0.x
             10.0.x
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-r1-${{ hashFiles('line_controller/**/*.csproj', 'tests/line_integration/*.csproj', 'contracts/dotnet/*.csproj') }}
