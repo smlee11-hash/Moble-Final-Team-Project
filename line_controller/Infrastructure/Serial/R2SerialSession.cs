@@ -20,10 +20,10 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
     // R1을 다시 실행해도 이전 세션의 요청 ID와 충돌하지 않는다.
     public static string NewCommandId() => Guid.NewGuid().ToString("N").ToUpperInvariant();
 
-    public R2Reply Query(string? targetCmdId, CancellationToken cancellationToken)
+    public R2Reply Query(string? targetCmdId, CancellationToken cancellationToken, TimeSpan? responseTimeout = null)
     {
         string queryId = NewCommandId();
-        R2Reply reply = Exchange(new(queryId, "STATE?", targetCmdId), cancellationToken);
+        R2Reply reply = Exchange(new(queryId, "STATE?", targetCmdId), cancellationToken, responseTimeout);
         if (targetCmdId is not null &&
             (reply.TargetCmdId != targetCmdId || reply.TargetStatus is not ("RUNNING" or "DONE" or "ERR" or "UNKNOWN")))
             throw new InvalidDataException($"R2가 기존 명령 {targetCmdId}의 상태를 식별해서 답하지 않았습니다.");
@@ -34,7 +34,7 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
     public R2Reply Execute(string cmdId, string command, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, command), cancellationToken);
 
-    private R2Reply Exchange(R2Request request, CancellationToken cancellationToken)
+    private R2Reply Exchange(R2Request request, CancellationToken cancellationToken, TimeSpan? responseTimeout = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew();
@@ -43,7 +43,7 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
         link.Write(JsonSerializer.Serialize(request, JsonOptions));
 
         // LF까지 모아서 한 건만 비교한다. COM의 한 번 읽기에는 문장의 일부나 여러 문장이 같이 올 수 있다.
-        while (timer.Elapsed < timeout)
+        while (timer.Elapsed < (responseTimeout ?? timeout))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_bufferOffset == _bufferLength)

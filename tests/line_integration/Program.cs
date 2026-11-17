@@ -58,12 +58,12 @@ bool passed = false;
 
 try
 {
-    await Wait("line/equip/r3");
+    await Wait("line/equip/cam1", j => Str(j, "sub") == "검사 대기");
     Assert(seen.Count(x => x.Topic == "line/state" && Str(x.Body, "run") == "IDLE") == 1, "initial IDLE");
     for (int i = 1; i <= 4; i++)
         await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
     await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
-    await Wait("line/equip/r5");
+    await Wait("line/equip/marking", j => Str(j, "sub") == "마킹 대기");
     await Command("W1", "RUN");
     await WaitAck("W1", "ACK");
     await WaitAck("W1", "DONE");
@@ -79,12 +79,13 @@ try
         string id = Str(pick, "cmdId")!;
         await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId = id, slot = $"A{disc}", state = "OCCUPIED", angleResult = disc == 3 ? "NG" : "OK" });
         await Send("line/r4/reply", new { cmdId = id, status = "DONE" });
-        await Wait("line/event", j => Str(j, "type") == "DISC_COMPLETED");
+        var placed = await Wait("line/event", j => Str(j, "type") == "PLACED");
+        Assert(placed.GetProperty("disc").GetInt32() == disc && Str(placed, "to") == $"팔레트 A-{disc}", "WPF pallet destination");
     }
     var swap = await Wait("line/mes/cmd", j => Str(j, "cmd") == "SWAP_REQUEST");
     Assert(Str(swap, "dock") == "A", "full A dock swap");
     await Send("mes/line/reply", new { type = "SWAP_DONE", dock = "A", jobId = Str(swap, "jobId"), fullRemoved = true, emptyPlaced = true });
-    await Wait("line/event", j => Str(j, "type") == "PALLET_SWAPPED");
+    await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == "A");
 
     await Fed(5);
     await Inspect(5, true);
@@ -96,6 +97,7 @@ try
     await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
     await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
     await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId = "mark-arrival", discNo = 5 });
+    await Wait("line/event", j => Str(j, "type") == "PLACED" && Str(j, "to") == "보조 벨트");
     var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP");
     await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId = "mark-arrival", stopped = true });
     var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
@@ -106,6 +108,7 @@ try
     await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = markId });
     await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId = "mark-arrival" });
     await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = "mark-arrival" });
+    await Wait("line/event", j => Str(j, "type") == "BINNED" && j.GetProperty("disc").GetInt32() == 5 && Str(j, "detail") == "마킹 성공");
     await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
     await Send("line/cmd/result/get", new { cmdId = "W2" });
     await Wait("line/cmd/result", j => Str(j, "status") == "DONE");
@@ -116,7 +119,7 @@ try
     Assert(FeedCount() == 5, "drain blocked next feed");
     // 빈 슬롯이 있어도 투입을 막아 둔 상태에서 일시정지와 알람 확인을 따로 시험한다.
     allowFeed = false;
-    await Wait("line/equip/r3");
+    await Wait("line/r3/cmd", j => Str(j, "cmd") == "STATE?");
     await Command("W3", "RUN");
     await WaitAck("W3", "ACK");
     await WaitAck("W3", "DONE");
@@ -127,8 +130,13 @@ try
     await Command("W5", "RUN");
     await WaitAck("W5", "DONE");
     markingReady = false;
-    var alarm = await Wait("line/alarm");
-    string alarmId = alarm.GetProperty("id").GetRawText();
+    var alarms = await Wait("line/alarm", j => j.ValueKind == JsonValueKind.Array && j.GetArrayLength() == 1);
+    var alarm = alarms[0];
+    string alarmId = alarm.GetProperty("alarmId").GetString()!;
+    Assert(Str(alarm, "level") == "ALARM" && Str(alarm, "code") == "COMM_LOST"
+        && alarm.GetProperty("ts").TryGetDateTimeOffset(out _) && !string.IsNullOrWhiteSpace(Str(alarm, "title"))
+        && !string.IsNullOrWhiteSpace(Str(alarm, "detail")), "WPF active alarm schema");
+    await Wait("line/event", j => Str(j, "type") == "ALARM" && Str(j, "alarmId") == alarmId);
     await Send("line/cmd", new
     {
         cmdId = "W6",
@@ -138,8 +146,11 @@ try
         args = new { alarmId }
     });
     await WaitAck("W6", "ERR");
-    Assert(seen.Any(x => x.Topic == "line/alarm" && x.Body.TryGetProperty("acknowledged", out var value) && value.GetBoolean()),
-        "alarm acknowledgment keeps alarm active");
+    Assert(seen.Any(x => x.Topic == "line/event" && Str(x.Body, "type") == "OPERATOR"
+        && Str(x.Body, "alarmId") == alarmId && Str(x.Body, "user") == "test"), "alarm ACK history");
+    await CheckRetainedWpf(alarmId);
+    Assert(seen.Count(x => x.Topic == "line/event" && Str(x.Body, "type") == "PLACED") == 5 &&
+        !seen.Any(x => x.Topic == "line/event" && Str(x.Body, "type") == "DISC_COMPLETED"), "WPF completion events were duplicated");
     Assert(FeedCount() == 5, "pause and alarm did not start a feed");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: RUN dedup, 4 OK, AGV swap, NG mark, 5 MES completions, DRAIN/result");
@@ -206,7 +217,11 @@ async Task React((string Topic, JsonElement Body) msg)
 {
     seen.Add(msg);
     var (topic, body) = msg;
-    if (topic == "line/alarm" && markingReady) throw new Exception("Unexpected alarm " + body);
+    if (topic == "line/alarm" && (body.ValueKind != JsonValueKind.Array || (markingReady && body.GetArrayLength() != 0)))
+        throw new Exception("Unexpected alarm list " + body);
+    if (topic.StartsWith("line/equip/", StringComparison.Ordinal))
+        Assert(Str(body, "state") is "RUN" or "IDLE" or "WARN" or "DOWN" && !string.IsNullOrWhiteSpace(Str(body, "sub")),
+            "WPF equipment payload");
     if (Str(body, "cmd") == "STATE?")
     {
         var cmdId = Str(body, "cmdId");
@@ -227,5 +242,35 @@ Task Command(string cmdId, string cmd) => Send("line/cmd", new { cmdId, cmd, ts 
 Task<JsonElement> WaitAck(string id, string status) => Wait("line/cmd/ack", p => Str(p, "cmdId") == id && Str(p, "status") == status);
 async Task Send(string topic, object payload) => await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic)
     .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).WithPayload(JsonSerializer.Serialize(payload)).Build(), token);
-static string? Str(JsonElement j, string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+async Task CheckRetainedWpf(string alarmId)
+{
+    using var reconnect = factory.CreateMqttClient();
+    var retained = Channel.CreateUnbounded<(string Topic, JsonElement Body)>();
+    reconnect.ApplicationMessageReceivedAsync += evt =>
+    {
+        var message = evt.ApplicationMessage;
+        if (message.Retain)
+        {
+            using var json = JsonDocument.Parse(message.Payload.ToArray());
+            retained.Writer.TryWrite((message.Topic, json.RootElement.Clone()));
+        }
+        return Task.CompletedTask;
+    };
+    await reconnect.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", port).Build(), token);
+    var subscriptions = factory.CreateSubscribeOptionsBuilder().WithTopicFilter("line/alarm")
+        .WithTopicFilter("line/equip/feeder").WithTopicFilter("line/equip/mainbelt");
+    await reconnect.SubscribeAsync(subscriptions.Build(), token);
+    var snapshots = new Dictionary<string, JsonElement>();
+    while (snapshots.Count < 3)
+    {
+        var msg = await retained.Reader.ReadAsync(token);
+        snapshots[msg.Topic] = msg.Body;
+    }
+    Assert(Str(snapshots["line/alarm"][0], "alarmId") == alarmId &&
+        Str(snapshots["line/equip/feeder"], "state") == "IDLE" &&
+        Str(snapshots["line/equip/mainbelt"], "state") == "IDLE", "WPF reconnect retained snapshots");
+}
+
+static string? Str(JsonElement j, string k) =>
+    j.ValueKind == JsonValueKind.Object && j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 static void Assert(bool check, string message) { if (!check) throw new Exception(message); }

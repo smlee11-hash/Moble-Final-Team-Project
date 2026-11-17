@@ -37,8 +37,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
     private DateTimeOffset _nextPoll;
     private DateTimeOffset _cycleProgress;
     private long _eventId;
-    private long? _alarmId;
-    private bool _alarmAcknowledged;
+    private ActiveAlarm? _activeAlarm;
     private string? _pauseId;
     private string? _activeRecorded;
     private string? _inspectionRecorded;
@@ -54,6 +53,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
     ];
 
     public LineStateInfo State => new(_state, ControlMode.Auto, "기본", 1, "LOT-01", _uptime.Elapsed.TotalSeconds);
+    public ActiveAlarm[] ActiveAlarms => _activeAlarm is { } alarm ? [alarm] : [];
     public bool HasPendingOperator => _operatorRequests.Count > 0;
     private SingleWaferCycle? Wafer => _sequence?.ActiveCycle;
 
@@ -83,7 +83,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         // RUN 완료를 먼저 발행할 수 있도록 다음 FEED는 별도 처리 차례로 넘긴다.
         if (_operatorRequests.TryDequeue(out var command))
             return Process(() => ExecuteOperator(command, token), token, advance: false);
-        return Process(Poll, token);
+        return Process(() => Poll(token), token);
     }
 
     private IReadOnlyList<LineOutput> Process(Action operation, CancellationToken token, bool advance = true)
@@ -104,6 +104,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         {
             Alarm(error.Message, token);
         }
+        PublishEquipment();
         return _output.ToArray();
     }
 
@@ -149,9 +150,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
                     _drainPaused = true;
                     SetState(RunState.Draining);
                     break;
-                case "ALARM_ACK" when _alarmId.HasValue && command.Args?.GetValueOrDefault("alarmId") == _alarmId.Value.ToString():
-                    _alarmAcknowledged = true;
-                    Send("line/alarm", new { id = _alarmId, acknowledged = _alarmAcknowledged, active = true });
+                case "ALARM_ACK" when _activeAlarm is { } alarm && command.Args?.GetValueOrDefault("alarmId") == alarm.AlarmId:
+                    EmitEvent("OPERATOR", alarm.Disc, "알람 확인", level: alarm.Level, alarmId: alarm.AlarmId, user: command.User);
                     Reply(id, AckStatus.Err, "알람 원인이 남아 있습니다. 장비와 원판 상태를 확인하세요.");
                     break;
                 default:
@@ -176,7 +176,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             return;
         }
 
-        var state = r2.State(token);
+        var state = _r2Observed = r2.State(token);
         if (!state.FeederReady || state.AuxPulseOutput != _auxOn || state.MainPulseOutput != _mainOn)
         {
             Reply(id, AckStatus.Err, "R2 공급 준비와 벨트 출력을 확인할 수 없습니다.");
@@ -209,7 +209,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             return;
         if (!Ready("r3") || !Ready("r4") || !Ready("r5"))
         {
-            Alarm("필수 장비 응답이 만료되어 작업을 보류했습니다.", token);
+            Alarm("필수 장비의 준비 상태를 확인할 수 없어 작업을 보류했습니다.", token, !Ready("r3") ? "CAM1_STALE" : "COMM_LOST");
             return;
         }
 
@@ -227,11 +227,33 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         {
             _activeRecorded = completed.CycleId;
             var outcome = completed.LoadingCompleted ? "LOADED" : completed.Reject?.Outcome.ToString().ToUpperInvariant() ?? "REMOVED";
+            int? disc = completed.Inspection?.DiscNo ?? completed.Arrival?.DiscNo;
             if (completed.Pickup is { } pick && completed.LoadingCompleted)
+            {
+                var angle = _slots[pick.Slot].Angle;
                 RecordMes("LOAD_RESULT", completed, new { dock = pick.Slot[..1], slot = pick.Slot,
-                    angleResult = _slots[pick.Slot].Angle.ToString().ToUpperInvariant() });
+                    angleResult = angle.ToString().ToUpperInvariant() });
+                _lastLoadAngle = angle;
+                string detail = angle switch
+                {
+                    SlotAngle.Ok => "방향 정상",
+                    SlotAngle.Ng => "방향 이상",
+                    _ => "방향 미확인",
+                };
+                EmitEvent("PLACED", disc, detail, to: $"팔레트 {pick.Slot[..1]}-{pick.Slot[1..]}");
+            }
+            if (completed.Reject is { Completed: true } reject)
+            {
+                _binConfirmed = true;
+                string detail = reject.Outcome switch
+                {
+                    MarkOutcome.Ok => "마킹 성공",
+                    MarkOutcome.Failed => "마킹 실패",
+                    _ => "마킹 생략",
+                };
+                EmitEvent("BINNED", disc, detail);
+            }
             RecordMes("DISC_COMPLETED", completed, new { outcome });
-            EmitEvent("DISC_COMPLETED", completed.Inspection?.DiscNo ?? completed.Arrival?.DiscNo, outcome);
         }
 
         RequestSwaps();
@@ -268,7 +290,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             IsCamSlotEmpty(candidate.SlotId) && !_blockedDocks.Contains(candidate.SlotId[..1]));
         if (slot is null)
             return;
-        var r2State = r2.State(token);
+        var r2State = _r2Observed = r2.State(token);
         if (_sequence!.TryRequestNextFeed(r2State.MainPulseOutput == true, r2State.FeederReady,
                 _cam1Session, _lastPassSeq, slot) is not { } next)
             return;
@@ -292,12 +314,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             throw new InvalidDataException("R2 IR 통과·복귀·밀대 출력 상태를 확인하지 못했습니다.");
     }
 
-    private void Poll()
+    private void Poll(CancellationToken token)
     {
         var now = DateTimeOffset.UtcNow;
         if (now < _nextPoll)
             return;
         _nextPoll = now.AddSeconds(2);
+        PollR2Equipment(token);
         foreach (string device in new[] { "r3", "r4", "r5", "mes" })
         {
             string id = NewId();
@@ -319,7 +342,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
             if (now - pair.Value < TimeSpan.FromSeconds(60))
                 continue;
             _swapStarted.Remove(pair.Key);
-            EmitEvent("SWAP_UNCONFIRMED", detail: $"{pair.Key} 도크 교체 결과 미확인");
+            log.Write("swap-unconfirmed", new { dock = pair.Key });
         }
     }
 
@@ -339,6 +362,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         R2Command(id, $"{belt}_{(run ? "RUN" : "STOP")}", token).RequireBelt(belt, run);
         if (belt == "MAIN") _mainOn = _mainStopRequired = run;
         else _auxOn = _auxStopRequired = run;
+        RecordBeltEquipment(belt, run);
     }
 
     private R2Reply R2Command(string id, string command, CancellationToken token)
@@ -360,15 +384,17 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
                 r2.Execute(NewId(), $"{belt}_STOP", CancellationToken.None).RequireBelt(belt, false);
                 if (belt == "MAIN") _mainOn = _mainStopRequired = false;
                 else _auxOn = _auxStopRequired = false;
+                RecordBeltEquipment(belt, false);
             }
             catch (Exception error)
             {
+                RecordBeltEquipment(belt, null);
                 Console.Error.WriteLine($"R2 {belt} 정지 미확인 · {error.Message}");
             }
         }
     }
 
-    private void Alarm(string reason, CancellationToken token)
+    private void Alarm(string reason, CancellationToken token, string code = "R1_FAULT")
     {
         token.ThrowIfCancellationRequested();
         if (_state == RunState.Alarm) return;
@@ -376,9 +402,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         _pauseId = null;
         _uptime.Stop();
         SetState(RunState.Alarm);
-        _alarmId = ++_eventId;
-        _alarmAcknowledged = false;
-        Send("line/alarm", new { id = _alarmId, ts = DateTimeOffset.UtcNow, reason, acknowledged = false, active = true });
+        // 원인이 해소되기 전에는 WPF가 다시 연결해도 같은 활성 알람을 받는다.
+        string alarmId = (_eventId + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        int? disc = Wafer?.Inspection?.DiscNo ?? Wafer?.Arrival?.DiscNo;
+        _activeAlarm = new ActiveAlarm(alarmId, code, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
+            "라인 운전 보류", reason, disc, "장비 상태와 원판 위치를 확인하세요.");
+        Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+        EmitEvent("ALARM", disc, reason, level: AlarmLevel.Alarm, alarmId: alarmId);
         StopOutputs();
     }
 
@@ -395,8 +425,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
         Send(LineTopics.CommandAck, reply);
     }
 
-    private void EmitEvent(string type, int? disc = null, string? detail = null) =>
-        Send("line/event", new { id = ++_eventId, ts = DateTimeOffset.UtcNow, type, disc, detail });
+    private void EmitEvent(string type, int? disc = null, string? detail = null, string? to = null,
+        AlarmLevel? level = null, string? alarmId = null, string? user = null) =>
+        Send(LineTopics.Event, new LineEvent(++_eventId, DateTimeOffset.UtcNow, type, disc, to, detail, level, alarmId, user));
 
     private void Send(string topic, object body, bool retain = false)
     {

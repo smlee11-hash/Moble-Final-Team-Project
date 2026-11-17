@@ -2,7 +2,8 @@ namespace LineController;
 
 internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR2
 {
-    public R2Reply State(CancellationToken token) => session.Query(null, token);
+    public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
+        session.Query(null, token, responseTimeout);
 
     public R2Reply Execute(string id, string command, CancellationToken token)
     {

@@ -20,6 +20,8 @@ public static class LineMessageJson
         options.Converters.Add(new JsonStringEnumConverter<AckStatus>(names, allowIntegerValues: false));
         options.Converters.Add(new JsonStringEnumConverter<RunState>(names, allowIntegerValues: false));
         options.Converters.Add(new JsonStringEnumConverter<ControlMode>(names, allowIntegerValues: false));
+        options.Converters.Add(new JsonStringEnumConverter<EquipmentState>(names, allowIntegerValues: false));
+        options.Converters.Add(new JsonStringEnumConverter<AlarmLevel>(names, allowIntegerValues: false));
         options.MakeReadOnly(populateMissingResolver: true);
         return options;
     }

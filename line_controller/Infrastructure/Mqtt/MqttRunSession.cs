@@ -58,6 +58,8 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             throw new InvalidOperationException("MQTT 브로커가 운전 명령 또는 결과 조회 구독을 거부했습니다.");
 
         await PublishAsync(client, LineTopics.State, line?.State ?? controller.State, retain: true, disconnected.Token);
+        if (line is not null)
+            await PublishAsync(client, LineTopics.Alarms, line.ActiveAlarms, retain: true, disconnected.Token);
         Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · IDLE");
 
         Task timer = line is null ? Task.CompletedTask : EnqueueTicksAsync(disconnected.Token);

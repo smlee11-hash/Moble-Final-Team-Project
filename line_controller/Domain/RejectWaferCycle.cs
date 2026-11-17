@@ -36,6 +36,8 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     public MarkOutcome Outcome { get; private set; } =
         inspection.Verdict == InspectionVerdict.Ng ? MarkOutcome.Pending : MarkOutcome.Skipped;
     public bool Completed => _phase == Phase.Complete;
+    public bool IsMarking => _phase == Phase.Marking;
+    public bool RobotHandoffComplete => _released && _robotClear;
     public string? MarkArrivalId => _markArrivalId;
     public string? ActiveMarkId => _markRequest?.CmdId;
     public IReadOnlyDictionary<string, (MarkObservation Result, string CmdId)> VerifiedDies => _verifiedDies;

@@ -50,3 +50,9 @@ dotnet run --project .\line_controller\LineController.csproj -- --r2-feed COM6
 모의 장비로 운전 시작, 정상 적재, 팔레트 교체, 불량 마킹·수거, MES 응답, 일시정지·비우기·알람을 검증했습니다. R1의 날짜별 진단 로그는 실행 파일 폴더의 `logs/r1-YYYY-MM-DD.log`에 기록하며, `R1_LOG_DIR`로 위치를 바꿀 수 있습니다.
 
 팀 장비와 WPF를 연결한 실물 시험, 앱 재시작 뒤 미저장 이벤트 복구, 물리 비상정지 피드백과 수동 점검은 통합 검증이 남아 있습니다.
+
+## 2026-11-17 WPF v0.2 연동
+
+`--line`의 WPF 메시지를 데이터 목록 v0.2에 맞췄습니다. 정상 적재와 보조 벨트 도착은 `line/event`의 `PLACED`, 수거 확인은 `BINNED`를 사용합니다. `line/equip/{설비}`는 `{state, sub}`를, `line/alarm`은 문자열 `alarmId`가 포함된 활성 알람 배열을 유지 발행합니다. `ALARM_ACK`로 원인이 남은 알람을 확인해도 해당 알람은 목록에 남습니다.
+
+로컬 브로커에서 WPF 형식의 이벤트 본문과 재구독 시 유지 메시지를 시험했습니다. 실제 WPF 화면과 알람 해제·복귀는 통합 때 확인합니다. [WPF 데이터 목록 v0.2](../wpf_hmi/docs/WPF_데이터목록_v0.2.md)

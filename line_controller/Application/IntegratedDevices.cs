@@ -55,6 +55,7 @@ internal sealed partial class IntegratedLine
 
     private void ReportReady(string device, JsonElement body)
     {
+        _devicesReported.Add(device);
         bool ready = device == "mes" ? body.IsTrue("mesOnline") : body.IsTrue("ready");
         if (!ready)
             _readyUntil.Remove(device);
@@ -80,11 +81,11 @@ internal sealed partial class IntegratedLine
                 _loadPositionClear = ready && body.IsTrue("loadPositionClear");
                 break;
             case "mes":
-                _agvIdle = ready && body.Str("agvState") == "IDLE";
+                _agvStatus = body.Str("agvState");
+                _agvIdle = ready && _agvStatus == "IDLE";
                 _mesWritable = ready && body.IsTrue("dbWritable");
                 break;
         }
-        Send($"line/equip/{device}", new { ready = Ready(device), ts = DateTimeOffset.UtcNow });
     }
 
     private void ReportInspection(SingleWaferCycle wafer, JsonElement body)
@@ -161,7 +162,7 @@ internal sealed partial class IntegratedLine
         }
     }
 
-    private static void ReportMark(SingleWaferCycle wafer, JsonElement body)
+    private void ReportMark(SingleWaferCycle wafer, JsonElement body)
     {
         if (wafer.Reject is not { } reject)
             return;
@@ -170,7 +171,10 @@ internal sealed partial class IntegratedLine
         switch (body.Str("type"))
         {
             case "AUX_AT_MARK" when arrivalId is not null:
+                bool firstArrival = reject.MarkArrivalId is null;
                 reject.ReportAtMark(arrivalId, body.Int("discNo"));
+                if (firstArrival && reject.MarkArrivalId is not null)
+                    EmitEvent("PLACED", wafer.Inspection?.DiscNo ?? wafer.Arrival?.DiscNo, to: "보조 벨트");
                 break;
             case "AUX_DISC_STOPPED" when id is not null && arrivalId is not null:
                 reject.ReportDiscStopped(id, arrivalId, body.IsTrue("stopped"));
@@ -235,12 +239,14 @@ internal sealed partial class IntegratedLine
         if (reject.TryRequestMark() is { } mark)
         {
             _cycleProgress = DateTimeOffset.UtcNow;
+            EmitEvent("MARK_START", mark.DiscNo, "마킹 요청");
             Send("line/r5/cmd", new { mark.CmdId, cmd = "MARK", mark.ArrivalId, mark.DiscNo, mark.MarkFrame,
                 targets = mark.Targets.Select(t => new { t.Die, markMm = new { t.X, t.Y } }).ToArray() });
         }
         if (reject.Outcome is MarkOutcome.Ok or MarkOutcome.Failed && _markRecorded != wafer.CycleId)
         {
             _markRecorded = wafer.CycleId;
+            EmitEvent("MARK_DONE", wafer.Inspection?.DiscNo, reject.Outcome == MarkOutcome.Ok ? "마킹 성공" : "마킹 실패");
             foreach (var (die, observation) in reject.VerifiedDies)
                 RecordMes("MARK_RESULT", wafer, new { markRequestId = observation.CmdId, die,
                     result = observation.Result.ToString().ToUpperInvariant(), source = "CAM2" }, die);
@@ -305,12 +311,12 @@ internal sealed partial class IntegratedLine
             _blockedDocks.Remove(dock);
             foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)).ToArray())
                 _slots[slot] = new LoadingSlot(slot);
-            EmitEvent("PALLET_SWAPPED", detail: dock);
+            EmitEvent("AGV_SWAP", detail: "빈 팔레트 배치 완료", to: dock);
         }
         else if (body.Str("type") is "SWAP_ERR" or "SWAP_DONE")
         {
             _swapStarted.Remove(dock);
-            EmitEvent("SWAP_UNCONFIRMED", detail: $"{dock} 도크 교체 결과 미확인");
+            log.Write("swap-unconfirmed", new { dock, jobId = id });
         }
     }
 

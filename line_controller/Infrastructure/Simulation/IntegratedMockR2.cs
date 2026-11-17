@@ -5,7 +5,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds) : IIntegr
     private bool _main;
     private bool _aux;
 
-    public R2Reply State(CancellationToken token) =>
+    public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         new(null, "STATE", null, null, null, null, null, false, false,
             ready ? "ESTIMATED" : "UNKNOWN", _main, _aux, null, null, null, null);
 
