@@ -1,0 +1,449 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Moble.LineContracts;
+
+namespace LineController;
+
+internal sealed record LineOutput(string Topic, object Body, bool Retain = false);
+
+internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log)
+{
+    private readonly Stopwatch _uptime = new();
+    private readonly Dictionary<string, CommandAck> _replies = new(StringComparer.Ordinal);
+    private readonly Queue<LineCommand> _operatorRequests = new();
+    private readonly Dictionary<string, LoadingSlot> _slots = new[] { "A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4" }
+        .ToDictionary(id => id, id => new LoadingSlot(id), StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _camEmptySlots = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Id, DateTimeOffset Sent)> _polls = new();
+    private readonly Dictionary<string, DateTimeOffset> _readyUntil = new();
+    private readonly List<LineOutput> _output = [];
+    private readonly Dictionary<string, (object Body, DateTimeOffset Sent)> _pendingMes = new();
+    private readonly Dictionary<string, string> _swapJobs = new();
+    private readonly Dictionary<string, DateTimeOffset> _swapStarted = new();
+    private readonly HashSet<string> _blockedDocks = new();
+    private SequentialWaferController? _sequence;
+    private string? _runId;
+    private bool _mainOn;
+    private bool _mainStopRequired;
+    private bool _auxOn;
+    private bool _auxStopRequired;
+    private bool _loadPositionClear;
+    private bool _penClear;
+    private string? _cam1Session;
+    private int _lastPassSeq = -1;
+    private bool _cam1ZoneEmpty;
+    private bool _agvIdle;
+    private bool _mesWritable;
+    private DateTimeOffset _nextPoll;
+    private DateTimeOffset _cycleProgress;
+    private long _eventId;
+    private ActiveAlarm? _activeAlarm;
+    private string? _pauseId;
+    private string? _activeRecorded;
+    private string? _inspectionRecorded;
+    private string? _markRecorded;
+    private bool _drainPaused;
+    private RunState _state = RunState.Idle;
+
+    public static readonly string[] InputTopics =
+    [
+        LineTopics.Command, LineTopics.CommandResultRequest,
+        "line/r3/reply", "line/r3/event", "line/r4/reply", "line/r4/event",
+        "line/r5/reply", "line/r5/event", "mes/line/reply", "mes/line/event/result",
+    ];
+
+    public LineStateInfo State => new(_state, ControlMode.Auto, "기본", 1, "LOT-01", _uptime.Elapsed.TotalSeconds);
+    public ActiveAlarm[] ActiveAlarms => _activeAlarm is { } alarm ? [alarm] : [];
+    public bool HasPendingOperator => _operatorRequests.Count > 0;
+    private SingleWaferCycle? Wafer => _sequence?.ActiveCycle;
+
+    public IReadOnlyList<LineOutput> Receive(string topic, byte[] payload, CancellationToken token) => Process(() =>
+    {
+        using var document = JsonDocument.Parse(payload);
+        JsonElement body = document.RootElement;
+        if (body.ValueKind != JsonValueKind.Object)
+            return;
+        log.Write("receive", new { topic, body });
+        if (topic == LineTopics.Command)
+            HandleOperator(body, token);
+        else if (topic == LineTopics.CommandResultRequest)
+        {
+            if (body.Str("cmdId") is { } id)
+            {
+                var previous = _replies.GetValueOrDefault(id);
+                Send(LineTopics.CommandResult, new CommandResult(id, previous is not null, previous?.Status, previous?.Reason));
+            }
+        }
+        else
+            ReportDevice(topic, body);
+    }, token);
+
+    public IReadOnlyList<LineOutput> Tick(CancellationToken token)
+    {
+        // RUN 완료를 먼저 발행할 수 있도록 다음 FEED는 별도 처리 차례로 넘긴다.
+        if (_operatorRequests.TryDequeue(out var command))
+            return Process(() => ExecuteOperator(command, token), token, advance: false);
+        return Process(() => Poll(token), token);
+    }
+
+    private IReadOnlyList<LineOutput> Process(Action operation, CancellationToken token, bool advance = true)
+    {
+        _output.Clear();
+        try
+        {
+            operation();
+            if (advance && !HasPendingOperator)
+                Advance(token);
+        }
+        catch (JsonException error)
+        {
+            log.Write("invalid-message", error.Message);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException or InvalidOperationException
+            or UnauthorizedAccessException)
+        {
+            Alarm(error.Message, token);
+        }
+        PublishEquipment();
+        return _output.ToArray();
+    }
+
+    private void HandleOperator(JsonElement body, CancellationToken token)
+    {
+        var command = body.Deserialize<LineCommand>(LineMessageJson.Options);
+        if (command?.CmdId is not { Length: > 0 } id)
+            return;
+        if (_replies.TryGetValue(id, out var previous))
+        {
+            Send(LineTopics.CommandAck, previous);
+            return;
+        }
+        if (command.Ts is null || string.IsNullOrWhiteSpace(command.User) || string.IsNullOrWhiteSpace(command.Cmd))
+        {
+            Reply(id, AckStatus.Err, "운전 요청에 ts, user, cmd가 필요합니다.");
+            return;
+        }
+
+        Reply(id, AckStatus.Ack);
+        _operatorRequests.Enqueue(command);
+    }
+
+    private void ExecuteOperator(LineCommand command, CancellationToken token)
+    {
+        string id = command.CmdId!;
+        try
+        {
+            switch (command.Cmd)
+            {
+                case "RUN":
+                    Start(id, token);
+                    break;
+                case "DRAIN" when _state == RunState.Running:
+                    _sequence!.TryBeginDrain();
+                    SetState(RunState.Draining);
+                    Reply(id, AckStatus.Done);
+                    break;
+                case "PAUSE" when _state is RunState.Running or RunState.Draining && !_drainPaused:
+                    // 진행 중인 한 장을 처리한 뒤 정지한다. 그동안 새 공급은 차단한다.
+                    _sequence!.TryBeginDrain();
+                    _pauseId = id;
+                    _drainPaused = true;
+                    SetState(RunState.Draining);
+                    break;
+                case "ALARM_ACK" when _activeAlarm is { } alarm && command.Args?.GetValueOrDefault("alarmId") == alarm.AlarmId:
+                    EmitEvent("OPERATOR", alarm.Disc, "알람 확인", level: alarm.Level, alarmId: alarm.AlarmId, user: command.User);
+                    Reply(id, AckStatus.Err, "알람 원인이 남아 있습니다. 장비와 원판 상태를 확인하세요.");
+                    break;
+                default:
+                    Reply(id, AckStatus.Err, "현재 상태에서 실행할 수 없는 명령입니다.");
+                    break;
+            }
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException or InvalidOperationException
+            or UnauthorizedAccessException)
+        {
+            Reply(id, AckStatus.Err, error.Message);
+            Alarm(error.Message, token);
+        }
+    }
+
+    private void Start(string id, CancellationToken token)
+    {
+        if (_state is not (RunState.Idle or RunState.Paused or RunState.Draining) || _drainPaused ||
+            !Ready("r3") || !Ready("r4") || !Ready("r5"))
+        {
+            Reply(id, AckStatus.Err, "운전 상태와 CAM1·로봇·CAM3·CAM2·플로터의 최신 준비 응답을 확인하세요.");
+            return;
+        }
+
+        var state = _r2Observed = r2.State(token);
+        if (!state.FeederReady || state.AuxPulseOutput != _auxOn || state.MainPulseOutput != _mainOn)
+        {
+            Reply(id, AckStatus.Err, "R2 공급 준비와 벨트 출력을 확인할 수 없습니다.");
+            return;
+        }
+        if (_state == RunState.Draining)
+        {
+            if (!_sequence!.TryCancelDrain(true))
+            {
+                Reply(id, AckStatus.Err, "정지 처리 중입니다. 정지 상태를 확인한 뒤 다시 요청하세요.");
+                return;
+            }
+        }
+        else
+        {
+            Belt("MAIN", true, NewId(), token);
+            if (_state != RunState.Paused)
+                _runId = NewId();
+            _sequence = new SequentialWaferController(NewId());
+            _uptime.Restart();
+        }
+
+        SetState(RunState.Running);
+        Reply(id, AckStatus.Done);
+    }
+
+    private void Advance(CancellationToken token)
+    {
+        if (_state is not (RunState.Running or RunState.Draining))
+            return;
+        if (!Ready("r3") || !Ready("r4") || !Ready("r5"))
+        {
+            Alarm("필수 장비의 준비 상태를 확인할 수 없어 작업을 보류했습니다.", token, !Ready("r3") ? "CAM1_STALE" : "COMM_LOST");
+            return;
+        }
+
+        if (Wafer is { Completed: false } wafer)
+        {
+            if (DateTimeOffset.UtcNow - _cycleProgress > TimeSpan.FromSeconds(45))
+            {
+                Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token);
+                return;
+            }
+            AdvanceWafer(wafer, token);
+        }
+
+        if (Wafer is { Completed: true } completed && _activeRecorded != completed.CycleId)
+        {
+            _activeRecorded = completed.CycleId;
+            var outcome = completed.LoadingCompleted ? "LOADED" : completed.Reject?.Outcome.ToString().ToUpperInvariant() ?? "REMOVED";
+            int? disc = completed.Inspection?.DiscNo ?? completed.Arrival?.DiscNo;
+            if (completed.Pickup is { } pick && completed.LoadingCompleted)
+            {
+                var angle = _slots[pick.Slot].Angle;
+                RecordMes("LOAD_RESULT", completed, new { dock = pick.Slot[..1], slot = pick.Slot,
+                    angleResult = angle.ToString().ToUpperInvariant() });
+                _lastLoadAngle = angle;
+                string detail = angle switch
+                {
+                    SlotAngle.Ok => "방향 정상",
+                    SlotAngle.Ng => "방향 이상",
+                    _ => "방향 미확인",
+                };
+                EmitEvent("PLACED", disc, detail, to: $"팔레트 {pick.Slot[..1]}-{pick.Slot[1..]}");
+            }
+            if (completed.Reject is { Completed: true } reject)
+            {
+                _binConfirmed = true;
+                string detail = reject.Outcome switch
+                {
+                    MarkOutcome.Ok => "마킹 성공",
+                    MarkOutcome.Failed => "마킹 실패",
+                    _ => "마킹 생략",
+                };
+                EmitEvent("BINNED", disc, detail);
+            }
+            RecordMes("DISC_COMPLETED", completed, new { outcome });
+        }
+
+        RequestSwaps();
+        if (_state == RunState.Draining)
+        {
+            if (_sequence!.TryRequestDrainStop(!_auxOn) is { } id)
+            {
+                Belt("MAIN", false, id, token);
+                if (_sequence.ReportDrainStop(id, false) == DrainStopResult.Drained)
+                {
+                    _uptime.Stop();
+                    SetState(_drainPaused ? RunState.Paused : RunState.Idle);
+                    if (_pauseId is { } pause)
+                        Reply(pause, AckStatus.Done);
+                    else
+                        EmitEvent("DRAIN_DONE");
+                    _pauseId = null;
+                    _drainPaused = false;
+                }
+            }
+            return;
+        }
+
+        if (Wafer is not { Completed: false })
+            TryFeed(token);
+    }
+
+    private void TryFeed(CancellationToken token)
+    {
+        if (!_cam1ZoneEmpty || _cam1Session is null || _lastPassSeq < 0)
+            return;
+
+        var slot = _slots.Values.FirstOrDefault(candidate => candidate.State == LoadingSlotState.Empty &&
+            IsCamSlotEmpty(candidate.SlotId) && !_blockedDocks.Contains(candidate.SlotId[..1]));
+        if (slot is null)
+            return;
+        var r2State = _r2Observed = r2.State(token);
+        if (_sequence!.TryRequestNextFeed(r2State.MainPulseOutput == true, r2State.FeederReady,
+                _cam1Session, _lastPassSeq, slot) is not { } next)
+            return;
+
+        _cam1ZoneEmpty = false;
+        _cycleProgress = DateTimeOffset.UtcNow;
+        var result = R2Command(next.FeedCmdId, "FEED", token);
+        if (result.ExitPassed == true)
+        {
+            next.ReportFeedExit(next.FeedCmdId);
+            log.Write("exit-ir", new { next.CycleId, next.FeedCmdId });
+        }
+        var returned = result.ReturnState switch
+        {
+            "CONFIRMED" => PusherReturn.Confirmed,
+            "ESTIMATED" => PusherReturn.Estimated,
+            _ => PusherReturn.Unknown,
+        };
+        next.ReportFeedDone(next.FeedCmdId, result.ExitPassed == true, result.PusherOutput != false, returned);
+        if (!next.FeedCompleted)
+            throw new InvalidDataException("R2 IR 통과·복귀·밀대 출력 상태를 확인하지 못했습니다.");
+    }
+
+    private void Poll(CancellationToken token)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now < _nextPoll)
+            return;
+        _nextPoll = now.AddSeconds(2);
+        PollR2Equipment(token);
+        foreach (string device in new[] { "r3", "r4", "r5", "mes" })
+        {
+            string id = NewId();
+            _polls[device] = (id, now);
+            Send($"line/{device}/cmd", new { cmdId = id, cmd = "STATE?" });
+        }
+        if (_mesWritable && Ready("mes"))
+        {
+            foreach (var pair in _pendingMes.ToArray())
+            {
+                if (now - pair.Value.Sent < TimeSpan.FromSeconds(5))
+                    continue;
+                _pendingMes[pair.Key] = (pair.Value.Body, now);
+                Send("line/mes/event", pair.Value.Body);
+            }
+        }
+        foreach (var pair in _swapStarted.ToArray())
+        {
+            if (now - pair.Value < TimeSpan.FromSeconds(60))
+                continue;
+            _swapStarted.Remove(pair.Key);
+            log.Write("swap-unconfirmed", new { dock = pair.Key });
+        }
+    }
+
+    private bool Ready(string device) =>
+        _readyUntil.TryGetValue(device, out var until) && until > DateTimeOffset.UtcNow;
+
+    private bool IsCamSlotEmpty(string slot) =>
+        _camEmptySlots.TryGetValue(slot, out var until) && until > DateTimeOffset.UtcNow;
+
+    private void Belt(string belt, bool run, string id, CancellationToken token)
+    {
+        if (run)
+        {
+            if (belt == "MAIN") _mainStopRequired = true;
+            else _auxStopRequired = true;
+        }
+        R2Command(id, $"{belt}_{(run ? "RUN" : "STOP")}", token).RequireBelt(belt, run);
+        if (belt == "MAIN") _mainOn = _mainStopRequired = run;
+        else _auxOn = _auxStopRequired = run;
+        RecordBeltEquipment(belt, run);
+    }
+
+    private R2Reply R2Command(string id, string command, CancellationToken token)
+    {
+        log.Write("r2-request", new { id, command });
+        var reply = r2.Execute(id, command, token);
+        log.Write("r2-reply", reply);
+        return reply;
+    }
+
+    public void StopOutputs()
+    {
+        foreach (var (belt, needsStop) in new[] { ("MAIN", _mainStopRequired), ("AUX", _auxStopRequired) })
+        {
+            if (!needsStop) continue;
+            try
+            {
+                // MQTT가 끊겨도 USB가 연결돼 있으면 R2 정지를 시도한다.
+                r2.Execute(NewId(), $"{belt}_STOP", CancellationToken.None).RequireBelt(belt, false);
+                if (belt == "MAIN") _mainOn = _mainStopRequired = false;
+                else _auxOn = _auxStopRequired = false;
+                RecordBeltEquipment(belt, false);
+            }
+            catch (Exception error)
+            {
+                RecordBeltEquipment(belt, null);
+                Console.Error.WriteLine($"R2 {belt} 정지 미확인 · {error.Message}");
+            }
+        }
+    }
+
+    private void Alarm(string reason, CancellationToken token, string code = "R1_FAULT")
+    {
+        token.ThrowIfCancellationRequested();
+        if (_state == RunState.Alarm) return;
+        if (_pauseId is { } id) Reply(id, AckStatus.Err, reason);
+        _pauseId = null;
+        _uptime.Stop();
+        SetState(RunState.Alarm);
+        // 원인이 해소되기 전에는 WPF가 다시 연결해도 같은 활성 알람을 받는다.
+        string alarmId = (_eventId + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        int? disc = Wafer?.Inspection?.DiscNo ?? Wafer?.Arrival?.DiscNo;
+        _activeAlarm = new ActiveAlarm(alarmId, code, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
+            "라인 운전 보류", reason, disc, "장비 상태와 원판 위치를 확인하세요.");
+        Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+        EmitEvent("ALARM", disc, reason, level: AlarmLevel.Alarm, alarmId: alarmId);
+        StopOutputs();
+    }
+
+    private void SetState(RunState state)
+    {
+        _state = state;
+        Send(LineTopics.State, State, true);
+    }
+
+    private void Reply(string id, AckStatus status, string? reason = null)
+    {
+        var reply = new CommandAck(id, status, reason);
+        _replies[id] = reply;
+        Send(LineTopics.CommandAck, reply);
+    }
+
+    private void EmitEvent(string type, int? disc = null, string? detail = null, string? to = null,
+        AlarmLevel? level = null, string? alarmId = null, string? user = null) =>
+        Send(LineTopics.Event, new LineEvent(++_eventId, DateTimeOffset.UtcNow, type, disc, to, detail, level, alarmId, user));
+
+    private void Send(string topic, object body, bool retain = false)
+    {
+        _output.Add(new(topic, body, retain));
+        log.Write("send", new { topic, body });
+    }
+
+    private static string NewId() => R2SerialSession.NewCommandId();
+}
+
+internal static class DeviceJson
+{
+    public static string? Str(this JsonElement body, string name) =>
+        body.TryGetProperty(name, out var item) && item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+    public static int? Int(this JsonElement body, string name) =>
+        body.TryGetProperty(name, out var item) && item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out int value) ? value : null;
+    public static bool IsTrue(this JsonElement body, string name) =>
+        body.TryGetProperty(name, out var item) && item.ValueKind == JsonValueKind.True;
+}
