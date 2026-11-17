@@ -1,5 +1,7 @@
 # GitHub 초기 업로드·설정 — 팀장용
 
+> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-12
+
 저장소: [smlee11-hash/Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project)
 
 ## 현재 상태

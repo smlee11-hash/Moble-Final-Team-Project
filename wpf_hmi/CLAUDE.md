@@ -2,7 +2,7 @@
 
 > Claude Code가 매번 읽는 설명서. 결정이 바뀌면 여기부터 고친다.
 > **지금 상태 (2026-11-17): W-7(MQTT로 R1과 연결) 진행 중** — 계획 `docs/WPF_W7_계획.md`. 7-1 명령 규칙·7-2 MQTT 연결(공통 타입 포함)·7-4 첫 시험 준비 완료. 다음은 R1과 첫 시험(R1 제안 11-18, 순서 `docs/W7_첫시험_순서.md`) → 7-5 놓친 결과 조회. MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
-> **처음이면 `docs/프로젝트_배경.md`부터 읽기** — 라인 전체 흐름, 4층 구조, 7명 역할, 지금 상황이 정리돼 있다. 확정 문서 원본은 `docs/시스템구조_역할분담_v0.3.md`.
+> **처음이면 `../docs/결정사항.md` → `../docs/프로젝트_배경.md`부터 읽기** — 팀 결정, 라인 전체 흐름, 4층 구조, 7명 역할이 정리돼 있다. 확정 문서 원본은 `../docs/시스템구조_역할분담_v0.3.md`. 팀 공용 문서(배경·구조·신호표·상태기계·그림)는 저장소 맨 위 `docs/`에만 있다.
 
 ## 1. 무엇을 만드나
 웨이퍼 검사 라인(2팀 최종 프로젝트)의 **작업자용 운전 화면(HMI)**. WPF, C#.
@@ -39,7 +39,7 @@ src/WpfHmi.App/
   Infrastructure/  WpfDispatcher · DialogService · FileLogger · UiOptions
   appsettings.json · appsettings.Local.example.json · fake_recipes.json(화면설계 예시 레시피, 실물값 아님)
 tests/WpfHmi.Tests/
-docs/   배경·구조 문서, 화면설계/(+레이아웃후보/), 신호표 v0.3, 상태기계 v0.1, 데이터목록, 계획서
+docs/   WPF 전용: 화면설계/(+레이아웃후보/), 데이터목록 v0.2, 계획서 (공용 배경·구조·신호표·상태기계는 ../docs/)
 screenshots/ logs/   (git 제외)
 ```
 - **데이터 공급은 인터페이스 하나(`ILineSource`)로**: 가짜(`FakeLineSource`) ↔ 진짜(`MqttLineSource`)를 설정으로만 바꾼다. 화면·ViewModel 코드는 하나.

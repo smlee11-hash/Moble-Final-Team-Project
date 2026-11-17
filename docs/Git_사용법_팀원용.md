@@ -1,5 +1,7 @@
 # 2팀 GitHub Desktop 사용법 — 처음 쓰는 팀원용
 
+> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-12
+
 > 2026-11-12 운영 방식 반영. Git 명령어 없이 GitHub Desktop으로 작업합니다.
 > 팀 저장소: [Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project)
 > 문의·PR 생성·검토·병합·개인 브랜치에 최신 main 반영: **팀장 이성민**
