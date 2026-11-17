@@ -1,5 +1,7 @@
 # C# 공유 프로젝트
 
+> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-11-17
+
 R1 라인 컨트롤러와 WPF가 함께 쓸 .NET 8 클래스 라이브러리입니다. [LineContracts.csproj](LineContracts.csproj)를 프로젝트 참조로 추가합니다.
 
 - [LineMessages.cs](LineMessages.cs)에는 운전 요청·응답, 이전 요청 결과 조회, 운전 상태, 설비 상태, 프로그램 연결 상태, 활성 알람과 이벤트의 MQTT 타입이 있습니다.

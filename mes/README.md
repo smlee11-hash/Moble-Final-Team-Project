@@ -1,14 +1,18 @@
 # Wafer Line MES (C#) — 2팀 최종 프로젝트 R6 (MES 서버 · DB · 웹)
 
+> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-17
+
+최근 진행: 2026-11-13 → [docs/진행기록.md](docs/진행기록.md)
+
 라인에서 오는 모든 보고(MQTT)를 받아 **기록하고, 판단하고, 보여 주는** 공장 서버입니다.
 **C# · ASP.NET Core (.NET 10) · Dapper + MySQL/SQLite · MQTTnet · ClosedXML**
 
 ```
  ① 설비      아두이노 · 카메라 · myCobot · 플로터 · AGV
  ② 설비 제어  C# 라인 컨트롤러(R1) + 검사·로봇·마킹 서비스
-                 │  line/+/event · line/+/state · line/alarm          ▲ line/cmd (HOLD_FEED …)
+                 │  line/+/event · line/+/state · line/alarm          ▲ mes/line/cmd (HOLD_DISC 등)
                  ▼                                                     │
- ③ MES ─────  [MqttWorker] → [MesService: 원판 추적 · 알람 · SPC 자동 보류 · AGV 배차] → MySQL
+ ③ MES ─────  [MqttWorker] → [MesService: 원판 추적 · 알람 · SPC 경고 · AGV 배차] → MySQL
                  │  mes/kpi · mes/disc/{번호} · mes/pallets (유지)     │ agv/cmd SWAP
                  ▼                                                     ▼
  ④ 화면      WPF 운전 화면(R7) · 이 MES 관리 웹(REST/SSE) · 엑셀         AGV
@@ -70,7 +74,7 @@ MySQL을 쓰려면 먼저 `mes` 계정을 만드세요: MySQL Workbench에서 `s
 | `--discs 30` `--speed 2` | 30장 처리(원판 15장을 돌려 씀 → 재투입 이력), 2배속 |
 | `--random` `--pool 15` `--ng 0.3` | 정답표 대신 무작위 불량 |
 | `--faults` | 공급 걸림 · 검사 실패 · 번호 불일치 · 마킹 다이 밖 · 로봇 정비 |
-| `--spc-demo` | 4·5·6번째에 05·09·13번(모두 D2 불량) → **SPC 자동 보류** (웹에서 해제해야 재개) |
+| `--spc-demo` | 4·5·6번째에 05·09·13번(모두 D2 불량) → 기본 설정은 **SPC_WARN 경고만**, 공급 계속. `SpcAutoHold=true`일 때만 자동 보류·웹 해제 후 재개 |
 | `--manual-ack` | 알람을 웹에서 [확인]해야 풀림 |
 | `--agv-drop-ack` | AGV가 첫 명령을 못 받은 척 → **재전송** 시연 |
 | `--agv-only` / `--no-agv` | AGV만 가짜 / 진짜 AGV 사용 |
@@ -79,7 +83,7 @@ MySQL을 쓰려면 먼저 `mes` 계정을 만드세요: MySQL Workbench에서 `s
 ## 발표·면접 시연 순서 (5분)
 
 1. 「공정 3D」 띄우고 가짜 라인 실행 → 원판이 검사·로봇·마킹·AGV를 실제 이벤트대로 지나감. 대시보드로 넘어가 KPI 확인
-2. 6번째 원판에서 **SPC 자동 보류** 알림 → 「알람·보류」에서 사유 입력 후 해제 → 공급 재개
+2. `--spc-demo`의 6번째 원판에서 **SPC 연속 불량 경고** 확인 → 기본 설정에서는 공급 계속. `SpcAutoHold=true`로 별도 설정한 경우에만 자동 보류 → 사유 입력 후 해제 → 공급 재개
 3. 팔레트 4칸 참 → 「팔레트·AGV」에서 **자동 배차**, 재전송(↻) 표시, 두 번째 팔레트는 **대기열**
 4. 「원판 추적」에 `7` → 한 문장 답 + 웨이퍼 맵(불량 위치·마킹 점) + 시간순 기록
 5. 「로트」에서 엑셀 내려받기 → 6장 시트
@@ -94,7 +98,7 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   Contracts.cs                   MQTT 토픽 · 원판 상태 · 알람 코드 · E10 약속
   Data/Db.cs                     DB 연결, CREATE TABLE(12개, MySQL·SQLite 공용), 트랜잭션(Tx)
   Data/Rows.cs                   표 한 줄 = C# 클래스 (Dapper가 snake_case ↔ PascalCase 연결)
-  Services/MesService.cs         ★ 핵심 판단: 원판 추적 · 알람 · SPC 보류 · AGV 대기열 배차
+  Services/MesService.cs         ★ 핵심 판단: 원판 추적 · 알람 · SPC 경고(선택 자동 보류) · AGV 대기열 배차
   Services/KpiCalc.cs            수율 · UPH · 파레토 · OEE(E10) 계산
   Services/MqttWorker.cs         MQTT 연결·재연결, 받은 메시지 순서대로 처리, 0.5 s 주기 작업
   Services/ExcelExport.cs        엑셀 6장 (ClosedXML)
@@ -103,31 +107,26 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   wwwroot/                       웹 화면 (HTML · JS · Chart.js · three.js r128, 인터넷 없이 동작)
   wwwroot/static/line3d.js       공정 3D: SSE 이벤트 → 3D 동작 (장치마다 대기열)
 tools/WaferMes.FakeLine/         가짜 라인 + 가짜 AGV (MQTTnet)
-tests/WaferMes.Tests/            자동 시험 21개 (xUnit, 브로커·MySQL 없이) → run_tests.bat
+tests/WaferMes.Tests/            자동 시험 (xUnit, 브로커·MySQL 없이) → run_tests.bat
 sql/  docs/  deploy/             DB 계정 · 표 정의 / 통신 계약 · DB 설계 · REST API / Mosquitto 설정
 ```
 
 **동시성 설계**: MQTT 메시지와 웹 명령(알람 확인·보류 해제·배차)이 동시에 와도 `MesService`의 `SemaphoreSlim`으로 한 번에 하나씩 처리 → DB 경합·이중 배차 없음. 화면 조회는 읽기 트랜잭션이라 기록을 막지 않음.
 
-## R1(라인 컨트롤러)과의 약속 → `docs/R1_R6_연동_MES구현_v0.2.md`
+## R1(라인 컨트롤러)과의 약속
+
+[../docs/협의/R1_R6_연동_MES구현_v0.2.md](../docs/협의/R1_R6_연동_MES구현_v0.2.md)
 
 R1 「운전 설계 초안」 반영: `STATE?` 상태 응답 · 이벤트마다 `EVENT_SAVED` 저장 확인(같은 ID 재전송 = 한 번만 기록, 다른 내용 = 충돌) ·
 `runId`로 원판 추적 · `SWAP_REQUEST` → `SWAP_ACK/PROGRESS/DONE/ERR` · `HOLD_DISC`(원판 하나 보류) · 적재 방향 판정 · 배출 추정.
 가짜 라인도 같은 방식으로 동작 (`--lose-acks`: 저장 확인을 못 받은 척 → 재전송 시연).
 
-## 팀원과 맞출 것 → `docs/통신계약_MES_v0.1.md` 6절
+## 팀원과 맞출 것
+
+[통신계약_MES_v0.1.md 6절](docs/통신계약_MES_v0.1.md)
 
 R1(이벤트 토픽·이름, 명령 받기), R3(불량 위치 기준점), R7(WPF가 쓸 REST·MQTT), 팀장(도크·팔레트 이름).
-R7(WPF)은 같은 C#이라 `Services/Dto.cs`의 레코드(DiscDto, AlarmDto …)를 그대로 가져가 JSON을 받으면 됩니다.
-
-## 확인 상태 (2026-11-13)
-
-- 자동 시험 21개 통과 (SQLite) — R1 연동 6개 추가: 저장 확인·재전송·충돌, STATE?, 교체 요청 흐름, 교체 실패 사유, 원판 보류, A1 칸·방향·마킹·추정
-- R1 방식 가짜 라인 + MariaDB: 이벤트 126건 저장 확인, 재전송 13건에도 중복 기록 0건, SWAP_REQUEST → SWAP_DONE, HOLD_DISC 적용 → 받침 대기 → 해제, 예전 DB에 새 칸 자동 추가
-- 밝은 화면 · 스티커 v0.2 웨이퍼 맵 · 공정 3D: 가짜 라인 24장(SPC 보류·해제, AGV 교환 3회)으로 화면 오류 없이 동작 확인
-- **MariaDB 10.11 + Mosquitto 2.0** 위에서 C# 서버 + C# 가짜 라인 26장 끝까지: SPC 보류 → 해제, 공급 걸림 3회, 번호 불일치, AGV 재전송, 팔레트 교환 4회(대기열), 엑셀 6장 확인
-- Windows 실행판은 같은 방식(단일 파일)의 리눅스판으로 동작 확인 — Windows PC에서 직접 실행은 아직
-- **실물 라인·실물 AGV와는 아직 연결 안 함** — 라인 컨트롤러(R1)가 계약대로 발행하면 바로 붙음
+WPF에 제공할 REST·MQTT 항목과 DTO 사용 방식은 미정 / 담당 R6·R7 확인입니다. 서버 DTO는 `src/WaferMes/Services/Dto.cs`에서 확인합니다.
 
 ## MQTT 브로커 점검 도구 (`deploy/`)
 
@@ -136,3 +135,7 @@ R7(WPF)은 같은 C#이라 `Services/Dto.cs`의 레코드(DiscDto, AlarmDto …)
 | `MOSQUITTO_OPEN.bat` | Mosquitto가 다른 PC(R1·AGV·WPF) 접속을 받도록 설정 열기 (관리자 권한) |
 | `MQTT_LOG.bat` | 오가는 메시지를 색으로 구분해 화면·`deploy/mqtt_logs/`에 기록 |
 | `MOSQUITTO_DETAIL_LOG.bat` | 브로커 접속·끊김 상세 기록 |
+
+## 현재 연동 범위
+
+MES의 가짜 라인·웹·DB 기능과 실제 라인 연동 완료는 구분합니다. MES 전용 명령 토픽은 [R1·R6 회신](../docs/협의/2026-11-17_R6_회신_R1_MES명령_SPC.md)을 따르며, R1의 명령 수신·결과 응답은 후속 구현입니다. 실물 라인·실물 AGV의 전체 연동 검증은 남아 있습니다.
