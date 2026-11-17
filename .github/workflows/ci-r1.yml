@@ -1,0 +1,67 @@
+# R1 라인 컨트롤러 빌드 + 통합 시험 + R2 모의 USB 시험.
+# 통합 시험은 자체 MQTT 브로커(127.0.0.1:21884)를 띄우므로 외부 브로커가 필요 없습니다.
+# 실물 COM 포트를 여는 --r2-status/--r2-main-belt/--r2-feed 는 넣지 않습니다.
+name: CI R1
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'line_controller/**'
+      - 'tests/line_integration/**'
+      - 'contracts/**'
+      - '.github/workflows/ci-r1.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [main]
+    paths:
+      - 'line_controller/**'
+      - 'tests/line_integration/**'
+      - 'contracts/**'
+      - '.github/workflows/ci-r1.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  r1:
+    name: R1 빌드·통합 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # 팀 PC와 같이 SDK 10으로 빌드하고, net8 실행용 런타임 8을 함께 설치
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-r1-${{ hashFiles('line_controller/**/*.csproj', 'tests/line_integration/*.csproj', 'contracts/dotnet/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-r1-
+
+      # 아래 명령은 line_controller/README.md "실행과 시험"과 같습니다
+      - name: 빌드
+        run: dotnet build line_controller/LineController.sln
+
+      - name: 통합 시험 (가짜 장치·내장 브로커)
+        run: dotnet run --project tests/line_integration/LineIntegrationTest.csproj -- line_controller/bin/Debug/net8.0/LineController.dll
+
+      - name: R2 모의 USB 시험 (--r2-demo)
+        run: dotnet run --project line_controller/LineController.csproj --no-build -- --r2-demo

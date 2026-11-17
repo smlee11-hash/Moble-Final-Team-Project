@@ -1,0 +1,53 @@
+# MES(R6) 빌드·테스트. 시험은 SQLite 임시 파일을 써서 MySQL·브로커가 필요 없습니다.
+# MES는 공용 contracts/를 참조하지 않으므로 contracts/ 변경으로는 돌지 않습니다.
+name: CI MES
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mes/**'
+      - '.github/workflows/ci-mes.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [main]
+    paths:
+      - 'mes/**'
+      - '.github/workflows/ci-mes.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  mes:
+    name: MES 빌드·테스트
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-mes-${{ hashFiles('mes/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-mes-
+
+      # mes/run_tests.bat 과 같은 범위 (솔루션 전체 빌드 + WaferMes.Tests)
+      - name: 테스트
+        run: dotnet test mes/WaferMes.sln
