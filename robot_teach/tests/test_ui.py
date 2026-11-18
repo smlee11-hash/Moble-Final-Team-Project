@@ -101,3 +101,55 @@ def test_pose_and_sequence_tabs(app, tmp_path):
             break
     assert "■" in w.seq_panel.lbl_run.text() and robot.snapshot().estop
     w.close()
+
+
+def test_sequence_results_wait_for_gui_timer_and_keep_event_order(app, tmp_path, monkeypatch):
+    import shutil
+    import threading
+    from robot_teach.poses import PoseStore
+    from robot_teach.sequences import SequenceStore
+    from robot_teach.settings import ROOT_DIR
+    from robot_teach.ui.app import TeachWindow
+
+    for filename in ("poses.yaml", "sequences.yaml"):
+        shutil.copy(ROOT_DIR / "robot_teach" / "data" / filename, tmp_path / filename)
+    cfg = load_config(CONFIG_DIR / "robot.example.yaml")
+    robot = SafeRobot(cfg, DryRunDriver(cfg))
+    poses = PoseStore(tmp_path / "poses.yaml", robot.limits)
+    sequences = SequenceStore(tmp_path / "sequences.yaml", poses)
+    sequences.put("큐_시험", [{"wait": 0.01}])
+    window = TeachWindow(cfg, robot, poses, sequences)
+    panel = window.seq_panel
+    owner = threading.get_ident()
+    delivered, producers = [], []
+    done = threading.Event()
+    original_handler = panel._on_event
+    original_post = panel.runner.on_event
+
+    def capture(kind, info):
+        delivered.append((kind, threading.get_ident()))
+        original_handler(kind, info)
+
+    def post(kind, info):
+        producers.append((kind, threading.get_ident()))
+        original_post(kind, info)
+        if kind == "done":
+            done.set()
+
+    monkeypatch.setattr(panel, "_on_event", capture)
+    panel.runner.on_event = post
+    try:
+        panel.lst.setCurrentRow(sequences.names().index("큐_시험"))
+        panel.run(step=False, confirm=False)
+        assert done.wait(timeout=2)
+        # 작업은 끝났어도 GUI 이벤트를 돌리기 전에는 완료 화면으로 바뀌지 않는다.
+        assert panel._busy
+        assert [kind for kind, _ in delivered] == ["loaded"]
+        _wait(200)
+        assert not panel._busy
+        assert [kind for kind, _ in delivered] == ["loaded", "step", "step_done", "done", "finished"]
+        assert all(ident == owner for _, ident in delivered)
+        assert all(ident != owner for kind, ident in producers if kind != "loaded")
+        assert panel.lbl_run.text().startswith("완료")
+    finally:
+        window.close()

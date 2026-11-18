@@ -332,6 +332,7 @@ class TeachWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        self.seq_panel.shutdown()
         QApplication.instance().removeEventFilter(self.key_filter)
         try:
             self.robot.disconnect()
