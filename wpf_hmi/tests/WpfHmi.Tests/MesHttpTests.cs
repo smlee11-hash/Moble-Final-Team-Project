@@ -243,11 +243,9 @@ public class MesHttpTests
     }
 
     [Fact]
-    public async Task KPI와_레시피는_다음_단계라_NotYet()
+    public async Task 레시피는_다음_단계라_NotYet()
     {
         var (client, status, _) = Make();
-        var ex = await Assert.ThrowsAsync<MesUnavailableException>(() => client.GetKpiAsync(KpiRange.Lot));
-        Assert.True(ex.NotYet);
         Assert.True((await Assert.ThrowsAsync<MesUnavailableException>(() => client.GetRecipesAsync())).NotYet);
         Assert.Null(status.Online);                                              // MES 상태와 상관없음
     }
@@ -329,12 +327,12 @@ public class MesHttpTests
     }
 
     [Fact]
-    public async Task 통계_화면은_다음_단계_안내만()
+    public async Task 레시피_조회는_다음_단계_안내만()
     {
-        var (client, _, _) = Make();
-        var vm = new StatsViewModel(client, Options.Create(new WpfHmi.App.Infrastructure.UiOptions()));
-        await vm.ReloadAsync();
-        Assert.Contains("8-2", vm.MesNote);
+        var (client, status, _) = Make();
+        var ex = await Assert.ThrowsAsync<MesUnavailableException>(() => client.GetRecipeFieldsAsync());
+        Assert.Contains("8-3", ex.Message);
+        Assert.Null(status.Online);
     }
 
     [Fact]

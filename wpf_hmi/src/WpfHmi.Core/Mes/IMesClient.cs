@@ -66,8 +66,11 @@ public interface IMesClient
     /// <summary>새 버전으로 저장 (기존 버전은 고치지 않음). 저장된 레시피를 돌려준다.</summary>
     Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note);
 
-    /// <summary>⑤ 통계·OEE. 범위: 이번 로트 / 오늘 / 전체 (진짜 MES는 W-8 8-2에서 "이번 로트 / 지난 로트"로).</summary>
-    Task<KpiReport> GetKpiAsync(KpiRange range);
+    /// <summary>⑤ 로트 목록 (최근이 위).</summary>
+    Task<IReadOnlyList<LotSummary>> GetLotsAsync();
+
+    /// <summary>⑤ 통계·OEE. lotKey = <see cref="LotSummary.Key"/>, null이면 이번 로트 (진행 중, 없으면 가장 최근).</summary>
+    Task<KpiReport> GetKpiAsync(string? lotKey = null);
 
     /// <summary>② 목록의 시각 열 이름 (가짜: 투입 시각, 진짜 MES: 검사 시각).</summary>
     string DiscTimeLabel => "투입 시각";

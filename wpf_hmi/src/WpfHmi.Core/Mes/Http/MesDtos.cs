@@ -31,8 +31,95 @@ public sealed record MesAlarm(
     long Id, string Code, string? Name, string? Level, string? Source, string? Equip, int? Disc, string? Message,
     string? RaisedAt, string? AckedAt, string? AckedBy, string? ClearedAt, double? DurationS);
 
-/// <summary>GET /api/lots 한 줄. recipe = 로트 시작 때 고정한 레시피 사본.</summary>
-public sealed record MesLot(long Id, string LotNo, string? Status, JsonElement? Recipe, string? StartedAt, string? EndedAt);
+/// <summary>GET /api/lots 한 줄 (최근이 위). recipe = 로트 시작 때 고정한 레시피 사본. status RUN = 진행 중.</summary>
+public sealed record MesLot(long Id, string LotNo, string? Status, JsonElement? Recipe, string? StartedAt, string? EndedAt,
+    int Inspected = 0, int Ok = 0);
+
+/// <summary>
+/// GET /api/kpi?lot={id} (MES KpiCalc.Compute + MesService.Kpi). lot 생략 = 진행 중 로트, 없으면 가장 최근 로트.
+/// 로트가 하나도 없으면 lot null, counts·oee는 빈 객체 → 모든 칸을 null 허용으로 받는다.
+/// </summary>
+public sealed class MesKpi
+{
+    public MesKpiLot? Lot { get; set; }
+    public MesKpiCounts? Counts { get; set; }
+    public double? Yield { get; set; }
+    public double? Uph { get; set; }
+    public double? LeadTimeS { get; set; }
+    public double? TaktS { get; set; }
+    public List<MesPareto>? Pareto { get; set; }
+    public Dictionary<string, MesDieStat>? Dies { get; set; }
+    public MesSeries? Series { get; set; }
+    public MesKpiAlarms? Alarms { get; set; }
+    public MesOee? Oee { get; set; }
+    /// <summary>설비 → SEMI E10 상태 → 초 (로트 전체). 설비 키는 MES가 받은 line/{설비}/state.</summary>
+    public Dictionary<string, Dictionary<string, double>>? E10 { get; set; }
+    public MesMarking? Marking { get; set; }
+    public MesNotch? Notch { get; set; }
+}
+
+public sealed record MesKpiLot(long Id, string LotNo, string? Status, int? PlannedQty, string? Recipe, string? StartedAt, double ElapsedS);
+
+public sealed class MesKpiCounts
+{
+    public int Fed { get; set; }
+    public int Inspected { get; set; }
+    public int Ok { get; set; }
+    public int Ng { get; set; }
+    public int Unknown { get; set; }
+}
+
+public sealed record MesPareto(string Type, int Count);
+
+public sealed record MesDieStat(int Ng, int Total, double Rate);
+
+/// <summary>처리 추이. JSON 키는 OK·NG·UNKNOWN (대소문자 무시로 받음).</summary>
+public sealed class MesSeries
+{
+    public List<string>? Labels { get; set; }
+    public List<int>? Ok { get; set; }
+    public List<int>? Ng { get; set; }
+    public List<int>? Unknown { get; set; }
+    public double BucketS { get; set; }
+}
+
+public sealed class MesKpiAlarms
+{
+    public int Count { get; set; }
+    public int Stops { get; set; }
+    public Dictionary<string, int>? ByCode { get; set; }
+    public double? DowntimeS { get; set; }
+    public double? MttrS { get; set; }
+    public double? MtbfS { get; set; }
+}
+
+/// <summary>OEE 3요소 (0~1). basis = 가용률을 어떻게 셌는지 (MES 문구).</summary>
+public sealed class MesOee
+{
+    public double? Oee { get; set; }
+    public double? Availability { get; set; }
+    public double? Performance { get; set; }
+    public double? Quality { get; set; }
+    public double? IdealCycleS { get; set; }
+    public string? Basis { get; set; }
+}
+
+public sealed class MesMarking
+{
+    public int Marks { get; set; }
+    public int Verified { get; set; }
+    public double? InsideRate { get; set; }
+    public double? MeanErrMm { get; set; }
+}
+
+public sealed class MesNotch
+{
+    public double? MeanAbsDeg { get; set; }
+    public double? MaxAbsDeg { get; set; }
+}
+
+/// <summary>GET /api/holds 한 줄 (최근 50건, 로트 구분 없음).</summary>
+public sealed record MesHold(long Id, string? Rule, string? Die, string? Detail, string? TriggeredAt, string? ReleasedAt, int? DiscNo);
 
 /// <summary>GET /api/health. received = MES가 받은 메시지 수 (늘면 새 기록).</summary>
 public sealed record MesHealth(bool Mqtt, bool Db, long Received, string? Time);
