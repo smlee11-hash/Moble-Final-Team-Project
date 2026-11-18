@@ -5,7 +5,10 @@
    (정규화 상관 → 밝기·대비가 달라도 상관없음).
 3. 밝기 차이를 직선(gain·offset)으로 맞춘 뒤 '실제 잉크 − 기준 잉크' 차이 영상을 만든다.
 4. 차이 덩어리 넓이가 기준 이상이면 불량.
-   잉크 빠짐 + 패드 위 = 패드누락 / 잉크 빠짐 + 배선 = 끊김 / 잉크 추가 + 서로 다른 배선 2개 이상에 닿음 = 브리지 / 그 밖 = 기타
+   잉크 빠짐은 패드 하나의 대부분이 사라진 경우만 패드누락으로,
+   배선을 실제로 둘로 끊은 경우만 끊김으로 판정한다. 따라서 패드·선의
+   표면 스크래치처럼 연결과 윤곽이 남아 있는 작은 빠짐은 무시한다.
+   잉크 추가가 서로 다른 배선 2개 이상에 닿으면 브리지, 그 밖은 기타다.
 """
 from __future__ import annotations
 
@@ -69,6 +72,11 @@ class Reference:
         k = max(3, int(round(0.9 * ppm)))
         pads = cv2.morphologyEx(binary, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
         self.pad_mask = cv2.dilate(pads, np.ones((5, 5), np.uint8))
+        # 패드 하나씩의 실제 손실 비율을 재기 위해 서로 분리해 둔다.
+        # 기존처럼 '차이 덩어리가 패드 위에 있는가'만 보면, 패드 표면의
+        # 작은 스크래치도 패드누락으로 오판한다.
+        count, pad_labels = cv2.connectedComponents(pads, connectivity=8)
+        self.pad_components = tuple(pad_labels == i for i in range(1, count))
         self._cache: dict = {}
 
     def blurred(self, sigma: float, motion: float, direction: tuple[float, float]) -> np.ndarray:
@@ -101,6 +109,31 @@ def _subpixel(res: np.ndarray, loc: tuple[int, int]) -> tuple[float, float]:
         d = a - 2 * b + c
         fy = 0.5 * (a - c) / d if d != 0 else 0.0
     return x + float(np.clip(fx, -0.5, 0.5)), y + float(np.clip(fy, -0.5, 0.5))
+
+
+def _missing_pad(blob: np.ndarray, ref: Reference, min_coverage: float) -> bool:
+    """한 기준 패드의 대부분이 사라졌을 때만 True.
+
+    ``blob`` 안에 패드가 조금 들어 있는지만 보지 않고, 패드 전체 면적 중
+    실제로 빠진 비율을 잰다. 복사본의 긁힘·번짐은 보통 이 기준을 넘지 않는다.
+    """
+    return any(float(blob[pad].mean()) >= min_coverage for pad in ref.pad_components)
+
+
+def _breaks_net(blob: np.ndarray, ref: Reference) -> bool:
+    """빠진 잉크가 기준 배선을 둘 이상으로 실제 분리했는지 확인한다."""
+    # 펴는 과정의 보간 때문에 실제 끊김 가장자리에 잉크 1~2 px가 남을 수 있다.
+    # 그 여유만큼만 넓혀 연결을 확인한다. 작은 표면 흠집은 여전히 선 폭을
+    # 가로지르지 못하므로 여기서 끊김으로 바뀌지 않는다.
+    cut = cv2.dilate(blob.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    touched = set(np.unique(ref.nets[cut])) - {0}
+    for net_id in touched:
+        remaining = ((ref.nets == net_id) & ~cut).astype(np.uint8)
+        components, _, _, _ = cv2.connectedComponentsWithStats(remaining, connectivity=8)
+        # connectedComponents의 0번은 배경이다. 배선 조각이 2개 이상이면 끊김.
+        if components - 1 >= 2:
+            return True
+    return False
 
 
 def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
@@ -150,8 +183,13 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
                 continue
             blob = lab == k
             if polarity == "missing":
-                ratio = ref.pad_mask[blob].mean()
-                kind = "MISSING_PAD" if ratio >= j["pad_overlap_ratio"] else "OPEN"
+                if _missing_pad(blob, ref, j["pad_overlap_ratio"]):
+                    kind = "MISSING_PAD"
+                elif _breaks_net(blob, ref):
+                    kind = "OPEN"
+                else:
+                    # 패드/선의 표면 스크래치: 패드 전체도, 배선 연결도 잃지 않음.
+                    continue
             else:
                 grown = cv2.dilate(blob.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
                 touched = set(np.unique(ref.nets[grown])) - {0}

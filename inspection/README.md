@@ -1,10 +1,10 @@
 # inspection — 다이 검사 프로그램
 
-> 상태: 기준 · 담당: R3 양승희 · 최종 수정: 2026-11-17
+> 상태: 기준 · 담당: R3 양승희 · 최종 수정: 2026-11-18
 
-최근 진행: 2026-11-12 → [docs/진행기록.md](docs/진행기록.md)
+날짜별 작업과 시험은 [진행기록](docs/진행기록.md)을 참고합니다.
 
-> 현재 단계: **A-3 실행 화면까지** (실물 카메라 설정·스케일 측정·임계값 조정은 A-4)
+CAM1 영상에서 원판 번호와 D1~D4의 불량을 판정합니다. 가상 진입 신호와 로컬 MQTT에서 다중 프레임 검사 및 결과 발행을 확인했습니다. 실제 D7과 R1을 연결한 뒤 촬영 시점과 벨트 속도를 실측합니다.
 
 ## 설치 (한 번만, 팀 저장소 루트에서)
 담당: **R3 양승희**. Python 3.11을 설치한 뒤 아래 명령을 실행합니다.
@@ -52,6 +52,42 @@ Python 실행기가 없으면 설치된 Python 3.11 실행 파일의 전체 경�
 
 남는 것: `results/카메라시험_날짜.csv`(엑셀로 열림, 원판마다 판정·정답·설정값), `captures/카메라시험/날짜/`(원본·차이 사진), **S** 스크린샷 → `screenshots/`.
 설정을 바꾼 뒤에는 `inspection\.venv\Scripts\python -m pytest inspection/tests`이 그대로 통과하는지 확인 (합성·인쇄 정답을 망가뜨리지 않았는지).
+
+### R3 센서 신호·다중 프레임 시험
+
+카메라 시험 화면의 **[원판 들어옴 (T)]** 는 IR 센서/PLC의 원판 진입 신호를 흉내 낸다.
+
+1. 카메라를 시작하고 원판을 CAM1 아래에 둔다.
+2. **T를 한 번만** 누른다. 새 `inspectionId`와 `passSeq`가 만들어진다.
+3. 프로그램은 7프레임을 받되, 기준 마크 정렬·다이 패턴·번호 코드 품질이 낮은 프레임은 빼고 좋은 최대 5장만 최종 투표에 쓴다.
+4. 3장 이상 합의하면 `INSPECTED` 또는 `INSPECT_FAIL` JSON 한 건을 만든다. 같은 번호를 재투입해도 검사 ID와 통과 순번은 새 값이다.
+
+결과 폴더에는 두 파일이 생긴다.
+
+- `results/r3_pass_events_YYYYMMDD.jsonl`: R1 MQTT로 보낼 최종 이벤트 한 건씩
+- `results/r3_pass_audit_YYYYMMDD.jsonl`: 받은 프레임 수, 선별한 프레임, 프레임별 품질 점수와 최종 근거
+
+### 실제 라인의 D7 연동
+
+암실 입구 IR(D7) → UNO → R1의 USB 시리얼 수신 → MQTT `DISC_ENTERED` → R3 검사.
+R1은 D7의 실제 미감지→감지 전환만 MQTT로 전달한다. UNO 시험용 문구는 부팅 상태와 실제 진입을 같은 문자열로 출력하므로, R2·R1 사이에서 상태 보고와 진입 이벤트를 구분할 형식을 정한다. 공급기 출구 IR과 `FEED`의 `DONE`은 공급 확인에 사용한다.
+
+R1에서 보낼 JSON 예시. 통과마다 고유한 `triggerId`를 만들고, 같은 신호를 재전송할 때는 같은 ID를 사용한다. MQTT QoS 1, retain=false를 사용한다. R3는 구독 시 전달된 retain 메시지를 무시하고 최근 처리한 100개 ID의 중복을 제거한다.
+
+```json
+{"type":"DISC_ENTERED","triggerId":"r1-run01-057","source":"r2"}
+```
+
+카메라 시험 화면을 닫고 팀 프로젝트 루트의 PowerShell에서 실행한다. 브로커 주소는 팀 설정값을 사용한다. D7 진입 토픽은 미정이며 R1 확인 후 입력한다.
+
+```powershell
+inspection\.venv\Scripts\python.exe -m pip install paho-mqtt==2.1.0
+inspection\.venv\Scripts\python.exe -m inspection.r3.mqtt_service --camera 0 --mqtt-host "브로커주소" --entry-topic "R1과합의한진입토픽"
+```
+
+D7 감지에서 원판 전체가 화면에 들어오는 위치까지의 이동 거리와 벨트 속도를 재고, `--sensor-distance-mm`과 `--belt-speed-mm-s`에 입력한다. 옵션을 생략하면 `r3.sensor_to_camera_mm`과 `r3.belt_speed_mm_s`를 사용한다. R3는 `거리 ÷ 속도` 뒤에 원판 한 장이 화면에 들어온 프레임을 모은다. 기본 촬영 제한 시간은 대기 시간 종료 후 2초이며 `r3.capture_timeout_s`로 조정할 수 있다. 영상 중단은 `CAM1_STALE`, 프레임 수집 시간 초과는 `CAPTURE_TIMEOUT`을 사유로 담은 `INSPECT_FAIL` 이벤트를 남긴다.
+
+`line/r3/cmd`의 `STATE?`에는 `line/r3/reply`로 응답한다. `ready`는 CAM1 프레임 최신성, `zoneEmpty`는 진행 중인 검사 건이 없는 상태다. 최종 결과는 `line/r3/event`로 발행하고 JSONL에도 저장한다. R1은 QoS 1 재전달을 고려해 `inspectionId`로 중복을 제거한다.
 
 명령창 도구(같은 일): `run_measure_scale.bat`(화소 크기만 재서 저장).
 

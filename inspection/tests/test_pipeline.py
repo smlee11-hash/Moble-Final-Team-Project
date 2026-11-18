@@ -95,6 +95,22 @@ def test_event_format(inspector):
     assert -9.5 < x < -1 and 1 < y < 9.5
 
 
+def test_pad_missing_requires_most_of_one_pad(cfg):
+    """패드 안의 작은 흠집은 무시하고, 패드 대부분이 없을 때만 패드누락이다."""
+    from inspection.core.judge import Reference, _missing_pad
+
+    ref = Reference(cfg, cfg["rectify"]["px_per_mm"])
+    pad = ref.pad_components[0]
+    ys, xs = np.where(pad)
+    scratch = np.zeros_like(pad)
+    # 패드 중심의 3x3 픽셀 긁힘: 패드 전체를 잃은 것이 아니다.
+    cy, cx = int(np.median(ys)), int(np.median(xs))
+    scratch[cy - 1:cy + 2, cx - 1:cx + 2] = True
+
+    assert not _missing_pad(scratch, ref, cfg["judge"]["pad_overlap_ratio"])
+    assert _missing_pad(pad, ref, cfg["judge"]["pad_overlap_ratio"])
+
+
 @pytest.mark.parametrize("name", ["real_01_center.jpg", "real_01_edge_rot26.jpg"])
 def test_real_camera_photos(cfg, name):
     """실물 카메라 사진 (11-10, USB 카메라 0번, 0.0605 mm/px). edge_rot26 = 화면 왼쪽 아래·26° 회전:

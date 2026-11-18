@@ -43,6 +43,11 @@ def test_test_app_synth(app, tmp_path):
     assert _wait_until(lambda: 18 in w.records)
     assert w.records[18]["ok"] is True
     assert "정답과 같음" in w.lbl_big.text()
+    # 가상 IR 신호(T) → 여러 프레임 품질 선별 → 최종 R3 이벤트와 감사 이력 한 건
+    w.simulate_entry()
+    assert _wait_until(lambda: "최종 이벤트 확정" in w.lbl_r3.text())
+    assert list((tmp_path / "r").glob("r3_pass_events_*.jsonl"))
+    assert list((tmp_path / "r").glob("r3_pass_audit_*.jsonl"))
     rows = list(csv.DictReader(open(w.csv_path, encoding="utf-8-sig")))
     assert rows[-1]["원판"] == "18" and rows[-1]["정답과_같음"] == "O"
     assert [rows[-1][f"D{k}"] for k in (1, 2, 3, 4)] == ["끊김", "브리지", "패드누락", "끊김"]

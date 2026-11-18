@@ -6,11 +6,12 @@
 - 정답 비교: 읽은 번호로 정답표(wafer_v02.py SAMPLES)를 찾아 다이마다 맞음/틀림, 같은 결과가 3프레임 이어지면 '안정'
   [자동 기록] 켜면 안정된 결과를 원판마다 한 번씩 기록 → 표·정확도·CSV(results/카메라시험_날짜.csv)·사진(captures/카메라시험/)
 - 판정 기준: 잡음 제거·최소 불량 넓이·잉크 차이 슬라이더 → 바로 적용, [설정에 저장]
-- 단축키: Space 일시정지 · S 스크린샷 · Enter 지금 결과 기록 · Ctrl+Q 끝내기
+- 단축키: Space 일시정지 · T 원판 들어옴 신호 · S 스크린샷 · Enter 지금 결과 기록 · Ctrl+Q 끝내기
 """
 from __future__ import annotations
 
 import csv
+import json
 import os
 import threading
 import time
@@ -24,12 +25,15 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QPushButton, QSlider,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core.align import overlay_shapes
 from ..core.geometry import STATE_LABELS
 from ..core.pipeline import Inspector, debug_image
 from ..output.writer import imwrite
+from ..r3.audit import append_pass_audit
+from ..r3.pass_aggregator import PassAggregator
+from ..r3.triggers import TriggerIgnored, TriggeredPassController
 from ..settings import CONFIG_DIR, config_path, load_config, resolve, update_values, with_overrides
 from ..sim.samples import load_samples, truth_states
 from ..sim.scene import Conditions, render_frame
@@ -264,6 +268,20 @@ class TestWindow(QMainWindow):
         self.setWindowTitle("다이 검사 — 카메라 시험 프로그램")
         self.resize(1700, 980)
         self.history = deque(maxlen=STABLE_N)
+        r3 = cfg.get("r3", {})
+        self.pass_aggregator = PassAggregator(
+            frames_per_pass=r3.get("frames_per_pass", 7),
+            min_consensus_frames=r3.get("min_consensus_frames", 3),
+            max_selected_frames=r3.get("max_selected_frames", 5),
+            min_frame_quality=r3.get("min_frame_quality", 0.35),
+            id_threshold=cfg["disc_id"].get("threshold", 0.6),
+        )
+        self.pass_controller = TriggeredPassController(
+            self.pass_aggregator,
+            debounce_ms=r3.get("trigger_debounce_ms", 150),
+            sensor_to_camera_mm=r3.get("sensor_to_camera_mm", 0.0),
+            belt_speed_mm_s=r3.get("belt_speed_mm_s", cfg.get("sim", {}).get("belt_speed_mm_s", 50.0)),
+        )
         self.records: dict = {}          # 원판 번호 → 마지막 기록
         self.last_key = None
         self.last_p = None
@@ -291,6 +309,11 @@ class TestWindow(QMainWindow):
         self.btn_pause = QPushButton("일시정지 (Space)")
         self.btn_pause.clicked.connect(self.toggle_pause)
         top.addWidget(self.btn_pause)
+        self.btn_entry = QPushButton("원판 들어옴 (T)")
+        self.btn_entry.clicked.connect(self.simulate_entry)
+        top.addWidget(self.btn_entry)
+        self.lbl_pass = QLabel("원판 진입 신호 대기")
+        top.addWidget(self.lbl_pass)
         top.addStretch(1)
         self.lbl_src = QLabel("")
         top.addWidget(self.lbl_src)
@@ -435,6 +458,21 @@ class TestWindow(QMainWindow):
         lt.addStretch(1)
         tabs.addTab(t_th, "판정 기준")
 
+        # ---- 탭: R3 가상 광센서 ----
+        t_r3 = QWidget()
+        lr3 = QVBoxLayout(t_r3)
+        lr3.addWidget(QLabel("광센서가 아직 없을 때 [원판 들어옴 (T)] 버튼을 누르세요.\n"
+                             "IR/PLC가 연결되면 같은 시작 함수를 센서 신호가 호출합니다.\n"
+                             "여러 프레임 중 품질 좋은 최대 5장만 골라, 3프레임 이상 합의한 최종 JSON 한 건을 만듭니다."))
+        self.lbl_r3 = QLabel("아직 가상 신호가 없습니다.")
+        self.lbl_r3.setWordWrap(True)
+        lr3.addWidget(self.lbl_r3)
+        self.txt_r3 = QPlainTextEdit()
+        self.txt_r3.setReadOnly(True)
+        self.txt_r3.setPlaceholderText("최종 MQTT 전송 예정 JSON이 여기에 표시됩니다.")
+        lr3.addWidget(self.txt_r3, 1)
+        tabs.addTab(t_r3, "R3 센서 신호")
+
         self.setCentralWidget(central)
         tb = self.addToolBar("조작")
         tb.setMovable(False)
@@ -445,8 +483,8 @@ class TestWindow(QMainWindow):
                 a.setShortcut(QKeySequence(key))
             a.triggered.connect(fn)
             tb.addAction(a)
-        for key, fn in (("Space", self.toggle_pause), ("Return", lambda: self.record(force=True)),
-                        ("Enter", lambda: self.record(force=True))):
+        for key, fn in (("Space", self.toggle_pause), ("T", self.simulate_entry),
+                        ("Return", lambda: self.record(force=True)), ("Enter", lambda: self.record(force=True))):
             a = QAction(self)
             a.setShortcut(QKeySequence(key))
             a.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
@@ -489,6 +527,45 @@ class TestWindow(QMainWindow):
         self.btn_pause.setText("재개 (Space)" if self.worker.paused else "일시정지 (Space)")
         self.view.update()
 
+    def simulate_entry(self):
+        """광센서/PLC의 '원판 들어옴' 펄스를 버튼으로 흉내 낸다."""
+        if self.worker.provider is None:
+            self.statusBar().showMessage("먼저 카메라를 [시작]하세요", 3000)
+            return
+        try:
+            opened = self.pass_controller.trigger(source="virtual", trigger_id=f"ui-{time.monotonic_ns()}")
+        except TriggerIgnored as e:
+            self.statusBar().showMessage(str(e), 3000)
+            return
+        self.btn_entry.setEnabled(False)
+        if opened.capture_delay_s:
+            self.lbl_pass.setText(f"센서 신호 수신 {opened.inspection_id} · 카메라 위치까지 {opened.capture_delay_s:.2f}초 대기")
+        else:
+            self.lbl_pass.setText(f"검사 중 {opened.inspection_id} · 0/{self.pass_aggregator.frames_per_pass} 프레임")
+        self.lbl_r3.setText("원판 진입 신호 수신 — 프레임 품질 선별·수집 중")
+
+    def _collect_pass_frame(self, res):
+        event = self.pass_controller.add_frame(res)
+        if event is None:
+            if self.pass_controller.waiting_for_camera:
+                self.lbl_pass.setText(f"센서 신호 수신 · 카메라 위치까지 {self.pass_controller.wait_remaining_s:.2f}초 대기")
+                return
+            seen, total = self.pass_aggregator.progress
+            self.lbl_pass.setText(f"검사 중 {self.pass_aggregator.inspection_id} · {seen}/{total} 프레임")
+            return
+        self.btn_entry.setEnabled(True)
+        text = json.dumps(event, ensure_ascii=False, indent=2)
+        self.txt_r3.setPlainText(text)
+        summary = (self.pass_aggregator.last_audit or {}).get("frameSummary", {})
+        self.lbl_r3.setText(f"최종 이벤트 확정: {event['type']} · {event.get('discNo', '?')}번 · {event['verdict']}"
+                            f" · {summary.get('selected', 0)}/{summary.get('received', 0)} 프레임 선별")
+        self.lbl_pass.setText("원판 진입 신호 대기")
+        p = self._dir("results_dir") / f"r3_pass_events_{datetime.now():%Y%m%d}.jsonl"
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        audit_path = append_pass_audit(self._dir("results_dir"), self.pass_aggregator.last_audit or {})
+        self.statusBar().showMessage(f"R3 최종 JSON: {p.name} · 프레임 근거: {audit_path.name}", 5000)
+
     # ---------- 결과 ----------
     def on_result(self, p):
         self.last_p = p
@@ -501,6 +578,8 @@ class TestWindow(QMainWindow):
             return
         if not res.ok:
             self.history.append(None)
+            if self.pass_controller.active:
+                self._collect_pass_frame(res)
             self.lbl_big.setText("기준 마크를 못 찾음")
             self.lbl_big.setStyleSheet(f"background:{ORANGE.name()};color:white;border-radius:6px;")
             for d, c in self.cells.items():
@@ -533,6 +612,8 @@ class TestWindow(QMainWindow):
             pm = _np_to_qimage(p["debug"])
             from PySide6.QtGui import QPixmap
             self.lbl_debug.setPixmap(QPixmap.fromImage(pm).scaledToWidth(440, Qt.TransformationMode.SmoothTransformation))
+        if self.pass_controller.active:
+            self._collect_pass_frame(res)
         if stable and self.chk_auto.isChecked() and res.disc_no is not None:
             if self.records.get(res.disc_no, {}).get("key") != key:
                 self.record()
