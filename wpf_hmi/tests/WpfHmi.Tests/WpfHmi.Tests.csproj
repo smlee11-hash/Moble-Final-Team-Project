@@ -15,6 +15,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- R6 MES 실제 응답 (11-18, 이 PC에서 run_mes + MES 가짜 라인으로 받음) — MES 없이 HttpMesClient 시험 -->
+    <None Include="MesSamples\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\WpfHmi.Core\WpfHmi.Core.csproj" />
     <ProjectReference Include="..\..\src\WpfHmi.App\WpfHmi.App.csproj" />
   </ItemGroup>

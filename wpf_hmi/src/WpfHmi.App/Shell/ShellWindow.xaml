@@ -70,12 +70,13 @@
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,12,0"
                                Foreground="{Binding LineControllerConnected, Converter={StaticResource ConnBrush}}"
-                               ToolTip="가짜 라인: 연결 상태. MQTT: R1 생존 신호가 정해지기 전까지 ? (TODO(R1))">
+                               ToolTip="R1 line/link 기준: ● 연결 · ○ 끊김 · ? 아직 모름 또는 이 화면의 MQTT 끊김">
                         <Run Text="라인 컨트롤러" /> <Run Text="{Binding LineControllerDot, Mode=OneWay}" />
                     </TextBlock>
                     <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,12,0"
-                               Foreground="{Binding MesConnected, Converter={StaticResource ConnBrush}}">
-                        <Run Text="MES" /> <Run Text="{Binding MesConnected, Mode=OneWay, Converter={StaticResource ConnDot}}" />
+                               Foreground="{Binding MesConnected, Converter={StaticResource ConnBrush}}"
+                               ToolTip="{Binding MesToolTip}">
+                        <Run Text="MES" /> <Run Text="{Binding MesDot, Mode=OneWay}" />
                     </TextBlock>
                     <TextBlock Style="{StaticResource T.Chip}" Margin="0,0,14,0"
                                Foreground="{Binding MqttConnected, Converter={StaticResource ConnBrush}}">
@@ -209,6 +210,13 @@
         </Border>
 
         <!-- ===== 화면 ===== -->
-        <ContentControl Grid.Row="3" Content="{Binding CurrentPage}" Margin="16" Focusable="False" />
+        <!-- 화면 + (MES 조회가 안 될 때) 안내 띠: 화면 값은 마지막으로 받은 것 그대로 (W-8) -->
+        <DockPanel Grid.Row="3">
+            <Border DockPanel.Dock="Top" Background="{StaticResource B.WarnBg}" BorderBrush="{StaticResource B.Warn}" BorderThickness="0,0,0,1"
+                    Padding="16,6" Visibility="{Binding CurrentPage.HasMesNote, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
+                <TextBlock Text="{Binding CurrentPage.MesNote}" Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" TextWrapping="Wrap" />
+            </Border>
+            <ContentControl Content="{Binding CurrentPage}" Margin="16" Focusable="False" />
+        </DockPanel>
     </Grid>
 </Window>

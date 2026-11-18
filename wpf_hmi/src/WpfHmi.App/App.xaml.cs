@@ -13,6 +13,7 @@ using WpfHmi.App.Shell;
 using WpfHmi.App.ViewModels;
 using WpfHmi.Core.Fake;
 using WpfHmi.Core.Mes;
+using WpfHmi.Core.Mes.Http;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
 using WpfHmi.Core.Sources;
@@ -87,12 +88,22 @@ public partial class App : Application
             services.AddSingleton<ILineSource, MqttLineSource>();
             services.AddSingleton<IFaultInjector, NoFaultInjector>();
         }
-        // 지난 기록 조회: 가짜 MES (라인 메시지를 모아 둠 — mqtt 모드에서도 이번 실행 동안 받은 것). 진짜 MES REST는 W-8, TODO(R6)
-        services.AddSingleton<IMesClient>(sp =>
+        // 지난 기록 조회: 설정(Mes:Mode)으로 가짜/진짜 교체 — 라인(Line:Mode)과 따로 고름 (W-8)
+        //   fake: 가짜 MES (라인 메시지를 모아 둠 — 이번 실행 동안 받은 것) / http: R6 MES REST (Mes:BaseUrl)
+        services.Configure<MesOptions>(builder.Configuration.GetSection(MesOptions.Section));
+        var mesOptions = builder.Configuration.GetSection(MesOptions.Section).Get<MesOptions>() ?? new MesOptions();
+        services.AddSingleton(new MesStatus(mesOptions.IsHttp, mesOptions.BaseUrl));
+        if (mesOptions.IsHttp)
         {
-            var file = Path.Combine(AppContext.BaseDirectory, sp.GetRequiredService<IOptions<FakeOptions>>().Value.RecipeFile);
-            return new FakeMesClient(sp.GetRequiredService<ILineSource>(), File.Exists(file) ? RecipeFile.Load(file) : null);
-        });
+            services.AddSingleton<HttpMesClient>();
+            services.AddSingleton<IMesClient>(sp => sp.GetRequiredService<HttpMesClient>());
+        }
+        else
+            services.AddSingleton<IMesClient>(sp =>
+            {
+                var file = Path.Combine(AppContext.BaseDirectory, sp.GetRequiredService<IOptions<FakeOptions>>().Value.RecipeFile);
+                return new FakeMesClient(sp.GetRequiredService<ILineSource>(), File.Exists(file) ? RecipeFile.Load(file) : null);
+            });
 
         services.AddSingleton<IUiDispatcher, WpfDispatcher>();
         services.AddSingleton<IDialogService, DialogService>();
@@ -116,6 +127,8 @@ public partial class App : Application
         _log.LogInformation("시작: 모드 {Mode}, 작업자 {Operator}, 로그 {Log}", line.Mode, line.Operator, _fileLog.CurrentPath);
         if (!line.IsFake)
             _log.LogInformation("MQTT 브로커 {Host}:{Port}, 실행 {RunId}", line.BrokerHost, line.BrokerPort, AppRun.Id);
+        var mes = _host.Services.GetRequiredService<IOptions<MesOptions>>().Value;
+        _log.LogInformation("MES: {Mode}{Url}", mes.IsHttp ? "http " : "가짜", mes.IsHttp ? mes.BaseUrl : "");
 
         var window = _host.Services.GetRequiredService<ShellWindow>();
         FitToScreen(window, _host.Services.GetRequiredService<IOptions<UiOptions>>().Value);
@@ -131,7 +144,7 @@ public partial class App : Application
         window.Show();
 
         _ = _host.Services.GetRequiredService<LineStore>();   // 소스 구독을 먼저 걸고
-        _ = _host.Services.GetRequiredService<IMesClient>();
+        if (_host.Services.GetRequiredService<IMesClient>() is HttpMesClient http) http.Start();   // MES ●○ 확인 시작
         var source = _host.Services.GetRequiredService<ILineSource>();
         source.Error += ex => _log.LogError(ex, "라인 데이터 소스 오류 — 연결 끊김으로 표시");
         await source.StartAsync();

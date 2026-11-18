@@ -17,9 +17,6 @@ public sealed class LineOptions
     /// <summary>끊기면 1 → 2 → 4 … 이 초까지 늘려 가며 다시 연결. 임시 값.</summary>
     public double ReconnectMaxSec { get; set; } = 10;
 
-    /// <summary>TODO(R6): MES REST 주소 확정.</summary>
-    public string MesBaseUrl { get; set; } = "";
-
     /// <summary>
     /// 보낸 뒤 ACK(R1이 접수함)를 기다리는 시간. 넘으면 "응답 없음".
     /// R1·R7 11-17 정함: 3 s (첫 시험 실측 1 s 미만, 모의 R2).

@@ -6,7 +6,7 @@ namespace WpfHmi.Core.Mes;
 
 /// <summary>
 /// 가짜 MES: 진짜 MES처럼 라인 메시지를 받아 원판 이력·알람 이력을 모아 둔다 (메모리, 껐다 켜면 사라짐).
-/// 화면은 IMesClient만 보므로 W-8에서 MesRestClient로 바꿔도 화면 코드는 그대로.
+/// 화면은 IMesClient만 보므로 진짜 MES(Http.HttpMesClient, Mes:Mode=http)로 바꿔도 화면 코드는 그대로.
 /// </summary>
 public sealed partial class FakeMesClient : IMesClient
 {
@@ -70,7 +70,7 @@ public sealed partial class FakeMesClient : IMesClient
         }
     }
 
-    public Task<DiscRecord?> GetDiscAsync(int no)
+    public Task<DiscRecord?> GetDiscAsync(int no, string? key = null)
     {
         lock (_gate)
             return Task.FromResult(_discs.TryGetValue(no, out var d) ? ToRecord(d) : null);
@@ -238,7 +238,7 @@ public sealed partial class FakeMesClient : IMesClient
         var defect = d.Inspection is null ? "-"
             : d.Result == InspectResult.Unknown ? d.Inspection.FailReason ?? "판정 불가"
             : d.Result == InspectResult.Ng ? EventText.DieSummary(d.Inspection) : "-";
-        return new DiscRecord(d.No, d.FedAt, d.Result, defect, d.Location, d.OnLine, d.Inspection, steps, d.Lot, d.Recipe);
+        return new DiscRecord(d.No, d.FedAt, d.Result, defect, d.Location, d.OnLine, d.Inspection, steps, d.Lot, d.Recipe, Key: d.No.ToString());
     }
 
     private sealed class Disc(int no, DateTime fedAt, string lot, string recipe)

@@ -104,7 +104,9 @@ public sealed partial class RecipeViewModel : PageViewModel
 
     public string SelectedTitle => Selected?.Title ?? "레시피를 고르세요";
 
-    public async Task ReloadAsync()
+    public Task ReloadAsync() => TryMesAsync(ReloadCoreAsync);
+
+    private async Task ReloadCoreAsync()
     {
         _fields = await _mes.GetRecipeFieldsAsync();
         _all = await _mes.GetRecipesAsync();

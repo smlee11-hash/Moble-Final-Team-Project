@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
 using WpfHmi.App.ViewModels;
+using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
 using WpfHmi.Core.Store;
@@ -22,9 +23,12 @@ public sealed partial class ShellViewModel : ObservableObject
         IOptions<LineOptions> lineOptions,
         MainViewModel main, WaferViewModel wafer, AlarmViewModel alarm,
         ManualViewModel manual, StatsViewModel stats, RecipeViewModel recipe,
-        IOptions<DevOptions>? dev = null)
+        IOptions<DevOptions>? dev = null, MesStatus? mesStatus = null)
     {
         IsResendEnabled = dev?.Value.AllowResend == true;
+        _mesStatus = mesStatus ?? new MesStatus();
+        _mesStatus.PropertyChanged += (_, _) => UpdateMes();
+        UpdateMes();
         _store = store;
         _commands = commands;
         _commands.PropertyChanged += (_, e) =>
@@ -100,10 +104,24 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] private string _recipeText = "-";
     [ObservableProperty] private string _lotText = "-";
 
-    // 연결 표시 (●/○). MES·MQTT는 W-7·W-8에서 연결.
+    // 연결 표시 (●/○)
     [ObservableProperty] private bool _lineControllerConnected;
-    [ObservableProperty] private bool _mesConnected;
     [ObservableProperty] private bool _mqttConnected;
+
+    // MES ●○?: 가짜 MES는 늘 ●, 진짜 MES는 마지막 조회 성공 ● / 실패 ○ / 켜고 첫 조회 전 ? (W-8)
+    private readonly MesStatus _mesStatus;
+    [ObservableProperty] private bool _mesConnected;
+    [ObservableProperty] private string _mesDot = "?";
+    [ObservableProperty] private string _mesToolTip = "";
+
+    private void UpdateMes()
+    {
+        var s = _mesStatus;
+        MesConnected = s.IsOnline;
+        MesDot = s.Online switch { true => s.Warning.Length > 0 ? "▲" : "●", false => "○", null => "?" };
+        MesToolTip = !s.IsHttp ? "가짜 MES (이번 실행 동안 받은 라인 기록)"
+            : $"MES {s.Address}" + (s.Warning.Length > 0 ? $" · {s.Warning}" : "") + (s.StaleText.Length > 0 ? $" · {s.StaleText}" : "");
+    }
 
     public bool IsFakeMode { get; }
     public bool IsMqttMode => !IsFakeMode;

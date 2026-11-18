@@ -84,7 +84,7 @@ public sealed partial class StatsViewModel : PageViewModel
 
     public const double YieldBarMax = 120;   // 막대 최대 높이 (px)
 
-    public async Task ReloadAsync() => Show(await _mes.GetKpiAsync(Range));
+    public Task ReloadAsync() => TryMesAsync(async () => Show(await _mes.GetKpiAsync(Range)));
 
     public void Show(KpiReport r)
     {

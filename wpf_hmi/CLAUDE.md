@@ -1,7 +1,7 @@
 # CLAUDE.md — WPF 운전 화면 (R7 이성민)
 
 > Claude Code가 매번 읽는 설명서. 결정이 바뀌면 여기부터 고친다.
-> **지금 상태 (2026-11-18): W-7(MQTT로 R1과 연결) 거의 끝** — 계획 `docs/WPF_W7_계획.md`, 날짜별 기록 `docs/진행기록.md`. 명령 규칙·MQTT 연결(공통 타입)·첫 시험(11-17 팀 브로커, 3가지 통과)·대기 시간 확정(ACK 3 / RUN·DRAIN·기본 5 / PAUSE 60 s)·놓친 결과 조회·라인 컨트롤러 생존 표시(`line/link`) 완료. 남은 것: R1 실물로 놓친 결과 조회 확인, 7-6 데이터목록 v0.3. MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
+> **지금 상태 (2026-11-18): W-7(MQTT로 R1과 연결) 거의 끝** — 계획 `docs/WPF_W7_계획.md`, 날짜별 기록 `docs/진행기록.md`. 명령 규칙·MQTT 연결(공통 타입)·첫 시험(11-17 팀 브로커, 3가지 통과)·대기 시간 확정(ACK 3 / RUN·DRAIN·기본 5 / PAUSE 60 s)·놓친 결과 조회·라인 컨트롤러 생존 표시(`line/link`) 완료. 남은 것: R1 실물로 놓친 결과 조회 확인, 7-6 데이터목록 v0.3. **W-8(MES REST) 진행 중** — 계획 `docs/WPF_W8_계획.md`, 8-1(②원판·③알람 이력을 MES에서) 완료, 다음 8-2 ⑤ KPI. 카메라는 R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
 > **팀 공통 AI 규칙은 `../AGENTS.md`** (브랜치·PR·병합·문서 규칙). 이 파일은 WPF 세부 규칙만.
 > **처음이면 `../docs/결정사항.md` → `../docs/프로젝트_배경.md`부터 읽기** — 팀 결정, 라인 전체 흐름, 4층 구조, 7명 역할이 정리돼 있다. 확정 문서 원본은 `../docs/시스템구조_역할분담_v0.3.md`. 팀 공용 문서(배경·구조·신호표·상태기계·그림)는 저장소 맨 위 `docs/`에만 있다.
 
@@ -31,8 +31,9 @@ src/WpfHmi.Core/   (WPF 없음 → 테스트 쉬움)
     Mqtt/    MqttLineSource(접속·재연결·구독·발행) · LineMapper(JSON ↔ 화면 모델, 공통 타입 사용)
   Fake/      FakeLine(한 걸음씩 도는 시뮬, 시드 재현) · FakeLineSource(타이머)
   Store/     LineStore(현재 상태, line/link 합치기·라인 컨트롤러 생존) · CommandService(번호·ACK·완료/거부/응답 없음·결과 조회) · EventText
-  Mes/       IMesClient · FakeMesClient(원판·알람 이력, 레시피, KPI) · Recipes · Kpi
-  Options/   LineOptions · FakeOptions
+  Mes/       IMesClient · FakeMesClient(원판·알람 이력, 레시피, KPI) · Recipes · Kpi · MesStatus(MES ●○·오래됨)
+    Http/    HttpMesClient(R6 MES REST) · MesMapper(MES JSON ↔ 화면 모델, 시각 변환 한 곳) · MesDtos(MES 응답 모양 사본)
+  Options/   LineOptions · FakeOptions · MesOptions
 src/WpfHmi.App/
   Shell/     ShellWindow(공통 틀) · ShellViewModel · Converters
   Views/ ViewModels/   화면 6개 + LineDiagram · WaferMapView
@@ -46,7 +47,7 @@ screenshots/ logs/   (git 제외)
 - **데이터 공급은 인터페이스 하나(`ILineSource`)로**: 가짜(`FakeLineSource`) ↔ 진짜(`MqttLineSource`)를 설정으로만 바꾼다. 화면·ViewModel 코드는 하나.
 - 가짜 라인은 실제처럼 시간 흐름이 있어야 한다: 원판 투입 → 검사(OK/NG/판정 불가) → 받침 → 로봇 → 팔레트 또는 보조 벨트·마킹 → 수거, 가끔 경고·알람, 팔레트 만재 → AGV.
 - 화면은 `WpfHmi.Core/Models`의 화면 모델만 쓴다. R1 공통 타입(`Moble.LineContracts`) ↔ 화면 모델 변환은 `LineMapper` 한 곳에서만.
-- 지난 기록(원판 이력·알람 이력·레시피·KPI)은 `IMesClient` 하나로. 지금은 `FakeMesClient`, 진짜 REST는 W-8.
+- 지난 기록(원판 이력·알람 이력·레시피·KPI)은 `IMesClient` 하나로. `Mes:Mode=fake`(기본, `FakeMesClient`) ↔ `http`(`HttpMesClient`, R6 MES REST). 라인(`Line:Mode`)과 따로 고른다. MES 조회가 실패하면 화면 값은 그대로 두고 위에 노란 띠(`PageViewModel.MesNote`).
 
 ## 4. 화면 6개 (docs/화면설계 참고)
 ① 운전(메인) ② 웨이퍼 맵·이력 ③ 알람 ④ 수동 점검 ⑤ 통계·OEE ⑥ 레시피·설비 연결.
@@ -76,6 +77,7 @@ screenshots/ logs/   (git 제외)
 - `run_hmi.bat` = 빌드 후 MQTT로 실행 (`Line:BrokerHost` 192.168.0.153:1883). 다른 브로커면 `run_hmi.bat --Line:BrokerHost=127.0.0.1`. 받은 JSON 원문까지 보려면 `--Logging:LogLevel:Default=Debug`
 - 연동 시험용: `run_hmi.bat --Dev:AllowResend=true` → Ctrl+Shift+D = 마지막 명령을 같은 번호로 다시 보내기 (평소엔 끔)
 - 명령 대기 시간: `Line:AckTimeoutSec` 3 s(응답 없음), `Line:DoneTimeoutSec` 명령별 RUN·DRAIN·기본 5 s / PAUSE 60 s(넘으면 결과 조회 → 결과 미확인) — R1·R7 11-17 정함, RUN·PAUSE는 실물 R2 뒤 다시 잼. 놓친 결과는 `line/cmd/result/get`으로 시간 초과 1번·재연결 1번만 조회, 명령은 다시 보내지 않음
+- 진짜 MES로 지난 기록 보기: `run_hmi_fake.bat --Mes:Mode=http` (기본 주소 `http://127.0.0.1:5000` = 이 PC에서 `..\mes\run_mes.bat` + `run_fake_line.bat`). 다른 MES면 `--Mes:BaseUrl=http://주소:5000`. 시각은 MES PC = 한국 시각으로 읽음 (`MesMapper.Time`, TODO(R6 확인))
 - 개발용 오류 넣기(가짜 라인만): Ctrl+Shift+F1~F12 — 목록은 위쪽 "가짜 라인" 칩에 마우스를 올리면 나옴
 - 로그: `wpf_hmi\logs\날짜.log` (시작·종료·연결·운전 상태·알람·명령 결과). 화면 오류는 안내 창 후 계속 동작
 - 테스트: `dotnet test` (가짜 라인·상태 보관·명령·가짜 MES·화면 ViewModel)

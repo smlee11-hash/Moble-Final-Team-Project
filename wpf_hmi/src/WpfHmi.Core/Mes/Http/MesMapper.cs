@@ -1,0 +1,127 @@
+using System.Globalization;
+using System.Text.Json;
+using WpfHmi.Core.Models;
+using WpfHmi.Core.Store;
+
+namespace WpfHmi.Core.Mes.Http;
+
+/// <summary>
+/// R6 MES REST 응답(MesDtos) → 화면 모델. 변환은 여기 한 곳에서만 한다 (W-8 계획 2절).
+/// - JSON 이름은 snake_case (MES Json.Opts = SnakeCaseLower)
+/// - 시각은 <see cref="Time"/> 한 곳에서 바꾼다
+/// </summary>
+public static class MesMapper
+{
+    public static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
+    };
+
+    private static readonly string[] Formats = ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.fff", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF"];
+
+    /// <summary>
+    /// MES 시각 → 이 PC 시각. MES는 오프셋 없이 MES PC 현지 시각을 보낸다(받은 UTC를 현지로 바꿔 저장, MesService.cs).
+    /// TODO(R6 확인): MES PC = 한국 시각이라고 보고 그대로 읽는다. 오프셋(+09:00, Z)이 붙어 오면 이 PC 시각으로 바꾼다.
+    /// </summary>
+    public static DateTime? Time(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        if (s.EndsWith('Z') || s.LastIndexOfAny(['+', '-']) > 10)
+            return DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var o) ? o.LocalDateTime : null;
+        return DateTime.TryParseExact(s, Formats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var t) ? t : null;
+    }
+
+    public static InspectResult? Result(string? s) => s?.ToUpperInvariant() switch
+    {
+        "OK" => InspectResult.Ok,
+        "NG" => InspectResult.Ng,
+        "UNKNOWN" => InspectResult.Unknown,
+        _ => null,
+    };
+
+    /// <summary>MES 불량 종류 (Contracts.cs DefectType: OPEN·BRIDGE·PAD_MISSING·OTHER) → 화면.</summary>
+    public static DieState Die(string? status, string? type) => status?.ToUpperInvariant() != "NG" ? DieState.Normal : type?.ToUpperInvariant() switch
+    {
+        "OPEN" => DieState.Open,
+        "BRIDGE" => DieState.Bridge,
+        "PAD_MISSING" => DieState.MissingPad,
+        _ => DieState.Other,
+    };
+
+    public static AlarmLevel Level(string? s) => string.Equals(s, "ALARM", StringComparison.OrdinalIgnoreCase) ? AlarmLevel.Alarm : AlarmLevel.Warn;
+
+    /// <summary>로트 id → (로트 번호, "레시피 v버전").</summary>
+    public static (string LotNo, string Recipe) Lot(MesLot l)
+    {
+        var recipe = "-";
+        if (l.Recipe is { ValueKind: JsonValueKind.Object } r
+            && r.TryGetProperty("name", out var n) && r.TryGetProperty("version", out var v))
+            recipe = $"{n} v{v}";
+        return (l.LotNo, recipe);
+    }
+
+    /// <summary>원판 한 번 통과 → 목록 한 줄 (상세면 story·timeline·history까지).</summary>
+    public static DiscRecord Disc(MesDisc d, (string LotNo, string Recipe)? lot, MesDiscDetail? detail = null)
+    {
+        var result = Result(d.Result);
+        var inspection = Inspection(d, result);
+        var defect = result switch
+        {
+            InspectResult.Ng when inspection is not null => EventText.DieSummary(inspection),
+            InspectResult.Unknown => d.UnknownReason ?? "판정 불가",
+            _ => "-",
+        };
+        var steps = detail?.Timeline?.Select(Step).ToList() ?? [];
+        var passes = detail?.History?.Select(h => new DiscPass(h.RunId ?? h.Id.ToString(), h.Pass, Result(h.Result), h.StateLabel ?? h.State ?? "-", Time(h.InspectedAt))).ToList();
+        return new DiscRecord(
+            No: d.Disc ?? 0,   // TODO(R6): 번호 못 읽은 원판(disc null)을 화면에서 어떻게 부를지 — 지금은 00
+            Time: Time(d.InspectedAt), Result: result, DefectText: defect, Location: Location(d),
+            OnLine: d.FinishedAt is null, Inspection: inspection, Steps: steps,
+            Lot: detail?.Lot ?? lot?.LotNo ?? (d.LotId?.ToString() ?? "-"), Recipe: lot?.Recipe ?? "-",
+            Key: d.RunId ?? $"id-{d.Id}", Pass: d.Pass, Story: detail?.Story, Passes: passes);
+    }
+
+    private static string Location(MesDisc d)
+    {
+        var label = d.StateLabel ?? d.State ?? "-";
+        return d.Pallet is { } p && d.Slot is { } s ? $"{label} ({p} {s}번 칸)" : label;
+    }
+
+    private static InspectionRecord? Inspection(MesDisc d, InspectResult? result)
+    {
+        if (result is null) return null;
+        var dies = (d.Dies ?? []).Select(x => new DieResult(x.Die, Die(x.Status, x.Type), x.XMm, x.YMm)).ToList();
+        // 처리 시간은 MES에 없음 → 0 (화면은 0이면 안 보여 줌)
+        return new InspectionRecord(d.Disc ?? 0, Time(d.InspectedAt) ?? DateTime.MinValue, result.Value, dies, d.AngleDeg ?? 0, 0, d.UnknownReason);
+    }
+
+    /// <summary>MES timeline 한 줄 → 이력 한 줄. 내용은 payload에서 사람이 읽을 값만 골라 짧게.</summary>
+    public static HistoryStep Step(MesTimeline t)
+        => new(Time(t.Ts), t.Label ?? t.Name ?? "-", StepText(t.Payload));
+
+    private static readonly (string Key, string Label, string Unit)[] StepKeys =
+    [
+        ("result", "결과", ""), ("die", "", ""), ("to", "→", ""), ("pallet", "팔레트", ""), ("slot", "칸", ""), ("dock", "도크", ""),
+        ("angle_deg", "각도", "°"), ("err_mm", "오차", " mm"), ("detail", "", ""), ("reason", "", ""),
+    ];
+
+    private static string StepText(JsonElement? payload)
+    {
+        if (payload is not { ValueKind: JsonValueKind.Object } p) return "";
+        var parts = new List<string>();
+        foreach (var (key, label, unit) in StepKeys)
+        {
+            if (!p.TryGetProperty(key, out var v) || v.ValueKind is JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array) continue;
+            var text = v.ValueKind == JsonValueKind.Number ? v.GetDouble().ToString("0.##", CultureInfo.InvariantCulture) : v.ToString();
+            parts.Add(label.Length == 0 ? text + unit : $"{label} {text}{unit}");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    public static AlarmHistoryRow Alarm(MesAlarm a)
+        => new(a.Id.ToString(), a.Code, Level(a.Level), Time(a.RaisedAt) ?? DateTime.MinValue,
+            a.Name ?? AlarmCatalog.Get(a.Code).Title, a.Message ?? "",
+            Time(a.AckedAt), Time(a.ClearedAt), a.AckedBy ?? "-", "-");
+}

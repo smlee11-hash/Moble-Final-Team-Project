@@ -1,0 +1,1 @@
+{"mqtt":true,"db":true,"db_name":"SQLite mes_dev.db","received":532,"last_seen_s":{"agv":18.8,"line":25.5,"feeder":25.5,"inspect":25.5,"gate":25.5,"robot":25.5,"marking":25.5,"mes":19.2},"agv":{"state":"IDLE","pos":"대기","battery":85,"ts":"2026-11-18T11:44:20.934"},"agv_state":"IDLE","time":"2026-11-18T11:44:39"}
