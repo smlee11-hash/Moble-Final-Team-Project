@@ -1,0 +1,5 @@
+PySide6-Essentials==6.8.3
+opencv-python-headless>=4.10,<6
+numpy>=2,<3
+pyserial>=3.5,<4
+paho-mqtt==2.1.0
