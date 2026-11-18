@@ -63,7 +63,17 @@ def test_jog_buttons_and_space_stop(app):
     w.close()
 
 
-def test_pose_and_sequence_tabs(app, tmp_path):
+def test_pose_and_sequence_tabs(app, tmp_path, capfd):
+    import faulthandler
+    import sys
+
+    # 프로세스 중단 시 pytest 임시 캡처에 묻히지 않게 원래 CI 로그로 스택을 남긴다.
+    with capfd.disabled():
+        faulthandler.enable(file=sys.stderr, all_threads=True)
+        _check_pose_and_sequence_tabs(app, tmp_path)
+
+
+def _check_pose_and_sequence_tabs(app, tmp_path):
     import shutil
     from robot_teach.poses import PoseStore
     from robot_teach.sequences import SequenceStore
