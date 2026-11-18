@@ -1,0 +1,188 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using WpfHmi.Core.Options;
+
+namespace WpfHmi.Core.Mes.Http;
+
+/// <summary>
+/// 진짜 MES(R6, ASP.NET) REST로 지난 기록을 조회 (Mes:Mode=http). 근거: mes/docs/REST_API.md, mes/src/WaferMes/Api.cs.
+/// - 응답 → 화면 모델 변환은 MesMapper 한 곳
+/// - 실패(꺼짐·시간 초과·오류 응답·깨진 JSON)는 MesUnavailableException 하나로 → 화면은 마지막 값 + "오래됨"
+/// - Start() 뒤 Mes:PollSec마다 /api/health → 위쪽 띠 MES ●○, 받은 메시지 수가 늘면 Changed
+/// - 8-1: 원판·알람만. ⑤ KPI는 8-2, ⑥ 레시피는 8-3 (그 전엔 NotYet 예외)
+/// </summary>
+public sealed class HttpMesClient : IMesClient, IDisposable
+{
+    private readonly HttpClient _http;
+    private readonly MesOptions _o;
+    private readonly ILogger _log;
+    private readonly Func<DateTime> _clock;
+    private readonly Dictionary<long, (string LotNo, string Recipe)> _lots = [];
+    private readonly object _gate = new();
+    private CancellationTokenSource? _poll;
+    private long? _received;
+    private bool _failLogged;
+
+    /// <param name="handler">테스트용 (없으면 실제 네트워크).</param>
+    public HttpMesClient(IOptions<MesOptions> options, MesStatus status, ILogger<HttpMesClient>? logger = null,
+        HttpMessageHandler? handler = null, Func<DateTime>? clock = null)
+    {
+        _o = options.Value;
+        Status = status;
+        _log = logger ?? NullLogger<HttpMesClient>.Instance;
+        _clock = clock ?? (() => DateTime.Now);
+        _http = handler is null ? new HttpClient() : new HttpClient(handler);
+        _http.BaseAddress = new Uri(_o.BaseUrl.TrimEnd('/') + "/");
+        _http.Timeout = TimeSpan.FromSeconds(Math.Max(0.5, _o.TimeoutSec));
+    }
+
+    public MesStatus Status { get; }
+    public string DiscTimeLabel => "검사 시각";
+    public event Action? Changed;
+
+    // ===================== 원판 =====================
+
+    public async Task<IReadOnlyList<DiscRecord>> GetDiscsAsync(DiscQuery query)
+    {
+        var no = query.No is int n ? $"&no={n}" : "";
+        List<MesDisc> rows;
+        if (query.OnlyNg)
+        {
+            // MES result= 거르기는 값 하나 → NG와 판정 불가를 따로 받아 합침 (화면의 "NG만" = NG + 판정 불가)
+            var ng = await GetAsync<List<MesDisc>>($"api/discs?result=NG&limit=200{no}");
+            var unk = await GetAsync<List<MesDisc>>($"api/discs?result=UNKNOWN&limit=200{no}");
+            rows = ng.Concat(unk).OrderByDescending(d => d.Id).ToList();
+        }
+        else rows = await GetAsync<List<MesDisc>>($"api/discs?limit=200{no}");
+
+        await EnsureLotsAsync(rows.Select(r => r.LotId));
+        lock (_gate)
+            return rows.Select(r => MesMapper.Disc(r, r.LotId is long id && _lots.TryGetValue(id, out var l) ? l : null)).ToList();
+    }
+
+    public async Task<DiscRecord?> GetDiscAsync(int no, string? key = null)
+    {
+        var url = $"api/discs/{no}" + (key is { Length: > 0 } && !key.StartsWith("id-") ? $"?runId={Uri.EscapeDataString(key)}" : "");
+        var detail = await GetAsync<MesDiscDetail>(url, allowNotFound: true);
+        if (detail is not { Ok: true, Disc: { } d }) return null;
+        await EnsureLotsAsync([d.LotId]);
+        lock (_gate)
+            return MesMapper.Disc(d, d.LotId is long id && _lots.TryGetValue(id, out var l) ? l : null, detail);
+    }
+
+    /// <summary>로트 번호·레시피는 원판 목록에 없음 → /api/lots로 채워 둠 (모르는 로트가 나올 때만 다시 읽음).</summary>
+    private async Task EnsureLotsAsync(IEnumerable<long?> ids)
+    {
+        bool missing;
+        lock (_gate) missing = ids.Any(i => i is long id && !_lots.ContainsKey(id));
+        if (!missing) return;
+        var lots = await GetAsync<List<MesLot>>("api/lots");
+        lock (_gate)
+            foreach (var l in lots) _lots[l.Id] = MesMapper.Lot(l);
+    }
+
+    // ===================== 알람 =====================
+
+    public async Task<IReadOnlyList<AlarmHistoryRow>> GetAlarmsAsync(DateTime from)
+    {
+        // MES는 기간 거르기가 없음 (limit만, 최신순) → 받아서 거름
+        var rows = await GetAsync<List<MesAlarm>>("api/alarms?limit=500");
+        return rows.Select(MesMapper.Alarm).Where(a => a.RaisedAt >= from).OrderByDescending(a => a.RaisedAt).ToList();
+    }
+
+    // ===================== 아직 (8-2·8-3) =====================
+
+    public Task<KpiReport> GetKpiAsync(KpiRange range)
+        => throw new MesUnavailableException("통계·OEE는 MES 연결 다음 단계(W-8 8-2)에서 연결합니다", notYet: true);
+
+    public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
+        => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+
+    public Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync()
+        => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+
+    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note)
+        => throw new MesUnavailableException("레시피 저장은 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+
+    // ===================== 상태 (MES ●○, 새 기록) =====================
+
+    /// <summary>Mes:PollSec마다 상태 확인을 시작 (앱 시작 때 한 번).</summary>
+    public void Start()
+    {
+        if (_poll is not null) return;
+        _poll = new CancellationTokenSource();
+        var token = _poll.Token;
+        _ = Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await PollHealthAsync();
+                try { await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _o.PollSec)), token); }
+                catch (OperationCanceledException) { break; }
+            }
+        });
+    }
+
+    /// <summary>/api/health 한 번. 받은 메시지 수가 늘었으면 Changed (처음 한 번은 비교만).</summary>
+    public async Task PollHealthAsync()
+    {
+        try
+        {
+            var h = await GetAsync<MesHealth>("api/health");
+            Status.Warning = !h.Mqtt ? "MES가 MQTT 브로커에 못 붙음" : !h.Db ? "MES DB 오류" : "";
+            long? before;
+            lock (_gate) { before = _received; _received = h.Received; }
+            if (before is long b && h.Received != b) Changed?.Invoke();
+        }
+        catch (MesUnavailableException) { /* 상태는 GetAsync가 이미 바꿈 */ }
+    }
+
+    // ===================== 공통 =====================
+
+    private async Task<T> GetAsync<T>(string url, bool allowNotFound = false)
+    {
+        try
+        {
+            using var res = await _http.GetAsync(url);
+            if (allowNotFound && res.StatusCode == HttpStatusCode.NotFound)
+            {
+                Ok();
+                return default!;
+            }
+            if (!res.IsSuccessStatusCode)
+                throw new HttpRequestException($"MES 응답 {(int)res.StatusCode}");
+            var body = await res.Content.ReadFromJsonAsync<T>(MesMapper.Json) ?? throw new JsonException("빈 응답");
+            Ok();
+            return body;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or NotSupportedException)
+        {
+            Status.ReportFail();
+            var why = ex is TaskCanceledException ? $"{_o.TimeoutSec:0.#} s 안에 응답 없음" : ex.Message;
+            if (!_failLogged)
+            {
+                _failLogged = true;
+                _log.LogWarning("MES 조회 실패 {Base}{Url}: {Why} — 화면은 마지막 값 유지", _http.BaseAddress, url, why);
+            }
+            else _log.LogDebug("MES 조회 실패 {Url}: {Why}", url, why);
+            throw new MesUnavailableException($"MES 조회 실패: {why}", ex);
+        }
+    }
+
+    private void Ok()
+    {
+        if (_failLogged) _log.LogInformation("MES 다시 연결됨 {Base}", _http.BaseAddress);
+        _failLogged = false;
+        Status.ReportOk(_clock());
+    }
+
+    public void Dispose()
+    {
+        _poll?.Cancel();
+        _http.Dispose();
+    }
+}

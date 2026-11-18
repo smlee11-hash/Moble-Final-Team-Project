@@ -57,7 +57,7 @@
                         <ColumnDefinition Width="150" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="번호" Style="{StaticResource T.Head}" />
-                    <TextBlock Grid.Column="1" Text="투입 시각" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="1" Text="{Binding TimeHeader}" Style="{StaticResource T.Head}" />
                     <TextBlock Grid.Column="2" Text="결과" Style="{StaticResource T.Head}" />
                     <TextBlock Grid.Column="3" Text="불량 다이" Style="{StaticResource T.Head}" />
                     <TextBlock Grid.Column="4" Text="현재 위치" Style="{StaticResource T.Head}" />
@@ -113,6 +113,32 @@
                         <Run Text="{Binding DetailTitle, Mode=OneWay}" /> <Run Text="{Binding DetailResult, Mode=OneWay}" Foreground="{Binding DetailTone, Converter={StaticResource FgBrush}}" />
                     </TextBlock>
                     <TextBlock Text="{Binding DetailSub}" Style="{StaticResource T.Sub}" FontSize="13" Margin="0,2,0,0" />
+                    <!-- MES 한 문장 답 (진짜 MES만) -->
+                    <Border Margin="0,8,0,0" Padding="10,6" Background="{StaticResource B.Bg}" CornerRadius="4"
+                            Visibility="{Binding HasStory, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="{Binding Story}" Style="{StaticResource T.Base}" FontSize="14" TextWrapping="Wrap" />
+                    </Border>
+                    <!-- 같은 번호 재투입 이력: 통과 고르기 -->
+                    <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasPasses, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="통과" Style="{StaticResource T.Sub}" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <ItemsControl ItemsSource="{Binding Passes}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Content="{Binding Text}" Style="{StaticResource Btn}" MinHeight="32" Height="32" FontSize="13" Margin="0,0,6,4"
+                                            Command="{Binding DataContext.ShowPassCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}" FontWeight="Normal" x:Name="btn" />
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                            <Setter TargetName="btn" Property="FontWeight" Value="Bold" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </WrapPanel>
                 </StackPanel>
 
                 <!-- 버튼 (아래) -->
@@ -157,17 +183,18 @@
                     </Grid>
 
                     <TextBlock Grid.Row="1" Text="이력" Style="{StaticResource T.CardTitle}" Margin="0,14,0,6" />
-                    <ItemsControl Grid.Row="2" ItemsSource="{Binding Steps}">
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding Steps}" Grid.IsSharedSizeScope="True">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Grid MinHeight="28">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="64" />
+                                        <ColumnDefinition Width="Auto" MinWidth="64" SharedSizeGroup="stage" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="{Binding Time}" Style="{StaticResource T.Num}" FontSize="14" Foreground="{StaticResource B.SubText}" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Stage}" Style="{StaticResource T.Base}" FontWeight="Bold" x:Name="stage" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Stage}" Style="{StaticResource T.Base}" FontWeight="Bold" x:Name="stage" Margin="0,0,12,0" />
                                     <TextBlock Grid.Column="2" Text="{Binding Text}" Style="{StaticResource T.Base}" TextWrapping="Wrap" x:Name="txt" />
                                 </Grid>
                                 <DataTemplate.Triggers>
@@ -179,6 +206,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    </ScrollViewer>
                 </Grid>
             </DockPanel>
         </Border>

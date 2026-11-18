@@ -16,9 +16,11 @@ public sealed partial class DiscRow(DiscRecord record) : ObservableObject
     [NotifyPropertyChangedFor(nameof(ResultText), nameof(Tone), nameof(Defect), nameof(Location))]
     private DiscRecord _record = record;
 
+    /// <summary>줄 구분: 통과 하나 (같은 번호를 다시 넣으면 다른 줄).</summary>
+    public string Id => Record.Id;
     public int No => Record.No;
-    public string NoText => $"{Record.No:00}";
-    public string Time => $"{Record.FedAt:HH:mm:ss}";
+    public string NoText => Record.Pass > 1 ? $"{Record.No:00}·{Record.Pass}" : $"{Record.No:00}";
+    public string Time => Record.Time is { } t ? $"{t:HH:mm:ss}" : "-";
     public string ResultText => WaferViewModel.ResultText(Record.Result);
     public Tone Tone => WaferViewModel.ResultTone(Record.Result);
     public string Defect => Record.DefectText;
@@ -27,9 +29,12 @@ public sealed partial class DiscRow(DiscRecord record) : ObservableObject
 
     /// <summary>화면에 보이는 내용이 같은가 (목록 안의 이력 단계까지 값으로 비교).</summary>
     public static bool Same(DiscRecord a, DiscRecord b)
-        => a.No == b.No && a.Result == b.Result && a.Location == b.Location && a.OnLine == b.OnLine
+        => a.Id == b.Id && a.No == b.No && a.Time == b.Time && a.Result == b.Result && a.Location == b.Location && a.OnLine == b.OnLine
            && a.DefectText == b.DefectText && ReferenceEquals(a.Inspection, b.Inspection) && a.Steps.SequenceEqual(b.Steps);
 }
+
+/// <summary>상세의 "통과" 고르기 한 칸 (같은 번호 재투입 이력).</summary>
+public sealed record PassRow(string Key, string Text, bool IsCurrent);
 
 /// <summary>이력 한 줄 (시각 · 단계 · 내용). 아직 안 일어난 단계는 시각 "-".</summary>
 public sealed record StepRow(string Time, string Stage, string Text, bool Pending);
@@ -83,7 +88,14 @@ public sealed partial class WaferViewModel : PageViewModel
     private bool _holdReload;   // 거르기 값을 한꺼번에 바꿀 때 조회를 한 번만
     partial void OnSearchTextChanged(string value) { if (!_holdReload) _ = ReloadAsync(); }
     partial void OnOnlyNgChanged(bool value) { if (!_holdReload) _ = ReloadAsync(); }
-    partial void OnSelectedChanged(DiscRow? value) => ShowDetail(value?.Record);
+    partial void OnSelectedChanged(DiscRow? value)
+    {
+        ShowDetail(value?.Record);
+        if (value is not null) _ = LoadDetailAsync(value.No, value.Id);
+    }
+
+    /// <summary>② 목록 시각 열 이름 (가짜: 투입 시각, 진짜 MES: 검사 시각).</summary>
+    public string TimeHeader => _mes.DiscTimeLabel;
     protected override void OnSelectionChanged(bool selected) { if (selected) _ = ReloadAsync(); }
 
 
@@ -108,7 +120,9 @@ public sealed partial class WaferViewModel : PageViewModel
         _ui.Post(() => { _reloadQueued = false; if (IsSelected) _ = ReloadAsync(); });
     }
 
-    public async Task ReloadAsync()
+    public Task ReloadAsync() => TryMesAsync(ReloadCoreAsync);
+
+    private async Task ReloadCoreAsync()
     {
         var all = await _mes.GetDiscsAsync(new DiscQuery());
         Summary = $"전체 {all.Count} · OK {all.Count(d => d.Result == InspectResult.Ok)} · NG {all.Count(d => d.Result == InspectResult.Ng)}"
@@ -118,33 +132,34 @@ public sealed partial class WaferViewModel : PageViewModel
         int? no = int.TryParse(text, out var n) ? n : null;
         IReadOnlyList<DiscRecord> list = text.Length > 0 && no is null ? [] : await _mes.GetDiscsAsync(new DiscQuery(no, OnlyNg));
 
-        var keep = _wantNo ?? Selected?.No;
+        var wantNo = _wantNo;
+        var keep = Selected?.Id;
         _wantNo = null;
         Merge(list);
-        // 고르던 원판이 거르기로 빠지면 남은 목록의 첫 원판을 고른다
-        var target = Rows.FirstOrDefault(r => r.No == keep) ?? Rows.FirstOrDefault();
+        // 다른 화면에서 온 번호 → 그 번호의 가장 최근 통과. 고르던 원판이 거르기로 빠지면 남은 목록의 첫 원판
+        var target = (wantNo is int w ? Rows.FirstOrDefault(r => r.No == w) : Rows.FirstOrDefault(r => r.Id == keep)) ?? Rows.FirstOrDefault();
         if (!ReferenceEquals(target, Selected)) Selected = target;
     }
 
-    /// <summary>목록을 통째로 바꾸지 않고 빠진 줄 지우기 · 새 줄 끼우기 · 바뀐 줄 내용만 고치기.</summary>
+    /// <summary>목록을 통째로 바꾸지 않고 빠진 줄 지우기 · 새 줄 끼우기 · 바뀐 줄 내용만 고치기 (줄 구분 = 통과 하나).</summary>
     private void Merge(IReadOnlyList<DiscRecord> list)
     {
-        var want = list.Select(r => r.No).ToHashSet();
+        var want = list.Select(r => r.Id).ToHashSet();
         for (var i = Rows.Count - 1; i >= 0; i--)
-            if (!want.Contains(Rows[i].No)) Rows.RemoveAt(i);
+            if (!want.Contains(Rows[i].Id)) Rows.RemoveAt(i);
         for (var i = 0; i < list.Count; i++)
         {
             var rec = list[i];
-            if (i < Rows.Count && Rows[i].No == rec.No)
+            if (i < Rows.Count && Rows[i].Id == rec.Id)
             {
                 if (!DiscRow.Same(Rows[i].Record, rec))
                 {
                     Rows[i].Record = rec;
-                    if (ReferenceEquals(Rows[i], Selected)) ShowDetail(rec);
+                    if (ReferenceEquals(Rows[i], Selected)) { ShowDetail(rec); _ = LoadDetailAsync(rec.No, rec.Id); }
                 }
                 continue;
             }
-            var existing = Rows.Skip(i).FirstOrDefault(r => r.No == rec.No);
+            var existing = Rows.Skip(i).FirstOrDefault(r => r.Id == rec.Id);
             if (existing is not null)
             {
                 Rows.Move(Rows.IndexOf(existing), i);
@@ -164,22 +179,57 @@ public sealed partial class WaferViewModel : PageViewModel
     [ObservableProperty] private IReadOnlyList<StepRow> _steps = [];
     [ObservableProperty] private string _inspectInfo = "";
 
+    /// <summary>MES 한 문장 답 ("7번 원판 … NG 수거함에 있음."). 가짜 MES는 없음.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStory))]
+    private string _story = "";
+    public bool HasStory => Story.Length > 0;
+
+    /// <summary>같은 번호의 통과 목록 (재투입). 두 번 이상일 때만 보임.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPasses))]
+    private IReadOnlyList<PassRow> _passes = [];
+    public bool HasPasses => Passes.Count > 1;
+
+    private string? _detailId;
+
     private void ShowDetail(DiscRecord? r)
     {
+        _detailId = r?.Id;
         if (r is null)
         {
-            DetailTitle = "원판을 고르세요"; DetailResult = ""; DetailSub = ""; InspectInfo = "";
+            DetailTitle = "원판을 고르세요"; DetailResult = ""; DetailSub = ""; InspectInfo = ""; Story = ""; Passes = [];
             WaferCells = DieCell.From(null); Steps = [];
             return;
         }
-        DetailTitle = $"원판 #{r.No:00}";
+        DetailTitle = r.Pass > 1 ? $"원판 #{r.No:00} ({r.Pass}번째 통과)" : $"원판 #{r.No:00}";
         DetailResult = ResultText(r.Result);
         DetailTone = ResultTone(r.Result);
         DetailSub = $"로트 {r.Lot} · 레시피 {r.Recipe} · 지금 위치 {r.Location}";
         WaferCells = DieCell.From(r.Inspection);
-        InspectInfo = r.Inspection is { } i && i.ProcMs > 0 ? $"각도 {i.AngleDeg:+0.0;−0.0}° · 판정 {i.ProcMs} ms" : "";
+        InspectInfo = r.Inspection is not { } i ? ""
+            : i.ProcMs > 0 ? $"각도 {i.AngleDeg:+0.0;−0.0}° · 판정 {i.ProcMs} ms" : $"각도 {i.AngleDeg:+0.0;−0.0}°";
+        Story = r.Story ?? "";
+        Passes = r.Passes?.Select(p => new PassRow(p.Key, $"{p.Pass}번째 · {ResultText(p.Result)} · {p.Location}", p.Key == r.Id)).ToList()
+                 ?? (Passes.Any(p => p.Key == r.Id) ? Passes : []);   // 목록 줄엔 통과 목록이 없음 → 같은 원판이면 그대로
         Steps = r.Steps.Select(s => new StepRow(s.Ts is { } t ? $"{t:HH:mm:ss}" : "-", s.Stage, s.Text, s.Ts is null)).ToList();
     }
+
+    /// <summary>상세 조회 (진짜 MES는 목록에 이력·한 문장 답이 없어 따로 조회). 그새 다른 원판을 골랐으면 버림.</summary>
+    private Task LoadDetailAsync(int no, string id) => TryMesAsync(async () =>
+    {
+        var detail = await _mes.GetDiscAsync(no, id);
+        if (detail is not null && _detailId == id) ShowDetail(detail);
+    });
+
+    /// <summary>지난 통과 보기 (목록 선택은 그대로).</summary>
+    [RelayCommand]
+    private Task ShowPass(PassRow pass) => TryMesAsync(async () =>
+    {
+        if (Selected is null) return;
+        var detail = await _mes.GetDiscAsync(Selected.No, pass.Key);
+        if (detail is not null) ShowDetail(detail);
+    });
 
     // ---------- 버튼 ----------
     public SentCommand? LastCommand => _lastCommand;
@@ -199,5 +249,5 @@ public sealed partial class WaferViewModel : PageViewModel
     }
 
     public string PhotoTodo => "사진 저장 위치·형식 합의 전 — TODO(R3·R5·R6)";
-    public string ExcelTodo => "엑셀 내보내기는 MES(R6) 기능 — TODO(R6) GET /export.xlsx";
+    public string ExcelTodo => "엑셀 내보내기는 W-8 8-4에서 MES 로트 엑셀(/api/lots/{id}/export.xlsx)로 연결";
 }

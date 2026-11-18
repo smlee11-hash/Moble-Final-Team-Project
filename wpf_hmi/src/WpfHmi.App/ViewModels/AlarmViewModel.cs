@@ -214,7 +214,9 @@ public sealed partial class AlarmViewModel : PageViewModel
     }
 
     /// <summary>[오늘] 0시부터 / [최근 1시간]. 바뀐 줄만 고쳐 스크롤 위치를 지킨다.</summary>
-    public async Task ReloadAsync()
+    public Task ReloadAsync() => TryMesAsync(ReloadCoreAsync);
+
+    private async Task ReloadCoreAsync()
     {
         var from = Range == HistoryRange.Today ? DateTime.Today : DateTime.Now.AddHours(-1);
         var rows = (await _mes.GetAlarmsAsync(from)).Where(r => !OnlyAlarms || r.Level == AlarmLevel.Alarm).ToList();

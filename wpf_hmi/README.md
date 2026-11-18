@@ -20,6 +20,7 @@ Windows에서 .NET SDK와 .NET 8 Desktop Runtime이 필요합니다. 저장소 �
 .\wpf_hmi\run_hmi_fake.bat                                  # 가짜 라인 (장비 없이 화면 확인)
 .\wpf_hmi\run_hmi.bat                                       # MQTT로 R1에 연결 (팀 브로커)
 .\wpf_hmi\run_hmi.bat --Line:BrokerHost=127.0.0.1           # 이 PC의 시험 브로커
+.\wpf_hmi\run_hmi_fake.bat --Mes:Mode=http                  # 지난 기록(②③)을 R6 MES에서 (기본 http://127.0.0.1:5000)
 dotnet test .\wpf_hmi\WpfHmi.sln                            # 테스트
 ```
 
@@ -33,6 +34,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - 놓친 결과 조회: 완료 대기 시간이 지나거나 다시 연결되면 같은 번호로 결과만 조회, 확인이 안 되면 "결과 미확인" + 지금 라인 상태. 명령은 다시 보내지 않음
 - 위쪽 띠 라인 컨트롤러 ●/○/?: R1 `line/link` 기준. R1 비정상 종료(LWT) 때 다른 장비는 "알 수 없음"
 - R1 실제 프로그램과 첫 시험 3가지 통과 (11-17, 팀 브로커): 정상 시작 · 같은 번호 다시 보내기 · 준비 부족 거부
+- R6 MES REST로 ② 원판 목록·상세(한 문장 답·재투입 통과·이력)와 ③ 알람 이력 조회 (`Mes:Mode=http`, W-8 8-1). MES가 꺼지면 위쪽 "MES ○"와 "오래됨" 띠, 화면은 마지막 값 유지
 
 ## 아직 안 되는 것 · 남은 일
 
@@ -40,6 +42,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - RUN·PAUSE 대기 시간은 실물 R2 연결 뒤 다시 잼
 - R1이 멈췄지만 연결은 살아 있을 때의 라인 컨트롤러 표시 — `line/link` 주기 재발행 여부 / 담당 R1 확인
 - 데이터 목록 v0.3 정리
-- MES REST 조회와 카메라 영상(W-8): MES 주소·규격은 미정 / 담당 R6 확인, 영상 전달 방식은 미정 / 담당 R3·R4·R5 확인. 지금은 가짜 MES(FakeMesClient)
+- MES로 ⑤ 통계·OEE(8-2)와 ⑥ 레시피(8-3), 엑셀·마킹 점(8-4) — [W-8 계획](docs/WPF_W8_계획.md). 팀 MES 주소는 미정 / 담당 R6 확인
+- 카메라 영상: 전달 방식은 미정 / 담당 R3·R4·R5 확인
 
 참고: [W-7 계획](docs/WPF_W7_계획.md), [WPF 세부 규칙](CLAUDE.md), [팀 담당·브랜치·병합 규칙](../README.md).

@@ -3,17 +3,30 @@ using WpfHmi.Core.Models;
 namespace WpfHmi.Core.Mes;
 
 // ============================================================================
-// MES(R6) 조회 — 지난 기록. 데이터목록 초안 3절의 REST 제안을 기준으로 한 임시 모델.
-// TODO(R6): REST 주소·필드 확정 후 MesRestClient(W-8)로 교체. 화면은 이 인터페이스만 본다.
+// MES(R6) 조회 — 지난 기록. 화면은 이 인터페이스만 본다.
+// 가짜: FakeMesClient (이번 실행 동안 받은 라인 메시지) / 진짜: Http.HttpMesClient (R6 MES REST, W-8).
+// MES 응답 ↔ 이 모델 변환은 Http/MesMapper 한 곳.
 // ============================================================================
 
-/// <summary>원판 이력 한 단계 (투입·검사·로봇·마킹·수거·반출). Ts가 없으면 아직 안 일어난 단계.</summary>
+/// <summary>원판 이력 한 단계. Ts가 없으면 아직 안 일어난 단계 (가짜 MES만 — 진짜 MES는 일어난 것만 보냄).</summary>
 public sealed record HistoryStep(DateTime? Ts, string Stage, string Text);
 
-/// <summary>원판 한 장의 기록 (GET /discs, GET /discs/{no}).</summary>
+/// <summary>같은 번호 원판의 통과 하나 (재투입 이력). Key로 그 통과의 상세를 다시 조회.</summary>
+public sealed record DiscPass(string Key, int Pass, InspectResult? Result, string Location, DateTime? At);
+
+/// <summary>
+/// 원판 한 번 통과의 기록 (목록 한 줄 / 상세).
+/// Time = 목록 시각 (가짜 MES: 투입 시각, 진짜 MES: 검사 시각 — <see cref="IMesClient.DiscTimeLabel"/>).
+/// Key = 통과 하나를 가리키는 값 (진짜 MES: runId, 없으면 번호). 같은 번호를 다시 넣으면 Key가 다름.
+/// Story·Passes는 상세 조회에서만 (진짜 MES).
+/// </summary>
 public sealed record DiscRecord(
-    int No, DateTime FedAt, InspectResult? Result, string DefectText, string Location, bool OnLine,
-    InspectionRecord? Inspection, IReadOnlyList<HistoryStep> Steps, string Lot, string Recipe);
+    int No, DateTime? Time, InspectResult? Result, string DefectText, string Location, bool OnLine,
+    InspectionRecord? Inspection, IReadOnlyList<HistoryStep> Steps, string Lot, string Recipe,
+    string? Key = null, int Pass = 1, string? Story = null, IReadOnlyList<DiscPass>? Passes = null)
+{
+    public string Id => Key ?? No.ToString();
+}
 
 /// <summary>알람 이력 한 줄 (GET /alarms). 확인·해제가 없으면 null.</summary>
 public sealed record AlarmHistoryRow(
@@ -23,12 +36,23 @@ public sealed record AlarmHistoryRow(
 /// <summary>원판 목록 거르기. No: 번호 하나만, OnlyNg: NG·판정 불가만.</summary>
 public sealed record DiscQuery(int? No = null, bool OnlyNg = false);
 
+/// <summary>
+/// MES 조회 실패 (꺼짐·시간 초과·오류 응답·깨진 JSON). 화면은 마지막 값을 그대로 두고 "MES 연결 안 됨 · 오래됨"을 보여 준다.
+/// NotYet이면 아직 연결하지 않은 기능 (W-8 다음 단계) — MES 상태와 상관없음.
+/// </summary>
+public sealed class MesUnavailableException(string message, Exception? inner = null, bool notYet = false)
+    : Exception(message, inner)
+{
+    public bool NotYet { get; } = notYet;
+}
+
 public interface IMesClient
 {
     /// <summary>원판 목록 (최근이 위).</summary>
     Task<IReadOnlyList<DiscRecord>> GetDiscsAsync(DiscQuery query);
 
-    Task<DiscRecord?> GetDiscAsync(int no);
+    /// <summary>원판 하나의 상세. key = 통과 하나 (없으면 가장 최근 통과). 기록이 없으면 null.</summary>
+    Task<DiscRecord?> GetDiscAsync(int no, string? key = null);
 
     /// <summary>알람 이력 (최근이 위).</summary>
     Task<IReadOnlyList<AlarmHistoryRow>> GetAlarmsAsync(DateTime from);
@@ -42,9 +66,12 @@ public interface IMesClient
     /// <summary>새 버전으로 저장 (기존 버전은 고치지 않음). 저장된 레시피를 돌려준다.</summary>
     Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note);
 
-    /// <summary>⑤ 통계·OEE (GET /kpi?range=). 범위: 이번 로트 / 오늘 / 전체.</summary>
+    /// <summary>⑤ 통계·OEE. 범위: 이번 로트 / 오늘 / 전체 (진짜 MES는 W-8 8-2에서 "이번 로트 / 지난 로트"로).</summary>
     Task<KpiReport> GetKpiAsync(KpiRange range);
 
-    /// <summary>새 기록이 생겼을 때 (가짜는 이벤트마다, 진짜는 주기 조회 — TODO(R6) 방식 확정).</summary>
+    /// <summary>② 목록의 시각 열 이름 (가짜: 투입 시각, 진짜 MES: 검사 시각).</summary>
+    string DiscTimeLabel => "투입 시각";
+
+    /// <summary>새 기록이 생겼을 때 (가짜는 이벤트마다, 진짜는 /api/health의 받은 메시지 수가 늘 때).</summary>
     event Action? Changed;
 }

@@ -429,3 +429,12 @@ interface ILineSource : IAsyncDisposable
 - 가짜 라인 R1 줄을 R1 예제(`r1Online`)와 같은 모양으로 (지연 없음)
 - 문서: CLAUDE.md·W7 계획·README의 지난 상태·옛 경로·병합 규칙 정리, `docs/진행기록.md` 11-17·11-18
 - 테스트 192개 통과 (생존 표시 12개 추가), 빌드 경고 0
+
+### W-8 8-1 MES REST: ② 원판·③ 알람 이력 (11-18)
+- 계획 `docs/WPF_W8_계획.md` (화면별 대응표·R6 질문 10개·단계 8-1~8-5, R7 결정 반영)
+- `Mes:Mode=fake|http`, `Mes:BaseUrl`(기본 `http://127.0.0.1:5000`)·`TimeoutSec` 3·`PollSec` 5. 라인(`Line:Mode`)과 따로 고름
+- Core `Mes/Http/`: `HttpMesClient`(원판 목록·상세·알람 이력, `/api/health` 주기 확인), `MesMapper`(snake_case → 화면 모델, 시각 변환 한 곳 — MES PC = 한국 시각, TODO(R6 확인)), `MesDtos`(MES 응답 모양 사본). `MesStatus`(MES ●○?▲·오래됨)
+- ② 통과마다 한 줄(재투입 `28·2`), 열 "검사 시각", 상세는 MES 한 문장 답·통과 고르기·MES 이력 그대로(스크롤). `DiscRecord`에 `Key`·`Pass`·`Story`·`Passes`, 시각은 `Time`
+- ③ MES 알람 이력(기간은 받아서 거름). 알람 확인은 MQTT `ALARM_ACK`(R1) 그대로
+- 실패(꺼짐·시간 초과·오류·깨진 JSON) → `MesUnavailableException` → 화면 값 유지 + 위 노란 띠, 위쪽 MES ○. ⑤⑥은 http 모드에서 "8-2·8-3에서 연결" 안내
+- 테스트: R6 MES 실제 응답(이 PC, MES 가짜 라인 30장)을 `tests/WpfHmi.Tests/MesSamples/`에 저장 → 18개 추가, 전체 210개 통과, 빌드 경고 0. 화면: 같은 MES로 ②(18번 2번째 통과)·③(알람 5건) 표시 확인
