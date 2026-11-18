@@ -1,8 +1,8 @@
 # robot_teach — 로봇 티칭·조그 프로그램
 
-> 상태: 기준 · 담당: R4 김상원 · 최종 수정: 2026-11-17
+> 상태: 기준 · 담당: R4 김상원 · 최종 수정: 2026-11-18
 
-최근 진행: 2026-11-17 → [docs/진행기록.md](docs/진행기록.md)
+최근 진행: 2026-11-18 → [docs/진행기록.md](docs/진행기록.md)
 
 > 현재 단계: **B-3 + 로봇 시험 프로그램, 실물 소켓 연결 코드** (실물 myCobot 에서는 아직 안 돌려 봄)
 
@@ -14,6 +14,8 @@ py -3.11 -m venv robot_teach\.venv
 robot_teach\.venv\Scripts\python.exe -m pip install -r robot_teach/requirements.txt
 ```
 Python 실행기가 없으면 설치된 Python 3.11 실행 파일의 전체 경로를 사용합니다.
+GUI는 Python 3.11과 호환되는 PySide6-Essentials 6.11.2로 고정합니다. 6.12.0 Linux 휠의
+참조 계수 오류 때문에 기존 환경도 위 requirements 설치 명령으로 맞춥니다.
 배치 파일은 robot_teach 폴더 안에 있으며 더블클릭하면 자동으로 저장소 루트로 이동합니다.
 아래 직접 실행 명령도 루트 기준입니다. 공통 메시지는 미정이며 [contracts](../contracts/README.md)에서 R1이 확정합니다.
 
@@ -132,3 +134,11 @@ robot.close()
 ## 현재 라인 연결 범위
 
 단독 Pi 직렬 시험은 [bench_tests](bench_tests/README.md), PC 가상 통신 시험은 [r4_comm_sim](r4_comm_sim/README.md)을 사용합니다. 설치·실행은 [통신 시뮬레이터 사용법](docs/R4_통신시뮬레이터_사용법.md)을 확인합니다. 실제 R1·로봇·CAM3·컨베이어 통합 검증과 최종 설비 좌표 티칭은 후속입니다. STATE 의미는 [R1·R4 협의 원문](../docs/협의/2026-11-17_R1_R4_STATE_준비상태_회신.md)을 따릅니다.
+
+## 화면과 작업 스레드
+
+시퀀스 진행·연결·점검 결과는 Python 큐에 넣고 화면 스레드의 50 ms QTimer에서 처리합니다.
+작업 스레드는 Qt 신호를 직접 보내거나 속도 슬라이더를 읽지 않습니다. 닫힌 창과 교체된
+시퀀스 패널에는 늦은 결과를 적용하지 않습니다. 로봇의 안전 판단은 기존 SafeRobot을 거칩니다.
+리눅스 자동 검사에서 보고된 중단의 배경은 [R7 보고서](../docs/협의/2026-11-17_R7_R4_CI_화면테스트_중단_보고.md)를,
+변경·검증 기록과 PR 확인 항목은 [진행기록](docs/진행기록.md)을 참고합니다.

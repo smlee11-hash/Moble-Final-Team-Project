@@ -3,19 +3,16 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidget, QMessageBox,
                                QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView)
 
 from ..poses import StoreError
 from ..sequences import SequenceRunner, SequenceStore, describe, step_kind
+from .mailbox import UiMailbox
 
 RATIOS = [("10 %", 0.1), ("25 %", 0.25), ("50 %", 0.5), ("100 %", 1.0)]
-
-
-class _Bridge(QObject):
-    event = Signal(str, dict)
 
 
 class SeqPanel(QWidget):
@@ -23,10 +20,9 @@ class SeqPanel(QWidget):
         super().__init__()
         self.win = win
         self.store = store
-        self.bridge = _Bridge()
-        self.bridge.event.connect(self._on_event)
+        self._events = UiMailbox()
         self.runner = SequenceRunner(win.cfg, win.robot, win.poses, store,
-                                     on_event=lambda k, i: self.bridge.event.emit(k, i))
+                                     on_event=self._events.post)
         self._busy = False
         self._failed = False
 
@@ -105,6 +101,9 @@ class SeqPanel(QWidget):
         self.run_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         rv.addWidget(self.run_list, 1)
         h.addLayout(rv, 1)
+        self._event_timer = QTimer(self)
+        self._event_timer.timeout.connect(self._drain_events)
+        self._event_timer.start(50)
         self.refresh()
 
     # ---------- 목록 ----------
@@ -312,6 +311,7 @@ class SeqPanel(QWidget):
             r = self.runner.load(name, self.ratio())
             if not r.ok:
                 return self._err(r.message)
+            self._drain_events()  # load의 화면 갱신은 작업 스레드를 시작하기 전에 처리
         else:
             self.runner.ratio = self.ratio()
         if not step and confirm:
@@ -323,12 +323,22 @@ class SeqPanel(QWidget):
         self._busy = True
         self._set_buttons()
         fn = self.runner.run_next if step else self.runner.run_all
+        post = self._events.post
 
         def work():
             res = fn()
-            self.bridge.event.emit("finished", {"ok": res.ok, "message": res.message, "step": step})
+            post("finished", {"ok": res.ok, "message": res.message, "step": step})
 
         threading.Thread(target=work, name="sequence-run", daemon=True).start()
+
+    def _drain_events(self):
+        self._events.drain(self._on_event)
+
+    def shutdown(self):
+        self._event_timer.stop()
+        self._events.close()
+        if self._busy:
+            self.runner.stop()
 
     def _set_buttons(self):
         for b in (self.btn_step, self.btn_all, self.btn_restart):

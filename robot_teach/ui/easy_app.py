@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QMainWindow, QMessageBox, QPushButton, QRadioButton, QSlider, QSpinBox,
@@ -29,16 +29,12 @@ from .app import BTN_STOP, StopKeyFilter
 from .arm_view import ArmView
 from .pose_panel import PosePanel
 from .seq_panel import SeqPanel
+from .mailbox import UiMailbox
 
 BIG = "QPushButton{font-size:15px;padding:8px 14px;}"
 JOG = "QPushButton{font-size:20px;font-weight:bold;min-width:64px;min-height:38px;}"
 WIGGLE_DEG = 5.0       # 처음 점검: 관절 하나를 이만큼 갔다 오기
 HOME_POSE = "대기자세"
-
-
-class _Bridge(QObject):
-    connected = Signal(object, str)      # (CmdResult, 설명)
-    check = Signal(str, str)             # (점검 칸, 결과 글)
 
 
 class EasyWindow(QMainWindow):
@@ -51,9 +47,7 @@ class EasyWindow(QMainWindow):
         self.seqs: SequenceStore | None = None
         self._busy = False                  # 점검 동작 중
         self._connecting = False
-        self.bridge = _Bridge()
-        self.bridge.connected.connect(self._on_connected)
-        self.bridge.check.connect(self._on_check)
+        self._events = UiMailbox()
         self.setWindowTitle("로봇 시험 프로그램")
         self.resize(1440, 900)
 
@@ -155,7 +149,7 @@ class EasyWindow(QMainWindow):
         QApplication.instance().installEventFilter(self.key_filter)
         self._shown_log = 0
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self._poll_events)
         self.timer.start(50)
 
         if robot is not None:       # 시험용: 미리 만든 로봇
@@ -274,6 +268,8 @@ class EasyWindow(QMainWindow):
         return "socket", self.ed_ip.text().strip(), self.sp_port.value()
 
     def _use_robot(self, robot: SafeRobot):
+        if self.seq_panel is not None:
+            self.seq_panel.shutdown()
         self.robot = robot
         self.poses = PoseStore(resolve(self.cfg["files"]["poses"]), robot.limits)
         self.seqs = SequenceStore(resolve(self.cfg["files"]["sequences"]), self.poses)
@@ -313,9 +309,12 @@ class EasyWindow(QMainWindow):
         self._connecting = True
         self.btn_connect.setEnabled(False)
         self.lbl_big.setText(f"{robot.driver.name} 에 연결하는 중…")
+        post = self._events.post
 
         def work():   # 실물은 접속에 몇 초 걸림 → 화면이 멈추지 않게
-            self.bridge.connected.emit(robot.connect(), kind)
+            result = robot.connect()
+            if not post("connected", result, kind):
+                robot.disconnect()  # 연결 대기 중 화면을 닫은 경우 자원을 회수
 
         threading.Thread(target=work, name="robot-connect", daemon=True).start()
 
@@ -399,13 +398,14 @@ class EasyWindow(QMainWindow):
             return
         self._busy = True
         self.check_lbl[key].setText("움직이는 중…")
+        post = self._events.post
 
         def work():
             try:
                 msg = fn()
             except Exception as e:          # 화면이 죽지 않게
                 msg = f"× 오류: {e}"
-            self.bridge.check.emit(key, msg)
+            post("check", key, msg)
 
         threading.Thread(target=work, name=f"check-{key}", daemon=True).start()
 
@@ -419,13 +419,14 @@ class EasyWindow(QMainWindow):
         if not self._ready():
             return
         value = self.robot.grip_open if which == "open" else self.robot.grip_close
+        robot, helper = self.robot, self.helper
 
         def fn():
-            r = self.robot.set_gripper(value)
+            r = robot.set_gripper(value)
             if not r.ok:
                 return "× " + r.message
-            err = self.helper._wait_gripper(value)
-            g = self.robot.gripper_value()
+            err = helper._wait_gripper(value)
+            g = robot.gripper_value()
             word = "열기" if which == "open" else "닫기"
             if err:
                 return f"× {word}: {err} (현재 값 {g})"
@@ -433,21 +434,25 @@ class EasyWindow(QMainWindow):
         self._run_check("grip", fn)
 
     def wiggle(self, j: int):
+        if not self._ready():
+            return
+        robot, helper, speed = self.robot, self.helper, self.speed()
+
         def fn():
-            a = self.robot.current_angles()
+            a = robot.current_angles()
             if not a:
                 return "× 현재 각도를 읽지 못했습니다"
-            lo, hi = self.robot.limits[j]
+            lo, hi = robot.limits[j]
             d = WIGGLE_DEG if a[j] + WIGGLE_DEG <= hi else -WIGGLE_DEG
             if not lo <= a[j] + d <= hi:
                 return f"× {JOINTS[j]} 가 한계 근처라 움직이지 않음"
             there = list(a)
             there[j] += d
             for target, why in ((there, f"점검 {JOINTS[j]} {d:+g}°"), (a, f"점검 {JOINTS[j]} 제자리")):
-                r = self.robot.move_angles(target, self.speed(), confirmed=True, why=why)
+                r = robot.move_angles(target, speed, confirmed=True, why=why)
                 if not r.ok:
                     return "× " + r.message
-                err = self.helper._wait_arrive(target)
+                err = helper._wait_arrive(target)
                 if err:
                     return f"× {JOINTS[j]}: {err}"
             return f"● {JOINTS[j]} {d:+g}° 갔다 옴 — 실제로 그 관절만 움직였는지 눈으로 확인"
@@ -466,8 +471,9 @@ class EasyWindow(QMainWindow):
             return
         res = self.move_with_confirm(p.angles, f"자세 {HOME_POSE}")
         if res.ok:
+            helper = self.helper
             self._run_check("home", lambda: (lambda e: f"× {e}" if e else f"● '{HOME_POSE}' 도착")(
-                self.helper._wait_arrive(p.angles)))
+                helper._wait_arrive(p.angles)))
         else:
             self.check_lbl["home"].setText("× " + res.message if res.message else "취소")
 
@@ -515,6 +521,16 @@ class EasyWindow(QMainWindow):
             self.robot.reset_estop()
 
     # =============== 화면 갱신 ===============
+    def _poll_events(self):
+        self._events.drain(self._on_worker_event)
+        self.refresh()
+
+    def _on_worker_event(self, kind: str, *args):
+        if kind == "connected":
+            self._on_connected(*args)
+        elif kind == "check":
+            self._on_check(*args)
+
     def refresh(self):
         r = self.robot
         connected_ui = bool(r and r.driver.is_connected())
@@ -568,6 +584,9 @@ class EasyWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        self._events.close()
+        if self.seq_panel is not None:
+            self.seq_panel.shutdown()
         QApplication.instance().removeEventFilter(self.key_filter)
         try:
             if self.robot and self.robot.driver.is_connected():

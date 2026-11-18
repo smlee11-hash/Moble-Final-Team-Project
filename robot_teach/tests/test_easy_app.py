@@ -202,7 +202,7 @@ def yes(monkeypatch):
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
 
 
-def test_easy_app_dry_run(app, cfg, yes):
+def test_easy_app_dry_run(app, cfg, yes, monkeypatch):
     from robot_teach.ui.easy_app import EasyWindow
     w = EasyWindow(cfg)        # 가상 로봇 → 바로 연결
     w.show()
@@ -211,6 +211,14 @@ def test_easy_app_dry_run(app, cfg, yes):
 
     w.check_gripper("open")
     assert _wait_until(lambda: w.check_lbl["grip"].text().startswith("●"))
+    owner = threading.get_ident()
+    original_speed = w.speed
+
+    def gui_speed():
+        assert threading.get_ident() == owner, "작업 스레드가 속도 위젯을 읽었습니다"
+        return original_speed()
+
+    monkeypatch.setattr(w, "speed", gui_speed)
     w.wiggle(0)
     assert _wait_until(lambda: w.check_lbl["wiggle"].text().startswith("●"))
     assert w.robot.current_angles()[0] == pytest.approx(0, abs=1)          # 갔다가 제자리
@@ -241,14 +249,16 @@ def test_easy_app_real_via_fake(app, cfg, yes, listener, monkeypatch, tmp_path):
     shutil.copy(CONFIG_DIR / "robot.example.yaml", cfg_file)
     w = EasyWindow(cfg, cfg_file)
     w.show()
-    assert _wait_until(lambda: w.robot and w.robot.snapshot().connected)
+    # 드라이버 연결뿐 아니라 큐 결과가 화면에 반영되어 버튼이 다시 활성화될 때까지 기다린다.
+    assert _wait_until(lambda: w.robot and w.robot.snapshot().connected and not w._connecting)
     w.toggle_connect()                       # 가상 끊기
     assert _wait_until(lambda: not w.robot.driver.is_connected())
     w.rb_real.setChecked(True)
     w.ed_ip.setText("127.0.0.1")
     w.sp_port.setValue(listener)
     w.toggle_connect()
-    assert _wait_until(lambda: w.robot.driver.kind == "real" and w.robot.snapshot().connected)
+    assert _wait_until(lambda: w.robot.driver.kind == "real" and w.robot.snapshot().connected
+                       and not w._connecting)
     assert "처음 실행 제한" in w.lbl_big.text()
     # IP 저장
     saved = load_config(cfg_file)["driver"]["socket"]
@@ -267,3 +277,30 @@ def test_easy_app_real_via_fake(app, cfg, yes, listener, monkeypatch, tmp_path):
     assert w.robot.speed_cap() == cfg["speed"]["max_pct"]
     w.close()
     assert ("close",) in fake.calls
+
+
+def test_closed_window_ignores_late_check_result(app, cfg, yes, monkeypatch):
+    from robot_teach.ui.easy_app import EasyWindow
+    window = EasyWindow(cfg)
+    assert _wait_until(lambda: window.robot and window.robot.snapshot().connected and not window._connecting)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    delivered = []
+
+    def check():
+        started.set()
+        release.wait(timeout=2)
+        finished.set()
+        return "● 늦은 결과"
+
+    monkeypatch.setattr(window, "_on_check", lambda *args: delivered.append(args))
+    try:
+        window._run_check("grip", check)
+        assert started.wait(timeout=2)
+        window.close()
+        release.set()
+        assert finished.wait(timeout=2)
+        _wait_until(lambda: bool(delivered), ms=200)
+        assert delivered == []
+    finally:
+        release.set()
+        window.close()
