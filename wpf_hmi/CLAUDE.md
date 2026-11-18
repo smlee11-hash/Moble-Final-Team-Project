@@ -1,7 +1,8 @@
 # CLAUDE.md — WPF 운전 화면 (R7 이성민)
 
 > Claude Code가 매번 읽는 설명서. 결정이 바뀌면 여기부터 고친다.
-> **지금 상태 (2026-11-17): W-7(MQTT로 R1과 연결) 진행 중** — 계획 `docs/WPF_W7_계획.md`. 7-1 명령 규칙·7-2 MQTT 연결(공통 타입 포함)·7-4 첫 시험 준비·**첫 시험(11-17 팀 브로커, 3가지 통과)**·대기 시간 확정(ACK 3 / RUN·DRAIN·기본 5 / PAUSE 60 s)·7-5 놓친 결과 조회 완료. 다음은 R1 실물로 7-5 확인 → 7-6 데이터목록 v0.3. MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
+> **지금 상태 (2026-11-18): W-7(MQTT로 R1과 연결) 거의 끝** — 계획 `docs/WPF_W7_계획.md`, 날짜별 기록 `docs/진행기록.md`. 명령 규칙·MQTT 연결(공통 타입)·첫 시험(11-17 팀 브로커, 3가지 통과)·대기 시간 확정(ACK 3 / RUN·DRAIN·기본 5 / PAUSE 60 s)·놓친 결과 조회·라인 컨트롤러 생존 표시(`line/link`) 완료. 남은 것: R1 실물로 놓친 결과 조회 확인, 7-6 데이터목록 v0.3. MES REST·카메라(W-8)는 R6·R3·R4·R5 대기. 11-12 이전 상황은 `docs/WPF_인계_Cowork_2026-11-12.md`.
+> **팀 공통 AI 규칙은 `../AGENTS.md`** (브랜치·PR·병합·문서 규칙). 이 파일은 WPF 세부 규칙만.
 > **처음이면 `../docs/결정사항.md` → `../docs/프로젝트_배경.md`부터 읽기** — 팀 결정, 라인 전체 흐름, 4층 구조, 7명 역할이 정리돼 있다. 확정 문서 원본은 `../docs/시스템구조_역할분담_v0.3.md`. 팀 공용 문서(배경·구조·신호표·상태기계·그림)는 저장소 맨 위 `docs/`에만 있다.
 
 ## 1. 무엇을 만드나
@@ -9,7 +10,7 @@
 - 라인 전체 구조는 4층: ① 설비(아두이노·myCobot·XY 플로터·AGV·카메라 3대) ② 설비 제어(현장 PC: **C# 라인 컨트롤러** = R1 우지훈 + 담당별 Python 서비스) ③ 공장 서버(MQTT 브로커·MES·MySQL = R6 조민경) ④ 화면(**이 WPF**, Flask 관리 웹).
 - **WPF는 장비를 직접 움직이지 않는다.** 모든 명령은 MQTT `line/cmd`로 라인 컨트롤러에 보내고, 상태·이벤트는 MQTT로 받는다. 지난 이력·통계는 MES REST로 조회한다.
 - 화면 설계: `docs/화면설계/` (6화면 PNG + 정적 HTML). 화면 구조·색·문구는 이 설계를 따른다.
-- 받고 보낼 데이터 초안: `docs/WPF_데이터목록_v0.2.md` (v0.1 초안을 지금까지 결정으로 고친 것. R1 `Contracts`가 나오면 그쪽이 기준).
+- 받고 보낼 데이터: **R1 공통 타입 `../contracts/`가 기준** (state·cmd·ack·result·equip·event·alarm·link). 공통 타입이 아직 없는 discs·counters·pallets·이벤트 검사 결과만 `docs/WPF_데이터목록_v0.2.md` 이름으로 받는다.
 - 계획·진행 기록: `docs/WPF_계획_v0.1.md` (9절 신호표·상태기계 반영, 10절 단계별 진행 기록).
 
 ## 2. 기술 (버전은 `Directory.Packages.props` 한 곳에 고정, nuget.org에서 확인한 값)
@@ -29,7 +30,7 @@ src/WpfHmi.Core/   (WPF 없음 → 테스트 쉬움)
   Sources/   ILineSource · IFaultInjector · IUiDispatcher
     Mqtt/    MqttLineSource(접속·재연결·구독·발행) · LineMapper(JSON ↔ 화면 모델, 공통 타입 사용)
   Fake/      FakeLine(한 걸음씩 도는 시뮬, 시드 재현) · FakeLineSource(타이머)
-  Store/     LineStore(현재 상태) · CommandService(번호·ACK·완료/거부/응답 없음) · EventText
+  Store/     LineStore(현재 상태, line/link 합치기·라인 컨트롤러 생존) · CommandService(번호·ACK·완료/거부/응답 없음·결과 조회) · EventText
   Mes/       IMesClient · FakeMesClient(원판·알람 이력, 레시피, KPI) · Recipes · Kpi
   Options/   LineOptions · FakeOptions
 src/WpfHmi.App/
@@ -44,7 +45,7 @@ screenshots/ logs/   (git 제외)
 ```
 - **데이터 공급은 인터페이스 하나(`ILineSource`)로**: 가짜(`FakeLineSource`) ↔ 진짜(`MqttLineSource`)를 설정으로만 바꾼다. 화면·ViewModel 코드는 하나.
 - 가짜 라인은 실제처럼 시간 흐름이 있어야 한다: 원판 투입 → 검사(OK/NG/판정 불가) → 받침 → 로봇 → 팔레트 또는 보조 벨트·마킹 → 수거, 가끔 경고·알람, 팔레트 만재 → AGV.
-- R1의 `Contracts` 라이브러리가 오기 전에는 `WpfHmi.Core/Models`에 임시 모델을 두고, 나중에 매핑 층에서 교체한다.
+- 화면은 `WpfHmi.Core/Models`의 화면 모델만 쓴다. R1 공통 타입(`Moble.LineContracts`) ↔ 화면 모델 변환은 `LineMapper` 한 곳에서만.
 - 지난 기록(원판 이력·알람 이력·레시피·KPI)은 `IMesClient` 하나로. 지금은 `FakeMesClient`, 진짜 REST는 W-8.
 
 ## 4. 화면 6개 (docs/화면설계 참고)
@@ -65,7 +66,8 @@ screenshots/ logs/   (git 제외)
 
 ## 6. 동작 규칙
 - 데이터는 이벤트로 **즉시 갱신** (2차 프로젝트 피드백: 최신 결과가 화면에 바로 안 바뀜). UI 스레드를 막지 않는다(Dispatcher로 반영).
-- 연결 끊김은 위쪽 띠 표시를 회색 ○로, 화면 값에는 "오래됨" 표시. 자동 재연결.
+- 연결 끊김은 위쪽 띠 MQTT 표시를 회색 ○로, 화면 값에는 "오래됨" 표시. 자동 재연결.
+- 라인 컨트롤러 ●/○/?: `line/link`의 owner R1 줄 `connected`. 아직 못 받았거나 WPF 쪽 MQTT가 끊기면 ?(R1은 살아 있을 수 있음). 새 목록에서 빠진 장비는 "알 수 없음". 판정은 `LineStore` 한 곳.
 - 명령은 번호를 붙여 보내고 `line/cmd/ack`로 성공·거부 이유를 받아 화면에 보여 준다. 응답 없으면 경고.
 - 확인 창: 비우기, 수동 모드 전환, 원판 뺌 신호, 레시피 변경.
 
@@ -83,7 +85,7 @@ screenshots/ logs/   (git 제외)
 - 새 기능은 **계획 먼저**, 확인받고 단계별로. 단계 끝마다 실행 방법·확인 방법·남은 일을 한국어로 짧게.
 - 실행: `run_hmi_fake.bat`(가짜 라인), `run_hmi.bat`(MQTT). bat 안은 영어(ASCII)만.
 - 설정은 `appsettings.json`, 이 PC 전용 값은 `appsettings.Local.json`(git 제외).
-- 모르는 값(토픽 이름·필드·MES 주소·카메라 영상 방식)은 **지어내지 말고** 데이터목록 초안 기준 + `TODO(R1)`, `TODO(R6)` 표시.
+- 모르는 값(토픽 이름·필드·MES 주소·카메라 영상 방식)은 **지어내지 말고** contracts → 없으면 데이터목록 v0.2 기준 + `TODO(R1)`, `TODO(R6)` (또는 "미정 / 담당 R? 확인") 표시.
 - 팀 저장소 [Moble-Final-Team-Project](https://github.com/smlee11-hash/Moble-Final-Team-Project)의 `wpf_hmi/` 폴더 (이 PC: `C:\Moble_Lee\final_Project\team_repo\wpf_hmi`).
-- 작업은 개인 브랜치 `R7-leesungmin`에서 → `main`으로 PR. `main`에서 직접 작업하지 않음. 병합은 일반 Merge pull request (팀 README 11-12 기준, GitHub 관리·검토·병합 = R7 이성민).
-- `C:\Moble_Lee\final_Project\wpf_hmi`(팀 저장소 밖)는 이관 전 **옛 사본** — 고치지 말 것.
+- 작업은 개인 브랜치 `R7-leesungmin`에서 → `main`으로 PR(제목 `R7 이성민: 한 일`, PR 양식 사용). `main`에서 직접 작업하지 않음. 병합은 R7 이성민이 매일 오후 5시에 일반 Merge (`../AGENTS.md`, `../docs/결정사항.md`).
+- 이관 전 옛 사본은 `C:\Moble_Lee\final_Project\_보관_이관전\`(팀 저장소 밖) — 고치지 말 것.
