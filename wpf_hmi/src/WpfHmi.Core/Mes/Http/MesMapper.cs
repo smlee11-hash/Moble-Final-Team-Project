@@ -120,6 +120,81 @@ public static class MesMapper
         return string.Join(" · ", parts);
     }
 
+    // ===================== ⑤ 통계 =====================
+
+    /// <summary>/api/lots 한 줄 → ⑤ 로트 고르기. Key = MES 로트 id.</summary>
+    public static LotSummary LotSummary(MesLot l)
+        => new(l.Id.ToString(), l.LotNo, Lot(l).Recipe, string.Equals(l.Status, "RUN", StringComparison.OrdinalIgnoreCase),
+            Time(l.StartedAt), Time(l.EndedAt), l.Inspected, l.Ok);
+
+    /// <summary>설비 키(MES가 받은 line/{설비}/state) → 화면 이름. MES 웹 대시보드와 같은 순서. 모르는 키는 그대로 뒤에.</summary>
+    private static readonly (string Key, string Name)[] Equips =
+        [("line", "라인"), ("feeder", "공급"), ("inspect", "검사"), ("robot", "로봇"), ("marking", "마킹"), ("agv", "AGV"), ("gate", "게이트")];
+
+    /// <summary>
+    /// /api/kpi + /api/holds → ⑤ 한 로트. 계산은 MES가 한 값 그대로 (WPF는 ×100·구간 수율만).
+    /// - 설비 시간: E10 PRODUCTIVE = 가동, UNSCHEDULED_DOWN = 고장·알람, 나머지(STANDBY·SCHEDULED_DOWN 정비 등) = 대기
+    /// - 구간 수율: series 칸마다 OK ÷ (OK+NG+UNKNOWN), 원판이 없는 칸은 뺌
+    /// - SPC: holds 중 이 로트 기간에 걸린 것 (MES holds는 로트 구분이 없음) + 알람 SPC_WARN 수
+    /// </summary>
+    public static KpiReport Kpi(MesKpi k, IReadOnlyList<MesHold> holds, LotSummary? lot)
+    {
+        var c = k.Counts ?? new MesKpiCounts();
+        var o = k.Oee ?? new MesOee();
+        double P(double? v) => Math.Round((v ?? 0) * 100, 1);
+
+        var defects = (k.Pareto ?? []).Select(p => new DefectCount(Die("NG", p.Type), p.Count)).ToList();
+        var byDie = (k.Dies ?? []).OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => kv.Value.Ng);
+
+        var start = Time(k.Lot?.StartedAt) ?? lot?.StartedAt ?? DateTime.MinValue;
+        var s = k.Series;
+        var bucketSec = s?.BucketS > 0 ? s.BucketS : 60;
+        var buckets = new List<YieldBucket>();
+        for (var i = 0; i < (s?.Labels?.Count ?? 0); i++)
+        {
+            int At(List<int>? xs) => xs is not null && i < xs.Count ? xs[i] : 0;
+            int ok = At(s!.Ok), n = ok + At(s.Ng) + At(s.Unknown);
+            if (n > 0) buckets.Add(new YieldBucket(start.AddSeconds(i * bucketSec), n, ok, Math.Round(100.0 * ok / n, 1)));
+        }
+
+        var e10 = k.E10 ?? [];
+        var equips = Equips.Where(e => e10.ContainsKey(e.Key))
+            .Concat(e10.Keys.Where(key => Equips.All(e => e.Key != key)).Order().Select(key => (Key: key, Name: key)))
+            .Select(e =>
+            {
+                var st = e10[e.Key];
+                double Sec(string name) => st.TryGetValue(name, out var v) ? v : 0;
+                var run = Sec("PRODUCTIVE");
+                var down = Sec("UNSCHEDULED_DOWN");
+                return new EquipTime(e.Key, e.Name, run, Math.Max(0, st.Values.Sum() - run - down), down);
+            }).ToList();
+
+        var elapsed = k.Lot?.ElapsedS ?? 0;
+        var end = start.AddSeconds(elapsed);
+        var spc = holds
+            .Select(h => (h, At: Time(h.TriggeredAt)))
+            .Where(x => x.At is DateTime t && t >= start && t <= end)
+            .OrderByDescending(x => x.At)
+            .Select(x => new SpcRecord(x.At!.Value, $"{x.h.Die} {x.h.Detail ?? x.h.Rule}".Trim(),
+                Time(x.h.ReleasedAt) is DateTime r ? Math.Max(0, (r - x.At!.Value).TotalSeconds) : null))
+            .ToList();
+
+        var a = k.Alarms ?? new MesKpiAlarms();
+        var m = k.Marking ?? new MesMarking();
+        var extra = new KpiExtra(
+            k.Yield, k.Uph, k.TaktS, k.LeadTimeS,
+            a.Stops, a.DowntimeS, a.MttrS, a.MtbfS, a.ByCode?.GetValueOrDefault("SPC_WARN") ?? 0,
+            m.Verified, m.InsideRate, m.MeanErrMm,
+            k.Notch?.MeanAbsDeg, k.Notch?.MaxAbsDeg,
+            o.Basis, o.IdealCycleS);
+
+        return new KpiReport(k.Lot is null ? null : lot ?? new LotSummary(k.Lot.Id.ToString(), k.Lot.LotNo, k.Lot.Recipe ?? "-",
+                string.Equals(k.Lot.Status, "RUN", StringComparison.OrdinalIgnoreCase), Time(k.Lot.StartedAt), null, c.Inspected, c.Ok),
+            c.Inspected, c.Ok, c.Ng, c.Unknown,
+            P(o.Oee), P(o.Availability), P(o.Performance), P(o.Quality),
+            defects, byDie, buckets, bucketSec, equips, elapsed, true, spc, extra);
+    }
+
     public static AlarmHistoryRow Alarm(MesAlarm a)
         => new(a.Id.ToString(), a.Code, Level(a.Level), Time(a.RaisedAt) ?? DateTime.MinValue,
             a.Name ?? AlarmCatalog.Get(a.Code).Title, a.Message ?? "",

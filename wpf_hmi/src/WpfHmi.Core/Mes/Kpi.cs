@@ -2,28 +2,51 @@ using WpfHmi.Core.Models;
 
 namespace WpfHmi.Core.Mes;
 
-// ⑤ 통계·OEE 조회 (GET /kpi?range=lot|today|all 제안). TODO(R6): 필드·계산 주체(라인 컨트롤러 vs MES) 확정.
+// ⑤ 통계·OEE. 범위 = 로트 하나 (이번 로트 / 지난 로트, W-8 R7 결정 11-18).
+// 진짜: MES GET /api/kpi?lot={id} (계산은 MES, mes/src/WaferMes/Services/KpiCalc.cs). 가짜: FakeMesClient가 계산.
 
-public enum KpiRange { Lot, Today, All }
+/// <summary>
+/// 로트 하나 (⑤ 범위 고르기). Key = 조회 키 (진짜 MES: 로트 id, 가짜: 로트 번호).
+/// Running = 진행 중. Inspected·Ok = 그 로트의 검사·OK 수.
+/// </summary>
+public sealed record LotSummary(
+    string Key, string LotNo, string Recipe, bool Running, DateTime? StartedAt, DateTime? EndedAt, int Inspected, int Ok);
 
 /// <summary>불량 종류 하나 (끊김 5 …).</summary>
 public sealed record DefectCount(DieState Kind, int Count);
 
-/// <summary>5분 묶음 하나의 수율. Inspected = 그 5분 동안 판정한 원판 수 (판정 불가 포함).</summary>
+/// <summary>시간 구간 하나의 수율. Inspected = 그 구간에 판정한 원판 수 (판정 불가 포함).</summary>
 public sealed record YieldBucket(DateTime Start, int Inspected, int Ok, double YieldPct);
 
-/// <summary>설비 하나의 최근 시간 나눔 (초). 가동·대기·고장(알람).</summary>
+/// <summary>설비 하나의 시간 나눔 (초). 가동·대기(정비·기타 포함)·고장(알람).</summary>
 public sealed record EquipTime(string Key, string Name, double RunSec, double IdleSec, double DownSec);
 
 /// <summary>자동 보류(SPC) 한 건. DurationSec = 해제까지 (아직이면 null).</summary>
 public sealed record SpcRecord(DateTime At, string Text, double? DurationSec);
 
+/// <summary>
+/// MES가 더 주는 지표 (W-8 4절 b·c·d). 가짜 MES는 null. 값이 없으면(원판 0장 등) 각 칸 null.
+/// MarkInsideRate·YieldRate는 0~1.
+/// </summary>
+public sealed record KpiExtra(
+    double? YieldRate, double? Uph, double? TaktSec, double? LeadSec,
+    int Stops, double? DowntimeSec, double? MttrSec, double? MtbfSec, int SpcWarns,
+    int MarkVerified, double? MarkInsideRate, double? MarkMeanErrMm,
+    double? NotchMeanDeg, double? NotchMaxDeg,
+    string? OeeBasis, double? IdealCycleSec);
+
+/// <summary>
+/// ⑤ 한 로트의 통계. Lot이 null이면 로트 없음 (숫자는 모두 0).
+/// BucketSec = 수율 구간 길이 (가짜 5분, 진짜 MES는 로트 길이에 따라 60 s 이상).
+/// EquipWindowSec = 설비 시간을 본 기간, EquipWholeLot = 그 기간이 로트 전체인지 (가짜는 최근 15분).
+/// </summary>
 public sealed record KpiReport(
-    KpiRange Range,
+    LotSummary? Lot,
     int Inspected, int Ok, int Ng, int Unknown,
     double OeePct, double AvailPct, double PerfPct, double QualPct,
     IReadOnlyList<DefectCount> Defects,
     IReadOnlyDictionary<string, int> DefectsByDie,
-    IReadOnlyList<YieldBucket> Yield5Min,
-    IReadOnlyList<EquipTime> EquipTimes, double EquipWindowSec,
-    IReadOnlyList<SpcRecord> Spc);
+    IReadOnlyList<YieldBucket> YieldBuckets, double BucketSec,
+    IReadOnlyList<EquipTime> EquipTimes, double EquipWindowSec, bool EquipWholeLot,
+    IReadOnlyList<SpcRecord> Spc,
+    KpiExtra? Extra = null);

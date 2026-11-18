@@ -36,17 +36,36 @@ public sealed partial class FakeMesClient
             if (open.ClearedAt is null && active.All(a => a.AlarmId != id)) open.ClearedAt = now;
     }
 
-    public Task<KpiReport> GetKpiAsync(KpiRange range)
+    /// <summary>가짜 로트 목록 = 이번 실행 동안 원판이 들어온 로트 (+ 원판이 아직 없는 지금 로트). Key = 로트 번호.</summary>
+    public Task<IReadOnlyList<LotSummary>> GetLotsAsync()
     {
         lock (_gate)
         {
-            IEnumerable<Disc> discs = _discs.Values;
-            discs = range switch
-            {
-                KpiRange.Lot => discs.Where(d => d.Lot == _lot),
-                KpiRange.Today => discs.Where(d => d.FedAt.Date == DateTime.Today),
-                _ => discs,
-            };
+            var lots = _discs.Values.GroupBy(d => d.Lot)
+                .Select(g => Summary(g.Key, g))
+                .ToList();
+            if (_lot != "-" && lots.All(l => l.Key != _lot)) lots.Add(Summary(_lot, []));
+            return Task.FromResult<IReadOnlyList<LotSummary>>(
+                lots.OrderByDescending(l => l.Running).ThenByDescending(l => l.StartedAt).ToList());
+        }
+    }
+
+    private LotSummary Summary(string lot, IEnumerable<Disc> discs)
+    {
+        var list = discs.ToList();
+        var judged = list.Where(d => d.Result is not null && d.Inspection is not null).ToList();
+        return new LotSummary(lot, lot, list.FirstOrDefault()?.Recipe ?? _recipe, lot == _lot,
+            list.Count > 0 ? list.Min(d => d.FedAt) : null, null,
+            judged.Count, judged.Count(d => d.Result == InspectResult.Ok));
+    }
+
+    public Task<KpiReport> GetKpiAsync(string? lotKey = null)
+    {
+        lock (_gate)
+        {
+            var lotNo = lotKey ?? _lot;
+            var discs = _discs.Values.Where(d => d.Lot == lotNo).ToList();
+            LotSummary? lot = lotNo == "-" && discs.Count == 0 ? null : Summary(lotNo, discs);
             var judged = discs.Where(d => d.Result is not null && d.Inspection is not null).ToList();
             var ok = judged.Count(d => d.Result == InspectResult.Ok);
             var ng = judged.Count(d => d.Result == InspectResult.Ng);
@@ -71,9 +90,9 @@ public sealed partial class FakeMesClient
 
             // OEE: 가짜는 라인의 최근 지표를 그대로 씀 (진짜는 범위별로 MES가 계산 — TODO(R1·R6))
             var c = _lastCounters;
-            var report = new KpiReport(range, judged.Count, ok, ng, unknown,
+            var report = new KpiReport(lot, judged.Count, ok, ng, unknown,
                 c?.OeePct ?? 0, c?.AvailPct ?? 0, c?.PerfPct ?? 0, c?.QualPct ?? 0,
-                defects, byDie, buckets, EquipTimes(), EquipWindowSec,
+                defects, byDie, buckets, 300, EquipTimes(), EquipWindowSec, false,
                 _spc.Values.OrderByDescending(s => s.At)
                     .Select(s => new SpcRecord(s.At, s.Text, s.ClearedAt is { } t ? Math.Max(0, (t - s.At).TotalSeconds) : null)).ToList());
             return Task.FromResult(report);

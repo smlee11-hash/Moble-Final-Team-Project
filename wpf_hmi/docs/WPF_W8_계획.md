@@ -14,6 +14,14 @@
 - 시각: MES PC = 한국 시각으로 읽음, 변환 한 곳(`MesMapper`)에 `TODO(R6 확인)`
 - 8-1부터, 8-1 끝나면 PR 하나
 
+**로트·레시피·화면 경계 확정 (11-18, R6 회신 반영)** — [협의/2026-11-18_R7_R1_R6_로트레시피_화면경계_확정](../../docs/협의/2026-11-18_R7_R1_R6_로트레시피_화면경계_확정.md)
+- 로트는 MES 웹이 만들고(`mes/lot` retain, 레시피 사본 고정), R1은 그 로트로 운전, **WPF는 표시만**
+- WPF `RECIPE_SELECT` 명령 없앰 → ⑥ 레시피는 **보기 전용** (8-3을 "레시피 보기 + 현재 로트 레시피 값 표시"로 줄임, 저장 없음)
+- 위쪽 띠 로트·레시피 = `line/state`의 `lot`·`recipe`·`recipeVersion`, 비어 있으면 **"로트 없음"**
+- 원판 보류·해제는 MES 웹 전용 → WPF에 버튼 없음, 상태 표시만 (어떤 이벤트·필드로 받을지는 TODO(R1))
+- 빈 팔레트 반납·AGV 수동 배차는 MES 웹 전용 → WPF 작업자 신호의 `PALLET_RETURNED`는 TODO(R1) 표시만 (R1이 쓰는지 확인 뒤 정리)
+- 레시피 `params` 키 주인: `belt_speed_mm_s` R1, `spc_n` R6, `inspect.*` R3, `marking` R5. `ideal_cycle_s`는 `params` 밖(R6)
+
 ## 0. 한눈에
 
 - **목표**: ②웨이퍼 맵·이력 ③알람 이력 ⑤통계·OEE ⑥레시피를 가짜 MES 대신 R6 MES REST로 채운다. MES가 꺼져도 화면은 멈추지 않고 "MES ○ · 오래됨".
@@ -68,7 +76,7 @@
 
 | WPF (`KpiReport`) | MES | 표시 |
 |---|---|---|
-| 범위 이번 로트 / 오늘 / 전체 | **로트 하나만** (`lot` 생략 = 진행 중 로트) | ❌ 오늘·전체 없음 → **"이번 로트 / 지난 로트(목록에서 고름)"**로 바꾸자는 제안 (R6 질문 2) |
+| 범위 이번 로트 / 오늘 / 전체 | **로트 하나만** (`lot` 생략 = 진행 중 로트, 없으면 가장 최근) | ❌ 오늘·전체 없음 → **"이번 로트 / 지난 로트(목록에서 고름)"** (R7 결정 11-18, 8-2 반영) |
 | `Inspected`·`Ok`·`Ng`·`Unknown` | `counts.inspected`·`ok`·`ng`·`unknown` | ✅ |
 | `OeePct`·`AvailPct`·`PerfPct`·`QualPct` | `oee.oee`·`availability`·`performance`·`quality` (0~1) | 🧮 ×100 |
 | `Defects` | `pareto[] {type, count}` | ✏️ |
@@ -78,7 +86,7 @@
 | `Spc` | `GET /api/holds` (`rule, die, detail, triggered_at, released_at`) + 알람 `by_code`의 `SPC_WARN` | ✏️ (기본 설정은 경고만이라 보류가 거의 없음) |
 | (없음) | `uph`, `takt_s`, `lead_time_s`, `alarms {count, stops, downtime_s, mttr_s, mtbf_s}`, `marking`, `notch`, `bin_count` | ➕ |
 
-### ⑥ 레시피 — `GET /api/recipes`, `POST /api/recipes`
+### ⑥ 레시피 — `GET /api/recipes` (보기 전용, 11-18 확정 — 저장·로트 시작은 MES 웹)
 
 | WPF | MES | 표시 |
 |---|---|---|
@@ -86,8 +94,9 @@
 | `RecipeInfo.Name`·`Version`·`CreatedAt`·`Note` | `name`·`version`·`created_at`·`note` | ✏️ |
 | `RecipeInfo.Author` | 없음 | ❌ (R6 질문 4) |
 | `RecipeInfo.Values {키: 값}` | 고정 `belt_speed_mm_s`, `ideal_cycle_s` + 자유 JSON `params` (예: `inspect.min_defect_mm2`, `inspect.open_px`, `marking`, `spc_n`) | 🧮 평평하게 펴서 `params.inspect.open_px` 같은 키로 |
-| `SaveRecipeAsync` | `POST /api/recipes {name, belt_speed_mm_s, ideal_cycle_s, params, note}` → `{ok, id, version}` | ✏️ 저장 뒤 목록 다시 읽음 |
-| "다음 로트에 사용" (지금 MQTT `RECIPE_SELECT` → R1) | MES는 `POST /api/lots {recipe_id, qty, operator}`로 로트 시작 때 사본 고정 | ❓ 누가 로트를 시작하나 (R6 질문 5) |
+| ~~`SaveRecipeAsync`~~ | `POST /api/recipes` — MES 웹에서만 (11-18 확정) | WPF는 안 씀 → 저장 버튼 없앰 |
+| ~~"다음 로트에 사용" (MQTT `RECIPE_SELECT` → R1)~~ | 로트는 MES 웹이 만들고 `mes/lot`으로 알림 (11-18 확정) | **없앰** |
+| (새로) 지금 로트의 레시피 값 | `/api/lots` 맨 위(진행 중) 로트의 `recipe` 사본 | 🧮 ⑥에 "지금 로트: L-… · STD v1" 값 표시 |
 
 **칸 정의가 없는 문제 — 제안 (A 추천)**
 - **A. WPF가 칸 정의 파일을 가짐**: `recipe_fields.json`(라벨·단위·묶음·담당·범위)을 MES 키(`belt_speed_mm_s`, `params.inspect.open_px` …) 기준으로 둠. 파일에 없는 키도 "기타" 묶음에 글자 칸으로 보여 줌 → MES가 키를 늘려도 화면에서 사라지지 않음. 지금 `fake_recipes.json`의 칸(화면설계 예시)은 가짜 모드에만 남김.
@@ -113,7 +122,7 @@
   - `MesHealth`가 `/api/health` 실패하면 위쪽 띠 "MES ○", 성공하면 "MES ●" (`mqtt`·`db`가 false면 ▲ 글자로)
   - 로그는 처음 실패만 경고, 이어지는 실패는 Debug (MQTT와 같은 방식)
 - **새 기록 알림 (`Changed`)**: `/api/health`의 `received`(MES가 받은 메시지 수)가 늘면 `Changed` → 보고 있는 화면만 다시 조회. SSE는 쓰지 않음 (4절).
-- **쓰기**: `SaveRecipeAsync`만 POST. 알람 확인은 MQTT(R1).
+- **쓰기**: 없음 — WPF는 MES에 읽기만 (레시피 저장·로트·보류는 MES 웹, 11-18 확정). 알람 확인은 MQTT(R1).
 - **테스트**: MES를 내 PC에서 돌려 받은 실제 JSON을 `tests/.../MesSamples/*.json`으로 저장 → 가짜 `HttpMessageHandler`로 `HttpMesClient`·`MesMapper` 시험 (MES 없이 돌아감). 꺼짐·타임아웃·500·깨진 JSON도.
 
 ## 3. 화면별로 바뀌는 것
@@ -125,7 +134,8 @@
   - 웨이퍼 맵에 마킹 점(`marks`) 표시(4절 e)
 - **③ 알람 이력**: 기간 거르기는 받아서, 열에 "출처(라인/MES/AGV)"·"지속 시간" 추가 가능, 메모 열은 비움. 활성 알람은 지금처럼 MQTT `line/alarm`
 - **⑤ 통계·OEE**: 범위 탭을 "이번 로트 / 지난 로트"로(R6 답 전엔 오늘·전체 탭을 꺼 둠), 5분 수율 → 구간별 수율, 설비 시간 = 로트 전체 E10, SPC = 보류 기록 + SPC 경고 수
-- **⑥ 레시피**: 칸 정의는 1절 A, 값은 MES 키, 작성자는 MES에 없어 `note` 앞에 "작성: 이름"으로 넣거나 R6 답 기다림, "다음 로트에 사용"은 R6 질문 5 답 뒤
+- **⑥ 레시피 (보기 전용, 11-18 확정)**: 칸 정의는 1절 A, 값은 MES 키, 버전 목록 보기 + 지금 로트의 레시피 값 표시. 편집·저장·"다음 로트에 사용" 버튼은 없앰 (MES 웹 「로트·레시피」에서)
+- **위쪽 띠**: 로트·레시피 = `line/state` 값, 비어 있으면 "로트 없음"
 
 ## 4. MES가 이미 주는데 WPF에 없는 것 — 넣을지 정해 주세요
 
@@ -147,8 +157,8 @@
 1. **시각**: REST 시각이 오프셋 없는 MES PC 현지 시각인데, MES PC가 늘 한국 시각인지, 오프셋(`+09:00`)을 붙여 줄 수 있는지
 2. **KPI 범위**: `/api/kpi`는 로트 하나만 — WPF ⑤의 "오늘·전체"가 필요한지, 아니면 WPF를 "이번 로트 / 지난 로트"로 바꿔도 되는지
 3. **알람**: MES 알람 `id`와 R1 `line/alarm`의 `alarmId`를 이어 줄 키가 있는지. WPF는 알람 확인을 MQTT `ALARM_ACK`(R1)로 보내는데, MES `acked_at`·`acked_by`가 그때도 채워지는지 (MES `POST .../ack`는 WPF가 안 써도 되는지)
-4. **레시피 칸**: 칸 정의(라벨·단위·범위)를 MES가 줄 계획이 있는지, 없으면 WPF 파일(`recipe_fields.json`)로 관리해도 되는지. `params` 키 목록은 누가 정하는지(검사 값은 R3?). `author` 필드를 추가할 수 있는지
-5. **로트 시작·레시피 적용**: 로트는 누가 시작하는지 (MES 웹 `POST /api/lots` / WPF / R1). WPF "다음 로트에 사용"을 MES 로트 시작으로 할지, R1 `RECIPE_SELECT`로 할지
+4. **레시피 칸**: 칸 정의(라벨·단위·범위)를 MES가 줄 계획이 있는지, 없으면 WPF 파일(`recipe_fields.json`)로 관리해도 되는지. `author` 필드를 추가할 수 있는지 — `params` 키 주인은 11-18 확정 (위 R7 결정)
+5. ~~**로트 시작·레시피 적용**~~ → 11-18 확정: 로트는 MES 웹이 시작, `RECIPE_SELECT` 없앰
 6. **번호 없는 원판**: `disc`가 null인 기록(번호 못 읽음)을 화면에서 어떻게 부를지, `?no=`로 찾을 방법
 7. **설비 이름**: `e10`·`timeline`의 설비 키 목록(`line/{설비}/state`에서 옴) — WPF 흐름 띠 키(`feeder`, `cam1` …)와 같은지
 8. **MES 주소**: 팀 시연 때 MES PC 주소·포트 (브로커와 같은 PC인지)
@@ -161,7 +171,7 @@
 |---|---|---|
 | **8-1** 기반 + ② ③ 읽기 | `MesOptions`, `HttpMesClient`(원판 목록·상세·알람 이력), `MesMapper`, `MesHealth`(MES ●○, `received`로 새로고침), 오래됨 표시. 4절 a·f(고르면) | 내 PC `run_mes.bat` + `run_fake_line.bat` → `run_hmi_fake.bat --Mes:Mode=http` → ②에서 7번 원판 = MES 웹 「원판 추적」 7과 같음, ③ = 「알람·보류」와 같음. MES 끄면 "MES ○ · 오래됨", 켜면 복구. 테스트: 저장한 실제 JSON으로 매퍼·실패 처리 |
 | **8-2** ⑤ KPI | 로트 선택(`/api/lots`), KPI 변환·계산, 4절 b·c·d(고르면) | ⑤ 숫자가 MES 웹 「대시보드」와 같음 (수율·OEE 3요소·파레토·다이별). 테스트: 고정 JSON → 계산값 |
-| **8-3** ⑥ 레시피 | 칸 정의(1절 A 또는 R6 답), 목록·값 보기 → 새 버전 저장 | 저장 → MES 웹 「로트·레시피」에 v+1, 이전 버전 그대로. 같은 이름 두 번 저장 → v+2 |
+| **8-3** ⑥ 레시피 보기 + 로트 경계 | 칸 정의(1절 A, `recipe_fields.json` TODO(R6)), 레시피 버전 목록·값 **보기만** + 지금 로트 레시피 값 표시. `RECIPE_SELECT`·저장 버튼 없앰. 위쪽 띠 로트·레시피 = `line/state`(비면 "로트 없음"). 보류 상태 표시·`PALLET_RETURNED`는 TODO(R1) 표시만 | ⑥ 값 = MES 웹 「로트·레시피」의 같은 버전 값, 지금 로트 = MES 웹 진행 중 로트. 로트 없으면 위쪽 "로트 없음" |
 | **8-4** 엑셀·마킹 점 | 4절 e·g (고르면) | [엑셀] → MES 엑셀 파일 저장, 마킹 점 위치 = MES 웹 맵 |
 | **8-5** 카메라 | R3·R4·R5 영상 주소·형식 받은 뒤 | 미정 / 담당 R3·R4·R5 확인 — 지금은 시작하지 않음 |
 | 문서 | CLAUDE.md·README·진행기록·데이터목록 v0.3(3절을 MES 실제로) | 단계마다 |
@@ -174,6 +184,13 @@
 > - ⑤·⑥은 http 모드에서 "다음 단계(8-2·8-3)에서 연결" 안내만
 > - 테스트: MES 실제 응답(11-18 이 PC, MES 가짜 라인 30장)을 `tests/WpfHmi.Tests/MesSamples/`에 저장해 씀 → 18개 추가, 전체 210개 통과
 > - 화면 확인: 이 PC에서 MES + MES 가짜 라인 → `--Mes:Mode=http`로 ②(18번 2번째 통과·한 문장 답·이력 20줄)·③(알람 5건) 표시 확인
+
+> **진행 (11-18) 8-2 완료**
+> - `IMesClient.GetLotsAsync()`·`GetKpiAsync(lotKey)` (null = 이번 로트). `KpiRange`(이번 로트/오늘/전체) 없앰 → ⑤ "이번 로트 / 지난 로트(목록에서 고름)", 가짜 MES도 같은 방식
+> - `MesMapper.Kpi`: `/api/kpi` 값 그대로(OEE ×100), 구간 수율 = series 칸마다 OK ÷ 판정(빈 칸 뺌), 설비 시간 = E10 로트 전체(PRODUCTIVE 가동 / UNSCHEDULED_DOWN 고장 / 나머지 대기, MES 웹 순서), SPC = `/api/holds` 중 로트 기간 것 + `SPC_WARN` 수
+> - 4절 b·c·d: 지표 줄(수율·UPH·택트·리드·정지·MTTR·MTBF·마킹 점 다이 안·노치 오차), 시간 글은 MES 웹과 같은 모양("6분 19초")
+> - 진행 중 로트가 없으면 "이번 로트"는 MES처럼 가장 최근 로트 + "진행 중인 로트가 없어 가장 최근 로트", 로트가 하나도 없으면 "로트 없음 — 로트는 MES 웹에서 만듭니다"
+> - 테스트: MES 실제 응답(로트 1~3, `lots3`·`kpi_lot2`·`kpi_run_empty`·`holds`)으로 8개 추가, 전체 218개 통과. 화면: 이 PC MES로 ⑤ 이번·지난 로트 값 = `/api/kpi` 확인
 
 - 8-1~8-3은 R6 답 없이도 시작 가능한 부분부터 (질문 2·4·5 답에 따라 ⑤ 범위 탭·⑥ 저장 일부만 늦춤)
 - 가짜 MES는 그대로 둠 (기본 `Mes:Mode=fake`) → MES 없이도 화면 개발·테스트 가능

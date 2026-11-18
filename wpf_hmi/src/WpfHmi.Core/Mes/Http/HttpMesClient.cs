@@ -13,7 +13,7 @@ namespace WpfHmi.Core.Mes.Http;
 /// - 응답 → 화면 모델 변환은 MesMapper 한 곳
 /// - 실패(꺼짐·시간 초과·오류 응답·깨진 JSON)는 MesUnavailableException 하나로 → 화면은 마지막 값 + "오래됨"
 /// - Start() 뒤 Mes:PollSec마다 /api/health → 위쪽 띠 MES ●○, 받은 메시지 수가 늘면 Changed
-/// - 8-1: 원판·알람만. ⑤ KPI는 8-2, ⑥ 레시피는 8-3 (그 전엔 NotYet 예외)
+/// - 8-1: 원판·알람, 8-2: ⑤ KPI(로트별). ⑥ 레시피는 8-3 (그 전엔 NotYet 예외)
 /// </summary>
 public sealed class HttpMesClient : IMesClient, IDisposable
 {
@@ -94,10 +94,27 @@ public sealed class HttpMesClient : IMesClient, IDisposable
         return rows.Select(MesMapper.Alarm).Where(a => a.RaisedAt >= from).OrderByDescending(a => a.RaisedAt).ToList();
     }
 
-    // ===================== 아직 (8-2·8-3) =====================
+    // ===================== ⑤ 통계 (8-2) =====================
 
-    public Task<KpiReport> GetKpiAsync(KpiRange range)
-        => throw new MesUnavailableException("통계·OEE는 MES 연결 다음 단계(W-8 8-2)에서 연결합니다", notYet: true);
+    public async Task<IReadOnlyList<LotSummary>> GetLotsAsync()
+    {
+        var lots = await GetAsync<List<MesLot>>("api/lots");
+        lock (_gate)
+            foreach (var l in lots) _lots[l.Id] = MesMapper.Lot(l);
+        return lots.Select(MesMapper.LotSummary).ToList();
+    }
+
+    /// <summary>/api/kpi(계산은 MES) + /api/holds(SPC 보류) + /api/lots(끝난 시각·레시피).</summary>
+    public async Task<KpiReport> GetKpiAsync(string? lotKey = null)
+    {
+        var kpi = await GetAsync<MesKpi>(lotKey is { Length: > 0 } ? $"api/kpi?lot={Uri.EscapeDataString(lotKey)}" : "api/kpi");
+        if (kpi.Lot is null) return MesMapper.Kpi(kpi, [], null);
+        var holds = await GetAsync<List<MesHold>>("api/holds");
+        var lot = (await GetLotsAsync()).FirstOrDefault(l => l.Key == kpi.Lot.Id.ToString());
+        return MesMapper.Kpi(kpi, holds, lot);
+    }
+
+    // ===================== 아직 (8-3) =====================
 
     public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
         => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
