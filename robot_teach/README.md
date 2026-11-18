@@ -14,6 +14,8 @@ py -3.11 -m venv robot_teach\.venv
 robot_teach\.venv\Scripts\python.exe -m pip install -r robot_teach/requirements.txt
 ```
 Python 실행기가 없으면 설치된 Python 3.11 실행 파일의 전체 경로를 사용합니다.
+GUI는 Python 3.11과 호환되는 PySide6-Essentials 6.11.2로 고정합니다. 6.12.0 Linux 휠의
+참조 계수 오류 때문에 기존 환경도 위 requirements 설치 명령으로 맞춥니다.
 배치 파일은 robot_teach 폴더 안에 있으며 더블클릭하면 자동으로 저장소 루트로 이동합니다.
 아래 직접 실행 명령도 루트 기준입니다. 공통 메시지는 미정이며 [contracts](../contracts/README.md)에서 R1이 확정합니다.
 
