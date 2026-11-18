@@ -16,7 +16,17 @@ public static class Topics
     public const string LineMesEvent = "line/mes/event";          // R1 → MES 공정 기록 {"event":"MARK_RESULT","eventId":...,"runId":...,"discNo":5}
     public const string LineMesCmd = "line/mes/cmd";              // R1 → MES 요청 {"cmd":"SWAP_REQUEST","jobId":"swap-9","dock":"A"} · {"cmd":"STATE?","cmdId":"c-1"}
     public const string LineMesCmdResult = "line/mes/cmd/result"; // R1 → MES 보류 명령 결과 {"cmdId":"M13","result":"HOLD_APPLIED"}
-    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, AgvEvent, AgvState];
+    // AGV 배차 프로그램(agv/dispatcher, 별도 실행)과 주고받는 토픽 — R1 역할 분담 v2 연동 협의안 3절 (2026-11-18)
+    // 토픽 이름은 R6 제안 (미정 / 담당 R6·R7 확인). 바꾸면 여기 한 곳만 고치면 MES·배차 프로그램 둘 다 바뀜
+    public const string AgvDispatchCmd = "agv/dispatch/cmd";       // MES 웹·WPF → 배차: {"cmdId":"M12","cmd":"DISPATCH","dock":"A"} · RETURN_PALLET · PAUSE · RESUME
+    public const string AgvDispatchReply = "agv/dispatch/reply";   // 배차 → 요청한 쪽: {"cmdId":"M12","ok":true,"msg":"..."}
+    public const string AgvDispatchEvent = "agv/dispatch/event";   // 배차 → MES: {"type":"task"|"shipped"|"pallets"|"alarm", ...} (MES가 화면·원판 상태 갱신)
+    public const string AgvDispatchState = "agv/dispatch/state";   // 배차 → 모두 (유지): {"online":true,"agv_state":"IDLE","paused":false,...}
+
+    /// <summary>MES가 구독. AGV 배차는 배차 프로그램이 맡으므로 agv/event는 구독하지 않음 (agv/state는 설비 상태 기록·3D 화면용)</summary>
+    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, AgvState, AgvDispatchEvent, AgvDispatchState];
+    /// <summary>배차 프로그램이 구독 (R1 교체 요청 · AGV 보고 · 배차 요청)</summary>
+    public static readonly string[] DispatcherSubscriptions = [LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
 
     // 발행 (MES → 라인·화면)
     public const string LineCmd = "line/cmd";          // (예전) MES → R1 명령 — Compat.LegacyTopics일 때 같이 보냄          // {"id":"M12","cmd":"HOLD_FEED"} · {"id":"M13","cmd":"HOLD_DISC","discNo":5,"runId":"run-018"}
@@ -33,20 +43,31 @@ public static class Topics
     public const string MesStatus = "mes/status";
 }
 
+/// <summary>R1 ↔ R6 요청 이름 중 아직 확정 전인 것 (미정 / 담당 R1 확인) — 바꾸면 여기만 고침</summary>
+public static class ReqNames
+{
+    /// <summary>R1 → MES (line/mes/cmd): 착수 확인 뒤 예약 로트 활성화 요청 {"cmd":"LOT_ACTIVATE","cmdId":"r1-77","lotNo":"L-002"}</summary>
+    public const string LotActivate = "LOT_ACTIVATE";
+    /// <summary>MES → R1 (mes/line/reply): 활성화 결과</summary>
+    public const string LotActivated = "LOT_ACTIVATED", LotErr = "LOT_ERR";
+    /// <summary>R1 → MES (line/mes/event): 실물 재검 분리 결과 이벤트 이름</summary>
+    public const string DiscSeparated = "DISC_SEPARATED", SeparateFailed = "SEPARATE_FAILED";
+}
+
 /// <summary>원판 한 번 통과(pass)의 상태 (상태기계 v0.1 2절)</summary>
 public static class DiscState
 {
     public const string Inspected = "INSPECTED", InFlight = "IN_FLIGHT", AtStation = "AT_STATION", Robot = "ROBOT",
         InPallet = "IN_PALLET", Aux = "AUX", Marking = "MARKING", InBin = "IN_BIN", Shipped = "SHIPPED",
-        Removed = "REMOVED", Lost = "LOST";
+        Removed = "REMOVED", Lost = "LOST", Separated = "SEPARATED";
 
-    public static readonly string[] Final = [InPallet, InBin, Shipped, Removed, Lost];
+    public static readonly string[] Final = [InPallet, InBin, Shipped, Removed, Lost, Separated];
 
     public static readonly Dictionary<string, string> Label = new()
     {
         [Inspected] = "검사됨", [InFlight] = "이동 중", [AtStation] = "받침", [Robot] = "로봇 이송",
         [InPallet] = "팔레트 적재", [Aux] = "보조 벨트", [Marking] = "마킹 중", [InBin] = "수거함",
-        [Shipped] = "반출됨", [Removed] = "작업자 제거", [Lost] = "유실",
+        [Shipped] = "반출됨", [Removed] = "작업자 제거", [Lost] = "유실", [Separated] = "재검 분리",
     };
 
     public static string LabelOf(string s) => Label.GetValueOrDefault(s, s);
@@ -81,7 +102,8 @@ public static class Names
         ["MARK_DOT"] = "점 찍음", ["MARK_VERIFIED"] = "마킹 확인", ["MARK_SKIPPED"] = "마킹 생략", ["AUX_EMPTY"] = "수거함 배출",
         ["DISC_REMOVED"] = "작업자 제거", ["DISC_LOST"] = "유실", ["ID_MISMATCH"] = "번호 불일치", ["EXIT_IR"] = "투입",
         ["PALLET_FULL"] = "팔레트 만재", ["PALLET_PRESENT"] = "팔레트 확인", ["PALLET_RETURNED"] = "빈 팔레트 반납",
-        ["DRAIN_DONE"] = "비우기 완료 · 로트 종료", ["BIN_EMPTIED"] = "수거함 비움", ["MAG_EMPTY"] = "매거진 비었음",
+        ["DRAIN_DONE"] = "비우기 완료", ["LOT_END"] = "로트 종료",
+        ["DISC_SEPARATED"] = "재검 분리 완료", ["SEPARATE_FAILED"] = "재검 분리 불가", ["BIN_EMPTIED"] = "수거함 비움", ["MAG_EMPTY"] = "매거진 비었음",
         ["MAG_REFILLED"] = "매거진 보충", ["MODE"] = "운전 모드",
         ["AGV_ACK"] = "AGV 명령 받음", ["AGV_AT_DOCK"] = "AGV 도크 도착", ["AGV_LIFTED"] = "AGV 들어 올림",
         ["AGV_DROPPED"] = "AGV 내려놓음", ["AGV_AT_OUT"] = "AGV 반출 자리", ["AGV_AT_SPARE"] = "AGV 예비 자리",

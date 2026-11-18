@@ -62,13 +62,14 @@ public sealed class Db
         yield return new("lots", $"""
           id {pk}, lot_no VARCHAR(40) NOT NULL, recipe_id {id}, recipe_snapshot {json}, planned_qty INT,
           status VARCHAR(12) NOT NULL, started_at {dt} NOT NULL, ended_at {dt}, fed_count INT NOT NULL DEFAULT 0,
-          operator VARCHAR(30){fk("recipe_id", "recipes")}
+          operator VARCHAR(30), reserved_at {dt}, req_id VARCHAR(40), activate_cmd_id VARCHAR(40){fk("recipe_id", "recipes")}
         """, ["ix_lot_status(status)"], ["uq_lot_no(lot_no)"]);
         yield return new("discs", $"""
           id {pk}, lot_id {id}, disc_no INT, pass_no INT NOT NULL, result VARCHAR(8) NOT NULL,
           unknown_reason VARCHAR(40), state VARCHAR(12) NOT NULL, angle_deg DOUBLE, station_angle_deg DOUBLE,
           pallet_code VARCHAR(10), slot_no INT, notch_err_deg DOUBLE, inspected_at {dt} NOT NULL, finished_at {dt},
-          on_hold {b} NOT NULL DEFAULT 0, run_id VARCHAR(40), slot_angle_ok {b}, bin_estimated {b} NOT NULL DEFAULT 0{fk("lot_id", "lots")}
+          on_hold {b} NOT NULL DEFAULT 0, run_id VARCHAR(40), slot_angle_ok {b}, bin_estimated {b} NOT NULL DEFAULT 0,
+          cycle_id VARCHAR(40), recipe_version INT, lot_check VARCHAR(20){fk("lot_id", "lots")}
         """, ["ix_disc_no_time(disc_no, inspected_at)", "ix_disc_lot(lot_id)", "ix_disc_state(state)"], []);
         yield return new("die_results", $"""
           id {pk}, disc_id {id} NOT NULL, die VARCHAR(4) NOT NULL, status VARCHAR(8) NOT NULL,
@@ -108,7 +109,8 @@ public sealed class Db
         yield return new("holds", $"""
           id {pk}, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id {id}, disc_ids {json}, detail VARCHAR(200),
           cmd_id VARCHAR(16), triggered_at {dt} NOT NULL, released_at {dt}, released_by VARCHAR(30), release_note VARCHAR(200),
-          disc_no INT, ack_result VARCHAR(30)
+          disc_no INT, ack_result VARCHAR(30), release_cmd_id VARCHAR(16), release_ack VARCHAR(30),
+          separation VARCHAR(20), location VARCHAR(40), recovered_at {dt}, recovered_by VARCHAR(30)
         """, ["ix_hold_open(released_at)"], []);
     }
 
@@ -175,10 +177,20 @@ public sealed class Db
             ("discs", "run_id", "VARCHAR(40)"), ("discs", "slot_angle_ok", b), ("discs", "bin_estimated", $"{b} NOT NULL DEFAULT 0"),
             ("agv_tasks", "req_id", "VARCHAR(40)"), ("agv_tasks", "full_removed_at", dt),
             ("holds", "disc_no", "INT"), ("holds", "ack_result", "VARCHAR(30)"),
+            ("holds", "release_cmd_id", "VARCHAR(16)"), ("holds", "release_ack", "VARCHAR(30)"),
+            // R1 역할 분담 v2 연동 협의안 (2026-11-18): 로트 예약·활성화, 원판 처리 건(cycleId)·레시피 버전·로트 귀속, 실물 재검
+            ("lots", "reserved_at", dt), ("lots", "req_id", "VARCHAR(40)"), ("lots", "activate_cmd_id", "VARCHAR(40)"),
+            ("discs", "cycle_id", "VARCHAR(40)"), ("discs", "recipe_version", "INT"), ("discs", "lot_check", "VARCHAR(20)"),
+            ("holds", "separation", "VARCHAR(20)"), ("holds", "location", "VARCHAR(40)"), ("holds", "recovered_at", dt), ("holds", "recovered_by", "VARCHAR(30)"),
         ];
         foreach (var (t, col, type) in add)
-            try { c.Execute($"ALTER TABLE {t} ADD COLUMN {col} {type}"); } catch { /* 이미 있음 */ }
-        foreach (var ix in new[] { "CREATE INDEX ix_disc_run ON discs(run_id)", "CREATE INDEX ix_agv_req ON agv_tasks(req_id)" })
+        {
+            try { c.Execute($"ALTER TABLE {t} ADD COLUMN {col} {type}"); }
+            catch { continue; /* 이미 있음 */ }
+            // 예전 기록의 run_id는 '원판 한 번 투입'(지금의 cycleId) 뜻 → 칸을 처음 만들 때 한 번만 옮겨 적음
+            if (t == "discs" && col == "cycle_id") c.Execute("UPDATE discs SET cycle_id=run_id WHERE cycle_id IS NULL AND run_id IS NOT NULL");
+        }
+        foreach (var ix in new[] { "CREATE INDEX ix_disc_run ON discs(run_id)", "CREATE INDEX ix_agv_req ON agv_tasks(req_id)", "CREATE INDEX ix_disc_cycle ON discs(cycle_id)" })
             try { c.Execute(ix); } catch { /* 이미 있음 */ }
     }
 

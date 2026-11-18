@@ -8,7 +8,7 @@ namespace WaferMes.Services;
 /// <summary>
 /// MQTT 연결 + 처리 루프 (백그라운드).
 ///  · 받은 메시지는 큐에 넣고 → 한 루프가 순서대로 MesService.HandleAsync
-///  · 0.5 s마다 TickAsync (AGV 재전송·시간 초과, KPI 발행)
+///  · 0.5 s마다 TickAsync (반출 원판 정리, KPI 발행). AGV 재전송·시간 초과는 배차 프로그램(agv/dispatcher)
 ///  · MES가 보낼 메시지는 MqttOutbox에서 꺼내 발행
 ///  · 끊기면 자동 재연결, mes/status 유지 메시지 + Last Will(offline)
 /// </summary>

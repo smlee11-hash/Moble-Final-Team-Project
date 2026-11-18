@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS recipes (
 CREATE TABLE IF NOT EXISTS lots (
   id BIGINT AUTO_INCREMENT PRIMARY KEY, lot_no VARCHAR(40) NOT NULL, recipe_id BIGINT, recipe_snapshot JSON, planned_qty INT,
   status VARCHAR(12) NOT NULL, started_at DATETIME(3) NOT NULL, ended_at DATETIME(3), fed_count INT NOT NULL DEFAULT 0,
-  operator VARCHAR(30),
+  operator VARCHAR(30), reserved_at DATETIME(3), req_id VARCHAR(40), activate_cmd_id VARCHAR(40),
   FOREIGN KEY (recipe_id) REFERENCES recipes(id),
   INDEX ix_lot_status (status),
   UNIQUE KEY uq_lot_no (lot_no)
@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS discs (
   unknown_reason VARCHAR(40), state VARCHAR(12) NOT NULL, angle_deg DOUBLE, station_angle_deg DOUBLE,
   pallet_code VARCHAR(10), slot_no INT, notch_err_deg DOUBLE, inspected_at DATETIME(3) NOT NULL, finished_at DATETIME(3),
   on_hold TINYINT(1) NOT NULL DEFAULT 0, run_id VARCHAR(40), slot_angle_ok TINYINT(1), bin_estimated TINYINT(1) NOT NULL DEFAULT 0,
+  cycle_id VARCHAR(40), recipe_version INT, lot_check VARCHAR(20),
   FOREIGN KEY (lot_id) REFERENCES lots(id),
   INDEX ix_disc_no_time (disc_no, inspected_at),
   INDEX ix_disc_lot (lot_id),
@@ -88,7 +89,8 @@ CREATE TABLE IF NOT EXISTS agv_tasks (
 CREATE TABLE IF NOT EXISTS holds (
   id BIGINT AUTO_INCREMENT PRIMARY KEY, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id BIGINT, disc_ids JSON, detail VARCHAR(200),
   cmd_id VARCHAR(16), triggered_at DATETIME(3) NOT NULL, released_at DATETIME(3), released_by VARCHAR(30), release_note VARCHAR(200),
-  disc_no INT, ack_result VARCHAR(30),
+  disc_no INT, ack_result VARCHAR(30), release_cmd_id VARCHAR(16), release_ack VARCHAR(30),
+  separation VARCHAR(20), location VARCHAR(40), recovered_at DATETIME(3), recovered_by VARCHAR(30),
   INDEX ix_hold_open (released_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

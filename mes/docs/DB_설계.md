@@ -22,8 +22,8 @@ erDiagram
 | 표 | 한 줄 | 핵심 열 | 설계 이유 |
 |---|---|---|---|
 | `recipes` | 레시피 버전 | name, **version**, belt_speed, ideal_cycle_s, params(JSON) | 고치지 않고 새 버전 추가 → 지난 로트 기록 보존 |
-| `lots` | 생산 단위 | lot_no, **recipe_snapshot(JSON)**, planned_qty, fed_count | 시작할 때 레시피를 사본으로 고정 |
-| `discs` | 원판 **한 번 통과** | disc_no, **pass_no**, result, state, pallet, slot, angle, notch_err | 원판 15개를 번호 그대로 다시 넣어도 이력이 겹치지 않음 |
+| `lots` | 생산 단위 | lot_no, **recipe_snapshot(JSON)**, planned_qty, fed_count, status(PENDING·RUN·DONE·CANCELED), reserved_at, req_id, activate_cmd_id | 예약할 때 레시피를 사본으로 고정, R1 활성화 요청 ID로 중복 활성화 방지 |
+| `discs` | 원판 **한 번 통과** | disc_no, **pass_no**, result, state, pallet, slot, angle, notch_err, run_id(운전 회차), **cycle_id**(처리 건), recipe_version, lot_check | 원판 15개를 번호 그대로 다시 넣어도 이력이 겹치지 않음. lot_check = 귀속 확인 필요(UNKNOWN_LOT·LOT_MISMATCH) |
 | `die_results` | 다이 판정 | die, status, defect_type, x_mm, y_mm, area | 웨이퍼 맵·파레토·다이 위치별 불량률 |
 | `marks` | 마킹 점 | die, x_mm, y_mm, **inside**, err_mm, skipped | 검사 → 마킹 → 카메라 확인 폐루프 기록 |
 | `events` | 받은 메시지 원본 | ts, topic, name, disc_no, payload(JSON), **msg_key(UNIQUE)** | 재현·감사. 재전송 메시지 중복 저장 방지 |
@@ -31,8 +31,8 @@ erDiagram
 | `equipment_states` | 설비 상태 구간 | equip, state, **e10**, started_at, ended_at | SEMI E10 분류 → 가동률·OEE |
 | `pallets` | 팔레트 | code, dock, status, trips | 도크 맵 |
 | `pallet_slots` | 칸 적재 이력 | pallet_id, slot_no, disc_id, placed_at, emptied_at | `emptied_at IS NULL` = 지금 그 칸에 있음 |
-| `agv_tasks` | AGV 배차 | **cmd_id(UNIQUE)**, dock, full/spare, trigger_src, status, retries | 명령 번호로 ACK·재전송·중복 실행 방지 |
-| `holds` | SPC 자동 보류 | rule_name, die, disc_ids, triggered_at, released_by | 누가 왜 풀었는지 남김 |
+| `agv_tasks` | AGV 배차 (배차 프로그램이 기록) | **cmd_id(UNIQUE, A7)**, dock, full/spare, trigger_src, status, retries, req_id | 명령 번호로 ACK·재전송·중복 실행 방지 |
+| `holds` | SPC 보류 · 원판 보류 | rule_name, die, disc_ids, triggered_at, released_by, separation, location, recovered_at/by | 누가 왜 풀었는지, 실물 재검 분리·회수까지 남김 |
 
 ## 자주 쓰는 SQL
 

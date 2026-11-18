@@ -69,7 +69,7 @@ async function load(no, passId) {
       <span><i style="border:1px solid #ff2d35;border-radius:50%"></i>불량 위치</span><span><i style="background:#1a2a6c;border-radius:50%"></i>마킹 점</span></div></div>
     <div class="grid" style="gap:14px">
       <div class="panel"><h3>요약</h3><table>
-        <tr><th>로트 · 공정 건</th><td class="mono">${esc(r.lot || "–")}${d.run_id ? `<div class="muted">${esc(d.run_id)}</div>` : ""}</td><th>판정</th><td><span class="tag ${d.result}">${d.result}</span> ${d.unknown_reason ? esc(d.unknown_reason) : ""}</td></tr>
+        <tr><th>로트 · 처리 건</th><td class="mono">${esc(r.lot || "–")}${d.lot_check ? ` <span class="tag WARN">귀속 확인 필요</span>` : ""}${d.recipe_version != null ? ` <span class="muted">레시피 v${d.recipe_version}</span>` : ""}${d.cycle_id ? `<div class="muted">처리 건 ${esc(d.cycle_id)}${d.run_id && d.run_id !== d.cycle_id ? ` · 운전 회차 ${esc(d.run_id)}` : ""}</div>` : d.run_id ? `<div class="muted">${esc(d.run_id)}</div>` : ""}</td><th>판정</th><td><span class="tag ${d.result}">${d.result}</span> ${d.unknown_reason ? esc(d.unknown_reason) : ""}</td></tr>
         <tr><th>지금 위치</th><td>${esc(d.state_label)}</td><th>팔레트 · 칸</th><td class="mono">${d.pallet ? `${d.pallet} · ${d.slot}` : "–"}</td></tr>
         <tr><th>검사 각도</th><td class="mono">${num(d.angle_deg, 1)}°</td><th>적재 방향</th><td class="mono">${d.notch_err_deg != null ? num(d.notch_err_deg, 1) + "°" : "–"} ${d.slot_angle_ok === false ? '<span class="tag WARN">허용 범위 밖</span>' : d.slot_angle_ok ? '<span class="tag OK">범위 안</span>' : ""}</td></tr>
         <tr><th>검사</th><td class="mono">${hms(d.inspected_at)}</td><th>완료</th><td class="mono">${hms(d.finished_at)}${d.bin_estimated ? ' <span class="tag WARN">배출 추정</span>' : ""}</td></tr>

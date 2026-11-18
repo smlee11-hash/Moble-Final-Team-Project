@@ -11,9 +11,10 @@ namespace WaferMes.Services;
 ///  · 원판 추적 (투입 → 검사 → 받침 → 로봇 → 팔레트 칸 / 보조 벨트 → 마킹 → 수거함 → 반출)
 ///  · 알람 관리 (발생·확인·해제, 처리자)
 ///  · SPC (같은 다이 위치 N장 연속 불량): 기본은 경고만(SPC_WARN), SpcAutoHold=true면 공급 보류 명령 + 알람(SPC_HOLD)
-///  · 팔레트·도크 맵, AGV 배차 (만재 → SWAP, ACK 재전송·시간 초과, AGV 1대 → 대기열)
+///  · 팔레트·도크 맵 (칸마다 원판). AGV 배차는 별도 프로그램(agv/dispatcher)이 맡고 MES는 요청·조회만 (역할 분담 v2)
+///  · 로트: MES 웹에서 다음 로트 예약 → R1 착수 확인(LOT_ACTIVATE) 뒤 활성화. 이벤트의 lotNo·recipeVersion·cycleId로 귀속
 ///  · 설비 상태 구간 (SEMI E10 → OEE)
-///  · R1(라인 컨트롤러)과의 약속 (R1↔R6 운전 설계): STATE? 응답, 이벤트 저장 확인(EVENT_SAVED), 교체 요청(SWAP_REQUEST) 진행 보고, 원판 보류(HOLD_DISC)
+///  · R1(라인 컨트롤러)과의 약속 (R1↔R6 운전 설계): STATE? 응답, 이벤트 저장 확인(EVENT_SAVED), 원판 보류(HOLD_DISC)·실물 재검(분리 예약·회수)
 /// MQTT 메시지와 웹 명령이 동시에 와도 _gate 로 한 번에 하나씩 처리 → DB 경합 없음.
 /// </summary>
 public sealed partial class MesService
@@ -31,23 +32,27 @@ public sealed partial class MesService
     private int _cmdSeq;
     private long? _curEventId;
     private Rec _rec;                                        // 방금 Record 결과 (새것 / 같은 내용 재전송 / 충돌)
+    private JsonObject? _curP;                               // 지금 처리 중인 메시지 (원판 로트 귀속 확인용)
+    private string? _lotNoReply, _lotStatus;                 // EVENT_SAVED에 붙일 로트 번호·귀속 결과 (ASSIGNED / UNASSIGNED)
+    private bool _reconcile = true;                          // 다음 Tick에 반출된 팔레트의 원판 상태를 맞춤 (시작·재연결 때)
     private readonly List<(string Topic, object Body)> _after = [];   // 커밋이 끝난 뒤 보낼 응답·명령
 
     public bool MqttConnected { get; set; }
     public long Received { get; set; }
     public Dictionary<string, DateTime> LastSeen { get; } = [];
     public JsonObject AgvState { get; private set; } = [];
+    /// <summary>배차 프로그램 상태 (agv/dispatch/state)</summary>
+    public JsonObject DispatchState { get; private set; } = [];
     public int BinCount { get; private set; }
     public int MarkOutStreak { get; private set; }
-
-    private static readonly string[] Active = ["SENT", "ACKED", "RUNNING"];
 
     public MesService(MesOptions o, Db db, IMqttOut mqttOut, LiveHub live, Func<DateTime>? now = null)
     {
         O = o; Db = db; _out = mqttOut; _live = live; _now = now ?? (() => DateTime.Now);
         _spc = NewSpc();
         using var t = db.Begin();
-        var ids = t.Q<string>("SELECT cmd_id FROM agv_tasks").Concat(t.Q<string>("SELECT cmd_id FROM holds WHERE cmd_id IS NOT NULL"));
+        var ids = t.Q<string>("SELECT cmd_id FROM agv_tasks").Concat(t.Q<string>("SELECT cmd_id FROM holds WHERE cmd_id IS NOT NULL"))
+            .Concat(t.Q<string>("SELECT release_cmd_id FROM holds WHERE release_cmd_id IS NOT NULL"));   // 재시작 후 명령 ID가 겹치지 않게
         _cmdSeq = ids.Select(i => CmdNo().Match(i ?? "")).Where(m => m.Success).Select(m => int.Parse(m.Groups[1].Value)).DefaultIfEmpty(0).Max();
         var lastEmpty = t.Scalar<DateTime?>("SELECT MAX(ts) FROM events WHERE name='BIN_EMPTIED'");
         BinCount = (int)(t.Scalar<long?>("SELECT COUNT(*) FROM discs WHERE state='IN_BIN'" + (lastEmpty.HasValue ? " AND finished_at > @t" : ""),
@@ -134,12 +139,14 @@ public sealed partial class MesService
             var now = TsOf(p);
             _curEventId = null;
             _rec = Rec.New;
+            _lotNoReply = _lotStatus = null;
             Normalize(p);
             if (topic is Topics.LineReq or Topics.LineMesCmd) { LastSeen["line"] = Now; OnRequest(ReqOf(p), now); return 0; }
             var eventId = EventIdOf(p);
             var mark = _after.Count;
             try
             {
+                _curP = p;
                 Process(topic, parts, p, now);
             }
             catch (Exception ex) when (eventId != null)
@@ -149,10 +156,18 @@ public sealed partial class MesService
                 Console.Error.WriteLine($"[MES] 이벤트 {eventId} 저장 실패: {ex.GetBaseException().Message}");
                 return 0;
             }
+            finally { _curP = null; }
             if (eventId != null)
             {
                 if (_rec == Rec.Conflict) Reply("EVENT_CONFLICT", ("eventId", eventId), ("reason", "같은 이벤트 ID에 다른 내용 — 처음 저장한 내용을 유지"));
-                else Reply("EVENT_SAVED", ("eventId", eventId), ("runId", RunOf(p)), ("duplicate", _rec == Rec.Duplicate));
+                else
+                {
+                    var kv = new List<(string K, JsonNode? V)> { ("eventId", eventId), ("runId", RunOf(p)), ("duplicate", _rec == Rec.Duplicate) };
+                    if (CycleOf(p) is { } cyc) kv.Add(("cycleId", cyc));
+                    if (_lotNoReply != null) kv.Add(("lotNo", _lotNoReply));
+                    if (_lotStatus != null) kv.Add(("lotStatus", _lotStatus));   // UNASSIGNED = 저장은 됐고 MES에서 로트 귀속 확인 필요 → R1은 재전송하지 않음
+                    Reply("EVENT_SAVED", kv.ToArray());
+                }
             }
             return 0;
         });
@@ -183,11 +198,16 @@ public sealed partial class MesService
             {
                 if (Record(t, topic, "line", "CMD_" + (p.Str("result") ?? "ACK").ToUpperInvariant(), p, now)) OnCmdAck(t, p, now);
             }
-            else if (topic == Topics.AgvEvent)
+            else if (topic == Topics.AgvDispatchEvent)
             {
-                LastSeen["agv"] = Now;
-                var name = (p.Str("name") ?? "").ToUpperInvariant();
-                if (Record(t, topic, "agv", "AGV_" + name, p, now)) OnAgvEvent(t, name, p, now);
+                LastSeen["dispatcher"] = Now;
+                OnDispatchEvent(t, p);
+            }
+            else if (topic == Topics.AgvDispatchState)
+            {
+                LastSeen["dispatcher"] = Now;
+                DispatchState = p;
+                Notify("dispatcher", ("state", p.DeepClone()));
             }
             else if (topic == Topics.AgvState)
             {
@@ -203,6 +223,11 @@ public sealed partial class MesService
     private static string EquipOf(JsonObject p) => (p.Str("equip") ?? p.Str("source") ?? "line").ToLowerInvariant();
     private static string? EventIdOf(JsonObject p) => p.Str("eventId") ?? p.Str("event_id");
     private static string? RunOf(JsonObject p) => p.Str("runId") ?? p.Str("run_id");
+    private static string? LotNoOf(JsonObject p) => p.Str("lotNo") ?? p.Str("lot_no");
+    /// <summary>v2 형식(lotNo·cycleId·recipeVersion이 있음)이면 runId는 '운전 회차'</summary>
+    private static bool IsV2(JsonObject p) => p["lotNo"] != null || p["lot_no"] != null || p["cycleId"] != null || p["recipeVersion"] != null;
+    /// <summary>원판 한 장의 처리 건 ID: v2는 cycleId, 예전 형식은 runId (그때는 runId가 '한 번 투입' 뜻)</summary>
+    private static string? CycleOf(JsonObject p) => p.Str("cycleId") ?? p.Str("cycle_id") ?? (IsV2(p) ? null : RunOf(p));
 
     [GeneratedRegex(@"^([A-Za-z]+)(\d+)$")] private static partial Regex DockSlot();
 
@@ -254,7 +279,7 @@ public sealed partial class MesService
             if (t.Scalar<long?>("SELECT id FROM events WHERE msg_key=@key", new { key }) != null) return false;
         }
         else key = Sha1($"{topic}|{name}|{Guid.NewGuid()}");
-        var lot = CurrentLot(t, false);
+        var lot = LotNoOf(p) is { } ln ? t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln }) : CurrentLot(t, false);
         _curEventId = t.Insert("""
             INSERT INTO events(ts,topic,equip,name,disc_no,lot_id,payload,msg_key)
             VALUES(@now,@topic,@equip,@name,@disc,@lot,@body,@key)
@@ -282,7 +307,32 @@ public sealed partial class MesService
         return lot ?? (create ? NewLot(t, null, null, null, auto: true) : null);
     }
 
-    private Lot NewLot(Tx t, long? recipeId, int? qty, string? op, bool auto = false)
+    /// <summary>다음 로트로 예약된(적용 대기) 로트 — 한 번에 하나</summary>
+    private static Lot? PendingLot(Tx t) => t.One<Lot>("SELECT * FROM lots WHERE status='PENDING' ORDER BY id DESC LIMIT 1");
+
+    /// <summary>이 메시지의 로트. lotNo가 있으면 그 로트(이미 끝난 로트도), 없으면 지금 진행 중인 로트 (예전 형식).
+    /// 모르는 로트 번호면 null + '귀속 확인 필요'(UNASSIGNED).</summary>
+    private Lot? ResolveLot(Tx t, JsonObject p, bool create)
+    {
+        if (LotNoOf(p) is not { } ln) return CurrentLot(t, create);
+        _lotNoReply = ln;
+        var lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln });
+        if (lot is { Status: "RUN" or "DONE" }) { _lotStatus ??= "ASSIGNED"; return lot; }
+        _lotStatus = "UNASSIGNED";   // 없는 번호 · 아직 활성화 전(PENDING) · 취소된 로트
+        return null;
+    }
+
+    /// <summary>이미 있는 원판에 다른 로트 번호가 오면 '귀속 확인 필요'로 표시 (처음 로트는 그대로)</summary>
+    private void CheckLot(Tx t, Disc d, string lotNo)
+    {
+        _lotNoReply = lotNo;
+        var lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotNo", new { lotNo });
+        string? bad = lot is not { Status: "RUN" or "DONE" } ? "UNKNOWN_LOT" : d.LotId != lot.Id ? "LOT_MISMATCH" : null;
+        if (bad != null) d.LotCheck ??= bad;
+        _lotStatus = d.LotCheck == null ? _lotStatus ?? "ASSIGNED" : "UNASSIGNED";
+    }
+
+    private Lot NewLot(Tx t, long? recipeId, int? qty, string? op, bool auto = false, bool pending = false, string? reqId = null)
     {
         var now = Now;
         var r = recipeId.HasValue ? t.One<Recipe>("SELECT * FROM recipes WHERE id=@recipeId", new { recipeId })
@@ -293,12 +343,14 @@ public sealed partial class MesService
             ideal_cycle_s = r.IdealCycleS, @params = Json.Node(r.Params),
         });
         var lotNo = $"{(auto ? "AUTO" : "L")}-{now:yyMMdd-HHmmss}";
+        for (var i = 2; t.Scalar<long?>("SELECT id FROM lots WHERE lot_no=@lotNo", new { lotNo }) != null; i++)
+            lotNo = $"{(auto ? "AUTO" : "L")}-{now:yyMMdd-HHmmss}-{i}";   // 같은 초에 예약·취소·예약을 해도 번호가 겹치지 않게
+        var status = pending ? "PENDING" : "RUN";
         var id = t.Insert("""
-            INSERT INTO lots(lot_no,recipe_id,recipe_snapshot,planned_qty,status,started_at,fed_count,operator)
-            VALUES(@lotNo,@rid,@snap,@qty,'RUN',@now,0,@op)
-            """, new { lotNo, rid = r?.Id, snap, qty, now, op });
-        _spc = NewSpc();
-        _spcLot = id;
+            INSERT INTO lots(lot_no,recipe_id,recipe_snapshot,planned_qty,status,started_at,fed_count,operator,reserved_at,req_id)
+            VALUES(@lotNo,@rid,@snap,@qty,@status,@now,0,@op,@reserved,@reqId)
+            """, new { lotNo, rid = r?.Id, snap, qty, status, now, op, reserved = pending ? now : (DateTime?)null, reqId });
+        if (!pending) { _spc = NewSpc(); _spcLot = id; }
         Dirty("lot", "kpi");
         return t.One<Lot>("SELECT * FROM lots WHERE id=@id", new { id })!;
     }
@@ -307,23 +359,24 @@ public sealed partial class MesService
     private Disc? ActiveDisc(Tx t, int? no) => no == null ? null : t.One<Disc>(
         "SELECT * FROM discs WHERE disc_no=@no AND state NOT IN @fin ORDER BY id DESC LIMIT 1", new { no, fin = DiscState.Final });
 
-    /// <summary>runId(공정 건 ID)가 오면 그것으로, 없으면 번호로 라인 안의 원판을 찾음</summary>
+    /// <summary>처리 건 ID(v2 cycleId · 예전 runId)가 오면 그것으로 (이미 끝난 원판의 늦은 결과도 찾음), 없으면 번호로 라인 안의 원판을 찾음</summary>
     private Disc? DiscOf(Tx t, JsonObject p)
     {
-        if (RunOf(p) is { } run && t.One<Disc>("SELECT * FROM discs WHERE run_id=@run ORDER BY id DESC LIMIT 1", new { run }) is { } d) return d;
+        if (CycleOf(p) is { } cyc && t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc }) is { } d) return d;
         return ActiveDisc(t, p.Int("disc"));
     }
 
     private void SaveDisc(Tx t, Disc d) => t.Exec("""
         UPDATE discs SET result=@Result, unknown_reason=@UnknownReason, state=@State, station_angle_deg=@StationAngleDeg,
           pallet_code=@PalletCode, slot_no=@SlotNo, notch_err_deg=@NotchErrDeg, finished_at=@FinishedAt, on_hold=@OnHold,
-          slot_angle_ok=@SlotAngleOk, bin_estimated=@BinEstimated
+          slot_angle_ok=@SlotAngleOk, bin_estimated=@BinEstimated, lot_id=@LotId, lot_check=@LotCheck
         WHERE id=@Id
         """, d);
 
     /// <summary>원판이 바뀌면: 이벤트에 원판 연결 + WPF용 유지 메시지 + 화면 알림</summary>
     private void Touch(Tx t, Disc d, string label)
     {
+        if (_curP != null && LotNoOf(_curP) is { } ln) CheckLot(t, d, ln);
         SaveDisc(t, d);
         if (_curEventId.HasValue)
             t.Exec("UPDATE events SET disc_id=@d, lot_id=COALESCE(lot_id,@l) WHERE id=@e AND disc_id IS NULL",
@@ -336,8 +389,9 @@ public sealed partial class MesService
     private void OnLineEvent(Tx t, string equip, string name, JsonObject p, DateTime now)
     {
         var no = p.Int("disc");
-        // 로트는 생산 이벤트(투입·검사)가 올 때만 자동으로 만든다 (로트 끝난 뒤 팔레트 반납 등으로 빈 로트가 생기지 않게)
-        var lot = CurrentLot(t, create: name is "EXIT_IR" or "INSPECTED" or "INSPECT_FAIL");
+        // v2: 이벤트에 lotNo가 있으면 그 로트에 기록 (로트가 바뀐 뒤 늦게 온 결과도 원래 로트로).
+        // lotNo가 없는 예전 형식이면 진행 중 로트. 로트는 생산 이벤트(투입·검사)가 올 때만 자동으로 만든다 (안전장치)
+        var lot = ResolveLot(t, p, create: name is "EXIT_IR" or "INSPECTED" or "INSPECT_FAIL");
         var text = Names.EventKo.GetValueOrDefault(name, name);
 
         switch (name)
@@ -353,10 +407,10 @@ public sealed partial class MesService
 
             case "INSPECTED" or "INSPECT_FAIL":
             {
-                var d = CreateDisc(t, lot, name, p, now);
-                text = $"검사 {d.Result}";
+                var d = CreateDisc(t, lot, name, p, now, out var again);
+                text = again ? $"검사 {d.Result} (같은 처리 건 다시 받음)" : $"검사 {d.Result}";
                 Touch(t, d, text);
-                if (d.Result is "OK" or "NG") SpcCheck(t, lot, d, now);
+                if (!again && d.Result is "OK" or "NG") SpcCheck(t, lot, d, now);
                 break;
             }
 
@@ -467,7 +521,8 @@ public sealed partial class MesService
                     t.Exec("UPDATE pallets SET status='FULL', updated_at=@now WHERE id=@id", new { now, id = pal.Id });
                     Dirty("pallets");
                     text = $"팔레트 만재 {pal.Code}@{pal.Dock}";
-                    if (O.Agv.AutoDispatch && pal.Dock != null) DispatchSwap(t, pal.Dock, "AUTO");
+                    if (O.Agv.AutoDispatch && pal.Dock != null)   // 예전 방식: 만재만 보고 배차 → 배차 프로그램에 요청
+                        RequestDispatch(new JsonObject { ["cmd"] = "DISPATCH", ["dock"] = pal.Dock, ["trigger"] = "AUTO", ["by"] = "mes" });
                 }
                 break;
             }
@@ -486,11 +541,20 @@ public sealed partial class MesService
                 break;
             }
 
-            case "PALLET_RETURNED":
-                ReturnPallet(t, p.Str("pallet"), p.Str("dock"), now);
+            case "PALLET_RETURNED":   // 빈 팔레트 반납은 배차 프로그램이 처리 (팔레트 위치·예비 관리)
+                RequestDispatch(new JsonObject { ["cmd"] = "RETURN_PALLET", ["pallet"] = p.Str("pallet"), ["dock"] = p.Str("dock"), ["by"] = "line" });
+                text = $"빈 팔레트 반납 요청 {p.Str("pallet")}";
                 break;
 
-            case "DRAIN_DONE" or "LOT_END":
+            case "DRAIN_DONE":   // v2: 비우기 완료는 로트를 끝내지 않음. 로트는 R1의 착수 확인(LOT_ACTIVATE) 때 바뀜
+                text = "비우기 완료";
+                break;
+
+            case ReqNames.DiscSeparated or ReqNames.SeparateFailed:
+                text = OnSeparation(t, name, p, now);
+                break;
+
+            case "LOT_END":
                 if (lot is { Status: "RUN" })
                 {
                     t.Exec("UPDATE lots SET status='DONE', ended_at=@now WHERE id=@id", new { now, id = lot.Id });
@@ -524,9 +588,13 @@ public sealed partial class MesService
         Notify("event", ("equip", equip), ("name", name), ("disc", no), ("text", text), ("payload", p.DeepClone()));   // 3D 화면이 위치·칸 번호를 씀
     }
 
-    private Disc CreateDisc(Tx t, Lot? lot, string name, JsonObject p, DateTime now)
+    private Disc CreateDisc(Tx t, Lot? lot, string name, JsonObject p, DateTime now, out bool again)
     {
         var no = p.Int("disc");
+        var cyc = CycleOf(p);
+        // 같은 처리 건의 검사 결과가 다시 옴 (다른 eventId로 재전송 등) → 새로 만들지 않음
+        again = cyc != null && t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc }) is not null;
+        if (again) return t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc })!;
         var passNo = no == null ? 1 : 1 + (int)(t.Scalar<long?>("SELECT COUNT(*) FROM discs WHERE disc_no=@no", new { no }) ?? 0);
         // 같은 번호가 아직 라인 안에 있다고 기록돼 있으면 → 앞의 것은 유실로 정리
         var old = ActiveDisc(t, no);
@@ -563,10 +631,12 @@ public sealed partial class MesService
         {
             LotId = lot?.Id, DiscNo = no, PassNo = passNo, Result = result, UnknownReason = reason,
             State = DiscState.Inspected, AngleDeg = p.Dbl("angle_deg"), InspectedAt = now, RunId = RunOf(p),
+            CycleId = cyc, RecipeVersion = p.Int("recipeVersion") ?? p.Int("recipe_version"),
+            LotCheck = LotNoOf(p) != null && lot == null ? "UNKNOWN_LOT" : null,
         };
         disc.Id = t.Insert("""
-            INSERT INTO discs(lot_id,disc_no,pass_no,result,unknown_reason,state,angle_deg,inspected_at,on_hold,run_id,bin_estimated)
-            VALUES(@LotId,@DiscNo,@PassNo,@Result,@UnknownReason,@State,@AngleDeg,@InspectedAt,0,@RunId,0)
+            INSERT INTO discs(lot_id,disc_no,pass_no,result,unknown_reason,state,angle_deg,inspected_at,on_hold,run_id,bin_estimated,cycle_id,recipe_version,lot_check)
+            VALUES(@LotId,@DiscNo,@PassNo,@Result,@UnknownReason,@State,@AngleDeg,@InspectedAt,0,@RunId,0,@CycleId,@RecipeVersion,@LotCheck)
             """, disc);
         foreach (var d in dies)
         {
@@ -636,27 +706,7 @@ public sealed partial class MesService
                 $"{d.DiscNo}번 {d.PalletCode}-{d.SlotNo} 방향 허용 범위 밖 {d.NotchErrDeg:+0.0;-0.0}° (적재는 완료)", autoClear: true);
     }
 
-    /// <summary>작업자가 반출된 팔레트를 비워 예비 도크에 둠 (PALLET_RETURNED)</summary>
-    private Pallet? ReturnPallet(Tx t, string? code, string? dock, DateTime now)
-    {
-        var pal = code != null ? t.One<Pallet>("SELECT * FROM pallets WHERE code=@code", new { code })
-                               : t.One<Pallet>("SELECT * FROM pallets WHERE status='SHIPPED' ORDER BY updated_at LIMIT 1");
-        if (pal == null) return null;
-        if (dock == null)
-        {
-            var used = t.Q<string>("SELECT dock FROM pallets WHERE dock IS NOT NULL").ToHashSet();
-            dock = O.Line.SpareDocks.FirstOrDefault(d => !used.Contains(d));
-        }
-        t.Exec("UPDATE pallet_slots SET emptied_at=@now WHERE pallet_id=@id AND emptied_at IS NULL", new { now, id = pal.Id });
-        t.Exec("UPDATE pallets SET dock=@dock, status='SPARE', updated_at=@now WHERE id=@id", new { dock, now, id = pal.Id });
-        if (t.Exec("UPDATE alarms SET cleared_at=@now WHERE code='AGV_NO_SPARE' AND cleared_at IS NULL", new { now }) > 0) Dirty("alarms");
-        Dirty("pallets");
-        PumpAgv(t);   // 예비가 없어 기다리던 배차를 다시 시도
-        pal.Dock = dock;
-        return pal;
-    }
-
-    // ───────────────────────── R1 요청 (line/req) ─────────────────────────
+    // ───────────────────────── R1 요청 (line/req · line/mes/cmd) ─────────────────────────
     /// <summary>JSON {"type":"STATE?","reqId":"req-1"} 또는 글자 "STATE? req-1" · "SWAP_REQUEST swap-9 A" 둘 다 받음</summary>
     private static JsonObject ReqOf(JsonObject p)
     {
@@ -678,8 +728,10 @@ public sealed partial class MesService
             case "STATE?" or "STATE":
                 Reply("STATE", ("reqId", ReqIdOf(p)), ("mesOnline", true), ("dbWritable", DbWritable()), ("agvState", AgvStateCode()));
                 break;
-            case "SWAP_REQUEST":
-                SwapRequest(p, now);
+            case "SWAP_REQUEST" or "SWAP_STATUS?":
+                break;   // AGV 교체는 배차 프로그램(agv/dispatcher)이 같은 토픽을 구독해서 답함 → MES는 답하지 않음
+            case ReqNames.LotActivate:
+                ActivateLot(p, now);
                 break;
             default:
                 Reply("REQ_ERR", ("reqId", ReqIdOf(p)), ("reason", $"UNKNOWN_REQUEST {type}"));
@@ -702,225 +754,119 @@ public sealed partial class MesService
         catch { return false; }
     }
 
-    /// <summary>NOT_CONFIGURED(연동 전) · BUSY(작업 중) · UNKNOWN(상태 소식 끊김) · IDLE …</summary>
+    // ───────────────────────── 로트 활성화 (R1 착수 확인 뒤) ─────────────────────────
+    /// <summary>R1: WPF 착수 → 라인 비움·R2·R3·R5 새 레시피 적용 확인 → LOT_ACTIVATE.
+    /// MES는 기존 로트 종료 + 예약 로트 활성화를 한 번에 반영하고 같은 요청 ID로 답한 뒤 mes/lot 발행.
+    /// 같은 요청 ID를 다시 받으면 다시 활성화하지 않고 같은 결과를 답함.</summary>
+    private void ActivateLot(JsonObject p, DateTime now)
+    {
+        var cid = ReqIdOf(p);
+        var want = LotNoOf(p);
+        using var t = Db.BeginWrite();
+        Record(t, Topics.LineMesCmd, "line", ReqNames.LotActivate, p, now);
+        if (cid != null && t.One<Lot>("SELECT * FROM lots WHERE activate_cmd_id=@cid", new { cid }) is { } done)
+        {
+            Reply(ReqNames.LotActivated, ("cmdId", cid), ("lotNo", done.LotNo), ("recipeVersion", RecipeVersionOf(done)), ("again", true));
+            t.Commit();
+            return;
+        }
+        var pend = PendingLot(t);
+        if (pend == null)
+        {
+            Reply(ReqNames.LotErr, ("cmdId", cid), ("lotNo", want), ("reason", "NO_PENDING_LOT"));
+            t.Commit();
+            return;
+        }
+        if (want != null && want != pend.LotNo)
+        {
+            Reply(ReqNames.LotErr, ("cmdId", cid), ("lotNo", want), ("pendingLotNo", pend.LotNo), ("reason", "LOT_MISMATCH"));
+            t.Commit();
+            return;
+        }
+        var prev = DoActivate(t, pend, cid, now);
+        t.Commit();
+        Reply(ReqNames.LotActivated, ("cmdId", cid), ("lotNo", pend.LotNo), ("recipeVersion", RecipeVersionOf(pend)), ("prevLotNo", prev?.LotNo));
+    }
+
+    /// <summary>진행 중 로트(있으면) 종료 + 예약 로트 활성화를 같은 트랜잭션에서</summary>
+    private Lot? DoActivate(Tx t, Lot pend, string? cid, DateTime now)
+    {
+        var prev = CurrentLot(t, false);
+        t.Exec("UPDATE lots SET status='DONE', ended_at=@now WHERE status='RUN'", new { now });
+        t.Exec("UPDATE lots SET status='RUN', started_at=@now, activate_cmd_id=@cid WHERE id=@Id", new { now, cid, pend.Id });
+        _spc = NewSpc();
+        _spcLot = pend.Id;
+        Dirty("lot", "kpi");
+        Notify("lot", ("lot_no", pend.LotNo), ("text", $"로트 {pend.LotNo} 적용" + (prev != null ? $" (이전 로트 {prev.LotNo} 종료)" : "")));
+        return prev;
+    }
+
+    private static int? RecipeVersionOf(Lot l) => Json.Node(l.RecipeSnapshot) is JsonObject s ? s.Int("version") : null;
+
+    // ───────────────────────── AGV 배차 프로그램과 연결 ─────────────────────────
+    // 배차(대기열·예비 팔레트·AGV 명령·재전송·R1 교체 응답)는 agv/dispatcher 가 따로 실행하며 맡는다.
+    // MES는 배차를 요청하고(웹 버튼·자동 배차·반납), 배차 프로그램의 알림을 받아 화면·원판 상태를 갱신한다.
+
+    /// <summary>배차 프로그램에 요청 (커밋 뒤 발행). 요청 ID는 MES 명령 번호</summary>
+    private string RequestDispatch(JsonObject body)
+    {
+        var cid = NextCmdId();
+        body["cmdId"] = cid;
+        body["ts"] = Fmt.IsoMs(Now);
+        Later(Topics.AgvDispatchCmd, body);
+        return cid;
+    }
+
+    /// <summary>배차 프로그램이 살아 있는가 (agv/dispatch/state 가 최근에 옴 + online)</summary>
+    public bool DispatcherOnline() =>
+        LastSeen.TryGetValue("dispatcher", out var seen) && (Now - seen).TotalSeconds <= O.Agv.StateStaleS && DispatchState.Bool("online") != false;
+
+    /// <summary>R1 STATE? 응답용. 규격: IDLE / BUSY / NOT_CONFIGURED / UNKNOWN 만. 배차 프로그램이 보낸 값을 씀</summary>
     public string AgvStateCode()
     {
         if (!O.Agv.Enabled) return "NOT_CONFIGURED";
-        try
-        {
-            using var t = Db.Begin();
-            if (t.Scalar<long?>("SELECT id FROM agv_tasks WHERE status IN @Active LIMIT 1", new { Active }) != null) return "BUSY";
-        }
-        catch { return "UNKNOWN"; }
-        if (!LastSeen.TryGetValue("agv", out var seen) || (Now - seen).TotalSeconds > O.Agv.StateStaleS) return "UNKNOWN";
-        var st = (AgvState.Str("state") ?? "").ToUpperInvariant();
-        return st switch { "IDLE" or "READY" => "IDLE", "BUSY" or "RUN" or "MOVING" => "BUSY", _ => "UNKNOWN" };   // 규격: IDLE/BUSY/NOT_CONFIGURED/UNKNOWN 만
+        if (!DispatcherOnline()) return "UNKNOWN";   // 배차 프로그램이 꺼졌거나 소식이 끊김
+        var st = (DispatchState.Str("agv_state") ?? "").ToUpperInvariant();
+        return st is "IDLE" or "BUSY" or "NOT_CONFIGURED" ? st : "UNKNOWN";
     }
 
-    /// <summary>R1: "A 네 칸 다 참 + 로봇이 A 구역 벗어남" → SWAP_REQUEST swap-9 A. 같은 ID가 다시 오면 지금 상태를 다시 답함.</summary>
-    private void SwapRequest(JsonObject p, DateTime now)
+    /// <summary>agv/dispatch/event: 배차 프로그램이 DB를 바꿨다는 알림 → 화면 갱신, 반출된 팔레트의 원판은 '반출됨'</summary>
+    private void OnDispatchEvent(Tx t, JsonObject p)
     {
-        var swapId = p.Str("jobId") ?? p.Str("swapId") ?? p.Str("reqId") ?? p.Str("id");
-        var dock = p.Str("dock")?.ToUpperInvariant();
-        if (swapId == null) { Reply("SWAP_ERR", ("swapId", null), ("dock", dock), ("reason", "MISSING_JOB_ID")); return; }
-        using var t = Db.BeginWrite();
-        Record(t, Topics.LineReq, "line", "SWAP_REQUEST", p, now);
-        var old = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE req_id=@swapId ORDER BY id DESC LIMIT 1", new { swapId });
-        if (old != null) { SwapStatus(old, again: true); t.Commit(); return; }
-        if (O.Line.Kind(dock) != "LINE") { Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "INVALID_DOCK")); t.Commit(); return; }
-        if (!O.Agv.Enabled) { Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "AGV_NOT_CONFIGURED")); t.Commit(); return; }
-        t.Exec("UPDATE pallets SET status='FULL', updated_at=@now WHERE dock=@dock AND status='FILLING'", new { now, dock });
-        DispatchSwap(t, dock!, "R1", swapId);
-        t.Commit();
-        Notify("event", ("equip", "line"), ("name", "SWAP_REQUEST"), ("disc", null), ("text", $"R1 교체 요청 {swapId} 도크 {dock}"));
-    }
-
-    private static string SwapIdOf(AgvTask task) => task.ReqId ?? task.CmdId;
-
-    /// <summary>교체 작업의 지금 상태를 R1에 다시 알림 (같은 ID 재요청·조회 때)</summary>
-    private void SwapStatus(AgvTask task, bool again)
-    {
-        var id = SwapIdOf(task);
-        switch (task.Status)
+        Dirty("pallets", "alarms", "kpi");
+        switch ((p.Str("type") ?? "").ToLowerInvariant())
         {
-            case "DONE": Reply("SWAP_DONE", ("swapId", id), ("dock", task.Dock), ("fullRemoved", true), ("emptyPlaced", true)); break;
-            case "ERR": Reply("SWAP_ERR", ("swapId", id), ("dock", task.Dock), ("reason", SwapErrReason(task)), ("detail", task.Error), ("lastStage", LastStage(task)), ("agvStep", task.Step)); break;
+            case "task":
+                Notify("agv_task", ("cmd_id", p.Str("cmd_id")), ("status", p.Str("status")), ("step", p.Str("step")), ("event", p.Str("event")),
+                    ("dock", p.Str("dock")), ("full", p.Str("full")), ("spare", p.Str("spare")), ("spare_dock", p.Str("spare_dock")),
+                    ("text", p.Str("text")));
+                break;
+            case "alarm":
+                Notify("alarm", ("code", p.Str("code")), ("level", p.Str("level")), ("state", "RAISED"), ("text", p.Str("text")));
+                break;
+            case "shipped":
+                ShipDiscs(t, p.Str("pallet"));
+                if (p.Str("text") is { } st) Notify("agv_task", ("text", st));
+                break;
             default:
-                Reply("SWAP_ACK", ("swapId", id), ("dock", task.Dock), ("again", again));
-                Reply("SWAP_PROGRESS", ("swapId", id), ("dock", task.Dock), ("step", ProgressStep(task)), ("agvStep", task.Step));
+                if (p.Str("text") is { } tx) Notify("agv_task", ("text", tx));
                 break;
         }
     }
 
-    private static string ProgressStep(AgvTask task) => task.Status switch
+    /// <summary>반출(SHIPPED)된 팔레트에 들어 있는 원판을 '반출됨'으로. code가 없으면 전부 맞춤 (MES가 꺼져 있던 동안의 반출도 정리)</summary>
+    private void ShipDiscs(Tx t, string? code)
     {
-        "QUEUED" => "WAITING_AGV",
-        "WAIT_SPARE" => "WAITING_EMPTY_PALLET",
-        _ when task.FullRemovedAt != null => "FULL_REMOVED",
-        _ => "DISPATCHED",
-    };
-
-    /// <summary>SWAP_ERR의 마지막으로 확인된 단계 (만재 반출까지 확인됐으면 FULL_REMOVED)</summary>
-    private static string LastStage(AgvTask task) => task.FullRemovedAt != null ? "FULL_REMOVED" : task.Status == "QUEUED" ? "WAITING_AGV" : "DISPATCHED";
-
-    private static string SwapErrReason(AgvTask task) =>
-        task.Error?.StartsWith("ACK") == true ? "AGV_NO_RESPONSE"
-        : task.FullRemovedAt != null ? "EMPTY_PLACEMENT_FAILED" : "FULL_REMOVAL_FAILED";
-
-    // ───────────────────────── AGV 배차 ─────────────────────────
-    /// <summary>배차 요청 → 대기열. AGV는 1대 → 한 번에 한 작업만 보내고 나머지는 QUEUED (예비 팔레트 이중 배정 방지).</summary>
-    private AgvTask DispatchSwap(Tx t, string dock, string trigger, string? reqId = null)
-    {
-        var open = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE dock=@dock AND status IN @st",
-            new { dock, st = new[] { "QUEUED", "WAIT_SPARE", "SENT", "ACKED", "RUNNING" } });
-        if (open != null)
-        {   // 이미 이 도크 교환이 진행 중 (예: 웹 버튼으로 먼저 시작) → R1의 ID를 붙이고 지금 상태를 답함
-            if (reqId != null && open.ReqId == null) { t.Exec("UPDATE agv_tasks SET req_id=@reqId WHERE id=@Id", new { reqId, open.Id }); open.ReqId = reqId; }
-            SwapStatus(open, again: false);
-            return open;
-        }
-        var full = t.One<Pallet>("SELECT * FROM pallets WHERE dock=@dock", new { dock });
-        var task = new AgvTask { CmdId = NextCmdId(), Dock = dock, FullPallet = full?.Code, TriggerSrc = trigger, CreatedAt = Now, ReqId = reqId };
-        task.Id = t.Insert("""
-            INSERT INTO agv_tasks(cmd_id,cmd,dock,full_pallet,trigger_src,status,retries,created_at,req_id)
-            VALUES(@CmdId,'SWAP',@Dock,@FullPallet,@TriggerSrc,'QUEUED',0,@CreatedAt,@ReqId)
-            """, task);
-        var how = trigger switch { "AUTO" => "자동", "R1" => $"R1 {reqId}", _ => "버튼" };
-        Notify("agv_task", ("cmd_id", task.CmdId), ("status", task.Status), ("dock", dock),
-            ("text", $"AGV 배차 요청 {task.CmdId} ({how}) 도크 {dock} {task.FullPallet}"));
-        Reply("SWAP_ACK", ("swapId", SwapIdOf(task)), ("dock", dock), ("cmdId", task.CmdId), ("fullPallet", task.FullPallet));
-        PumpAgv(t);
-        var cur = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE id=@Id", task)!;
-        if (cur.Status == "QUEUED")   // AGV가 다른 도크 교환 중
-            Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(cur)), ("dock", dock), ("step", "WAITING_AGV"));
-        return cur;
-    }
-
-    /// <summary>AGV가 비어 있으면 대기열 맨 앞 작업에 예비 팔레트를 정해 보냄</summary>
-    private void PumpAgv(Tx t)
-    {
-        if (t.Scalar<long?>("SELECT id FROM agv_tasks WHERE status IN @Active LIMIT 1", new { Active }) != null) return;
-        var task = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') ORDER BY id LIMIT 1");
-        if (task == null) return;
-        var spare = t.One<Pallet>("SELECT * FROM pallets WHERE status='SPARE' AND dock IN @docks ORDER BY updated_at LIMIT 1",
-            new { docks = O.Line.SpareDocks.ToArray() });
-        if (spare == null)
+        var sql = """
+            SELECT d.* FROM discs d JOIN pallet_slots s ON s.disc_id = d.id JOIN pallets p ON p.id = s.pallet_id
+            WHERE s.emptied_at IS NULL AND p.status = 'SHIPPED' AND d.state = 'IN_PALLET'
+            """ + (code != null ? " AND p.code = @code" : "");
+        foreach (var d in t.Q<Disc>(sql, new { code }))
         {
-            if (task.Status != "WAIT_SPARE")
-            {
-                t.Exec("UPDATE agv_tasks SET status='WAIT_SPARE' WHERE id=@Id", task);
-                Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "WAITING_EMPTY_PALLET"));
-                RaiseAlarm(t, "AGV_NO_SPARE", "WARN", "MES", "agv", null,
-                    $"도크 {task.Dock} 교환 대기: 예비 빈 팔레트 없음 → 반출된 팔레트를 비워 반납하세요");
-            }
+            d.State = DiscState.Shipped;
+            SaveDisc(t, d);
+            Publish(Topics.MesDisc(d.DiscNo), DiscSummary(t, d), retain: true);
         }
-        else
-        {
-            task.SparePallet = spare.Code; task.SpareDock = spare.Dock;
-            t.Exec("UPDATE pallets SET status='RESERVED' WHERE id=@Id", spare);   // 다른 작업이 같은 예비를 고르지 못하게
-            SendAgv(t, task, Now);
-            Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "DISPATCHED"),
-                ("fullPallet", task.FullPallet), ("emptyPallet", task.SparePallet), ("emptyFrom", task.SpareDock));
-            Notify("agv_task", ("cmd_id", task.CmdId), ("status", "SENT"), ("dock", task.Dock), ("event", "SENT"),
-                ("full", task.FullPallet), ("spare", task.SparePallet), ("spare_dock", task.SpareDock),
-                ("text", $"AGV {task.CmdId} 출발: {task.FullPallet}→OUT, {task.SparePallet}({task.SpareDock})→{task.Dock}"));
-        }
-        Dirty("pallets");
-    }
-
-    private void SendAgv(Tx t, AgvTask task, DateTime now)
-    {
-        Publish(Topics.AgvCmd, new
-        {
-            id = task.CmdId, cmd = task.Cmd, dock = task.Dock, pallet = task.FullPallet, @out = O.Line.OutDock,
-            spare = task.SparePallet, spare_dock = task.SpareDock, ts = Fmt.IsoMs(now),
-        });
-        t.Exec("UPDATE agv_tasks SET status='SENT', sent_at=@now, spare_pallet=@SparePallet, spare_dock=@SpareDock, retries=@Retries WHERE id=@Id",
-            new { now, task.SparePallet, task.SpareDock, task.Retries, task.Id });
-    }
-
-    private void Unreserve(Tx t, AgvTask task)
-    {
-        if (task.SparePallet != null)
-            t.Exec("UPDATE pallets SET status='SPARE' WHERE code=@c AND status='RESERVED'", new { c = task.SparePallet });
-    }
-
-    private void OnAgvEvent(Tx t, string name, JsonObject p, DateTime now)
-    {
-        var task = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE cmd_id=@id", new { id = p.Str("id") });
-        if (task == null)
-        {
-            Notify("event", ("equip", "agv"), ("name", name), ("disc", null), ("text", $"AGV {name} (배차 번호 없음)"));
-            return;
-        }
-        switch (name)
-        {
-            case "ACK":
-                t.Exec("UPDATE agv_tasks SET status=CASE WHEN status='SENT' THEN 'ACKED' ELSE status END, acked_at=COALESCE(acked_at,@now) WHERE id=@Id",
-                    new { now, task.Id });
-                break;
-            case "AT_DOCK" or "LIFTED" or "DROPPED" or "MOVING" or "AT_OUT" or "AT_SPARE":
-                t.Exec("UPDATE agv_tasks SET status='RUNNING', step=@name WHERE id=@Id", new { name, task.Id });
-                if (name == "DROPPED" && task.Step == "AT_OUT" && task.FullRemovedAt == null)
-                {   // 반출 자리에 만재 팔레트를 내려놓음 = 만재 반출 확인
-                    t.Exec("UPDATE agv_tasks SET full_removed_at=@now WHERE id=@Id", new { now, task.Id });
-                    Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "FULL_REMOVED"));
-                }
-                if (name == "LIFTED")   // 들어 올린 팔레트는 도크에서 빠져 AGV 위로
-                    foreach (var (code, at) in new[] { (task.FullPallet, task.Dock), (task.SparePallet, task.SpareDock) })
-                        if (code != null && t.Exec("UPDATE pallets SET dock=NULL, status='MOVING' WHERE code=@code AND dock=@at",
-                                new { code, at }) > 0) break;
-                break;
-            case "DEST_OCCUPIED":
-                t.Exec("UPDATE agv_tasks SET step='WAIT_DEST' WHERE id=@Id", task);
-                RaiseAlarm(t, "AGV_DEST_OCCUPIED", "WARN", "AGV", "agv", null, "반출 자리에 팔레트가 있음 → 비워 주세요", autoClear: true);
-                Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "WAITING_OUT_SPACE"));
-                break;
-            case "NO_SPARE":
-                t.Exec("UPDATE agv_tasks SET step='NO_SPARE' WHERE id=@Id", task);
-                RaiseAlarm(t, "AGV_NO_SPARE", "WARN", "AGV", "agv", null, "AGV가 예비 팔레트를 못 찾음");
-                Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "WAITING_EMPTY_PALLET"));
-                break;
-            case "DONE":
-                AgvDone(t, task, now);
-                Reply("SWAP_DONE", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("fullRemoved", true), ("emptyPlaced", true), ("newPallet", task.SparePallet));
-                break;
-            case "ERR":
-                var err = Trunc(p.Str("reason") ?? p.Str("error") ?? "ERR", 100);
-                t.Exec("UPDATE agv_tasks SET status='ERR', error=@err, done_at=@now WHERE id=@Id", new { err, now, task.Id });
-                Unreserve(t, task);
-                RaiseAlarm(t, "AGV_FAIL", "ALARM", "AGV", "agv", null, $"AGV 교환 실패 {task.CmdId}: {err} — 팔레트 위치를 확인한 뒤 다시 요청하세요");
-                task.Error = err;
-                Reply("SWAP_ERR", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("reason", SwapErrReason(task)), ("detail", err), ("lastStage", LastStage(task)), ("agvStep", task.Step));
-                break;
-        }
-        if (name is "DONE" or "ERR") PumpAgv(t);   // 다음 대기 작업
-        Dirty("pallets");
-        var cur = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE id=@Id", task)!;
-        Notify("agv_task", ("cmd_id", cur.CmdId), ("status", cur.Status), ("step", cur.Step), ("event", name),
-            ("dock", cur.Dock), ("full", cur.FullPallet), ("spare", cur.SparePallet), ("spare_dock", cur.SpareDock),
-            ("text", $"AGV {cur.CmdId} {Names.AgvKo.GetValueOrDefault(name, name)}"));
-    }
-
-    private void AgvDone(Tx t, AgvTask task, DateTime now)
-    {
-        t.Exec("UPDATE agv_tasks SET status='DONE', step='DONE', done_at=@now WHERE id=@Id", new { now, task.Id });
-        if (task.FullPallet != null && t.One<Pallet>("SELECT * FROM pallets WHERE code=@c", new { c = task.FullPallet }) is { } pal)
-        {
-            t.Exec("UPDATE pallets SET dock=@out, status='SHIPPED', trips=trips+1, updated_at=@now WHERE id=@id",
-                new { @out = O.Line.OutDock, now, id = pal.Id });
-            var ids = t.Q<long>("SELECT disc_id FROM pallet_slots WHERE pallet_id=@id AND emptied_at IS NULL", new { id = pal.Id });
-            if (ids.Count > 0)
-            {
-                t.Exec("UPDATE discs SET state='SHIPPED' WHERE id IN @ids", new { ids });
-                foreach (var d in t.Q<Disc>("SELECT * FROM discs WHERE id IN @ids", new { ids }))
-                    Publish(Topics.MesDisc(d.DiscNo), DiscSummary(t, d), retain: true);
-            }
-        }
-        if (task.SparePallet != null)
-            t.Exec("UPDATE pallets SET dock=@dock, status='FILLING', updated_at=@now WHERE code=@c", new { dock = task.Dock, now, c = task.SparePallet });
-        t.Exec("UPDATE alarms SET cleared_at=@now WHERE code IN ('AGV_DEST_OCCUPIED','AGV_COMM_LOST') AND cleared_at IS NULL", new { now });
-        Dirty("alarms", "kpi");
     }
 
     // ───────────────────────── 설비 상태 ─────────────────────────
@@ -1062,9 +1008,9 @@ public sealed partial class MesService
             var h = t.One<Hold>("SELECT * FROM holds WHERE id=@id", new { id });
             if (h == null || h.ReleasedAt != null) return OpResult.Fail("이미 해제됐거나 없는 보류");
             var now = Now;
-            t.Exec("UPDATE holds SET released_at=@now, released_by=@by, release_note=@note WHERE id=@id",
-                new { now, by, note = string.IsNullOrEmpty(note) ? null : Trunc(note, 200), id });
             var cid = NextCmdId();
+            t.Exec("UPDATE holds SET released_at=@now, released_by=@by, release_note=@note, release_cmd_id=@cid WHERE id=@id",
+                new { now, by, note = string.IsNullOrEmpty(note) ? null : Trunc(note, 200), cid, id });
             if (h.RuleName == "DISC")
             {
                 LaterCmd(new JsonObject { ["id"] = cid, ["cmd"] = "RELEASE_DISC", ["holdId"] = h.CmdId, ["discNo"] = h.DiscNo, ["by"] = by, ["ts"] = Fmt.IsoMs(now) });
@@ -1098,7 +1044,7 @@ public sealed partial class MesService
             var why = string.IsNullOrWhiteSpace(reason) ? "확인 필요" : Trunc(reason.Trim(), 150);
             LaterCmd(new JsonObject
             {
-                ["id"] = cid, ["cmd"] = "HOLD_DISC", ["discNo"] = no, ["runId"] = d.RunId, ["reason"] = why, ["by"] = by, ["ts"] = Fmt.IsoMs(now),
+                ["id"] = cid, ["cmd"] = "HOLD_DISC", ["discNo"] = no, ["cycleId"] = d.CycleId, ["runId"] = d.RunId, ["reason"] = why, ["by"] = by, ["ts"] = Fmt.IsoMs(now),
             });
             t.Exec("""
                 INSERT INTO holds(rule_name,die,lot_id,disc_ids,detail,cmd_id,triggered_at,disc_no)
@@ -1114,42 +1060,186 @@ public sealed partial class MesService
         return r;
     }
 
-    /// <summary>line/cmd/ack: 보류 명령에 대한 R1의 판단 기록</summary>
+    /// <summary>line/mes/cmd/result: 보류·해제 명령에 대한 R1의 판단 기록</summary>
     private void OnCmdAck(Tx t, JsonObject p, DateTime now)
     {
         var res = (p.Str("result") ?? "ACK").ToUpperInvariant();
         if (res == "ACK") return;   // 받았다는 뜻일 뿐
-        var h = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@id", new { id = p.Str("cmdId") ?? p.Str("id") });
-        if (h == null) return;
+        var cid = p.Str("cmdId") ?? p.Str("id");
+        var h = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@cid", new { cid });
+        if (h == null)
+        {
+            // 해제 명령(RELEASE_DISC·RELEASE_FEED)의 결과는 해제 요청 ID로 옴 (R1 회신 2026-11-17)
+            var r = t.One<Hold>("SELECT * FROM holds WHERE release_cmd_id=@cid", new { cid });
+            if (r == null) return;
+            t.Exec("UPDATE holds SET release_ack=@res WHERE id=@Id", new { res = Trunc(res, 30), r.Id });
+            var what = r.RuleName == "DISC" ? $"{r.DiscNo}번 원판 보류 해제" : "공급 재개";
+            Notify("hold", ("disc", r.DiscNo), ("text", $"{what} 라인 응답: {(res == "DONE" ? "해제됨(라인 확인)" : res)}"));
+            return;
+        }
         var step = p.Str("step") ?? p.Str("holdPoint");
         var ack = Trunc(res + (step != null ? ":" + step : ""), 30);
         t.Exec("UPDATE holds SET ack_result=@ack WHERE id=@Id", new { ack, h.Id });
         var who = h.RuleName == "DISC" ? $"{h.DiscNo}번 원판 보류" : "공급 보류";
+        var disc = h.RuleName == "DISC";
         var ko = res switch
         {
             "HOLD_APPLIED" or "DONE" => "적용됨",
-            "IN_MOTION" => $"동작 중 → 다음 보류 가능 지점에서 적용{(step != null ? $" ({step})" : "")}",
-            "ALREADY_FINISHED" => "이미 배출된 원판 → 보류할 것 없음",
+            "IN_MOTION" => (disc ? "이송 중 · 분리 예약" : "이송 중 · 현재 작업 계속") + (step != null ? $" ({step})" : ""),
+            "ALREADY_FINISHED" => disc ? "이미 처리된 원판 → 회수 대상" : "이미 처리된 원판",
             _ => res,
         };
+        if (disc && res == "IN_MOTION")   // v2: 이송 중이면 R1이 분리를 예약 → 분리 결과는 DISC_SEPARATED / SEPARATE_FAILED 이벤트로 옴
+            t.Exec("UPDATE holds SET separation=COALESCE(separation,'RESERVED') WHERE id=@Id", h);
         if (res == "ALREADY_FINISHED" && h.ReleasedAt == null)
         {
-            t.Exec("UPDATE holds SET released_at=@now, released_by='line', release_note='이미 배출됨' WHERE id=@Id", new { now, h.Id });
-            if (h.DiscNo != null) t.Exec("UPDATE discs SET on_hold=0 WHERE disc_no=@n AND on_hold=1", new { n = h.DiscNo });
+            if (disc)
+            {   // v2: 이미 적재·수거가 끝난 원판 → 확인된 위치를 회수 대상으로 관리 (작업자가 「알람 · 보류」에서 [회수 완료])
+                var loc = DiscLocation(t, h);
+                t.Exec("UPDATE holds SET separation='RECOVER', location=@loc WHERE id=@Id", new { loc, h.Id });
+                ko += $" ({loc})";
+            }
+            else
+            {
+                t.Exec("UPDATE holds SET released_at=@now, released_by='line', release_note='이미 처리된 원판' WHERE id=@Id", new { now, h.Id });
+                if (h.DiscNo != null) t.Exec("UPDATE discs SET on_hold=0 WHERE disc_no=@n AND on_hold=1", new { n = h.DiscNo });
+            }
         }
         Notify("hold", ("disc", h.DiscNo), ("text", $"{who} 라인 응답: {ko}"));
     }
 
+    // ───────────────────────── 실물 재검 (역할 분담 v2 연동 협의안 4절) ─────────────────────────
+    /// <summary>보류한 원판 하나 (holds.disc_ids 첫 번째, 없으면 번호로 최신)</summary>
+    private static Disc? HoldDisc(Tx t, Hold h)
+    {
+        if (Json.Node(h.DiscIds) is JsonArray a && a.Count > 0 && a[0] is JsonValue v && v.TryGetValue<long>(out var id))
+            return t.One<Disc>("SELECT * FROM discs WHERE id=@id", new { id });
+        return h.DiscNo == null ? null : t.One<Disc>("SELECT * FROM discs WHERE disc_no=@n ORDER BY id DESC LIMIT 1", new { n = h.DiscNo });
+    }
+
+    /// <summary>회수할 위치: 팔레트 칸("P1-3", 반출됐으면 표시) · 수거함 · 그 밖의 상태 이름</summary>
+    private static string DiscLocation(Tx t, Hold h)
+    {
+        var d = HoldDisc(t, h);
+        if (d == null) return "위치 모름";
+        return d.State switch
+        {
+            DiscState.InPallet when d.PalletCode != null => $"{d.PalletCode}-{d.SlotNo}",
+            DiscState.Shipped when d.PalletCode != null => $"{d.PalletCode}-{d.SlotNo} (반출됨)",
+            DiscState.InBin => "수거함",
+            _ => DiscState.LabelOf(d.State),
+        };
+    }
+
+    /// <summary>R1 → DISC_SEPARATED(분리 완료) / SEPARATE_FAILED(분리 불가). 보류 건과는 holdId(보류 명령 ID) → 없으면 원판 번호로 연결.
+    /// 분리 불가면 원판은 원래 경로로 끝나고, 끝난 뒤 R1의 ALREADY_FINISHED로 회수 대상이 됨.</summary>
+    private string OnSeparation(Tx t, string name, JsonObject p, DateTime now)
+    {
+        var ok = name == ReqNames.DiscSeparated;
+        var d = DiscOf(t, p);
+        var hid = p.Str("holdId") ?? p.Str("holdCmdId");
+        var h = (hid != null ? t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@hid", new { hid }) : null)
+                ?? (d != null ? t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC' AND disc_no=@n AND released_at IS NULL ORDER BY id DESC LIMIT 1", new { n = d.DiscNo }) : null);
+        var loc = p.Str("location") ?? (ok ? "재검 자리" : null);
+        if (h != null)
+            t.Exec("UPDATE holds SET separation=@sep, location=COALESCE(@loc, location) WHERE id=@Id", new { sep = ok ? "SEPARATED" : "FAILED", loc, h.Id });
+        var text = ok ? $"재검 분리 완료 ({loc})" : $"재검 분리 불가: {p.Str("reason") ?? "-"} → 원래 경로로 처리";
+        if (d != null)
+        {
+            if (ok)
+            {
+                d.State = DiscState.Separated;
+                d.FinishedAt = now;
+                if (d.Result == "OK") d.SlotNo = null;   // 예약했던 칸은 풀림
+            }
+            Touch(t, d, text);
+        }
+        Notify("hold", ("disc", d?.DiscNo ?? h?.DiscNo), ("text", text));
+        return text;
+    }
+
+    /// <summary>웹: 분리됐거나 회수 대상인 원판을 작업자가 가져감 → 회수 기록 + 보류 끝. 원판은 라인 밖이므로 R1에 해제 명령은 보내지 않음</summary>
+    public async Task<OpResult> RecoverHoldAsync(long id, string by, string? note)
+    {
+        var r = await Locked(() =>
+        {
+            using var t = Db.BeginWrite();
+            var h = t.One<Hold>("SELECT * FROM holds WHERE id=@id", new { id });
+            if (h == null || h.ReleasedAt != null) return OpResult.Fail("이미 끝났거나 없는 보류");
+            if (h.RuleName != "DISC") return OpResult.Fail("원판 보류만 회수 기록을 남길 수 있음");
+            var now = Now;
+            var why = string.IsNullOrWhiteSpace(note) ? "회수 완료" : Trunc(note.Trim(), 200);
+            t.Exec("""
+                UPDATE holds SET separation='RECOVERED', recovered_at=@now, recovered_by=@by, released_at=@now, released_by=@by, release_note=@why
+                WHERE id=@id
+                """, new { now, by, why, id });
+            if (HoldDisc(t, h) is { } d)
+            {
+                if (t.Exec("UPDATE pallet_slots SET emptied_at=@now WHERE disc_id=@Id AND emptied_at IS NULL", new { now, d.Id }) > 0) Dirty("pallets");
+                d.State = DiscState.Removed;
+                d.OnHold = false;
+                d.FinishedAt ??= now;
+                Touch(t, d, $"작업자 회수 ({by}) {why}");
+            }
+            t.Commit();
+            Dirty("alarms", "kpi");
+            Notify("hold", ("disc", h.DiscNo), ("text", $"{h.DiscNo}번 원판 회수 완료 ({by})"));
+            return new OpResult(true, $"{h.DiscNo}번 원판 회수 기록");
+        });
+        await FlushAsync();
+        return r;
+    }
+
     // ───────────────────────── 웹·WPF 명령 ─────────────────────────
-    public async Task<object> StartLotAsync(long? recipeId, int? qty, string? op)
+    /// <summary>웹: 다음 로트 예약 (적용 대기). 실제 적용은 R1이 착수를 확인하고 LOT_ACTIVATE를 보낼 때 (역할 분담 v2 1절).
+    /// 같은 요청 ID(reqId)로 다시 오면 같은 예약을 돌려줌.</summary>
+    public async Task<object> StartLotAsync(long? recipeId, int? qty, string? op, string? reqId = null)
     {
         var r = await Locked<object>(() =>
         {
             using var t = Db.BeginWrite();
-            t.Exec("UPDATE lots SET status='DONE', ended_at=@now WHERE status='RUN'", new { now = Now });
-            var lot = NewLot(t, recipeId, qty, op);
+            if (reqId != null && t.One<Lot>("SELECT * FROM lots WHERE req_id=@reqId", new { reqId }) is { } same)
+                return new { ok = true, lot_no = same.LotNo, id = same.Id, status = same.Status, again = true };
+            if (PendingLot(t) is { } pend)
+                return OpResult.Fail($"이미 예약된 로트 {pend.LotNo}가 있음 — 예약을 취소한 뒤 다시 예약하세요");
+            var lot = NewLot(t, recipeId, qty, op, pending: true, reqId: reqId);
             t.Commit();
-            return new { ok = true, lot_no = lot.LotNo, id = lot.Id };
+            Notify("lot", ("lot_no", lot.LotNo), ("text", $"다음 로트 {lot.LotNo} 예약 — WPF에서 비우기·착수 후 라인 확인 때 적용"));
+            return new { ok = true, lot_no = lot.LotNo, id = lot.Id, status = lot.Status, again = false };
+        });
+        await FlushAsync();
+        return r;
+    }
+
+    /// <summary>웹: 예약 취소 (활성화 전이면 언제든)</summary>
+    public async Task<object> CancelPendingLotAsync()
+    {
+        var r = await Locked<object>(() =>
+        {
+            using var t = Db.BeginWrite();
+            var pend = PendingLot(t);
+            if (pend == null) return OpResult.Fail("예약된 로트 없음");
+            t.Exec("UPDATE lots SET status='CANCELED', ended_at=@now WHERE id=@Id", new { now = Now, pend.Id });
+            t.Commit();
+            Dirty("lot");
+            Notify("lot", ("lot_no", pend.LotNo), ("text", $"로트 {pend.LotNo} 예약 취소"));
+            return new { ok = true, lot_no = pend.LotNo };
+        });
+        await FlushAsync();
+        return r;
+    }
+
+    /// <summary>웹: R1 없이 시험할 때만 — 라인 확인 없이 예약 로트를 바로 적용 (R1이 LOT_ACTIVATE를 구현하기 전 연습용)</summary>
+    public async Task<object> ActivatePendingLotAsync(string by)
+    {
+        var r = await Locked<object>(() =>
+        {
+            using var t = Db.BeginWrite();
+            var pend = PendingLot(t);
+            if (pend == null) return OpResult.Fail("예약된 로트 없음");
+            var prev = DoActivate(t, pend, $"web:{by}", Now);
+            t.Commit();
+            return new { ok = true, lot_no = pend.LotNo, prev_lot_no = prev?.LotNo };
         });
         await FlushAsync();
         return r;
@@ -1171,72 +1261,76 @@ public sealed partial class MesService
         return r;
     }
 
-    public async Task<object> ManualDispatchAsync(string dock)
+    /// <summary>웹: '귀속 확인 필요' 원판을 확인한 로트에 붙임 (그 전까지 로트 집계에서 빠짐)</summary>
+    public async Task<OpResult> AssignLotAsync(long discId, string lotNo, string by)
     {
-        var r = await Locked<object>(() =>
+        var r = await Locked(() =>
         {
             using var t = Db.BeginWrite();
-            var task = DispatchSwap(t, dock, "MANUAL");
+            var d = t.One<Disc>("SELECT * FROM discs WHERE id=@discId", new { discId });
+            var lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotNo", new { lotNo });
+            if (d == null) return OpResult.Fail("없는 원판 기록");
+            if (lot is not { Status: "RUN" or "DONE" }) return OpResult.Fail($"로트 {lotNo} 없음 (또는 아직 활성화 전)");
+            d.LotId = lot.Id;
+            d.LotCheck = null;
+            SaveDisc(t, d);
+            t.Exec("UPDATE events SET lot_id=@l WHERE disc_id=@d", new { l = lot.Id, d = d.Id });
             t.Commit();
-            return new { ok = true, cmd_id = task.CmdId, status = task.Status };
+            Dirty("kpi");
+            Notify("disc", ("disc", d.DiscNo), ("id", d.Id), ("text", $"{d.DiscNo}번 원판 로트 확인 → {lotNo} ({by})"));
+            return new OpResult(true, $"{d.DiscNo}번 원판을 {lotNo}에 붙임");
         });
         await FlushAsync();
         return r;
     }
 
+    /// <summary>웹 [교환] → 배차 프로그램에 요청 (실제 배차·응답은 배차 프로그램)</summary>
+    public async Task<object> ManualDispatchAsync(string dock)
+    {
+        var r = await Locked<object>(() =>
+        {
+            var cid = RequestDispatch(new JsonObject { ["cmd"] = "DISPATCH", ["dock"] = dock, ["trigger"] = "MANUAL", ["by"] = "web" });
+            return new
+            {
+                ok = true, cmd_id = cid,
+                msg = DispatcherOnline() ? $"배차 프로그램에 도크 {dock} 교환 요청 ({cid})" : $"도크 {dock} 교환 요청 ({cid}) — 배차 프로그램 응답 없음, 켜져 있는지 확인",
+            };
+        });
+        await FlushAsync();
+        return r;
+    }
+
+    /// <summary>웹 [비우고 예비로 반납] → 배차 프로그램에 요청</summary>
     public async Task<object> ManualReturnAsync(string? code)
     {
         var r = await Locked<object>(() =>
         {
-            using var t = Db.BeginWrite();
-            var pal = ReturnPallet(t, code, null, Now);
-            t.Commit();
-            return new { ok = pal != null, pallet = pal?.Code, dock = pal?.Dock };
+            var cid = RequestDispatch(new JsonObject { ["cmd"] = "RETURN_PALLET", ["pallet"] = code, ["by"] = "web" });
+            return new
+            {
+                ok = true, cmd_id = cid, pallet = code,
+                msg = DispatcherOnline() ? $"{code ?? "반출 팔레트"} 반납 요청 ({cid})" : $"{code ?? "반출 팔레트"} 반납 요청 ({cid}) — 배차 프로그램 응답 없음, 켜져 있는지 확인",
+            };
         });
         await FlushAsync();
         return r;
     }
 
     // ───────────────────────── 주기 작업 ─────────────────────────
-    /// <summary>0.5 s마다: AGV ACK 시간 초과 → 같은 번호 재전송 1회 → 알람, 전체 시간 초과, KPI 발행</summary>
+    /// <summary>0.5 s마다: (시작·재연결 뒤 한 번) 반출된 팔레트의 원판 상태 맞춤, KPI 발행. AGV 재전송·시간 초과는 배차 프로그램</summary>
     public async Task TickAsync()
     {
-        await Locked(() =>
+        if (_reconcile)
         {
-            var now = Now;
-            using var t = Db.BeginWrite();
-            foreach (var task in t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='SENT'"))
+            await Locked(() =>
             {
-                if (task.SentAt is not { } sent || (now - sent).TotalSeconds <= O.Agv.AckTimeoutS) continue;
-                if (task.Retries == 0)
-                {
-                    task.Retries = 1;
-                    SendAgv(t, task, now);
-                    Notify("agv_task", ("cmd_id", task.CmdId), ("status", "SENT"), ("text", $"AGV {task.CmdId} ACK 없음 → 재전송"));
-                }
-                else
-                {
-                    t.Exec("UPDATE agv_tasks SET status='ERR', error='ACK 없음 (재전송 후)', done_at=@now WHERE id=@Id", new { now, task.Id });
-                    Unreserve(t, task);
-                    RaiseAlarm(t, "AGV_COMM_LOST", "ALARM", "MES", "agv", null, $"AGV가 {task.CmdId} 명령에 응답 없음");
-                    Reply("SWAP_ERR", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("reason", "AGV_NO_RESPONSE"), ("lastStage", LastStage(task)), ("agvStep", task.Step));
-                    Dirty("pallets");
-                    PumpAgv(t);
-                }
-            }
-            foreach (var task in t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('ACKED','RUNNING') AND error IS NULL"))
-            {
-                if (task.SentAt is { } sent && (now - sent).TotalSeconds > O.Agv.TaskTimeoutS)
-                {
-                    t.Exec("UPDATE agv_tasks SET error='제한 시간 초과' WHERE id=@Id", task);
-                    RaiseAlarm(t, "AGV_FAIL", "ALARM", "MES", "agv", null, $"AGV 교환 {task.CmdId}가 {O.Agv.TaskTimeoutS:0}s 안에 끝나지 않음");
-                    // 차량이 이미 움직였을 수 있으므로 실패로 끝내지 않고 지연만 알림 (R1은 추가 배차 보류)
-                    Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "DELAYED"), ("agvStep", task.Step));
-                }
-            }
-            t.Commit();
-            return 0;
-        });
+                using var t = Db.BeginWrite();
+                ShipDiscs(t, null);
+                t.Commit();
+                _reconcile = false;
+                return 0;
+            });
+        }
         await FlushAsync();
     }
 
@@ -1263,7 +1357,7 @@ public sealed partial class MesService
     }
 
     /// <summary>브로커에 다시 붙었을 때 유지 메시지 전부 다시 발행</summary>
-    public void MarkAllDirty() { foreach (var k in _dirty.Keys.ToList()) _dirty[k] = true; _lastKpiPub = DateTime.MinValue; }
+    public void MarkAllDirty() { foreach (var k in _dirty.Keys.ToList()) _dirty[k] = true; _lastKpiPub = DateTime.MinValue; _reconcile = true; }
 
     // ───────────────────────── 조회 (REST·발행 공용) ─────────────────────────
     public DiscDto DiscSummary(Tx t, Disc d)
@@ -1274,7 +1368,7 @@ public sealed partial class MesService
             .Select(m => new MarkDto(m.Die, m.XMm, m.YMm, m.Inside, m.ErrMm, m.Skipped)).ToList();
         return new DiscDto(d.Id, d.DiscNo, d.PassNo, d.LotId, d.Result, d.UnknownReason, d.State, DiscState.LabelOf(d.State),
             d.AngleDeg, d.PalletCode, d.SlotNo, d.NotchErrDeg, d.OnHold, Fmt.Iso(d.InspectedAt), Fmt.Iso(d.FinishedAt), dies, marks,
-            d.RunId, d.SlotAngleOk, d.BinEstimated);
+            d.RunId, d.SlotAngleOk, d.BinEstimated, d.CycleId, d.RecipeVersion, d.LotCheck);
     }
 
     public Dictionary<string, object?> Kpi(long? lotId = null)
@@ -1328,7 +1422,11 @@ public sealed partial class MesService
     {
         using var t = Db.Begin();
         var lot = CurrentLot(t, false);
-        return lot != null ? Fmt.Lot(lot) : new { lot_no = (string?)null };
+        var pend = PendingLot(t);
+        // 진행 중 로트(없으면 lot_no:null = "로트 없음") + 다음 로트 예약(next, 없으면 null)
+        var o = lot != null ? System.Text.Json.JsonSerializer.SerializeToNode(Fmt.Lot(lot), Json.Opts) as JsonObject ?? [] : new JsonObject { ["lot_no"] = null };
+        o["next"] = pend == null ? null : System.Text.Json.JsonSerializer.SerializeToNode(Fmt.Lot(pend), Json.Opts);
+        return o;
     }
 
     private static string Trunc(string s, int n) => s.Length > n ? s[..n] : s;

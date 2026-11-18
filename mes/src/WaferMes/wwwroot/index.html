@@ -135,11 +135,11 @@ function drawKpi(k) {
 async function drawAlarms() {
   const [al, holds] = await Promise.all([api("/api/alarms?active=1"), api("/api/holds")]);
   const open = holds.filter((h) => !h.released_at);
-  let h = open.map((x) => `<div class="alarm-card"><span class="tag ALARM">보류</span><div><b>SPC 자동 보류 · ${esc(x.die)}</b><div class="muted" style="font-size:12px">${esc(x.detail)}</div></div>
-    <button class="btn primary" onclick="releaseHold(${x.id})">보류 해제</button></div>`).join("");
+  let h = open.map((x) => `<div class="alarm-card"><span class="tag ALARM">보류</span><div><b>${x.rule === "DISC" ? `${x.disc_no}번 원판 보류` : `SPC 자동 보류 · ${esc(x.die || "")}`}</b><div class="muted" style="font-size:12px">${esc(x.detail)}</div></div>
+    ${["SEPARATED", "RECOVER"].includes(x.separation) ? `<a class="btn primary" href="/alarms">회수 대상${x.location ? " · " + esc(x.location) : ""}</a>` : `<button class="btn primary" onclick="releaseHold(${x.id})">보류 해제</button>`}</div>`).join("");
   h += al.filter((a) => a.code !== "SPC_HOLD").map((a) => `<div class="alarm-card ${a.level}"><span class="tag ${a.level}">${a.level === "ALARM" ? "■" : "▲"}</span>
     <div><b>${esc(a.name)}</b> <span class="code">${esc(a.code)}</span><div class="muted" style="font-size:12px">${hms(a.raised_at)} · ${esc(a.equip || "")} ${a.disc != null ? "· " + a.disc + "번" : ""} · ${esc(a.message || "")}</div></div>
-    <button class="btn" onclick="ackAlarm(${a.id})">${a.acked_at ? "확인됨" : "확인"}</button></div>`).join("");
+    ${a.source === "LINE" ? `<span class="muted" style="font-size:12px">WPF에서 확인</span>` : `<button class="btn" onclick="ackAlarm(${a.id})">${a.acked_at ? "확인됨" : "확인"}</button>`}</div>`).join("");
   $("#alarms").innerHTML = h || `<div class="empty">진행 중인 알람 없음 ✓</div>`;
 }
 async function ackAlarm(id) { const r = await post(`/api/alarms/${id}/ack`, { by: "web" }); toast(r.msg); drawAlarms(); }

@@ -74,11 +74,14 @@ async function draw() {
 async function agv() {
   const h = await api("/api/health"); const s = h.agv || {};
   $("#agv-state").textContent = s.state ? `${s.state}${s.pos ? " · " + s.pos : ""}${s.battery != null ? " · 배터리 " + s.battery + "%" : ""}` : "상태 메시지 없음";
-  $("#agv-seen").textContent = h.last_seen_s?.agv != null ? `마지막 응답 ${h.last_seen_s.agv}초 전` : "아직 연결 기록 없음";
+  const d = h.dispatcher || {};
+  $("#agv-seen").textContent = (h.last_seen_s?.agv != null ? `마지막 응답 ${h.last_seen_s.agv}초 전` : "아직 연결 기록 없음")
+    + ` · 배차 프로그램 ${h.dispatcher_online ? (d.paused ? "일시정지" : "켜짐") : "꺼짐/응답 없음"}${d.queue ? ` · 대기 ${d.queue}건` : ""}`;
 }
-async function swap(dock) { const r = await post("/api/agv/dispatch", { dock }); toast(r.ok ? `배차 ${r.cmd_id} (${r.status})` : r.msg || "실패"); draw(); }
-async function ret(code) { const r = await post("/api/pallets/return", { pallet: code }); toast(r.ok ? `${r.pallet} → ${r.dock} 반납` : "반납할 팔레트 없음"); draw(); }
-window.onLive = (m) => { if (["agv_task", "disc", "event", "agv"].includes(m.type)) { draw(); agv(); } };
+// 역할 분담 v2: 교환·반납은 배차 프로그램(agv/dispatcher)에 요청 → 결과는 실시간 알림(agv_task)으로 표에 반영
+async function swap(dock) { const r = await post("/api/agv/dispatch", { dock }); toast(r.msg || (r.ok ? `배차 요청 ${r.cmd_id}` : "실패")); draw(); }
+async function ret(code) { const r = await post("/api/pallets/return", { pallet: code }); toast(r.msg || (r.ok ? "반납 요청" : "실패")); draw(); }
+window.onLive = (m) => { if (["agv_task", "disc", "event", "agv", "dispatcher"].includes(m.type)) { draw(); agv(); } };
 draw(); agv(); setInterval(agv, 3000);
 </script>
 </main>

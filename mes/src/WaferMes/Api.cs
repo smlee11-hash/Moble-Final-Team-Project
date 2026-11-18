@@ -8,11 +8,12 @@ namespace WaferMes;
 /// <summary>REST API + 실시간 스트림(SSE) + 웹 화면 주소. 표: docs/REST_API.md</summary>
 public static class Api
 {
-    private sealed record LotReq(long? RecipeId, int? Qty, string? Operator);
+    private sealed record LotReq(long? RecipeId, int? Qty, string? Operator, string? ReqId);
     private sealed record RecipeReq(string? Name, double? BeltSpeedMmS, double? IdealCycleS, JsonNode? Params, string? Note);
     private sealed record ByReq(string? By, string? Note);
     private sealed record DockReq(string? Dock);
     private sealed record PalletReq(string? Pallet);
+    private sealed record AssignReq(string? LotNo, string? By);
 
     public static void Map(WebApplication app)
     {
@@ -38,7 +39,8 @@ public static class Api
             {
                 mqtt = mes.MqttConnected, db = dbOk, db_name = db.Describe, received = mes.Received,
                 last_seen_s = mes.LastSeen.ToDictionary(kv => kv.Key, kv => Math.Round((now - kv.Value).TotalSeconds, 1)),
-                agv = mes.AgvState, agv_state = mes.AgvStateCode(), time = Fmt.Iso(now),
+                agv = mes.AgvState, agv_state = mes.AgvStateCode(), dispatcher = mes.DispatchState, dispatcher_online = mes.DispatcherOnline(),
+                time = Fmt.Iso(now),
             }, Json.Opts);
         });
 
@@ -49,17 +51,23 @@ public static class Api
         {
             using var t = db.Begin();
             var lots = t.Q<Lot>("SELECT * FROM lots ORDER BY id DESC LIMIT 50");
-            var cnt = t.Q<(long? LotId, long N, long Ok)>("SELECT lot_id, COUNT(*), SUM(CASE WHEN result='OK' THEN 1 ELSE 0 END) FROM discs GROUP BY lot_id")
+            // 마감 수량: 투입(fed) · 검사(inspected) · 양품(ok). '귀속 확인 필요' 원판(lot_check)은 확인 전까지 빠짐
+            var cnt = t.Q<(long? LotId, long N, long Ok)>("SELECT lot_id, COUNT(*), SUM(CASE WHEN result='OK' THEN 1 ELSE 0 END) FROM discs WHERE lot_check IS NULL GROUP BY lot_id")
                 .Where(x => x.LotId.HasValue).ToDictionary(x => x.LotId!.Value);
             return Results.Json(lots.Select(l => new
             {
                 l.Id, lot_no = l.LotNo, l.Status, planned_qty = l.PlannedQty, fed = l.FedCount, l.Operator,
                 recipe = Json.Node(l.RecipeSnapshot), started_at = Fmt.Iso(l.StartedAt), ended_at = Fmt.Iso(l.EndedAt),
+                reserved_at = Fmt.Iso(l.ReservedAt), activate_cmd_id = l.ActivateCmdId,
                 inspected = cnt.TryGetValue(l.Id, out var c) ? c.N : 0, ok = c.Ok,
             }), Json.Opts);
         });
 
-        app.MapPost("/api/lots", async (LotReq? b) => Results.Json(await mes.StartLotAsync(b?.RecipeId, b?.Qty, b?.Operator), Json.Opts));
+        // 다음 로트 예약 (적용 대기). 실제 적용은 R1 착수 확인(LOT_ACTIVATE) 때
+        app.MapPost("/api/lots", async (LotReq? b) => Results.Json(await mes.StartLotAsync(b?.RecipeId, b?.Qty, b?.Operator, b?.ReqId), Json.Opts));
+        app.MapPost("/api/lots/pending/cancel", async () => Results.Json(await mes.CancelPendingLotAsync(), Json.Opts));
+        // R1 없이 시험할 때만: 라인 확인 없이 예약 로트 바로 적용
+        app.MapPost("/api/lots/pending/activate", async (ByReq? b) => Results.Json(await mes.ActivatePendingLotAsync(b?.By ?? "web"), Json.Opts));
         app.MapPost("/api/lots/current/end", async () => Results.Json(await mes.EndLotAsync(), Json.Opts));
 
         app.MapGet("/api/lots/{id:long}/export.xlsx", (long id) =>
@@ -107,15 +115,17 @@ public static class Api
         });
 
         // "7번 원판 어떻게 됐어?" → 최신 통과 + 한 문장 답 + 시간순 기록 + 지난 통과 목록
-        // 상세: 최신 투입. ?runId=run-018 이면 그 공정 건 (재투입 이력 구분), ?pass_id= 는 예전 방식
-        app.MapGet("/api/discs/{no:int}", (int no, long? pass_id, string? runId) =>
+        // 상세: 최신 투입. ?cycleId=c-018 이면 그 처리 건 (v2), ?runId= 는 예전 형식 (그때 runId = 한 번 투입), ?pass_id= 는 더 예전 방식
+        app.MapGet("/api/discs/{no:int}", (int no, long? pass_id, string? runId, string? cycleId) =>
         {
             using var t = db.Begin();
             var passes = t.Q<Disc>("SELECT * FROM discs WHERE disc_no=@no ORDER BY id DESC", new { no });
             if (passes.Count == 0) return Results.Json(new { ok = false, msg = $"{no}번 원판 기록 없음" }, Json.Opts, statusCode: 404);
-            if (runId != null && passes.All(x => x.RunId != runId))
-                return Results.Json(new { ok = false, msg = $"{no}번 원판에 공정 건 {runId} 없음" }, Json.Opts, statusCode: 404);
-            var d = passes.FirstOrDefault(x => runId != null && x.RunId == runId) ?? passes.FirstOrDefault(x => x.Id == pass_id) ?? passes[0];
+            var want = cycleId ?? runId;
+            if (want != null && passes.All(x => x.CycleId != want && x.RunId != want))
+                return Results.Json(new { ok = false, msg = $"{no}번 원판에 처리 건 {want} 없음" }, Json.Opts, statusCode: 404);
+            var d = passes.FirstOrDefault(x => want != null && x.CycleId == want) ?? passes.FirstOrDefault(x => want != null && x.RunId == want)
+                    ?? passes.FirstOrDefault(x => x.Id == pass_id) ?? passes[0];
             var s = mes.DiscSummary(t, d);
             var lot = d.LotId.HasValue ? t.One<Lot>("SELECT * FROM lots WHERE id=@LotId", d) : null;
             var tl = t.Q<EventRow>("SELECT * FROM events WHERE disc_id=@Id ORDER BY ts, id", d).Select(e => new
@@ -127,12 +137,35 @@ public static class Api
             return Results.Json(new
             {
                 ok = true, story = Story.Of(s), disc = s, lot = lot?.LotNo, timeline = tl, alarms,
-                history = passes.Select(x => new { x.Id, run_id = x.RunId, pass = x.PassNo, x.Result, x.State, state_label = DiscState.LabelOf(x.State), inspected_at = Fmt.Iso(x.InspectedAt) }),
+                history = passes.Select(x => new
+                {
+                    x.Id, run_id = x.RunId, cycle_id = x.CycleId, recipe_version = x.RecipeVersion, lot_check = x.LotCheck, pass = x.PassNo,
+                    x.Result, x.State, state_label = DiscState.LabelOf(x.State), inspected_at = Fmt.Iso(x.InspectedAt),
+                }),
             }, Json.Opts);
         });
 
         // 특정 원판 하나 보류 → R1에 HOLD_DISC (R1이 현재 단계를 보고 적용 여부를 답함)
         app.MapPost("/api/discs/{no:int}/hold", async (int no, ByReq? b) => Results.Json(await mes.HoldDiscAsync(no, b?.By ?? "web", b?.Note), Json.Opts));
+
+        // '귀속 확인 필요' 원판 (이벤트의 로트 번호가 없는 로트이거나, 같은 처리 건에 다른 로트 번호가 옴)
+        app.MapGet("/api/discs/unassigned", () =>
+        {
+            using var t = db.Begin();
+            var rows = t.Q<Disc>("SELECT * FROM discs WHERE lot_check IS NOT NULL ORDER BY id DESC LIMIT 100");
+            var lotNo = t.Q<Lot>("SELECT * FROM lots").ToDictionary(l => l.Id, l => l.LotNo);
+            return Results.Json(rows.Select(d => new
+            {
+                d.Id, disc_no = d.DiscNo, cycle_id = d.CycleId, run_id = d.RunId, d.Result, lot_check = d.LotCheck,
+                lot_no = d.LotId is { } li ? lotNo.GetValueOrDefault(li) : null, inspected_at = Fmt.Iso(d.InspectedAt),
+                sent_lot_no = t.Scalar<string?>("SELECT payload FROM events WHERE disc_id=@Id ORDER BY id DESC LIMIT 1", d) is { } pl
+                    && Json.Node(pl) is System.Text.Json.Nodes.JsonObject po ? po.Str("lotNo") ?? po.Str("lot_no") : null,
+            }).ToList(), Json.Opts);
+        });
+        // 확인한 로트에 붙임 (id = 원판 기록 번호)
+        app.MapPost("/api/discs/pass/{id:long}/lot", async (long id, AssignReq? b) =>
+            string.IsNullOrWhiteSpace(b?.LotNo) ? Results.Json(OpResult.Fail("로트 번호 필요"), Json.Opts, statusCode: 400)
+            : Results.Json(await mes.AssignLotAsync(id, b.LotNo.Trim(), b.By ?? "web"), Json.Opts));
 
         // ─────────────── 알람·보류 ───────────────
         app.MapGet("/api/alarms", (string? active, int? limit) =>
@@ -152,11 +185,15 @@ public static class Api
             {
                 h.Id, rule = h.RuleName, h.Die, h.Detail, cmd_id = h.CmdId, triggered_at = Fmt.Iso(h.TriggeredAt),
                 released_at = Fmt.Iso(h.ReleasedAt), released_by = h.ReleasedBy, release_note = h.ReleaseNote,
-                disc_no = h.DiscNo, ack_result = h.AckResult,
+                disc_no = h.DiscNo, ack_result = h.AckResult, release_cmd_id = h.ReleaseCmdId, release_ack = h.ReleaseAck,
+                h.Separation, h.Location, recovered_at = Fmt.Iso(h.RecoveredAt), recovered_by = h.RecoveredBy,
             }), Json.Opts);
         });
         app.MapPost("/api/holds/{id:long}/release", async (long id, ByReq? b) =>
             Results.Json(await mes.ReleaseHoldAsync(id, b?.By ?? "web", b?.Note), Json.Opts));
+        // 실물 재검: 분리됐거나 회수 대상인 원판을 작업자가 가져감
+        app.MapPost("/api/holds/{id:long}/recovered", async (long id, ByReq? b) =>
+            Results.Json(await mes.RecoverHoldAsync(id, b?.By ?? "web", b?.Note), Json.Opts));
 
         // ─────────────── 팔레트·AGV ───────────────
         app.MapGet("/api/pallets", () => Results.Json(mes.PalletMap(), Json.Opts));

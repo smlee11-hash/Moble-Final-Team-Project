@@ -4,6 +4,7 @@
 //   dotnet run --project tools/WaferMes.FakeLine -- --discs 40 --faults --spc-demo --speed 3
 //   dotnet run --project tools/WaferMes.FakeLine -- --agv-only         진짜 라인 + 가짜 AGV
 // MES가 보내는 명령에도 반응: HOLD_FEED(공급 멈춤) / RELEASE_FEED / HOLD_DISC·RELEASE_DISC(원판 하나) / ALARM_ACK, agv/cmd SWAP.
+// AGV 교체(SWAP_REQUEST 응답·agv/cmd)는 배차 프로그램(agv/dispatcher)이 맡으므로 MES와 배차 프로그램을 둘 다 켜고 실행.
 // R1처럼: 이벤트마다 eventId → MES의 EVENT_SAVED가 3초 안에 안 오면 같은 ID로 재전송, 시작 때 STATE?, 만재 후 SWAP_REQUEST → SWAP_DONE을 받고 도크 재사용.
 using System.Collections.Concurrent;
 using System.Globalization;
@@ -270,6 +271,8 @@ sealed class FakeLine(Args a)
         }
         if (topic == "agv/cmd" && !a.NoAgv)
         {
+            var agvCmd = p["cmd"]?.ToString() ?? "SWAP";
+            if (agvCmd != "SWAP") { Console.WriteLine($"  🚚 AGV {agvCmd} 받음 (가짜 AGV는 기록만)"); return; }   // 배차 프로그램의 PAUSE/RESUME
             if (_ignoreFirstAgv) { _ignoreFirstAgv = false; Console.WriteLine("  (시험) AGV가 첫 명령을 못 받은 척 → MES 재전송 확인"); return; }
             _ = Task.Run(() => AgvSwap(p));
         }

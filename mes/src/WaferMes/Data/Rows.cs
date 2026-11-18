@@ -22,11 +22,14 @@ public sealed class Lot
     public long? RecipeId { get; set; }
     public string? RecipeSnapshot { get; set; }  // JSON: 시작할 때 고정한 레시피 사본
     public int? PlannedQty { get; set; }
-    public string Status { get; set; } = "RUN";  // RUN / DONE
+    public string Status { get; set; } = "RUN";  // PENDING(적용 대기) / RUN / DONE / CANCELED
     public DateTime StartedAt { get; set; }
     public DateTime? EndedAt { get; set; }
     public int FedCount { get; set; }
     public string? Operator { get; set; }
+    public DateTime? ReservedAt { get; set; }     // 다음 로트로 예약한 시각 (활성화되면 started_at = 활성화 시각)
+    public string? ReqId { get; set; }            // 예약 요청 ID (같은 ID로 다시 요청하면 같은 예약을 돌려줌)
+    public string? ActivateCmdId { get; set; }    // R1의 활성화 요청 ID (LOT_ACTIVATE cmdId)
 }
 
 /// <summary>원판 '한 번 통과'. 같은 번호를 다시 넣으면 새 줄(pass_no+1) → 이력이 쌓임.</summary>
@@ -47,7 +50,10 @@ public sealed class Disc
     public DateTime InspectedAt { get; set; }
     public DateTime? FinishedAt { get; set; }
     public bool OnHold { get; set; }
-    public string? RunId { get; set; }            // R1의 공정 건 ID (한 번 투입 = 하나)
+    public string? RunId { get; set; }            // R1이 보낸 runId 그대로 (v2부터 '운전 회차', 예전 형식은 '한 번 투입')
+    public string? CycleId { get; set; }          // 원판 한 장의 처리 건 ID (v2 cycleId, 예전 형식은 runId)
+    public int? RecipeVersion { get; set; }       // 투입 당시 레시피 버전 (R1 recipeVersion)
+    public string? LotCheck { get; set; }         // NULL = 로트 확인됨 · UNKNOWN_LOT · LOT_MISMATCH (귀속 확인 필요)
     public bool? SlotAngleOk { get; set; }        // 적재 방향이 허용 범위 안인가 (CAM3 판정)
     public bool BinEstimated { get; set; }        // 수거함 배출을 카메라로 못 보고 추정함
 }
@@ -141,7 +147,7 @@ public sealed class PalletSlot
 public sealed class AgvTask
 {
     public long Id { get; set; }
-    public string CmdId { get; set; } = "";      // "M7" (MES 명령 번호)
+    public string CmdId { get; set; } = "";      // "A7" (배차 프로그램 명령 번호, 예전 기록은 "M7")
     public string Cmd { get; set; } = "SWAP";
     public string Dock { get; set; } = "";
     public string? FullPallet { get; set; }
@@ -175,4 +181,10 @@ public sealed class Hold
     public string? ReleaseNote { get; set; }
     public int? DiscNo { get; set; }             // 원판 하나 보류(HOLD_DISC)일 때
     public string? AckResult { get; set; }       // R1 응답: HOLD_APPLIED / IN_MOTION / ALREADY_FINISHED …
+    public string? ReleaseCmdId { get; set; }    // 해제 명령 ID (RELEASE_DISC · RELEASE_FEED)
+    public string? ReleaseAck { get; set; }      // 해제 명령에 대한 R1 응답 (DONE …)
+    public string? Separation { get; set; }      // 실물 재검: RESERVED(분리 예약) / SEPARATED / FAILED / RECOVER(회수 대상) / RECOVERED
+    public string? Location { get; set; }        // 분리된 자리 또는 회수할 위치 (예: "재검 자리", "P1-3", "수거함")
+    public DateTime? RecoveredAt { get; set; }
+    public string? RecoveredBy { get; set; }
 }

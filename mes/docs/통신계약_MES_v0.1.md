@@ -13,9 +13,13 @@
 | `line/alarm` | 라인 컨트롤러 → MES·WPF | | 알람 발생·확인·해제 |
 | `line/cmd` | MES·WPF → 라인 컨트롤러 | | 큰 명령 (공급 보류·재개, 알람 확인 요청) |
 | `line/cmd/ack` | 라인 컨트롤러 → MES | | 위 명령의 응답 |
-| `agv/cmd` | MES → AGV | | 팔레트 교환 `SWAP` |
-| `agv/event` | AGV → MES | | 단계 보고 `ACK → … → DONE / ERR` |
-| `agv/state` | AGV → MES·WPF | ✓ | 위치·배터리 |
+| `agv/cmd` | 배차 프로그램 → AGV | | 팔레트 교환 `SWAP` (2026-11-18부터 MES 대신 배차 프로그램이 보냄) |
+| `agv/event` | AGV → 배차 프로그램 | | 단계 보고 `ACK → … → DONE / ERR` |
+| `agv/state` | AGV → 배차 프로그램·MES·WPF | ✓ | 위치·배터리 |
+| `agv/dispatch/cmd` | MES 웹·WPF → 배차 프로그램 | | `DISPATCH`·`RETURN_PALLET`·`PAUSE`·`RESUME`·`STATUS?` (미정 / 담당 R6·R7 확인) |
+| `agv/dispatch/reply` | 배차 프로그램 → 요청한 쪽 | | `{"cmdId","ok","msg"}` (미정 / 담당 R6·R7 확인) |
+| `agv/dispatch/event` | 배차 프로그램 → MES | | 작업 진행·반출·알람 알림 → MES가 화면·원판 상태 갱신 |
+| `agv/dispatch/state` | 배차 프로그램 → 모두 | ✓ | `online`·`agv_state`·`paused`·대기 수, 5초마다 · Last Will `online:false` |
 | `mes/disc/{번호}` | MES → WPF | ✓ | 원판 하나의 최신 이력 |
 | `mes/kpi` | MES → WPF | ✓ | 수율·UPH·OEE·파레토 등 |
 | `mes/lot` | MES → WPF·라인 | ✓ | 현재 로트 + **고정된 레시피** |
@@ -93,6 +97,8 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 응답: `line/cmd/ack` → `{"id":"M12","result":"ACK"}` 다음 `{"id":"M12","result":"DONE"}` (또는 `ERR`)
 
 ## 5. AGV (`agv/cmd`, `agv/event`, `agv/state`)
+
+> 2026-11-18 R1 「역할 분담 v2」: 아래 배차는 MES가 아니라 **배차 프로그램**(`agv/dispatcher`, MES와 따로 실행·같은 DB)이 합니다. 명령 번호는 `A7` 형식. 토픽·메시지 형식은 그대로입니다.
 
 ```json
 {"id":"M7","cmd":"SWAP","dock":"A","pallet":"P1","out":"OUT","spare":"P3","spare_dock":"S1","ts":"..."}
