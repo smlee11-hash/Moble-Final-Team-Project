@@ -8,8 +8,8 @@ namespace WpfHmi.Core.Sources.Mqtt;
 
 /// <summary>
 /// MQTT JSON ↔ 화면 모델 변환은 여기 한 곳에서만 한다 (계획서 W-7 2절).
-/// - R1 공통 타입이 있는 토픽(state·cmd·cmd/ack·equip·event·alarm)은 <c>Moble.LineContracts</c> + <c>LineMessageJson.Options</c>로 읽고 쓴다.
-/// - 공통 타입이 아직 없는 토픽(discs·counters·pallets·link)과 검사 결과(event.inspection)는 WPF 데이터목록 v0.2 필드 이름으로 읽는다.
+/// - R1 공통 타입이 있는 토픽(state·cmd·cmd/ack·cmd/result·equip·event·alarm·link)은 <c>Moble.LineContracts</c> + <c>LineMessageJson.Options</c>로 읽고 쓴다.
+/// - 공통 타입이 아직 없는 토픽(discs·counters·pallets)과 검사 결과(event.inspection)는 WPF 데이터목록 v0.2 필드 이름으로 읽는다.
 /// - 시각은 R1이 UTC로 보냄 (R1 11-17 ③) → 화면은 이 PC 시각(한국 시각)으로 바꿔서 쓴다.
 /// - 모르는 토픽은 null, 깨진 JSON·모르는 값은 예외 → 부르는 쪽이 로그만 남기고 버린다.
 /// </summary>
@@ -21,7 +21,7 @@ public static class LineMapper
     public static IReadOnlyList<string> SubscribeTopics { get; } =
     [
         C.LineTopics.State, EquipPrefix + "+", C.LineTopics.Alarms, C.LineTopics.Event,
-        "line/discs", "line/counters", "line/pallets", "line/link", C.LineTopics.CommandAck,
+        "line/discs", "line/counters", "line/pallets", C.LineTopics.Links, C.LineTopics.CommandAck,
         C.LineTopics.CommandResult,
     ];
 
@@ -69,7 +69,7 @@ public static class LineMapper
             "line/discs" => new DiscsMessage(ReadV02<List<DiscPosition>>(payload)),
             "line/counters" => new CountersMessage(ReadV02<LineCounters>(payload)),
             "line/pallets" => new PalletsMessage(ReadV02<PalletsInfo>(payload)),
-            "line/link" => new LinksMessage(ReadV02<List<LinkStatus>>(payload).Select(l => l with { LastSeen = l.LastSeen?.ToLocalTime() }).ToList()),
+            C.LineTopics.Links => new LinksMessage(Read<C.LineLinkStatus[]>(payload).Select(ToLink).ToList()),
             _ => null,
         };
     }
@@ -92,6 +92,9 @@ public static class LineMapper
         => new(Enum<RunState>(s.Run), Enum<ControlMode>(s.Mode), s.Recipe ?? "-", s.RecipeVersion, s.Lot ?? "-", s.UptimeSec);
 
     private static CommandAck ToAck(C.CommandAck a) => new(a.CmdId, Enum<AckStatus>(a.Status), a.Reason);
+
+    private static LinkStatus ToLink(C.LineLinkStatus l)
+        => new(l.Device ?? "-", l.Owner ?? "-", l.Address ?? "-", l.Connected, l.LatencyMs, l.LastSeen is { } t ? Local(t) : null);
 
     private static CommandResult ToResult(C.CommandResult r)
         => new(r.CmdId ?? throw new JsonException("cmdId 없음"), r.Found,

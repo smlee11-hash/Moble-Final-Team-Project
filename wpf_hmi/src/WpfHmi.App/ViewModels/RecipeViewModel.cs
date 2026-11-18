@@ -64,8 +64,9 @@ public sealed record LinkRow(LinkStatus Link)
     public string Device => Link.Device;
     public string Owner => Link.Owner;
     public string Address => Link.Address;
-    public string StateText => Link.Connected ? "● 연결" : "○ 끊김";
-    public Tone Tone => Link.Connected ? Tone.Neutral : Tone.Alarm;
+    /// <summary>null = 새 목록에서 빠진 장비 (예: R1 LWT로 R1 줄만 옴) → 끊김이 아니라 알 수 없음, 회색.</summary>
+    public string StateText => Link.Connected switch { true => "● 연결", false => "○ 끊김", null => "? 알 수 없음" };
+    public Tone Tone => Link.Connected == false ? Tone.Alarm : Tone.Neutral;
     public string Latency => Link.LatencyMs is int ms ? $"{ms} ms" : "-";
 }
 

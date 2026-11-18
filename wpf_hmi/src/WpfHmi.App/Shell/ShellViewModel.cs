@@ -115,10 +115,11 @@ public sealed partial class ShellViewModel : ObservableObject
     public string BrokerText { get; }
 
     /// <summary>
-    /// 라인 컨트롤러 ●/○/?. 가짜 라인은 연결 상태 그대로.
-    /// mqtt 모드는 R1이 살아 있는지 알 신호가 아직 없어 "?" (TODO(R1): 온라인 상태 + LWT 토픽, R1 11-17 후속).
+    /// 라인 컨트롤러 ●/○/? — 가짜·mqtt 같은 규칙. 판정은 LineStore.LineControllerOnline (line/link의 R1 줄) 한 곳.
+    /// ● R1 connected:true / ○ R1 connected:false (LWT 포함) / ? line/link를 아직 못 받음 또는 WPF의 MQTT가 끊김
+    /// (WPF가 끊겼을 뿐 R1은 살아 있을 수 있으므로 ○가 아니라 ?. 다시 붙으면 유지 발행된 line/link로 ●/○).
     /// </summary>
-    [ObservableProperty] private string _lineControllerDot = "○";
+    [ObservableProperty] private string _lineControllerDot = "?";
 
     /// <summary>MQTT 연결이 끊겨 화면 값이 마지막으로 받은 값(오래됨)일 때.</summary>
     [ObservableProperty] private bool _isStale;
@@ -129,23 +130,19 @@ public sealed partial class ShellViewModel : ObservableObject
 
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection)) UpdateState();
+        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)) UpdateState();
         if (e.PropertyName == nameof(LineStore.TopAlarm)) UpdateAlarms();
     }
 
     private void UpdateState()
     {
         var connected = _store.Connection == ConnectionState.Connected;
-        if (IsFakeMode)
-        {
-            LineControllerConnected = connected;
-            LineControllerDot = connected ? "●" : "○";
-        }
-        else
+        var online = connected ? _store.LineControllerOnline : null;
+        LineControllerConnected = online == true;           // 글자 색
+        LineControllerDot = online switch { true => "●", false => "○", null => "?" };
+        if (IsMqttMode)
         {
             MqttConnected = connected;
-            LineControllerConnected = connected;            // 글자 색만 (생존 신호가 오기 전까지 "?")
-            LineControllerDot = connected ? "?" : "○";
             IsStale = !connected && _store.LastMessageAt is not null;
         }
         var s = _store.State;

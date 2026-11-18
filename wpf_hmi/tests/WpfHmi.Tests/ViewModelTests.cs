@@ -53,7 +53,7 @@ internal sealed class Rig
     public void State(RunState run, ControlMode mode = ControlMode.Auto)
         => Source.Push(new StateMessage(new LineStateInfo(run, mode, "WAFER-8MM", 3, "L-1111-02", 75)));
 
-    public ShellViewModel Shell() => new(Store, Commands, Options.Create(new LineOptions { Operator = "테스트" }),
+    public ShellViewModel Shell(string mode = "fake") => new(Store, Commands, Options.Create(new LineOptions { Operator = "테스트", Mode = mode }),
         Main, Wafer, AlarmPage, Manual, Stats, Recipe);
 
     public static ActiveAlarm Alarm(string id, AlarmLevel level, string title, int sec, int? disc = null)
