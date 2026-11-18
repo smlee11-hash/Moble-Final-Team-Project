@@ -1,44 +1,45 @@
 # WPF 운전 화면
 
-> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-17
+> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-18
 
-최근 진행: 2026-11-12 → [docs/진행기록.md](docs/진행기록.md)
+날짜별 기록: [docs/진행기록.md](docs/진행기록.md) (최근 2026-11-18)
+
+## 무엇을 하나
+
+작업자용 운전 화면(HMI)입니다. 운전·일시정지·비우기, 검사 결과·원판 이력, 알람, 수동 점검, 통계, 레시피·설비 연결을 6개 화면으로 보여 줍니다.
+WPF는 장비를 직접 움직이지 않습니다. 명령은 MQTT로 R1 라인 컨트롤러에 요청하고, 상태·이벤트는 MQTT로 받습니다.
 
 - 담당: R7 이성민
-- 하는 일: 운전·일시정지·비우기, 검사 결과·원판 이력, 알람, 수동 점검, 통계, 레시피·설비 연결을 표시합니다.
-- 현재 상태: W-1~W-6 화면과 W-7 MQTT 연결·명령 응답·놓친 결과 조회를 구현했습니다. 가짜 라인 실행과 R1 MQTT 연결 실행을 지원합니다. MES는 아직 FakeMesClient를 사용하며 실제 REST·영상 연결(W-8)은 후속입니다.
-- 주고받는 메시지: R1 [contracts](../contracts/README.md)와 [최종 협의](../docs/협의/2026-11-17_R1_R7_WPF_연동_최종회신.md)가 기준입니다. 나머지 화면 항목은 [데이터 목록](docs/WPF_데이터목록_v0.2.md)의 초안·미정 상태를 구분합니다.
+- 주고받는 메시지: R1 [contracts](../contracts/README.md)와 [MQTT 예제](../contracts/messages/r1-r7-mqtt-examples.json)가 기준입니다. 공통 타입이 아직 없는 항목(원판 위치·카운터·팔레트)만 [데이터 목록 v0.2](docs/WPF_데이터목록_v0.2.md) 이름을 씁니다.
 
-## 가짜 라인 실행
+## 실행 방법
 
-Windows에서 .NET SDK와 .NET 8 Desktop Runtime이 필요합니다. 폴더 안의 `run_hmi_fake.bat`를 실행하면 빌드 후 가짜 라인 화면을 엽니다. 실제 장비는 연결하지 않습니다.
-
-팀 저장소 루트에서 실행하는 경우:
+Windows에서 .NET SDK와 .NET 8 Desktop Runtime이 필요합니다. 저장소 루트 기준입니다.
 
 ```powershell
-.\wpf_hmi\run_hmi_fake.bat
+.\wpf_hmi\run_hmi_fake.bat                                  # 가짜 라인 (장비 없이 화면 확인)
+.\wpf_hmi\run_hmi.bat                                       # MQTT로 R1에 연결 (팀 브로커)
+.\wpf_hmi\run_hmi.bat --Line:BrokerHost=127.0.0.1           # 이 PC의 시험 브로커
+dotnet test .\wpf_hmi\WpfHmi.sln                            # 테스트
 ```
 
-빌드·테스트를 따로 확인하는 경우:
+PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `appsettings.Local.json`에 작성합니다(Git 제외).
 
-```powershell
-dotnet build .\wpf_hmi\WpfHmi.sln
-dotnet test .\wpf_hmi\WpfHmi.sln
-```
+## 지금 되는 것
 
-## 실제 라인 연결
+- 화면 6개(운전·웨이퍼 맵/이력·알람·수동 점검·통계/OEE·레시피/설비 연결)와 가짜 라인 시뮬레이션
+- MQTT 연결: 끊기면 자동 재연결, "연결 끊김 · 화면 값 오래됨" 표시와 운전 버튼 잠금
+- 명령: 번호를 붙여 보내고 받음 → 완료 / 거부(사유) 표시. 대기 시간 ACK 3 s, 완료 RUN·DRAIN·기본 5 s, PAUSE 60 s ([결정사항](../docs/결정사항.md))
+- 놓친 결과 조회: 완료 대기 시간이 지나거나 다시 연결되면 같은 번호로 결과만 조회, 확인이 안 되면 "결과 미확인" + 지금 라인 상태. 명령은 다시 보내지 않음
+- 위쪽 띠 라인 컨트롤러 ●/○/?: R1 `line/link` 기준. R1 비정상 종료(LWT) 때 다른 장비는 "알 수 없음"
+- R1 실제 프로그램과 첫 시험 3가지 통과 (11-17, 팀 브로커): 정상 시작 · 같은 번호 다시 보내기 · 준비 부족 거부
 
-`run_hmi.bat`는 MQTT로 R1에 연결합니다. 저장소 루트 기준 실행 예시는 다음과 같습니다.
+## 아직 안 되는 것 · 남은 일
 
-```powershell
-.\wpf_hmi\run_hmi.bat
-.\wpf_hmi\run_hmi.bat --Line:BrokerHost=127.0.0.1
-```
+- R1 실물로 놓친 결과 조회 확인 (R1 재시작 뒤 "결과 미확인", 연결 끊었다 붙이기 → "완료")
+- RUN·PAUSE 대기 시간은 실물 R2 연결 뒤 다시 잼
+- R1이 멈췄지만 연결은 살아 있을 때의 라인 컨트롤러 표시 — `line/link` 주기 재발행 여부 / 담당 R1 확인
+- 데이터 목록 v0.3 정리
+- MES REST 조회와 카메라 영상(W-8): MES 주소·규격은 미정 / 담당 R6 확인, 영상 전달 방식은 미정 / 담당 R3·R4·R5 확인. 지금은 가짜 MES(FakeMesClient)
 
-첫 명령은 팀 설정의 브로커를 사용하고, 두 번째는 로컬 시험 브로커 예시입니다. WPF는 장비를 직접 제어하지 않고 R1에 명령을 요청합니다. 응답을 놓치면 기존 명령 번호로 결과를 조회하며 명령을 자동으로 다시 보내지 않습니다.
-
-남은 일은 R1 `line/link`에 따른 상단 생존 표시 연결, 실물 장비를 붙인 응답 시간·결과 조회 검증, MES REST 조회 및 카메라 영상 연결입니다. MES 제공 규격·주소는 미정 / 담당 R6·R7 확인, 영상 전달 방식은 미정 / 담당 R3·R4·R5·R7 확인입니다. [W-7 계획과 후속 항목](docs/WPF_W7_계획.md)을 확인합니다.
-
-PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `appsettings.Local.json`에 작성하며 실제 로컬 파일은 Git에서 제외합니다.
-
-참고: [WPF 인계 문서](docs/WPF_인계_Cowork_2026-11-12.md), [현재 팀 담당·개인 브랜치·병합 규칙](../README.md).
+참고: [W-7 계획](docs/WPF_W7_계획.md), [WPF 세부 규칙](CLAUDE.md), [팀 담당·브랜치·병합 규칙](../README.md).

@@ -58,8 +58,11 @@ public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string S
 /// <summary>line/pallets.</summary>
 public sealed record PalletsInfo(IReadOnlyList<PalletInfo> Pallets, int Spare, int Bin, int BinMax);
 
-/// <summary>line/link 한 줄 — 장치·프로그램 연결 상태. 주소는 실물이 정해지면 R1이 보냄.</summary>
-public sealed record LinkStatus(string Device, string Owner, string Address, bool Connected, int? LatencyMs, DateTime? LastSeen);
+/// <summary>
+/// line/link 한 줄 — 장치·프로그램 연결 상태 (R1 공통 타입 <c>LineLinkStatus</c>에서 변환). 주소는 실물이 정해지면 R1이 보냄.
+/// Connected가 null이면 "알 수 없음": 이전 목록엔 있었는데 새 목록에서 빠진 장비 (예: R1 LWT로 R1 줄만 옴). LineStore가 정함.
+/// </summary>
+public sealed record LinkStatus(string Device, string Owner, string Address, bool? Connected, int? LatencyMs, DateTime? LastSeen);
 
 /// <summary>line/cmd (보낼 것).</summary>
 public sealed record LineCommand(string CmdId, DateTimeOffset Ts, string User, string Cmd, IReadOnlyDictionary<string, string>? Args = null);

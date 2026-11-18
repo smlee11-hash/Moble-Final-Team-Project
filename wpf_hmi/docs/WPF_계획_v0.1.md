@@ -1,6 +1,6 @@
 # WPF 운전 화면 — 계획 v0.1 (2026-11-11)
 
-> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-17
+> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-18
 
 읽은 문서: CLAUDE.md → ../docs/프로젝트_배경.md → ../docs/시스템구조_역할분담_v0.3.md + 그림 3장(../docs/그림/) → WPF_데이터목록_초안.md(v0.2로 대체, 11-17 삭제) → docs/화면설계 PNG 6장 → **../docs/7단계_신호표_v0.3.md, ../docs/7단계_상태기계_v0.1.md** (9절에 반영).
 진행: W-1 계획 완료, W-2(뼈대·공통 틀) 진행.
@@ -10,7 +10,7 @@
 2. OK는 로봇이 J6로 노치 맞춰 팔레트 칸에 놓음. NG는 보조 벨트 → CAM2 위치 확인 → XY 플로터가 불량 다이에 점 → 수거함. 판정 불가도 수거함.
 3. 팔레트 4칸이 차면 MES가 AGV를 불러 교환. 같은 위치 불량 3연속이면 MES가 공급을 자동 보류(SPC).
 4. 4층 구조: ① 설비(아두이노·myCobot·플로터·AGV·카메라 3대) ② 설비 제어(C# 라인 컨트롤러 + Python 서비스) ③ 공장 서버(Mosquitto·MES·MySQL) ④ 화면(WPF·Flask).
-5. 역할: R1 우지훈 라인 컨트롤러·Contracts·토픽·병합 / R2 김승환 공급·벨트·아두이노 / R3 양승희 CAM1 검사 / R4 김상원 로봇+CAM3 / R5 조영준 마킹+CAM2 / R6 조민경 MES·DB·웹→AGV / R7 이성민 WPF.
+5. 역할: R1 우지훈 라인 컨트롤러·Contracts·토픽 / R2 김승환 공급·벨트·아두이노 / R3 양승희 CAM1 검사 / R4 김상원 로봇+CAM3 / R5 조영준 마킹+CAM2 / R6 조민경 MES·DB·웹→AGV / R7 이성민 WPF·GitHub 관리·병합 (11-12부터, 이전 R1 — [결정사항](../../docs/결정사항.md)).
 6. 전체 동작 허가는 R1 한 곳. 명령은 번호 → ACK → DONE/ERR 규칙으로 처리하고, 같은 번호는 다시 실행하지 않음.
 7. WPF는 장비를 직접 움직이지 않음. 버튼은 MQTT `line/cmd`로 R1에 보내고 `line/cmd/ack`로 결과를 받음.
 8. 실시간 상태(state·equip·discs·event·alarm·counters·pallets·link)는 R1이 MQTT로 발행하고 WPF가 구독함 → 즉시 갱신.
@@ -399,7 +399,7 @@ interface ILineSource : IAsyncDisposable
 - 공통 타입이 이미 main에 있어 7-2와 7-3을 한 번에: Core가 `contracts/dotnet/LineContracts.csproj` 참조, MQTTnet 5.2.0.1603
 - `Sources/Mqtt/MqttLineSource`: 접속(클라이언트 `wpf-hmi-{실행 4자}`), 끊기면 1→2→4…최대 `Line:ReconnectMaxSec`(10 s)로 다시 연결, 붙을 때마다 9개 토픽 다시 구독, `line/cmd` QoS 1·Retain 끔, 끊겨 있으면 안 보냄(자동 재전송 없음)
 - `Sources/Mqtt/LineMapper`: state·cmd·ack·equip·event·alarm은 공통 타입 + `LineMessageJson.Options`, discs·counters·pallets·link·event.inspection은 v0.2 이름. UTC 시각 → 이 PC 시각. 깨진 JSON·모르는 값은 로그만 남기고 버림
-- 화면: 위쪽 칩 "MQTT 192.168.0.153", MQTT ●○, 라인 컨트롤러는 생존 신호 전까지 "?"(TODO(R1)), 끊기면 "■ 연결 끊김 · 화면 값 오래됨" + 운전 버튼·작업자 신호 잠금. 시작 때 뜨던 "아직 안 만듦" 안내 창 삭제
+- 화면: 위쪽 칩 "MQTT 192.168.0.153", MQTT ●○, 라인 컨트롤러는 생존 신호 전까지 "?"(TODO(R1) → 11-18 `line/link`로 해결), 끊기면 "■ 연결 끊김 · 화면 값 오래됨" + 운전 버튼·작업자 신호 잠금. 시작 때 뜨던 "아직 안 만듦" 안내 창 삭제
 - `run_hmi.bat`(ASCII), `appsettings.json` 브로커 192.168.0.153:1883
 - 테스트 166개 통과 (변환 13개 + 테스트 안 브로커 6개: 유지 메시지, 명령 QoS·Retain, 깨진 JSON, 브로커 껐다 켜기, 브로커 없음, 주소 빔)
 - **R1 실제 프로그램으로 확인** (이 PC에 브로커를 띄우고 `line_controller` 기본 실행 + `run_hmi` 같은 설정): ① 준비됨 → 운전 → ACK·DONE·RUNNING, R1 콘솔 `MAIN_RUN` 1번 ② 준비 안 됨 → "거부: R2 공급·컨베이어가 준비되지 않았습니다.", 정지 가능 유지 ③ 브로커 끔 → "연결 끊김 · 오래됨"·버튼 잠김, 다시 켬 → 자동 재연결
@@ -408,7 +408,7 @@ interface ILineSource : IAsyncDisposable
 - 개발 기능 `Dev:AllowResend`(기본 꺼짐): 켜면 **Ctrl+Shift+D** = 마지막 명령을 같은 번호·같은 본문으로 다시 보냄, 위쪽에 노란 "개발 · Ctrl+Shift+D 같은 번호 다시" 칩. 결과 줄은 "운전 (같은 번호 다시) · 완료"
 - R1 실제 프로그램으로 시험 3 확인: 같은 번호 `DONE`이 다시 오고 R1 `MAIN_RUN`은 1번 → **R1 첫 시험 3가지를 이 PC에서 모두 통과**
 - 시험 순서표 `docs/W7_첫시험_순서.md` (사전 확인 · 실행 명령 · 3가지와 화면에 보여야 할 것 · 끝나고 할 것)
-- 네트워크: 이 PC 192.168.0.152(같은 대역)이지만 **192.168.0.153:1883 연결 안 됨**(11-17, ping도 안 됨) → 시험 날 R6에게 브로커 PC·Mosquitto·방화벽 확인
+- 네트워크: 이 PC 192.168.0.152(같은 대역)이지만 **192.168.0.153:1883 연결 안 됨**(11-17, ping도 안 됨) → 시험 날 R6에게 브로커 PC·Mosquitto·방화벽 확인 (→ 11-17 해결: R6 PC Mosquitto 외부 접속 + 방화벽 허용, 첫 시험 통과)
 - 테스트 167개 통과
 
 ### W-7 첫 시험 · 대기 시간 (11-17)
@@ -421,3 +421,11 @@ interface ILineSource : IAsyncDisposable
 - 결과를 기억하는 명령은 최근 20개, 내 목록에 없는 번호의 답은 무시 (다른 WPF가 물은 답)
 - `ILineSource.RequestResultAsync`, 구독에 `line/cmd/result` 추가(10개), 가짜 라인도 처리 기록으로 답함
 - 테스트 180개 통과(3번 반복), 빌드 경고 0. R1 실제 프로그램 확인은 다음 시험: R1 재시작 뒤 → "결과 미확인 · 기록 없음", 운전 직후 연결 끊었다 붙이기 → "완료"
+
+### W-7 마무리: 라인 컨트롤러 생존 표시 · 문서 정리 (11-18)
+- 위쪽 띠 "라인 컨트롤러": `line/link`(R1 공통 타입 `LineLinkStatus`)의 owner `R1` 줄 `connected` → ● 연결 / ○ 끊김. 아직 못 받았거나 WPF의 MQTT가 끊기면 ?(R1은 살아 있을 수 있음), 다시 붙으면 유지 발행된 `line/link`로 ●/○. 가짜·mqtt 같은 규칙
+- R1 비정상 종료 → LWT로 R1 줄 하나만 온 경우: ⑥ 설비 연결 표의 다른 장비는 "끊김"이 아니라 "? 알 수 없음"(회색). 장비 구분은 owner + device, 순서 유지
+- 판정은 `LineStore` 한 곳 (`LineControllerOwner = "R1"`, TODO(R1 확인)). `lastSeen` 오래됨 판단은 안 함 — TODO(R1: line/link 주기 재발행 여부 확인), W7 계획 6절
+- 가짜 라인 R1 줄을 R1 예제(`r1Online`)와 같은 모양으로 (지연 없음)
+- 문서: CLAUDE.md·W7 계획·README의 지난 상태·옛 경로·병합 규칙 정리, `docs/진행기록.md` 11-17·11-18
+- 테스트 192개 통과 (생존 표시 12개 추가), 빌드 경고 0

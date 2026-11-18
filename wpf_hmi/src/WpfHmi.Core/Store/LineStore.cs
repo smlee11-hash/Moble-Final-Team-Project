@@ -49,6 +49,8 @@ public sealed partial class LineStore : ObservableObject
         source.ConnectionChanged += c => _ui.Post(() =>
         {
             Connection = c;
+            // WPF 쪽 연결이 끊기면 R1 생존은 알 수 없음 → 다시 붙으면 유지 발행된 line/link로 다시 채움
+            if (c != ConnectionState.Connected) LineControllerOnline = null;
             _log.LogInformation("라인 연결 상태: {State}", c);
         });
         Connection = source.Connection;
@@ -64,6 +66,20 @@ public sealed partial class LineStore : ObservableObject
     [ObservableProperty] private InspectionRecord? _lastNg;
     [ObservableProperty] private DateTime? _lastMessageAt;
     [ObservableProperty] private IReadOnlyList<LinkStatus> _links = [];
+
+    /// <summary>
+    /// line/link에서 라인 컨트롤러로 보는 줄의 owner.
+    /// TODO(R1 확인): "owner R1 줄 = 라인 컨트롤러" 규칙 (11-18 R1 main 코드 기준, R1 자신은 owner "R1" 줄 하나뿐).
+    /// </summary>
+    public const string LineControllerOwner = "R1";
+
+    /// <summary>
+    /// 라인 컨트롤러(R1)가 살아 있나: null = 아직 line/link를 못 받음(알 수 없음), true/false = R1 줄의 connected.
+    /// R1이 비정상 종료되면 브로커가 LWT(R1 줄만 connected:false)를 보낸다.
+    /// TODO(R1: line/link 주기 재발행 여부 확인) — R1이 멈췄지만 TCP는 살아 있으면 LWT가 안 나가 true로 남을 수 있음.
+    /// lastSeen으로 오래됨을 판단하는 것은 R1 답을 받은 뒤 정한다 (지금은 구현 안 함).
+    /// </summary>
+    [ObservableProperty] private bool? _lineControllerOnline;
 
     private readonly Dictionary<string, EquipItem> _equip = [];
     public IReadOnlyDictionary<string, EquipItem> Equip => _equip;
@@ -126,7 +142,8 @@ public sealed partial class LineStore : ObservableObject
                 AlarmsChanged?.Invoke();
                 break;
             case LinksMessage m:
-                Links = m.Links;
+                Links = MergeLinks(Links, m.Links);
+                LineControllerOnline = Links.FirstOrDefault(l => l.Owner == LineControllerOwner)?.Connected;
                 break;
             case AckMessage m:
                 AckReceived?.Invoke(m.Ack);
@@ -135,5 +152,24 @@ public sealed partial class LineStore : ObservableObject
                 ResultReceived?.Invoke(m.Result);
                 break;
         }
+    }
+
+    /// <summary>
+    /// 새 line/link 목록을 이전 목록에 합친다 (장비 구분 = owner + device).
+    /// 새 목록에 있는 줄은 새 값, 이전에 있었는데 빠진 줄은 Connected=null(알 수 없음)로 남긴다 — 끊김이라고 단정하지 않음.
+    /// 순서는 이전 순서 유지, 새로 생긴 줄은 뒤에.
+    /// TODO(R1 확인): R1이 평소에도 일부 장비만 담아 보내면 그 밖의 장비가 "알 수 없음"으로 보임 → 늘 전체 목록을 보내는지 확인.
+    /// </summary>
+    public static IReadOnlyList<LinkStatus> MergeLinks(IReadOnlyList<LinkStatus> previous, IReadOnlyList<LinkStatus> incoming)
+    {
+        static (string, string) Key(LinkStatus l) => (l.Owner, l.Device);
+        var fresh = new Dictionary<(string, string), LinkStatus>();
+        foreach (var l in incoming) fresh[Key(l)] = l;
+
+        var merged = new List<LinkStatus>(previous.Count + incoming.Count);
+        foreach (var old in previous)
+            merged.Add(fresh.Remove(Key(old), out var now) ? now : old with { Connected = null, LatencyMs = null });
+        merged.AddRange(incoming.Where(l => fresh.ContainsKey(Key(l))));
+        return merged;
     }
 }

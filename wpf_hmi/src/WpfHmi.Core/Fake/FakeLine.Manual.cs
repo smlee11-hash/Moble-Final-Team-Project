@@ -1,4 +1,5 @@
 using WpfHmi.Core.Models;
+using WpfHmi.Core.Store;
 
 namespace WpfHmi.Core.Fake;
 
@@ -129,9 +130,10 @@ public sealed partial class FakeLine
         LinkStatus L(string device, string owner, string address, bool ok = true)
             => new(device, owner, address, ok, ok ? 5 + _rng.Next(35) : null, ok ? Now : null);
         // 주소는 실물이 정해지면 R1이 보냄 — 가짜는 "가짜"로만 표시 (지어내지 않음)
+        // R1 줄은 R1 예제(contracts/messages r1Online)와 같은 모양: 이름 "라인 컨트롤러 (C#)", owner R1, 지연 없음, lastSeen 있음
         return
         [
-            L("라인 컨트롤러 (C#)", "R1", "가짜 라인 (화면 안 시뮬레이션)"),
+            new("라인 컨트롤러 (C#)", LineStore.LineControllerOwner, "가짜 라인 (화면 안 시뮬레이션)", true, null, Now),
             L("아두이노 (공급·벨트·게이트)", "R2", "가짜 장치", !comm),
             L("검사 서비스 (CAM1)", "R3", "가짜 장치", _t >= _cam1StaleUntil),
             L("로봇 서비스 (myCobot·CAM3)", "R4", "가짜 장치"),
