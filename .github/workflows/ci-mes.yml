@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - 'mes/**'
+      - 'agv/dispatcher/**'
       - '.github/workflows/ci-mes.yml'
       - '!**/*.md'
       - '!**/docs/**'
@@ -14,6 +15,7 @@ on:
     branches: [main]
     paths:
       - 'mes/**'
+      - 'agv/dispatcher/**'
       - '.github/workflows/ci-mes.yml'
       - '!**/*.md'
       - '!**/docs/**'
@@ -45,7 +47,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-mes-${{ hashFiles('mes/**/*.csproj') }}
+          key: nuget-${{ runner.os }}-mes-${{ hashFiles('mes/**/*.csproj', 'agv/dispatcher/**/*.csproj') }}
           restore-keys: nuget-${{ runner.os }}-mes-
 
       # mes/run_tests.bat 과 같은 범위 (솔루션 전체 빌드 + WaferMes.Tests)
