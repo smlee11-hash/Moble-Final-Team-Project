@@ -8,7 +8,8 @@ using MQTTnet.Server;
 
 int port = 21884;
 const string cursor = "sim-CAM1";
-using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+// 순차·도크 재시작·동시 운전은 각각 새 프로세스에서 상태 조회를 기다린다.
+using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(120));
 var token = stop.Token;
 var serverFactory = new MqttServerFactory();
 using var server = serverFactory.CreateMqttServer(serverFactory.CreateServerOptionsBuilder()
@@ -24,7 +25,14 @@ var seen = new List<(string Topic, JsonElement Body)>();
 int pass = 0;
 bool allowFeed = true;
 bool markingReady = true;
+string? busyMarkId = null;
+bool cam1Busy = false;
 bool cam1Responds = true;
+bool robotResponds = true;
+bool robotHealthy = true;
+bool robotReady = true;
+bool expectRobotAlarm = false;
+string? robotBusyId = null;
 string? unconfirmedEventId = null;
 string? conflictEventId = null;
 
@@ -69,35 +77,152 @@ try
         await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
     await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
     await Wait("line/equip/marking", j => Str(j, "sub") == "마킹 대기");
+    await Send("mes/lot", new { lot_no = "BAD-LOT", status = "RUN" });
+    await Command("W-no-lot", "RUN");
+    await WaitAck("W-no-lot", "ACK");
+    var noLot = await WaitAck("W-no-lot", "ERR");
+    Assert(Str(noLot, "reason")!.Contains("로트 없음") && R2CommandCount(logDir, "MAIN_RUN") == 0,
+        "RUN without a valid MES lot must not start the belt");
+    await Send("mes/lot", new { lot_no = (string?)null, next = new { lot_no = "LOT-NEXT", status = "PENDING" } },
+        retain: true);
+    await Wait("line/state", j => Str(j, "lot") == "" && Str(j, "nextLot") == "LOT-NEXT");
+    await Command("W-pending-only", "RUN");
+    Assert(Str(await WaitAck("W-pending-only", "ERR"), "reason")!.Contains("로트 없음") &&
+        R2CommandCount(logDir, "MAIN_RUN") == 0, "A reservation alone must not start the belt");
+    await SendLot("LOT-BOOT");
+    await Wait("line/state", j => Str(j, "lot") == "LOT-BOOT");
+    await TestLotStart();
+    await Wait("line/state", j => Str(j, "lot") == "LOT-A" && Str(j, "recipe") == "STD" &&
+        j.GetProperty("recipeVersion").GetInt32() == 1 && j.GetProperty("nextLot").ValueKind == JsonValueKind.Null);
+    await WaitAck("W-lot-ok", "DONE");
+    await SendReservation("LOT-A", "LOT-NEXT");
+    await Wait("line/state", j => Str(j, "lot") == "LOT-A" && Str(j, "nextLot") == "LOT-NEXT");
     await Command("W1", "RUN");
     await WaitAck("W1", "ACK");
     await WaitAck("W1", "DONE");
     await Command("W1", "RUN");
     await WaitAck("W1", "DONE");
 
+    string? runId = null;
     for (int disc = 1; disc <= 4; disc++)
     {
         await Fed(disc);
-        await Inspect(disc, false);
+        if (disc == 1)
+        {
+            await Command("W-lot-running", "START_LOT", "LOT-NEXT");
+            Assert(Str(await WaitAck("W-lot-running", "ERR"), "reason")!.Contains("벨트가 멈춘 뒤"),
+                "START_LOT must reject an active line");
+            await SendReservation("LOT-A", null);
+            await Wait("line/state", j => Str(j, "run") == "RUNNING" && Str(j, "lot") == "LOT-A" &&
+                j.GetProperty("nextLot").ValueKind == JsonValueKind.Null);
+            var lotState = await ReadRetained("line/state");
+            Assert(Str(lotState["line/state"], "lot") == "LOT-A" &&
+                lotState["line/state"].GetProperty("nextLot").ValueKind == JsonValueKind.Null,
+                "A new WPF subscriber must see the active lot with the canceled reservation cleared");
+            robotReady = false;
+            await WaitRobotPoll("not-ready");
+        }
+        if (disc == 2)
+        {
+            await Arrive(disc);
+            await Send("mes/line/cmd", new { cmdId = "M-wrong-run", cmd = "HOLD_DISC", runId = "old-run", discNo = disc });
+            await WaitMes("M-wrong-run", "ERR");
+            await Send("mes/line/cmd", new { cmdId = "M-hold-2", cmd = "HOLD_DISC", runId, discNo = disc });
+            await WaitMes("M-hold-2", "HOLD_APPLIED");
+            await Inspect(disc, false, sendArrival: false);
+            await Send("mes/line/cmd", new { cmdId = "M-wrong-release", cmd = "RELEASE_DISC", holdId = "old-hold", discNo = disc });
+            await WaitMes("M-wrong-release", "ERR");
+            Assert(FeedCount() == 2 && seen.Count(x => x.Topic == "line/r4/cmd" && Str(x.Body, "cmd") == "PICK_OK") == 1,
+                "Holding disc 2 must block its pickup and the next feed");
+            await Send("mes/line/cmd", new { cmdId = "M-release-2", cmd = "RELEASE_DISC", holdId = "M-hold-2", discNo = disc });
+            await WaitMes("M-release-2", "DONE");
+        }
+        else
+        {
+            await Inspect(disc, false);
+            if (disc == 1)
+                runId = Str(await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT"), "runId");
+        }
+        if (disc == 1)
+        {
+            await Checkpoint("pick-blocked");
+            Assert(!seen.Any(x => x.Topic == "line/r4/cmd" && Str(x.Body, "cmd") == "PICK_OK"),
+                "A healthy R4 that is not ready must wait for a new pickup");
+            robotReady = true;
+        }
         var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
         Assert(Str(pick, "slot") == $"A{disc}", "slot assignment");
+        if (disc == 2)
+        {
+            await Send("mes/line/cmd", new { cmdId = "M-release-2", cmd = "RELEASE_DISC", holdId = "M-hold-2", discNo = disc });
+            await WaitMes("M-release-2", "DONE");
+            Assert(seen.Count(x => x.Topic == "line/r4/cmd" && Str(x.Body, "slot") == "A2" && Str(x.Body, "cmd") == "PICK_OK") == 1,
+                "Release retry must only replay the reply");
+        }
         string id = Str(pick, "cmdId")!;
+        if (disc == 1)
+        {
+            robotBusyId = id;
+            await WaitRobotPoll("busy");
+            Assert(FeedCount() == 1 && seen.Count(x => x.Topic == "line/r4/cmd" && Str(x.Body, "cmd") == "PICK_OK") == 1,
+                "A matching busy R4 must continue the current pickup without a new feed or command");
+            Assert(LogOccurrenceCount(logDir, "\"kind\":\"r4-slots-invalidated\"") == 0,
+                "A healthy busy R4 must retain the CAM3 empty-slot observations");
+        }
         await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId = id, slot = $"A{disc}", state = "OCCUPIED", angleResult = disc == 3 ? "NG" : "OK" });
         await Send("line/r4/reply", new { cmdId = id, status = "DONE" });
+        robotBusyId = null;
         var placed = await Wait("line/event", j => Str(j, "type") == "PLACED");
         Assert(placed.GetProperty("disc").GetInt32() == disc && Str(placed, "to") == $"팔레트 A-{disc}", "WPF pallet destination");
     }
     var swap = await Wait("line/mes/cmd", j => Str(j, "cmd") == "SWAP_REQUEST");
     Assert(Str(swap, "dock") == "A", "full A dock swap");
-    await Send("mes/line/reply", new { type = "SWAP_DONE", dock = "A", jobId = Str(swap, "jobId"), fullRemoved = true, emptyPlaced = true });
+    string jobId = Str(swap, "jobId")!;
+    await Send("mes/line/reply", new { type = "SWAP_DONE", dock = "A", jobId, fullRemoved = true, emptyPlaced = true });
+    await Checkpoint("dock-completion-before-grant");
+    Assert(!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "AGV_SWAP"),
+        "A swap completion before dock permission must not release the reservation");
+    await WaitRobotPoll("dock-robot-standby");
+    await DockAccess(jobId, "dock-initial", "A", granted: true);
+    string persistedDock = Directory.GetFiles(pendingDir, "dock-reservation.state", SearchOption.AllDirectories).Single();
+    string dockScope = Path.GetFileName(Path.GetDirectoryName(persistedDock))!;
+    string dockState = File.ReadAllText(persistedDock);
+    await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId, dock = "A", stage = "PAUSED" });
+    await DockAccess(jobId, "dock-initial", "A", granted: false);
+    await DockAccess(jobId, "dock-unknown", "A", granted: false, position: "UNKNOWN");
+    await DockAccess(jobId, "dock-resume", "A", granted: true, position: "INSIDE");
+    await Send("mes/line/reply", new { type = "SWAP_DONE", dock = "A", jobId, fullRemoved = true, emptyPlaced = true });
     await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == "A");
+    Assert(Directory.GetFiles(pendingDir, "dock-reservation.state", SearchOption.AllDirectories).Length == 0,
+        "A verified swap must release the persisted reservation");
 
     await Fed(5);
     await Inspect(5, true);
     var ng = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG");
+    var mesInspection = seen.Last(x => x.Topic == "line/mes/event" && Str(x.Body, "event") == "INSPECTION_RESULT").Body;
+    var mesDie = mesInspection.GetProperty("dies").EnumerateArray().Single(die => Str(die, "die") == "D2");
+    Assert(Str(mesInspection, "name") == "INSPECTED" && Str(mesInspection, "result") == "NG" &&
+        Str(mesDie, "status") == "NG" && Str(mesDie, "type") == "OPEN" && mesDie.GetProperty("x_mm").GetDouble() == 5.25,
+        "MES must receive the inspection name, verdict, and defect row used to create its disc record");
+    var wpfInspection = seen.Last(x => x.Topic == "line/event" && Str(x.Body, "type") == "INSPECTED")
+        .Body.GetProperty("inspection");
+    var wpfDie = wpfInspection.GetProperty("dies").EnumerateArray().Single(die => Str(die, "name") == "D2");
+    Assert(wpfInspection.GetProperty("disc").GetInt32() == 5 && Str(wpfInspection, "result") == "NG" &&
+        Str(wpfDie, "state") == "NG" && wpfDie.GetProperty("xMm").GetDouble() == 5.25,
+        "WPF must receive the inspection and die coordinates in its event format");
+    await Send("mes/line/cmd", new { cmdId = "M-in-motion-5", cmd = "HOLD_DISC", runId, discNo = 5 });
+    await WaitMes("M-in-motion-5", "IN_MOTION");
+    await SendLot("LOT-B", "SLOW", 2);
+    await Wait("line/event", j => Str(j, "type") == "ALARM" && Str(j, "level") == "WARN");
+    var beforeDrain = await ReadRetained("line/state");
+    Assert(Str(beforeDrain["line/state"], "lot") == "LOT-A" &&
+        Str(beforeDrain["line/state"], "recipe") == "STD" && R2CommandCount(logDir, "MAIN_STOP") == 0,
+        "A new MES lot cannot change the active NG recipe or stop the line");
     await Command("W2", "DRAIN");
     await WaitAck("W2", "ACK");
     await WaitAck("W2", "DONE");
+    await Command("W2-resume", "RUN");
+    await WaitAck("W2-resume", "ERR");
     var pickId = Str(ng, "cmdId");
     await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
     await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
@@ -114,10 +239,21 @@ try
     await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId = "mark-arrival" });
     await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = "mark-arrival" });
     await Wait("line/event", j => Str(j, "type") == "BINNED" && j.GetProperty("disc").GetInt32() == 5 && Str(j, "detail") == "마킹 성공");
+    await Wait("line/mes/event", j => Str(j, "event") == "SEPARATE_FAILED" && Str(j, "holdId") == "M-in-motion-5");
+    await WaitMes("M-in-motion-5", "ALREADY_FINISHED");
+    await Checkpoint("drain-waits-for-robot");
+    Assert(!seen.Any(x => x.Topic == "line/event" && Str(x.Body, "type") == "DRAIN_DONE"),
+        "Drain must wait for the R4 result even when the NG wafer reached the bin");
+    await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+    await Wait("line/state", j => Str(j, "run") == "IDLE" && Str(j, "lot") == "LOT-B" &&
+        Str(j, "recipe") == "SLOW" && j.GetProperty("recipeVersion").GetInt32() == 2);
     await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
     await Send("line/cmd/result/get", new { cmdId = "W2" });
     await Wait("line/cmd/result", j => Str(j, "status") == "DONE");
     Assert(seen.Count(x => x.Topic == "line/mes/event" && Str(x.Body, "event") == "DISC_COMPLETED") == 5, "MES records");
+    Assert(seen.Where(x => x.Topic == "line/mes/event").All(x =>
+        Str(x.Body, "lotNo") == "LOT-A" && x.Body.GetProperty("recipeVersion").GetInt32() == 1),
+        "Every result from the first run must keep the feed lot and recipe, including NG results produced during a change");
     Assert(seen.Any(x => x.Topic == "line/mes/event" && Str(x.Body, "event") == "MARK_RESULT"
         && Str(x.Body, "die") == "D2" && Str(x.Body, "markRequestId") == markId), "MES mark");
     Assert(seen.Any(x => x.Topic == "line/mes/event" && Str(x.Body, "angleResult") == "NG"), "angle defect record");
@@ -132,6 +268,12 @@ try
     await WaitAck("W4", "ACK");
     await WaitAck("W4", "DONE");
     Assert(seen.Any(x => x.Topic == "line/state" && Str(x.Body, "run") == "PAUSED"), "pause state");
+    await Send("mes/lot", new { lot_no = (string?)null }, retain: true);
+    await Wait("line/state", j => Str(j, "run") == "PAUSED" && Str(j, "lot") == "");
+    await Command("W-closed-lot", "RUN");
+    await WaitAck("W-closed-lot", "ERR");
+    await SendLot("LOT-C");
+    await Wait("line/state", j => Str(j, "run") == "PAUSED" && Str(j, "lot") == "LOT-C");
     await Command("W5", "RUN");
     await WaitAck("W5", "DONE");
     markingReady = false;
@@ -177,11 +319,28 @@ try
     Assert(afterLoss["line/link"].GetArrayLength() == 1 && LinkIsConnected(afterLoss["line/link"], "R1", false),
         "R1 LWT was not retained or left stale device states");
     await VerifyMesRestart();
+    foreach (string code in new[] { "R4_COMMAND_MISMATCH", "R4_UNHEALTHY", "COMM_LOST" })
+        await VerifyRobotFault(code);
+    await VerifyMarkingExceptions();
+    await VerifyOkLotChange();
+    await VerifyDockRecovery(jobId, dockScope, dockState);
+    await VerifyConcurrentMarking();
+    await VerifyConcurrentNgQueue();
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: RUN dedup, 4 OK, AGV swap, NG mark, 5 MES completions, DRAIN/result");
-    Console.WriteLine("PASS integrated MQTT: pending MES event survives kill, replays unchanged, clears only after EVENT_SAVED");
+    Console.WriteLine("PASS integrated MQTT: older-lot and legacy MES events replay unchanged after restart under a new lot");
     Console.WriteLine("PASS integrated MQTT: MES conflict is logged, retained on disk and excluded from retransmission");
+    Console.WriteLine("PASS integrated MQTT: MES holds at the pickup station, releases once, and leaves active transfer running");
+    Console.WriteLine("PASS integrated MQTT: R4 standby gate, matching busy pickup, stale or wrong query ID, mismatched pickup, unhealthy and expired state");
+    Console.WriteLine("PASS integrated MQTT: R5 retries only the missing die once, waits for PEN_CLEAR, and requires discharge and empty-belt reports");
+    Console.WriteLine("PASS integrated MQTT: CAM1 inspection payloads align with the MES and WPF consumers");
+    Console.WriteLine("PASS integrated MQTT: retained MES lot, no-lot RUN rejection, OK/NG completion before a lot change");
+    Console.WriteLine("PASS integrated MQTT: reserved lot display, no RUN on reservation alone, current lot retained through cancellation");
+    Console.WriteLine("PASS integrated MQTT: START_LOT waits for matched device and MES results, does not start the belt, blocks RUN after failure");
+    Console.WriteLine("PASS integrated MQTT: dock permission correlates job and request IDs, blocks unknown resume and restores reservation on restart");
+    Console.WriteLine("PASS integrated MQTT: independent two-wafer mode, healthy busy R3/R5, and drain waits for both wafers");
+    Console.WriteLine("PASS integrated MQTT: two NG wafers share the marking section one at a time");
     passed = true;
 }
 finally
@@ -196,12 +355,311 @@ finally
     await server.StopAsync();
 }
 
+Task VerifyRobotFault(string code) => WithFreshLine(code, async dir =>
+{
+    expectRobotAlarm = true;
+    await WaitRobotPoll("trial-ready");
+    await Inspect(1, false);
+    var pickup = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+    robotBusyId = Str(pickup, "cmdId");
+    await WaitRobotPoll("trial-busy");
+
+    // 조회 ID가 다른 응답은 정상 상태를 덮어쓸 수 없다.
+    await Send("line/r4/reply", new { type = "STATE", cmdId = "old-query", healthy = false,
+        ready = false, busy = true, atStandby = false, activeCmdId = "wrong-pick" });
+    int checkpoint = seen.Count;
+    await Checkpoint("old-query");
+    Assert(!seen.Skip(checkpoint).Any(x => x.Topic == "line/alarm" && x.Body.GetArrayLength() != 0),
+        "Stale R4 query overwrote the current state");
+
+    if (code == "R4_COMMAND_MISMATCH") robotBusyId = "wrong-pick";
+    if (code == "R4_UNHEALTHY") robotHealthy = false;
+    if (code == "COMM_LOST") robotResponds = false;
+    int beforeFault = seen.Count;
+    await Wait("line/alarm", j => j.ValueKind == JsonValueKind.Array && j.GetArrayLength() == 1
+        && Str(j[0], "code") == code && Str(j[0], "detail")?.Contains("R4", StringComparison.Ordinal) == true);
+    await Checkpoint("fault");
+    Assert(!seen.Skip(beforeFault).Any(x => x.Topic == "line/r4/cmd" && Str(x.Body, "cmd") is "PICK_OK" or "PICK_NG"),
+        "R4 fault allowed a new pickup");
+    int invalidations = LogOccurrenceCount(dir, "\"kind\":\"r4-slots-invalidated\"");
+    Assert(code == "R4_COMMAND_MISMATCH" ? invalidations == 0 : invalidations > 0,
+        "CAM3 slots must be invalidated only for unhealthy R4 or expired replies");
+});
+
+Task VerifyMarkingExceptions() => WithFreshLine("r5-marking", async dir =>
+{
+    const string arrivalId = "r5-marking-arrival";
+    int firstMessage = seen.Count;
+    await Fed(1, dir);
+    await Inspect(1, true, failedDies: ["D1", "D2"]);
+    string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+    await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
+    await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
+    await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+    await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId, discNo = 1 });
+    var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP");
+    await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });
+    var first = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
+    string? firstId = Str(first, "cmdId");
+    Assert(first.GetProperty("targets").EnumerateArray().Select(target => Str(target, "die")).SequenceEqual(["D1", "D2"]),
+        "First attempt must contain both dies");
+    await Send("line/r5/reply", new { cmdId = firstId, status = "DONE" });
+    await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = firstId,
+        results = new[] { new { die = "D1", result = "OK" }, new { die = "D2", result = "MISSING" } } });
+    await Checkpoint("r5-before-first-pen-clear");
+    Assert(MarkCount() == 1 && R2CommandCount(dir, "AUX_RUN") == 1, "The first attempt must wait for PEN_CLEAR");
+
+    await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = firstId });
+    var retry = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
+    string? retryId = Str(retry, "cmdId");
+    var retryTargets = retry.GetProperty("targets");
+    Assert(retryId != firstId && retryTargets.GetArrayLength() == 1 && Str(retryTargets[0], "die") == "D2",
+        "Only the missing die must be retried with a new ID");
+    await Send("line/r5/reply", new { cmdId = retryId, status = "DONE" });
+    await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = retryId,
+        results = new[] { new { die = "D2", result = "MISSING" } } });
+    await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = firstId });
+    await Checkpoint("r5-before-retry-pen-clear");
+    Assert(R2CommandCount(dir, "AUX_RUN") == 1, "DONE and an old PEN_CLEAR must not start discharge");
+
+    await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = retryId });
+    await Checkpoint("r5-after-retry-pen-clear");
+    Assert(MarkCount() == 2 && R2CommandCount(dir, "AUX_RUN") == 2,
+        "A second missing result must start discharge after PEN_CLEAR with no third MARK");
+
+    // 자동 운전 중이라 다음 장 투입 조건은 열려 있다. 수거 증거에 따라 투입이 차단되는지 확인한다.
+    await Send("line/r5/event", new { type = "AUX_LEFT_MARK", arrivalId });
+    await Checkpoint("r5-left-mark-only");
+    AssertAwaitingCollection();
+    await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId });
+    await Checkpoint("r5-discharge-without-empty");
+    AssertAwaitingCollection();
+    await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId });
+    await Wait("line/event", j => Str(j, "type") == "BINNED" && Str(j, "detail") == "마킹 실패");
+    await Fed(2, dir);
+    Assert(R2CommandCount(dir, "AUX_STOP") == 2, "Discharge must stop the auxiliary belt before the next feed");
+
+    int MarkCount() => seen.Skip(firstMessage).Count(x => x.Topic == "line/r5/cmd" && Str(x.Body, "cmd") == "MARK");
+    void AssertAwaitingCollection()
+    {
+        Assert(R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "AUX_STOP") == 1 &&
+            !seen.Skip(firstMessage).Any(x =>
+                (x.Topic == "line/event" && Str(x.Body, "type") == "BINNED") ||
+                (x.Topic == "line/mes/event" && Str(x.Body, "event") == "DISC_COMPLETED")),
+            "R1 treated insufficient R5 reports as collection or allowed another feed");
+    }
+});
+
+async Task VerifyOkLotChange() => await WithFreshLine("ok-lot-change", async dir =>
+{
+    await Fed(1, dir);
+    await Inspect(1, false);
+    var pickup = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+    string? id = Str(pickup, "cmdId");
+    await SendLot("LOT-D", "SLOW", 3);
+    await Wait("line/event", j => Str(j, "type") == "ALARM" && Str(j, "level") == "WARN");
+    await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId = id, slot = "A1", state = "OCCUPIED", angleResult = "OK" });
+    await Send("line/r4/reply", new { cmdId = id, status = "DONE" });
+    await Wait("line/event", j => Str(j, "type") == "PLACED" && Str(j, "to") == "팔레트 A-1");
+    await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "lotNo") == "LOT-C" &&
+        j.GetProperty("recipeVersion").GetInt32() == 1);
+    await WaitRobotPoll("lot-change-no-new-feed");
+    var beforeDrain = await ReadRetained("line/state");
+    Assert(Str(beforeDrain["line/state"], "lot") == "LOT-C" && Str(beforeDrain["line/state"], "run") == "RUNNING"
+        && R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_STOP") == 0,
+        "An early lot change must allow OK completion, prevent another feed and wait for DRAIN");
+    await Command("ok-drain", "DRAIN");
+    await Wait("line/state", j => Str(j, "run") == "IDLE" && Str(j, "lot") == "LOT-D");
+    await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
+    Assert(R2CommandCount(dir, "MAIN_RUN") == 1 && R2CommandCount(dir, "MAIN_STOP") == 1,
+        "A lot change must not start a new run by itself");
+});
+
+Task VerifyDockRecovery(string jobId, string scope, string state)
+{
+    const string name = "dock-recovery";
+    string recovery = Path.Combine(logDir, name, "mes-pending", scope);
+    Directory.CreateDirectory(recovery);
+    string file = Path.Combine(recovery, "dock-reservation.state");
+    File.WriteAllText(file, state);
+    return WithFreshLine(name, async dir =>
+    {
+        bool IsRestoredQuery(JsonElement body) => Str(body, "cmd") == "SWAP_STATUS?" && Str(body, "jobId") == jobId;
+        if (!seen.Any(row => row.Topic == "line/mes/cmd" && IsRestoredQuery(row.Body)))
+            await Wait("line/mes/cmd", IsRestoredQuery);
+        await Command("dock-recovery-blocks-run", "RUN");
+        await WaitAck("dock-recovery-blocks-run", "ERR");
+        await DockAccess(jobId, "dock-initial", "A", granted: false);
+        await WaitRobotPoll("dock-recovered-robot-standby");
+        await DockAccess(jobId, "dock-recovery-new", "A", granted: true, position: "OUTSIDE");
+        await Send("mes/line/reply", new { type = "SWAP_DONE", jobId, dock = "A", fullRemoved = true, emptyPlaced = true });
+        await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == "A");
+        Assert(!File.Exists(file) && R2CommandCount(dir, "MAIN_RUN") == 0,
+            "Dock recovery must remain blocked until verified completion and must not start the line");
+    }, start: false);
+}
+
+Task VerifyConcurrentMarking() => WithFreshLine("two-wafer", async dir =>
+{
+    await Fed(1, dir);
+    cam1Busy = true;
+    await WaitRobotPoll("concurrent-cam1-busy");
+    cam1Busy = false;
+    await Inspect(1, true);
+    var ng = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG");
+    string? pickId = Str(ng, "cmdId");
+    await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
+    await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
+    await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+    const string arrivalId = "concurrent-mark-1";
+    await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId, discNo = 1 });
+    var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP");
+    await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });
+    var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
+    busyMarkId = Str(mark, "cmdId");
+    await Fed(2, dir);
+    await WaitRobotPoll("concurrent-r5-busy");
+    await Arrive(1);
+    await Inspect(2, false);
+    var ok = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+    Assert(Str(ok, "arrivalId") == "main-arrival-2", "A late arrival must not be bound to the next wafer");
+    string? id = Str(ok, "cmdId");
+    await Command("concurrent-drain", "DRAIN");
+    await WaitAck("concurrent-drain", "DONE");
+    await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId = id, slot = Str(ok, "slot"), state = "OCCUPIED", angleResult = "OK" });
+    await Send("line/r4/reply", new { cmdId = id, status = "DONE" });
+    var completedOk = await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "outcome") == "LOADED");
+    await Checkpoint("concurrent-drain-needs-marked-wafer");
+    Assert(completedOk.GetProperty("discNo").GetInt32() == 2 && R2CommandCount(dir, "MAIN_STOP") == 0 &&
+        R2CommandCount(dir, "FEED") == 2, "The OK wafer must finish before the still-marking NG wafer");
+
+    string? markId = busyMarkId;
+    await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
+    await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId, results = new[] { new { die = "D2", result = "OK" } } });
+    await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = markId });
+    busyMarkId = null;
+    await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId });
+    await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId });
+    var completedNg = await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "outcome") == "OK");
+    await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
+    Assert(completedNg.GetProperty("discNo").GetInt32() == 1 && Str(completedNg, "cycleId") != Str(completedOk, "cycleId") &&
+        R2CommandCount(dir, "MAIN_STOP") == 1 && R2CommandCount(dir, "FEED") == 2,
+        "Both cycles must close under their own IDs before drain stops the line");
+}, concurrent: true);
+
+Task VerifyConcurrentNgQueue() => WithFreshLine("two-ng-wafers", async dir =>
+{
+    await Fed(1, dir);
+    await Inspect(1, true);
+    var firstMark = await StartNgMark(1);
+    await Fed(2, dir);
+    await Inspect(2, true);
+    await Checkpoint("second-ng-waits-for-auxiliary");
+    Assert(!seen.Any(row => row.Topic == "line/r4/cmd" && Str(row.Body, "cmd") == "PICK_NG" &&
+        Str(row.Body, "arrivalId") == "main-arrival-2"), "The second NG wafer must wait while the first occupies the auxiliary belt");
+    await Command("two-ng-drain", "DRAIN");
+    await WaitAck("two-ng-drain", "DONE");
+
+    await FinishNgMark(firstMark);
+    await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && j.GetProperty("discNo").GetInt32() == 1);
+    Assert(R2CommandCount(dir, "MAIN_STOP") == 0, "Drain must also wait for the second NG wafer");
+    var secondMark = await StartNgMark(2);
+    await FinishNgMark(secondMark);
+    await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && j.GetProperty("discNo").GetInt32() == 2);
+    await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
+    Assert(R2CommandCount(dir, "MAIN_STOP") == 1 && R2CommandCount(dir, "FEED") == 2,
+        "Drain must close both NG wafers without another feed");
+
+    async Task<(string? CmdId, string ArrivalId)> StartNgMark(int disc)
+    {
+        var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG" && Str(j, "arrivalId") == $"main-arrival-{disc}");
+        string? cmdId = Str(pick, "cmdId");
+        string arrivalId = $"two-ng-mark-{disc}";
+        await Send("line/r4/event", new { type = "RELEASED", cmdId });
+        await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId });
+        await Send("line/r4/reply", new { cmdId, status = "DONE" });
+        await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId, discNo = disc });
+        var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP" && Str(j, "arrivalId") == arrivalId);
+        await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });
+        var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK" && Str(j, "arrivalId") == arrivalId);
+        return (Str(mark, "cmdId"), arrivalId);
+    }
+
+    async Task FinishNgMark((string? CmdId, string ArrivalId) mark)
+    {
+        await Send("line/r5/reply", new { cmdId = mark.CmdId, status = "DONE" });
+        await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = mark.CmdId, results = new[] { new { die = "D2", result = "OK" } } });
+        await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = mark.CmdId });
+        await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId = mark.ArrivalId });
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = mark.ArrivalId });
+    }
+}, concurrent: true);
+
+async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true)
+{
+    allowFeed = true;
+    markingReady = true;
+    busyMarkId = null;
+    cam1Busy = false;
+    cam1Responds = true;
+    robotResponds = true;
+    robotHealthy = true;
+    robotReady = true;
+    robotBusyId = null;
+    pass = 0;
+    expectRobotAlarm = false;
+    string dir = Path.Combine(logDir, name);
+    info.Environment["R1_LOG_DIR"] = dir;
+    info.Environment["R1_MES_PENDING_DIR"] = Path.Combine(dir, "mes-pending");
+    info.ArgumentList[1] = concurrent ? "--line-multi" : "--line";
+    using var trial = Process.Start(info)!;
+    var trialOutput = trial.StandardOutput.ReadToEndAsync();
+    var trialError = trial.StandardError.ReadToEndAsync();
+    bool ok = false;
+    try
+    {
+        await Wait("line/link", j => LinkIsConnected(j, "R1", true));
+        await Wait("line/equip/marking", j => Str(j, "sub") == "마킹 대기");
+        if (start)
+        {
+            await Command("trial-run", "RUN");
+            await WaitAck("trial-run", "DONE");
+        }
+        await exercise(dir);
+        ok = true;
+    }
+    finally
+    {
+        if (!trial.HasExited) trial.Kill();
+        await trial.WaitForExitAsync();
+        if (!ok)
+        {
+            Console.WriteLine(await trialOutput);
+            Console.WriteLine(await trialError);
+        }
+    }
+}
+
+async Task WaitRobotPoll(string checkpoint)
+{
+    await Wait("line/r4/cmd", j => Str(j, "cmd") == "STATE?");
+    await Checkpoint(checkpoint);
+}
+
+async Task Checkpoint(string id)
+{
+    await Send("line/cmd/result/get", new { cmdId = id });
+    await Wait("line/cmd/result", j => Str(j, "cmdId") == id);
+}
+
 async Task VerifyMesRestart()
 {
     Assert(unconfirmedEventId is not null, "No unconfirmed MES event captured");
     Assert(conflictEventId is not null, "No conflicting MES event captured");
     string eventId = unconfirmedEventId!;
     var original = seen.First(x => x.Topic == "line/mes/event" && Str(x.Body, "eventId") == eventId).Body;
+    Assert(Str(original, "lotNo") == "LOT-A" && original.GetProperty("recipeVersion").GetInt32() == 1,
+        "The event queued for retry must retain the original feed lot");
     var conflictMessages = seen.Where(x => x.Topic == "line/mes/event" && Str(x.Body, "eventId") == conflictEventId).ToArray();
     Assert(conflictMessages.Length == 1, "A conflicting event was retransmitted before restart");
     var files = Directory.GetFiles(pendingDir, "*.json", SearchOption.AllDirectories);
@@ -215,6 +673,11 @@ async Task VerifyMesRestart()
         line.Contains(conflictEventId!, StringComparison.Ordinal) &&
         line.Contains("fixture-conflicting-body", StringComparison.Ordinal)), "Conflict event ID and reason were not logged");
 
+    // 예전 R1이 로트 번호 없이 보관한 기록도 새 로트를 추정하여 덧붙이지 않고 다시 보내야 한다.
+    const string legacyId = "legacy-lot-missing";
+    const string legacyJson = """{"event":"DISC_COMPLETED","eventId":"legacy-lot-missing","runId":"old-run","cycleId":"old-cycle","discNo":9,"ts":"2026-11-18T09:00:00Z","outcome":"LOADED"}""";
+    string legacyPath = Path.Combine(Path.GetDirectoryName(files[0])!, "00000000000000999999.json");
+    File.WriteAllText(legacyPath, legacyJson);
     int seenBeforeRestart = seen.Count;
     using var restarted = Process.Start(info)!;
     var restartedStdout = restarted.StandardOutput.ReadToEndAsync();
@@ -223,6 +686,7 @@ async Task VerifyMesRestart()
     try
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
+        await Wait("line/state", j => Str(j, "lot") == "LOT-C");
         var replay = await Wait("line/mes/event");
         Assert(replay.GetRawText() == original.GetRawText(), "Restart replay changed the saved MES event or replayed a confirmed event");
 
@@ -236,8 +700,13 @@ async Task VerifyMesRestart()
         await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId });
         await Send("line/cmd/result/get", new { cmdId = "restart-saved" });
         await Wait("line/cmd/result", j => Str(j, "cmdId") == "restart-saved");
+        var legacy = seen.Skip(seenBeforeRestart).First(x =>
+            x.Topic == "line/mes/event" && Str(x.Body, "eventId") == legacyId).Body;
+        Assert(legacy.GetRawText() == legacyJson && !File.Exists(legacyPath),
+            "The legacy event was enriched with the current lot or was not confirmed");
         Assert(!File.Exists(files[0]) && seen.Skip(seenBeforeRestart)
-            .Where(x => x.Topic == "line/mes/event").All(x => Str(x.Body, "eventId") == eventId),
+            .Where(x => x.Topic == "line/mes/event").All(x => Str(x.Body, "eventId") is { } id &&
+                (id == eventId || id == legacyId)),
             "Restart kept a confirmed event or replayed a previously confirmed event");
         Assert(File.Exists(held[0]), "Confirming another event removed the held conflict");
         passedRestart = true;
@@ -254,9 +723,10 @@ async Task VerifyMesRestart()
     }
 }
 
-async Task Inspect(int disc, bool ng)
+async Task Inspect(int disc, bool ng, bool sendArrival = true, string[]? failedDies = null)
 {
     pass = disc;
+    string[] defects = ng ? failedDies ?? ["D2"] : [];
     await Send("line/r3/event", new
     {
         type = "INSPECTED",
@@ -265,28 +735,37 @@ async Task Inspect(int disc, bool ng)
         passSeq = disc,
         discNo = disc,
         verdict = ng ? "NG" : "OK",
+        dies = new[] { "D1", "D2", "D3", "D4" }.ToDictionary(die => die, die => defects.Contains(die) ? "NG" : "OK"),
         markFrame = "sticker-v0.2",
-        defects = ng ? new[] { new { die = "D2", type = "OPEN", markMm = new { x = 5.25, y = 5.25 } } } : []
+        defects = defects.Select(die => new { die, type = "OPEN",
+            markMm = new { x = die == "D1" ? -5.25 : 5.25, y = 5.25 } }).ToArray()
     });
-    await Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = $"main-arrival-{disc}", discNo = disc });
+    if (sendArrival) await Arrive(disc);
 }
-async Task Fed(int count)
+
+Task Arrive(int disc) => Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = $"main-arrival-{disc}", discNo = disc });
+async Task Fed(int count, string? dir = null)
 {
-    while (FeedCount() < count)
+    while (R2CommandCount(dir ?? logDir, "FEED") < count)
     {
         if (incoming.Reader.TryRead(out var msg)) await React(msg);
         else await Task.Delay(20, token);
     }
 }
 
-int FeedCount()
+int FeedCount() => R2CommandCount(logDir, "FEED");
+
+static int R2CommandCount(string dir, string command)
+    => LogOccurrenceCount(dir, $"\"command\":\"{command}\"");
+
+static int LogOccurrenceCount(string dir, string text)
 {
-    if (!Directory.Exists(logDir)) return 0;
-    string? path = Directory.GetFiles(logDir, "*.log").SingleOrDefault();
+    if (!Directory.Exists(dir)) return 0;
+    string? path = Directory.GetFiles(dir, "*.log").SingleOrDefault();
     if (path is null) return 0;
     using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
     using var reader = new StreamReader(stream);
-    return reader.ReadToEnd().Split("\"command\":\"FEED\"").Length - 1;
+    return reader.ReadToEnd().Split(text).Length - 1;
 }
 
 async Task<JsonElement> Wait(string topic, Func<JsonElement, bool>? condition = null)
@@ -303,7 +782,8 @@ async Task React((string Topic, JsonElement Body) msg)
 {
     seen.Add(msg);
     var (topic, body) = msg;
-    if (topic == "line/alarm" && (body.ValueKind != JsonValueKind.Array || (markingReady && body.GetArrayLength() != 0)))
+    if (topic == "line/alarm" && (body.ValueKind != JsonValueKind.Array ||
+            (markingReady && !expectRobotAlarm && body.GetArrayLength() != 0)))
         throw new Exception("Unexpected alarm list " + body);
     if (topic.StartsWith("line/equip/", StringComparison.Ordinal))
         Assert(Str(body, "state") is "RUN" or "IDLE" or "WARN" or "DOWN" && !string.IsNullOrWhiteSpace(Str(body, "sub")),
@@ -312,14 +792,17 @@ async Task React((string Topic, JsonElement Body) msg)
     {
         var cmdId = Str(body, "cmdId");
         if (topic == "line/r3/cmd" && cam1Responds)
-            await Send("line/r3/reply", new { cmdId, ready = true, zoneEmpty = allowFeed, sessionId = cursor, lastPassSeq = pass });
-        if (topic == "line/r4/cmd")
+            await Send("line/r3/reply", new { cmdId, healthy = true, ready = !cam1Busy, zoneEmpty = allowFeed && !cam1Busy, sessionId = cursor, lastPassSeq = pass });
+        if (topic == "line/r4/cmd" && robotResponds)
         {
-            await Send("line/r4/reply", new { cmdId, ready = true });
+            await Send("line/r4/reply", new { type = "STATE", cmdId, healthy = robotHealthy,
+                ready = robotReady && robotBusyId is null, busy = robotBusyId is not null,
+                atStandby = robotBusyId is null, activeCmdId = robotBusyId });
             for (int i = pass + 1; i <= 4; i++) await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
             await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
         }
-        if (topic == "line/r5/cmd") await Send("line/r5/reply", new { cmdId, ready = markingReady, penClear = true, loadPositionClear = true });
+        if (topic == "line/r5/cmd") await Send("line/r5/reply", new { cmdId, healthy = markingReady, ready = markingReady && busyMarkId is null,
+            activeCmdId = busyMarkId, penClear = busyMarkId is null, loadPositionClear = true });
         if (topic == "line/mes/cmd") await Send("mes/line/reply", new { cmdId, mesOnline = true, dbWritable = true, agvState = "IDLE" });
     }
     if (topic == "line/mes/event")
@@ -341,10 +824,117 @@ async Task React((string Topic, JsonElement Body) msg)
     }
 }
 
-Task Command(string cmdId, string cmd) => Send("line/cmd", new { cmdId, cmd, ts = DateTimeOffset.UtcNow, user = "test" });
+async Task TestLotStart()
+{
+    await Command("W-lot-none", "START_LOT", "LOT-A");
+    Assert(Str(await WaitAck("W-lot-none", "ERR"), "reason") == "MES에서 다음 로트를 예약해 주세요.",
+        "WPF must distinguish a missing reservation");
+    await SendReservation("LOT-BOOT", "LOT-A");
+    await Wait("line/state", j => Str(j, "nextLot") == "LOT-A");
+    await Command("W-lot-mismatch", "START_LOT", "LOT-B");
+    Assert(Str(await WaitAck("W-lot-mismatch", "ERR"), "reason") == "화면의 다음 로트 번호를 확인해 주세요." &&
+        !seen.Any(row => Str(row.Body, "cmd") == "APPLY_RECIPE"),
+        "A mismatched reservation must get a separate reason and must not apply a recipe");
+
+    await Command("W-lot-fail", "START_LOT", "LOT-A");
+    await WaitAck("W-lot-fail", "ACK");
+    await Wait("line/r3/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+    var failedMark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+    await Send("line/r5/reply", new { cmdId = Str(failedMark, "cmdId"), status = "ERR", reason = "UNSUPPORTED_MARKING" });
+    Assert(Str(await WaitAck("W-lot-fail", "ERR"), "reason")!.Contains("UNSUPPORTED_MARKING"),
+        "WPF must receive the device failure reason");
+    await Command("W-run-after-lot-fail", "RUN");
+    await WaitAck("W-run-after-lot-fail", "ERR");
+    Assert(!seen.Any(row => Str(row.Body, "cmd") == "LOT_ACTIVATE") && R2CommandCount(logDir, "MAIN_RUN") == 0,
+        "Partial recipe application must not activate MES or permit RUN");
+
+    await Command("W-lot-mes-fail", "START_LOT", "LOT-A");
+    await WaitAck("W-lot-mes-fail", "ACK");
+    var pendingInspection = await Wait("line/r3/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+    var pendingMark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+    await Send("line/r3/reply", new { cmdId = Str(pendingInspection, "cmdId"), status = "DONE",
+        lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
+    await Send("line/r5/reply", new { cmdId = Str(pendingMark, "cmdId"), status = "DONE",
+        lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
+    await Wait("line/mes/cmd", j => Str(j, "cmd") == "LOT_ACTIVATE" && Str(j, "cmdId") == "W-lot-mes-fail");
+    await Send("mes/line/reply", new { type = "LOT_ERR", cmdId = "W-lot-mes-fail", reason = "LOT_MISMATCH" });
+    string? mesFailure = Str(await WaitAck("W-lot-mes-fail", "ERR"), "reason");
+    Assert(mesFailure == "MES의 대기 로트 번호가 바뀌었습니다. 화면의 다음 로트 번호를 확인해 주세요.",
+        "A MES error code must have an actionable WPF reason");
+
+    // 같은 착수에 늦은 성공 보고가 와도 이미 기록한 실패와 운전 보류를 유지한다.
+    await Send("mes/line/reply", new { type = "LOT_ACTIVATED", cmdId = "W-lot-mes-fail", lotNo = "LOT-A", recipeVersion = 1 });
+    await SendReservation("LOT-A", null);
+    await Wait("line/state", j => Str(j, "lot") == "LOT-BOOT" && j.GetProperty("nextLot").ValueKind == JsonValueKind.Null);
+    await Send("line/cmd/result/get", new { cmdId = "W-lot-mes-fail" });
+    await Wait("line/cmd/result", j => Str(j, "cmdId") == "W-lot-mes-fail" && Str(j, "status") == "ERR" &&
+        Str(j, "reason") == mesFailure);
+    await Command("W-run-after-mes-fail", "RUN");
+    await WaitAck("W-run-after-mes-fail", "ERR");
+    Assert(R2CommandCount(logDir, "MAIN_RUN") == 0 &&
+        !seen.Any(row => row.Topic == "line/cmd/ack" && Str(row.Body, "cmdId") == "W-lot-mes-fail" &&
+            Str(row.Body, "status") == "DONE"), "Late MES success must not clear the previous failure or start the belt");
+
+    // 시험용 MES를 기존 로트와 유효한 예약 상태로 복구한 뒤 작업자가 다시 착수한다.
+    await SendReservation("LOT-BOOT", "LOT-A");
+    await Wait("line/state", j => Str(j, "lot") == "LOT-BOOT" && Str(j, "nextLot") == "LOT-A");
+    await Command("W-lot-ok", "START_LOT", "LOT-A");
+    await WaitAck("W-lot-ok", "ACK");
+    var inspect = await Wait("line/r3/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+    var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+    Assert(inspect.GetProperty("params").GetProperty("inspect").GetProperty("open_px").GetInt32() == 7 &&
+        mark.GetProperty("params").GetProperty("marking").GetString() == "DOT", "Device-specific recipe parameters");
+    await Command("W-lot-ok", "START_LOT", "LOT-A");
+    await WaitAck("W-lot-ok", "ACK");
+    await Send("line/r3/reply", new { cmdId = Str(inspect, "cmdId"), status = "DONE",
+        lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
+    await Send("line/r5/reply", new { cmdId = Str(mark, "cmdId"), status = "ACK" });
+    await Checkpoint("lot-needs-device-done");
+    Assert(!seen.Any(row => Str(row.Body, "cmd") == "LOT_ACTIVATE" && Str(row.Body, "cmdId") == "W-lot-ok"),
+        "R5 ACK alone must not activate MES");
+    await Send("line/r5/reply", new { cmdId = Str(mark, "cmdId"), status = "DONE",
+        lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
+    await Wait("line/mes/cmd", j => Str(j, "cmd") == "LOT_ACTIVATE" && Str(j, "cmdId") == "W-lot-ok" &&
+        Str(j, "lotNo") == "LOT-A");
+    Assert(seen.Count(row => Str(row.Body, "cmd") == "APPLY_RECIPE") == 6,
+        "Each attempt must submit one request to each device");
+    await SendReservation("LOT-A", null);
+    await Checkpoint("lot-needs-mes-reply");
+    var before = await ReadRetained("line/state");
+    Assert(Str(before["line/state"], "lot") == "LOT-BOOT" && R2CommandCount(logDir, "MAIN_RUN") == 0,
+        "An active-lot snapshot alone must not change the displayed lot or start the belt");
+    await Send("mes/line/reply", new { type = "LOT_ACTIVATED", cmdId = "W-lot-ok", lotNo = "LOT-A", recipeVersion = 1 });
+}
+
+Task Command(string cmdId, string cmd, string? lotNo = null) => Send("line/cmd", new
+    { cmdId, cmd, ts = DateTimeOffset.UtcNow, user = "test", args = lotNo is null ? null : new { lotNo } });
 Task<JsonElement> WaitAck(string id, string status) => Wait("line/cmd/ack", p => Str(p, "cmdId") == id && Str(p, "status") == status);
-async Task Send(string topic, object payload) => await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic)
-    .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).WithPayload(JsonSerializer.Serialize(payload)).Build(), token);
+Task<JsonElement> WaitMes(string id, string result) => Wait("line/mes/cmd/result", p => Str(p, "cmdId") == id && Str(p, "result") == result);
+async Task DockAccess(string jobId, string requestId, string dock, bool granted, string? position = null)
+{
+    await Send("agv/line/dock/request", new { type = "DOCK_ACCESS_REQUEST", jobId, requestId, dock,
+        resume = position is not null, dockPosition = position });
+    var reply = await Wait("line/agv/dock/reply", j => Str(j, "requestId") == requestId && Str(j, "jobId") == jobId);
+    Assert(Str(reply, "type") == "DOCK_ACCESS_RESULT" && Str(reply, "dock") == dock &&
+        reply.GetProperty("granted").GetBoolean() == granted, "Unexpected dock permission: " + reply);
+}
+Task SendLot(string lot, string recipe = "STD", int version = 1) =>
+    Send("mes/lot", new { lot_no = lot, status = "RUN", recipe = new { name = recipe, version } }, retain: true);
+Task SendReservation(string lot, string? nextLot) =>
+    Send("mes/lot", new
+    {
+        lot_no = lot, status = "RUN", recipe = new { id = 1, name = "STD", version = 1 },
+        next = nextLot is null ? null : new
+        {
+            lot_no = nextLot, status = "PENDING",
+            recipe = new { id = 1, name = "STD", version = 1, belt_speed_mm_s = 35,
+                @params = new { inspect = new { open_px = 7 }, marking = "DOT" } },
+        },
+    }, retain: true);
+
+async Task Send(string topic, object payload, bool retain = false) =>
+    await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic).WithRetainFlag(retain)
+        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).WithPayload(JsonSerializer.Serialize(payload)).Build(), token);
 async Task<Dictionary<string, JsonElement>> ReadRetained(params string[] topics)
 {
     using var reconnect = factory.CreateMqttClient();

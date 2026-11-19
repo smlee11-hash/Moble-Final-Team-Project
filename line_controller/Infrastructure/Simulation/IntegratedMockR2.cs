@@ -9,6 +9,14 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds) : IIntegr
         new(null, "STATE", null, null, null, null, null, false, false,
             ready ? "ESTIMATED" : "UNKNOWN", _main, _aux, null, null, null, null);
 
+    public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // 모의 응답이다. 실제 펄스를 출력하거나 벨트를 구동하지 않는다.
+        return ready && !_main && !_aux && double.IsFinite(beltSpeedMmPerSecond) && beltSpeedMmPerSecond > 0;
+    }
+
     public R2Reply Execute(string id, string command, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

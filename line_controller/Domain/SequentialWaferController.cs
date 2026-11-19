@@ -8,6 +8,7 @@ internal sealed class SequentialWaferController(string runId)
 {
     private readonly HashSet<string> _completedArrivalIds = new(StringComparer.Ordinal);
     private SingleWaferCycle? _activeCycle;
+    private WaferInspection? _lastDetachedInspection;
     private int _sequence;
     private bool _cam1Ready = true;
     private int _drainSequence;
@@ -20,7 +21,7 @@ internal sealed class SequentialWaferController(string runId)
 
     public SingleWaferCycle? TryRequestNextFeed(
         bool mainPulseOutput, bool feederReady,
-        string inspectionSessionId, int lastPassSeq, LoadingSlot targetSlot)
+        string inspectionSessionId, int lastPassSeq, LoadingSlot targetSlot, WaferLot? lot = null)
     {
         // 이 시험 운전은 한 장씩 진행한다. 앞 장의 적재 또는 수거가 확인될 때까지
         // 다음 장을 내보내지 않는다. 목표 칸의 R1 예약·점유 기록도 확인한다.
@@ -29,12 +30,12 @@ internal sealed class SequentialWaferController(string runId)
             string.IsNullOrWhiteSpace(inspectionSessionId) || lastPassSeq < 0)
             return null;
 
-        if (_activeCycle?.Inspection is { } previous && previous.SessionId == inspectionSessionId)
+        if ((_activeCycle?.Inspection ?? _lastDetachedInspection) is { } previous && previous.SessionId == inspectionSessionId)
             lastPassSeq = Math.Max(lastPassSeq, previous.PassSeq);
 
         int nextSequence = _sequence + 1;
         var candidate = new SingleWaferCycle(
-            $"{runId}-{nextSequence}", inspectionSessionId, lastPassSeq, targetSlot, _completedArrivalIds);
+            $"{runId}-{nextSequence}", inspectionSessionId, lastPassSeq, targetSlot, _completedArrivalIds, lot);
         if (!candidate.TryRequestFeed(State, mainPulseOutput, feederReady))
             return null;
 
@@ -45,6 +46,19 @@ internal sealed class SequentialWaferController(string runId)
         _activeCycle = candidate;
         _sequence = nextSequence;
         return candidate;
+    }
+
+    public SingleWaferCycle? DetachMarkingCycle()
+    {
+        if (State != RunState.Running || _activeCycle is not { Completed: false, Reject.IsMarking: true } cycle)
+            return null;
+
+        // 보조 벨트가 맡은 원판의 늦은 CAM1·CAM3 보고를 뒤 원판에 다시 연결하지 않는다.
+        if (cycle.Arrival is { } arrival)
+            _completedArrivalIds.Add(arrival.Id);
+        _lastDetachedInspection = cycle.Inspection;
+        _activeCycle = null;
+        return cycle;
     }
 
     public void ReportCam1Ready(bool ready)

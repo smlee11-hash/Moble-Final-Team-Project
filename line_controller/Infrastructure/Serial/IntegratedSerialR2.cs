@@ -5,6 +5,15 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         session.Query(null, token, responseTimeout);
 
+    public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
+        CancellationToken token)
+    {
+        // USB에서 R2의 DONE만 적용 완료로 해석한다. 단위 변환과 실제 속도 제한은 펌웨어가 맡는다.
+        var reply = session.ApplyRecipe(lotNo, recipeId, recipeVersion, beltSpeedMmPerSecond, token);
+        return reply.LotNo == lotNo && reply.RecipeId == recipeId && reply.RecipeVersion == recipeVersion &&
+            reply.MainPulseOutput != true && reply.AuxPulseOutput != true;
+    }
+
     public R2Reply Execute(string id, string command, CancellationToken token)
     {
         try

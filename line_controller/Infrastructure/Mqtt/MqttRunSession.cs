@@ -44,8 +44,9 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         };
         client.ApplicationMessageReceivedAsync += args =>
         {
-            // 브로커에 남아 있던 과거 명령은 구독할 때 장비 동작을 일으키지 않도록 건너뛴다.
-            if (!args.ApplicationMessage.Retain)
+            // 브로커에 남은 과거 명령은 건너뛴다. MES 로트는 재접속 시에도 필요한 현재 상태다.
+            if (!args.ApplicationMessage.Retain ||
+                (line is not null && args.ApplicationMessage.Topic == IntegratedLine.MesLotTopic))
                 _events.Writer.TryWrite(new ReceivedMessage(
                     args.ApplicationMessage.Topic, args.ApplicationMessage.Payload.ToArray()));
 

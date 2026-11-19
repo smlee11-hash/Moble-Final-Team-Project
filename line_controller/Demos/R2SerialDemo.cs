@@ -17,7 +17,10 @@ internal static class R2SerialDemo
             VerifyMainBelt(FeedScenario.Normal, null);
             VerifyMainBelt(FeedScenario.BeltStartReplyLost, "MAIN_RUN 최종 응답 미확인");
             VerifyMainBelt(FeedScenario.BeltStopUnconfirmed, "메인 벨트 정지 미확인");
-            Console.WriteLine("R2 시리얼 모의 시험 8건 통과");
+            VerifyRecipe(FeedScenario.Normal, expected: true);
+            VerifyRecipe(FeedScenario.RecipeMismatch, expected: false);
+            VerifyRecipe(FeedScenario.RecipeAckOnly, expected: false);
+            Console.WriteLine("R2 시리얼 모의 시험 11건 통과");
             return 0;
         }
         catch (Exception error)
@@ -25,6 +28,23 @@ internal static class R2SerialDemo
             Console.Error.WriteLine($"R2 시리얼 모의 시험 실패 · {error.Message}");
             return 1;
         }
+    }
+
+    private static void VerifyRecipe(FeedScenario scenario, bool expected)
+    {
+        var link = new ScriptedLink(scenario);
+        var r2 = new IntegratedSerialR2(new R2SerialSession(link, TimeSpan.FromMilliseconds(100)));
+        bool applied;
+        try
+        {
+            applied = r2.TryApplyRecipe("LOT-R2", 1, 3, 35.5, CancellationToken.None);
+        }
+        catch (TimeoutException) when (scenario == FeedScenario.RecipeAckOnly)
+        {
+            applied = false;
+        }
+        WaferCycleDemo.Check(applied == expected && link.Commands.SequenceEqual(["APPLY_RECIPE"]),
+            "속도 적용 시험에서 상이한 응답을 승인했거나 벨트 가동을 요청했습니다.");
     }
 
     private static void VerifyMainBelt(FeedScenario scenario, string? expectedError)
@@ -109,7 +129,11 @@ internal static class R2SerialDemo
             "재접속 상태 조회 중 이전 명령을 다시 실행했습니다.");
     }
 
-    private enum FeedScenario { Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed }
+    private enum FeedScenario
+    {
+        Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed,
+        RecipeMismatch, RecipeAckOnly,
+    }
 
     private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
     {
@@ -142,6 +166,16 @@ internal static class R2SerialDemo
                         targetStatus = target is null ? null : FeedId is null ? "UNKNOWN" : "DONE",
                         exitPassed = target is not null && scenario == FeedScenario.LostDone ? true : (bool?)null,
                     });
+                    break;
+                case "APPLY_RECIPE":
+                    WaferCycleDemo.Check(root.GetProperty("lotNo").GetString() == "LOT-R2" &&
+                        root.GetProperty("recipeId").GetInt32() == 1 && root.GetProperty("recipeVersion").GetInt32() == 3 &&
+                        root.GetProperty("params").GetProperty("belt_speed_mm_s").GetDouble() == 35.5,
+                        "R2가 속도 설정을 합의된 단위와 로트·버전으로 수신해야 합니다.");
+                    Reply(new { cmdId = id, status = "ACK" });
+                    if (scenario != FeedScenario.RecipeAckOnly)
+                        Reply(new { cmdId = id, status = "DONE", lotNo = "LOT-R2", recipeId = 1,
+                            recipeVersion = scenario == FeedScenario.RecipeMismatch ? 4 : 3 });
                     break;
                 case "MAIN_RUN":
                 case "MAIN_STOP":
