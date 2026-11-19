@@ -37,6 +37,22 @@ public sealed class LineOptions
         ["DRAIN"] = 5,
     };
 
+    /// <summary>
+    /// START_LOT: ACK를 받은 시각부터 완료(DONE)를 기다리는 시간. ACK 대기는 <see cref="AckTimeoutSec"/> 그대로.
+    /// R1·R7 11-19 정함: 30 s (장비·MES 실측 후 조정). DoneTimeoutSec와 따로 둔다 — 보낸 시각이 아니라 ACK 시각부터 셈.
+    /// </summary>
+    public double StartLotDoneAfterAckSec { get; set; } = 30;
+
+    /// <summary>
+    /// 착수(START_LOT) 기능을 켤지. 비우면(null) 가짜 라인(Mode=fake)일 때만 켬.
+    /// 실물 R1에는 아직 착수 처리·실패 뒤 복구 신호가 없어 진짜 라인(MQTT)에서는 기본으로 끔 (PR #29 점검 11-19).
+    /// 꺼지면 [착수]·[결과 다시 확인]을 끄고 START_LOT을 보내지 않는다.
+    /// </summary>
+    public bool? StartLotEnabled { get; set; }
+
+    /// <summary>실제로 착수를 쓰는지 (StartLotEnabled, 없으면 가짜 라인이면 true).</summary>
+    public bool StartLotOn => StartLotEnabled ?? IsFake;
+
     public double DoneTimeoutFor(string cmd) =>
         DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 5;
 

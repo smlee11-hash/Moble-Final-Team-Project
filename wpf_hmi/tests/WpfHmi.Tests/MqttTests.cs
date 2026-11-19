@@ -207,6 +207,37 @@ public class MqttLineSourceTests
     }
 
     [Fact]
+    public async Task line_state_다시_받기는_line_state만_다시_온다()
+    {
+        // 착수 결과 확인 때 line/state만 다시 구독 → 다른 유지 토픽(line/alarm·line/link·line/equip)은 다시 오지 않아야 함
+        var port = FreePort();
+        using var broker = await StartBroker(port);
+        await using var r1 = new FakeR1();
+        await r1.ConnectAsync(port);
+        await r1.Publish("line/state", RunningState, retain: true);
+        await r1.Publish("line/alarm", "[]", retain: true);
+        await r1.Publish("line/link", """[{"device":"라인 컨트롤러 (C#)","owner":"R1","address":"-","connected":true}]""", retain: true);
+        await r1.Publish("line/equip/feeder", """{"state":"IDLE","sub":"공급 대기"}""", retain: true);
+
+        await using var src = Source(port);
+        var counts = new ConcurrentDictionary<string, int>();
+        src.MessageReceived += m => counts.AddOrUpdate(m.GetType().Name, 1, (_, n) => n + 1);
+        await src.StartAsync();
+        await Until(() => counts.Count == 4);
+        await Task.Delay(300);
+        var before = new Dictionary<string, int>(counts);
+        Assert.All(before.Values, n => Assert.Equal(1, n));                   // 처음 접속: 토픽마다 한 번
+
+        await src.RefreshStateAsync();
+        await Until(() => counts[nameof(StateMessage)] == 2);
+        await Task.Delay(500);                                                // 다른 토픽이 늦게 오는지 기다림
+        Assert.Equal(2, counts[nameof(StateMessage)]);
+        Assert.Equal(1, counts[nameof(AlarmsMessage)]);
+        Assert.Equal(1, counts[nameof(LinksMessage)]);
+        Assert.Equal(1, counts[nameof(EquipMessage)]);
+    }
+
+    [Fact]
     public async Task 명령은_line_cmd에_QoS1_Retain_끔으로_가고_응답이_돌아온다()
     {
         var port = FreePort();

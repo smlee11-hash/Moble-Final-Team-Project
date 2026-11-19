@@ -8,7 +8,7 @@ public static class DisplayText
         RunState.Booting => "시작 준비",
         RunState.Running => "운전 중",
         RunState.Paused => "일시정지",
-        RunState.Draining => "비우기 중",
+        RunState.Draining => DrainingText,
         RunState.Idle => "정지 가능",
         RunState.Alarm => "■ 알람",
         RunState.EStop => "■ 비상정지",
@@ -18,8 +18,33 @@ public static class DisplayText
     /// <summary>위쪽 띠 운전 상태. 내가 보낸 일시정지가 진행 중인 DRAINING은 일시정지로 (R1 11-17 ②).</summary>
     public const string PausingText = "일시정지 중 · 현재 원판 처리 후 정지";
 
-    public static string RunText(RunState s, bool pauseInProgress) =>
-        s == RunState.Draining && pauseInProgress ? PausingText : Of(s);
+    /// <summary>비우기 (R1·R7 11-18): DRAIN DONE = 비우는 중(DRAINING), DRAIN_DONE 이벤트 + IDLE = 비우기 완료.</summary>
+    public const string DrainingText = "비우는 중";
+    public const string DrainedText = "비우기 완료";
+
+    /// <param name="drainFinished">DRAIN_DONE 이벤트를 받은 뒤 아직 다른 운전 상태로 바뀌지 않음 (LineStore.DrainFinished).</param>
+    public static string RunText(RunState s, bool pauseInProgress, bool drainFinished = false) => s switch
+    {
+        RunState.Draining when pauseInProgress => PausingText,
+        RunState.Idle when drainFinished => DrainedText,
+        _ => Of(s),
+    };
+
+    // ---------- 로트 (11-19) ----------
+    public const string NoLotText = "로트 없음";
+
+    /// <summary>위쪽 띠 로트: "현재 L-001 · 다음 L-002 (적용 대기)". 다음 로트가 없으면 다음 부분은 숨김.</summary>
+    public static string LotText(string? lot, string? nextLot)
+    {
+        var now = LineStateInfo.LotOrNull(lot) is { } l ? $"현재 {l}" : NoLotText;
+        return LineStateInfo.LotOrNull(nextLot) is { } n ? $"{now} · 다음 {n} (적용 대기)" : now;
+    }
+
+    public const string StartLotChecking = "착수 확인 중";
+    public const string StartLotDone = "착수 완료";
+    public const string StartLotUnresolved = "착수 결과 미확인";
+    public const string StartLotLockedNote = "착수 결과를 확인하지 못해 운전 시작이 잠겨 있습니다. 가짜 라인 시험 전용. 실제 연동 때 R1 복구 신호로 잠금 해제(후속).";
+    public const string StartLotNotReady = "라인 컨트롤러 착수 기능 준비 전";
 
     public static Tone ToneOf(RunState s) => s switch
     {
@@ -47,7 +72,7 @@ public static class DisplayText
         Cmds.PalletReturned => "빈 팔레트 반납",
         Cmds.SetMode => "모드 변경",
         Cmds.Manual => "수동 조작",
-        Cmds.RecipeSelect => "레시피 선택",
+        Cmds.StartLot => "착수",
         _ => cmd,
     };
 

@@ -269,7 +269,7 @@ public class RunButtonLockTests
         rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Ack)));
         Assert.Equal("일시정지 · 받음 · 현재 원판 처리 후 정지", rig.Main.LastCommand!.Text);
         rig.State(RunState.Draining);                              // R1: 진행 중 원판 처리 (R1 11-17 ②)
-        Assert.Equal(DisplayText.PausingText, shell.RunStateText);  // "비우기 중"이 아님
+        Assert.Equal(DisplayText.PausingText, shell.RunStateText);  // "비우는 중"이 아님
         Assert.False(rig.Main.StartRunCommand.CanExecute(null));   // R1이 거부하므로 잠금
         Assert.False(rig.Main.PauseCommand.CanExecute(null));
 
@@ -285,7 +285,7 @@ public class RunButtonLockTests
         var rig = new Rig();
         var shell = rig.Shell();
         rig.State(RunState.Draining);
-        Assert.Equal("비우기 중", shell.RunStateText);
+        Assert.Equal("비우는 중", shell.RunStateText);
         Assert.True(rig.Main.PauseCommand.CanExecute(null));       // 비우는 중 일시정지 허용 (R1 11-16 ②)
         Assert.True(rig.Main.StartRunCommand.CanExecute(null));    // 비우는 중 운전 = 비우기 취소
     }

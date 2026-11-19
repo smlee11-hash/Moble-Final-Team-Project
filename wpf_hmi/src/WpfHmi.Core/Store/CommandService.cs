@@ -45,6 +45,12 @@ public sealed partial class SentCommand(string cmdId, string cmd, string label) 
 
     public bool Acked { get; internal set; }
 
+    /// <summary>
+    /// 이 서비스의 대기 시간·결과 조회·재연결 조회를 쓰지 않음 — 다른 곳이 응답을 직접 지켜봄 (START_LOT → StartLotService).
+    /// ACK·DONE·ERR·조회 답도 이 서비스는 건드리지 않는다.
+    /// </summary>
+    public bool WatchedElsewhere { get; init; }
+
     /// <summary>더 기다리지 않는 상태 (버튼 잠금 해제 기준). 결과 확인 중·결과 미확인도 포함.</summary>
     public bool IsFinal => Done || Failed || Unconfirmed;
 
@@ -109,18 +115,22 @@ public sealed partial class CommandService : ObservableObject
     [ObservableProperty] private bool _pauseInProgress;
 
     /// <param name="label">화면에 보일 이름 (없으면 명령 이름의 한국어). 예: 수동 동작 "게이트 열기".</param>
-    public SentCommand Send(string cmd, IReadOnlyDictionary<string, string>? args = null, string? label = null)
+    /// <param name="watchedElsewhere">true면 번호 붙여 보내기만 하고 대기 시간·결과 조회는 부른 쪽이 직접 (START_LOT).</param>
+    /// <param name="beforeSend">보내기 직전에 부름 — 응답이 바로 와도(가짜 라인) 부른 쪽이 번호를 먼저 알도록.</param>
+    public SentCommand Send(string cmd, IReadOnlyDictionary<string, string>? args = null, string? label = null,
+        bool watchedElsewhere = false, Action<SentCommand>? beforeSend = null)
     {
         var id = $"{_prefix}-{++_seq}";
-        var sent = new SentCommand(id, cmd, label ?? DisplayText.CommandLabel(cmd));
+        var sent = new SentCommand(id, cmd, label ?? DisplayText.CommandLabel(cmd)) { WatchedElsewhere = watchedElsewhere };
         Track(sent);
+        beforeSend?.Invoke(sent);
         var user = string.IsNullOrWhiteSpace(_options.Operator) ? "-" : _options.Operator;
         _log.LogInformation("명령 보냄 {CmdId} {Cmd} {Args} (작업자 {User})", id, cmd,
             args is null ? "" : string.Join(",", args.Select(a => $"{a.Key}={a.Value}")), user);
         var command = new LineCommand(id, DateTimeOffset.Now, user, cmd, args);
         _lastCommand = (command, sent.Label);
         _ = _source.SendAsync(command);
-        _ = WatchAsync(sent);
+        if (!watchedElsewhere) _ = WatchAsync(sent);
         UpdatePause();
         return sent;
     }
@@ -134,6 +144,12 @@ public sealed partial class CommandService : ObservableObject
     public SentCommand? ResendLast()
     {
         if (_lastCommand is not { } last) return null;
+        if (last.Command.Cmd == Cmds.StartLot)
+        {
+            // 착수는 다시 보내지 않는다 (11-19: 자동 재전송 없음, 확인은 [결과 다시 확인]으로)
+            _log.LogWarning("개발용 같은 번호 다시 보내기: START_LOT는 하지 않음 {CmdId}", last.Command.CmdId);
+            return null;
+        }
         var sent = new SentCommand(last.Command.CmdId, last.Command.Cmd, $"{last.Label} (같은 번호 다시)");
         Track(sent);
         _log.LogWarning("개발용: 같은 번호로 다시 보냄 {CmdId} {Cmd}", last.Command.CmdId, last.Command.Cmd);
@@ -204,7 +220,7 @@ public sealed partial class CommandService : ObservableObject
             _everConnected = true;   // 처음 연결은 조회하지 않음
             return;
         }
-        var targets = _pending.Values.Where(s => !s.ReconnectQueried).ToList();
+        var targets = _pending.Values.Where(s => !s.ReconnectQueried && !s.WatchedElsewhere).ToList();
         if (targets.Count > 0)
             _log.LogInformation("다시 연결됨 — 결과를 못 받은 명령 {Count}개 조회", targets.Count);
         foreach (var sent in targets)
@@ -255,7 +271,7 @@ public sealed partial class CommandService : ObservableObject
     private void OnResult(CommandResult r)
     {
         // 내 목록에 없는 번호: 다른 WPF가 물은 답일 수 있음 → 무시
-        if (!_pending.TryGetValue(r.CmdId, out var sent)) return;
+        if (!_pending.TryGetValue(r.CmdId, out var sent) || sent.WatchedElsewhere) return;
         sent.Querying = false;
         if (!r.Found)
         {
@@ -303,14 +319,14 @@ public sealed partial class CommandService : ObservableObject
 
     private string LineNow(SentCommand except) =>
         _store.State is { } s
-            ? DisplayText.RunText(s.Run, _pending.Values.Any(p => p != except && p.Cmd == Cmds.Pause && !p.IsFinal))
+            ? DisplayText.RunText(s.Run, _pending.Values.Any(p => p != except && p.Cmd == Cmds.Pause && !p.IsFinal), _store.DrainFinished)
             : "알 수 없음";
 
     // ===================== 응답 =====================
 
     private void OnAck(CommandAck ack)
     {
-        if (!_pending.TryGetValue(ack.CmdId, out var sent)) return;
+        if (!_pending.TryGetValue(ack.CmdId, out var sent) || sent.WatchedElsewhere) return;
         switch (ack.Status)
         {
             case AckStatus.Ack:

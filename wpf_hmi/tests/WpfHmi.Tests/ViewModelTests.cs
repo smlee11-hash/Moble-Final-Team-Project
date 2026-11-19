@@ -238,7 +238,7 @@ public class ShellViewModelTests
         Assert.Equal("운전 중", shell.RunStateText);
         Assert.Equal(Tone.Ok, shell.RunTone);
         Assert.Equal("WAFER-8MM v3", shell.RecipeText);
-        Assert.Equal("L-1111-02", shell.LotText);
+        Assert.Equal("현재 L-1111-02", shell.LotText);
         rig.State(RunState.Alarm, ControlMode.Manual);
         Assert.Equal("■ 알람", shell.RunStateText);
         Assert.Equal("수동", shell.ControlModeText);

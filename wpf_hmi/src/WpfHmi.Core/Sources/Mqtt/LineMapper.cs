@@ -26,6 +26,7 @@ public static class LineMapper
     ];
 
     public static string CommandTopic => C.LineTopics.Command;
+    public static string StateTopic => C.LineTopics.State;
     public static string ResultRequestTopic => C.LineTopics.CommandResultRequest;
 
     /// <summary>공통 타입이 없는 v0.2 토픽용: camelCase 키, 열거형은 대문자 + 밑줄 (MAIN_BELT, IN_FLIGHT, OK).</summary>
@@ -89,7 +90,9 @@ public static class LineMapper
     private static DateTime Local(DateTimeOffset ts) => ts.ToLocalTime().DateTime;
 
     private static LineStateInfo ToState(C.LineStateInfo s)
-        => new(Enum<RunState>(s.Run), Enum<ControlMode>(s.Mode), s.Recipe ?? "-", s.RecipeVersion, s.Lot ?? "-", s.UptimeSec);
+        // lot·nextLot: null·미포함·빈 문자열 = 없음 (11-19, R1은 활성 로트가 없으면 "" 를 보냄)
+        => new(Enum<RunState>(s.Run), Enum<ControlMode>(s.Mode), s.Recipe ?? "-", s.RecipeVersion,
+            LineStateInfo.LotOrNull(s.Lot), s.UptimeSec, LineStateInfo.LotOrNull(s.NextLot));
 
     private static CommandAck ToAck(C.CommandAck a) => new(a.CmdId, Enum<AckStatus>(a.Status), a.Reason);
 

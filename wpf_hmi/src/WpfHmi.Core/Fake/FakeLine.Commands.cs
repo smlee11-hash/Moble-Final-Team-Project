@@ -41,6 +41,12 @@ public sealed partial class FakeLine
             case "MARK_CAL":
                 Raise(code, "점 3장 연속 다이 밖 (오류 넣기)");
                 break;
+            case ReserveNextLot:
+                Reserve();
+                break;
+            case CancelNextLot:
+                CancelReserve();
+                break;
             case "ESTOP":
                 // 라인 옆 하드웨어 버튼을 누른 것처럼 (WPF에는 비상정지 버튼 없음)
                 if (Run != RunState.EStop)
@@ -73,6 +79,7 @@ public sealed partial class FakeLine
             _out.Add(new AckMessage(previous));   // 같은 번호 → 이전 결과만
             return Flush();
         }
+        if (cmd.Cmd == Cmds.StartLot) return HandleStartLot(cmd);   // ACK·완료 시점이 따로 (FakeLine.Lot.cs)
         _out.Add(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Ack)));
         var reason = Execute(cmd);
         if (reason is null && cmd.Cmd == Cmds.Pause)
@@ -87,6 +94,13 @@ public sealed partial class FakeLine
             : new CommandAck(cmd.CmdId, AckStatus.Err, reason);
         _done[cmd.CmdId] = final;
         _pendingAcks.Add((_t + 0.3, final));     // 끝남/실패는 조금 뒤에
+        return Flush();
+    }
+
+    /// <summary>line/state 다시 보내기 (WPF의 line/state 다시 받기 — MQTT에서는 유지 발행된 최신 값).</summary>
+    public IReadOnlyList<LineMessage> RefreshState()
+    {
+        _stateDirty = true;
         return Flush();
     }
 
@@ -171,8 +185,6 @@ public sealed partial class FakeLine
                 return null;
             case Cmds.Manual:
                 return ExecuteManual(c);
-            case Cmds.RecipeSelect:
-                return SelectRecipe(c);
             default:
                 return $"모르는 명령입니다 ({c.Cmd})";
         }

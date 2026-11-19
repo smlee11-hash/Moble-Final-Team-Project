@@ -26,6 +26,12 @@ public interface ILineSource : IAsyncDisposable
     /// 명령을 다시 보내는 것이 아니다 — R1은 기록만 읽어 답한다 (7-5).
     /// </summary>
     Task RequestResultAsync(string cmdId);
+
+    /// <summary>
+    /// line/state 다시 받기 (착수 결과 확인 때). MQTT는 line/state를 다시 구독해 유지 발행된 최신 값을 받고,
+    /// 가짜 라인은 지금 상태를 바로 보낸다. 답은 MessageReceived의 StateMessage로 온다.
+    /// </summary>
+    Task RefreshStateAsync() => Task.CompletedTask;
 }
 
 /// <summary>개발용 오류 넣기 (가짜 라인에서만). 신호표 8-7절 오류를 바로 일으킨다.</summary>

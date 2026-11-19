@@ -73,6 +73,15 @@ public sealed class FakeLineSource : ILineSource, IFaultInjector
         return Task.CompletedTask;
     }
 
+    public Task RefreshStateAsync()
+    {
+        if (_line is null) return Task.CompletedTask;
+        IReadOnlyList<LineMessage> msgs;
+        lock (_gate) msgs = _line.RefreshState();
+        Publish(msgs);
+        return Task.CompletedTask;
+    }
+
     public void Inject(string code)
     {
         if (_line is null) return;

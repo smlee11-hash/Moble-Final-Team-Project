@@ -92,7 +92,7 @@ public sealed partial class ShellViewModel : ObservableObject
     /// 운전 상태 글자. R1은 일시정지를 받으면 DRAINING을 거쳐 PAUSED로 가므로,
     /// 내가 보낸 일시정지가 진행 중이면 "비우기 중" 대신 일시정지로 보여 준다 (R1 11-17 ②).
     /// </summary>
-    public string RunStateText => DisplayText.RunText(RunState, _commands.PauseInProgress);
+    public string RunStateText => DisplayText.RunText(RunState, _commands.PauseInProgress, _store.DrainFinished);
     public Tone RunTone => DisplayText.ToneOf(RunState);
 
     [ObservableProperty]
@@ -102,7 +102,9 @@ public sealed partial class ShellViewModel : ObservableObject
     public string ControlModeText => DisplayText.Of(ControlMode);
 
     [ObservableProperty] private string _recipeText = "-";
-    [ObservableProperty] private string _lotText = "-";
+
+    /// <summary>"현재 L-001 · 다음 L-002 (적용 대기)" / "로트 없음" (11-19). 레시피는 현재 로트 것.</summary>
+    [ObservableProperty] private string _lotText = DisplayText.NoLotText;
 
     // 연결 표시 (●/○)
     [ObservableProperty] private bool _lineControllerConnected;
@@ -149,6 +151,7 @@ public sealed partial class ShellViewModel : ObservableObject
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)) UpdateState();
+        if (e.PropertyName == nameof(LineStore.DrainFinished)) OnPropertyChanged(nameof(RunStateText));
         if (e.PropertyName == nameof(LineStore.TopAlarm)) UpdateAlarms();
     }
 
@@ -170,7 +173,8 @@ public sealed partial class ShellViewModel : ObservableObject
         ControlMode = s.Mode;
         if (wasEStop != (RunState == RunState.EStop)) UpdateAlarms();
         RecipeText = $"{s.Recipe} v{s.RecipeVersion}";
-        LotText = s.Lot;
+        LotText = DisplayText.LotText(s.Lot, s.NextLot);
+        OnPropertyChanged(nameof(RunStateText));
     }
 
     // ---------- 공정 흐름 띠 + 알람 요약 ----------
