@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Moble.LineContracts;
 
 public static class LineTopics
@@ -27,7 +29,9 @@ public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status =
 
 // WPF는 마지막 명령 응답과 별개로 이 메시지를 받아 운전 상태와 버튼을 갱신한다.
 public sealed record LineStateInfo(
-    RunState Run, ControlMode Mode, string Recipe, int RecipeVersion, string Lot, double UptimeSec);
+    RunState Run, ControlMode Mode, string Recipe, int RecipeVersion, string? Lot, double UptimeSec,
+    // 예약을 취소하면 WPF가 이전 표시를 지울 수 있도록 nextLot을 null로도 보낸다.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NextLot = null);
 
 // 설비 키는 MQTT 토픽의 마지막 부분에서 읽고, 본문은 화면 상태와 짧은 설명을 담는다.
 public sealed record EquipmentStatus(EquipmentState State, string Sub);

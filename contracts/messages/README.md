@@ -10,7 +10,7 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 |---|---|---|---|
 | `line/cmd` | WPF → R1 | 끔 | `cmdId`, `ts`, `user`, `cmd`, 선택 `args` |
 | `line/cmd/ack` | R1 → WPF | 끔 | 같은 `cmdId`, `status`(ACK·DONE·ERR), 선택 `reason` |
-| `line/state` | R1 → WPF | 켬 | `run`, `mode`, `recipe`, 정수 `recipeVersion`, `lot`, 숫자 `uptimeSec` |
+| `line/state` | R1 → WPF | 켬 | `run`, `mode`, `recipe`, 정수 `recipeVersion`, 현재 로트 `lot`, 대기 로트 `nextLot`, 숫자 `uptimeSec` |
 | `line/link` | R1 → WPF | 켬 | 배열. `device`, `owner`, `address`, 불리언 `connected`, 선택 정수 `latencyMs`·시각 `lastSeen` |
 | `line/cmd/result/get` | WPF → R1 | 끔 | 조회할 `cmdId` |
 | `line/cmd/result` | R1 → WPF | 끔 | `cmdId`, 불리언 `found`, 기록이 있으면 `status`와 선택 `reason` |
@@ -19,6 +19,16 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 | `line/event` | R1 → WPF | 끔 | 숫자 `id`, `ts`, `type`과 이벤트별 필드 |
 
 **운전 시작.** `ACK`는 접수, `DONE`은 메인 벨트 펄스 출력 확인 후 운전 전환 완료, `ERR`는 실행 불가 또는 실패입니다. WPF는 실제 운전 상태를 `line/state`에서 읽습니다. 같은 ID를 다시 보내면 해당 실행 세션의 기존 상태나 결과를 받고, 구동은 중복되지 않습니다. 재접속 후 놓친 응답은 `line/cmd/result/get`으로 조회합니다. `found:false`는 현재 R1 실행 세션에 그 ID의 기록이 없다는 뜻입니다.
+
+## 로트 표시와 착수
+
+`line/state.lot`과 `nextLot`은 각각 현재 로트와 대기 로트 번호이며 자료형은 문자열 또는 null입니다. WPF는 null이나 미포함을 로트 없음으로 표시합니다. 현재 R1이 활성 로트가 없을 때 보내는 빈 문자열도 같은 상태로 해석합니다. `recipe`와 `recipeVersion`은 현재 로트 기준입니다.
+
+WPF는 라인이 비고 정지한 `IDLE`에서 대상 번호를 `args.lotNo` 문자열로 넣어 `START_LOT`를 요청합니다. R1은 같은 `cmdId`로 접수 `ACK`, 착수 완료 `DONE` 또는 사유가 있는 `ERR`를 답합니다. WPF는 같은 요청의 `DONE`과 `line/state.lot`의 대상 로트가 모두 일치하면 운전 시작 버튼을 활성화합니다. 두 메시지의 도착 순서는 무관합니다. 착수 완료 후 작업자는 별도로 `RUN`을 요청합니다.
+
+WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답을 놓치면 같은 `cmdId`로 `line/cmd/result/get`을 조회하고 `line/state`를 다시 확인합니다. 기록이 없으면 착수 결과 미확인으로 표시하고 자동 재전송하지 않습니다.
+
+[JSON 예제](r1-r7-mqtt-examples.json)의 `startLotRequest`, `startLotAck`, `startLotDone`, `startLotErr`를 사용해 요청과 응답을 대조할 수 있습니다. `lotPending`과 `lotActivated`는 착수 전후의 상태이며, `startLotErr`는 성공 응답을 대신하는 실패 예시입니다.
 
 **연결 상태.** WPF는 `line/link`의 `owner:"R1"` 항목으로 R1 연결을 표시합니다. R1 종료 시 오프라인 배열에는 R1 행만 들어갑니다. WPF와 브로커 연결이 끊기면 R1 상태를 확인 불가로 표시합니다. 장비의 연결 여부는 운전 준비 상태와 별개입니다.
 
