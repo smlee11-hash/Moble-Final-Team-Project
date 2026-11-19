@@ -55,7 +55,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         LineTopics.Command, LineTopics.CommandResultRequest,
         "line/r3/reply", "line/r3/event", "line/r4/reply", "line/r4/event",
         "line/r5/reply", "line/r5/event", "mes/line/reply", "mes/line/event/result", MesDiscCommandTopic, MesLotTopic,
-        DockAccessRequestTopic,
+        DockAccessRequestTopic, MesLotActivateResultTopic,
     ];
 
     public LineStateInfo State => new(_state, ControlMode.Auto, _appliedLot?.RecipeName ?? "",

@@ -60,6 +60,10 @@ dotnet run --project .\line_controller\LineController.csproj -- --r2-feed COM6
 
 착수 때 실물 R2에 `APPLY_RECIPE`를 보내고 같은 명령의 로트·레시피 버전이 일치하는 `DONE`을 확인한다. R3·R5의 `healthy`는 장애 판단에, `ready`는 새 작업 허가에 사용한다. `healthy`를 아직 보내지 않는 실행본은 기존 `ready` 기준으로 판단한다.
 
+대기 로트는 `mes/lot.next_lot`에서 읽는다. R2·R3·R5가 레시피 적용을 확인하면 `line/mes/lot/activate`에 `ACTIVATE_LOT`를 보내고, `mes/line/lot/activate/result`의 같은 `cmdId`의 `DONE`과 활성 로트 번호·레시피 ID·버전이 일치하는지 확인한다. 둘 다 확인한 뒤 WPF에 새 현재 로트와 착수 완료를 알린다.
+
+착수 중 레시피 확인이 끝나기 전에 실패하면 R1을 재시작해도 `RUN`을 보류한다. MES에 유효한 대기 로트를 예약하고 WPF에서 다시 착수해 장비 설정과 MES 활성 로트가 일치하면 운전을 시작할 수 있다. 재시작 복구에 사용하는 기존 `R1_MES_PENDING_DIR`은 같은 경로를 유지한다.
+
 AGV는 해당 교체 작업의 도크 사용 허가와 `SWAP_DONE`을 대조한다. 진행 중 예약을 파일에 저장해 재시작 뒤 해당 도크를 계속 보류하고 작업 상태를 조회한다. 현재 구현은 실물 경로가 검증되기 전까지 허가 중 새 로봇 이송 전체를 보류한다. 이송 중 재검 요청은 `IN_MOTION`으로 접수하며, 실제 분리 경로가 연결되기 전에는 원래 공정으로 완료하고 분리 실패와 회수 대상 응답을 보낸다.
 
 ## 남은 작업

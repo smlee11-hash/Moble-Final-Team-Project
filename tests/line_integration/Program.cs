@@ -326,6 +326,7 @@ try
     await VerifyDockRecovery(jobId, dockScope, dockState);
     await VerifyConcurrentMarking();
     await VerifyConcurrentNgQueue();
+    await VerifyLotStartRestart();
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: RUN dedup, 4 OK, AGV swap, NG mark, 5 MES completions, DRAIN/result");
@@ -341,6 +342,7 @@ try
     Console.WriteLine("PASS integrated MQTT: dock permission correlates job and request IDs, blocks unknown resume and restores reservation on restart");
     Console.WriteLine("PASS integrated MQTT: independent two-wafer mode, healthy busy R3/R5, and drain waits for both wafers");
     Console.WriteLine("PASS integrated MQTT: two NG wafers share the marking section one at a time");
+    Console.WriteLine("PASS integrated MQTT: rejected lot start blocks belt after R1 restart until matching recipe and active lot are confirmed");
     passed = true;
 }
 finally
@@ -845,7 +847,8 @@ async Task TestLotStart()
         "WPF must receive the device failure reason");
     await Command("W-run-after-lot-fail", "RUN");
     await WaitAck("W-run-after-lot-fail", "ERR");
-    Assert(!seen.Any(row => Str(row.Body, "cmd") == "LOT_ACTIVATE") && R2CommandCount(logDir, "MAIN_RUN") == 0,
+    Assert(!seen.Any(row => row.Topic == "line/mes/lot/activate" || Str(row.Body, "cmd") == "LOT_ACTIVATE") &&
+        R2CommandCount(logDir, "MAIN_RUN") == 0,
         "Partial recipe application must not activate MES or permit RUN");
 
     await Command("W-lot-mes-fail", "START_LOT", "LOT-A");
@@ -856,15 +859,15 @@ async Task TestLotStart()
         lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
     await Send("line/r5/reply", new { cmdId = Str(pendingMark, "cmdId"), status = "DONE",
         lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
-    await Wait("line/mes/cmd", j => Str(j, "cmd") == "LOT_ACTIVATE" && Str(j, "cmdId") == "W-lot-mes-fail");
-    await Send("mes/line/reply", new { type = "LOT_ERR", cmdId = "W-lot-mes-fail", reason = "LOT_MISMATCH" });
+    await WaitLotActivation("W-lot-mes-fail", "LOT-A");
+    await Send("mes/line/lot/activate/result", new { status = "ERR", cmdId = "W-lot-mes-fail", reason = "LOT_MISMATCH" });
     string? mesFailure = Str(await WaitAck("W-lot-mes-fail", "ERR"), "reason");
     Assert(mesFailure == "MES의 대기 로트 번호가 바뀌었습니다. 화면의 다음 로트 번호를 확인해 주세요.",
         "A MES error code must have an actionable WPF reason");
 
     // 같은 착수에 늦은 성공 보고가 와도 이미 기록한 실패와 운전 보류를 유지한다.
-    await Send("mes/line/reply", new { type = "LOT_ACTIVATED", cmdId = "W-lot-mes-fail", lotNo = "LOT-A", recipeVersion = 1 });
-    await SendReservation("LOT-A", null);
+    await SendLotActivated("W-lot-mes-fail", "LOT-A");
+    await SendReservation("LOT-A", null, legacyNextLot: "LOT-STALE");
     await Wait("line/state", j => Str(j, "lot") == "LOT-BOOT" && j.GetProperty("nextLot").ValueKind == JsonValueKind.Null);
     await Send("line/cmd/result/get", new { cmdId = "W-lot-mes-fail" });
     await Wait("line/cmd/result", j => Str(j, "cmdId") == "W-lot-mes-fail" && Str(j, "status") == "ERR" &&
@@ -890,21 +893,96 @@ async Task TestLotStart()
         lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
     await Send("line/r5/reply", new { cmdId = Str(mark, "cmdId"), status = "ACK" });
     await Checkpoint("lot-needs-device-done");
-    Assert(!seen.Any(row => Str(row.Body, "cmd") == "LOT_ACTIVATE" && Str(row.Body, "cmdId") == "W-lot-ok"),
+    Assert(!seen.Any(row => row.Topic == "line/mes/lot/activate" && Str(row.Body, "cmdId") == "W-lot-ok"),
         "R5 ACK alone must not activate MES");
     await Send("line/r5/reply", new { cmdId = Str(mark, "cmdId"), status = "DONE",
         lotNo = "LOT-A", recipeId = 1, recipeVersion = 1 });
-    await Wait("line/mes/cmd", j => Str(j, "cmd") == "LOT_ACTIVATE" && Str(j, "cmdId") == "W-lot-ok" &&
-        Str(j, "lotNo") == "LOT-A");
+    await WaitLotActivation("W-lot-ok", "LOT-A");
     Assert(seen.Count(row => Str(row.Body, "cmd") == "APPLY_RECIPE") == 6,
         "Each attempt must submit one request to each device");
-    await SendReservation("LOT-A", null);
+    await SendReservation("LOT-A", null, activeRecipeId: 2);
+    await SendLotActivated("W-unrelated", "LOT-A");
     await Checkpoint("lot-needs-mes-reply");
     var before = await ReadRetained("line/state");
     Assert(Str(before["line/state"], "lot") == "LOT-BOOT" && R2CommandCount(logDir, "MAIN_RUN") == 0,
         "An active-lot snapshot alone must not change the displayed lot or start the belt");
-    await Send("mes/line/reply", new { type = "LOT_ACTIVATED", cmdId = "W-lot-ok", lotNo = "LOT-A", recipeVersion = 1 });
+    await SendLotActivated("W-lot-ok", "LOT-A");
+    await Checkpoint("lot-needs-matching-recipe-id");
+    before = await ReadRetained("line/state");
+    Assert(Str(before["line/state"], "lot") == "LOT-BOOT" && R2CommandCount(logDir, "MAIN_RUN") == 0,
+        "Even a matching DONE cannot complete activation while the published active recipe ID differs");
+    await SendReservation("LOT-A", null);
 }
+
+async Task VerifyLotStartRestart()
+{
+    const string trial = "lot-recipe-hold-restart";
+    const string oldLot = "LOT-RESTART-OLD", nextLot = "LOT-RESTART-NEXT";
+    await SendLot(oldLot);
+    await WithFreshLine(trial, async dir =>
+    {
+        await SendReservation(oldLot, nextLot);
+        await Wait("line/state", j => Str(j, "lot") == oldLot && Str(j, "nextLot") == nextLot);
+        await ApplyDeviceRecipes("restart-st-err");
+        Assert(Directory.GetFiles(dir, "lot-recipe-hold.state", SearchOption.AllDirectories).Length == 1,
+            "The pending-recipe hold must be saved before MES activates the lot");
+        await Send("mes/line/lot/activate/result", new { cmdId = "restart-st-err", status = "ERR", reason = "RECIPE_MISMATCH" });
+        await WaitAck("restart-st-err", "ERR");
+    }, start: false);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+
+    // 같은 디스크 경로에서 새 R1 프로세스를 띄운다. 보류 여부는 메모리에서 이어받을 수 없다.
+    await WithFreshLine(trial, async dir =>
+    {
+        await WaitRobotPoll("restart-lot-ready");
+        var snapshots = await ReadRetained("line/state");
+        Assert(Str(snapshots["line/state"], "lot") == oldLot && Str(snapshots["line/state"], "nextLot") == nextLot,
+            "The restarted R1 should show the old active and reserved lot while on hold");
+        await Command("restart-run-held", "RUN");
+        var rejected = await WaitAck("restart-run-held", "ERR");
+        Assert(Str(rejected, "reason")!.Contains("운전을 보류") && R2CommandCount(dir, "MAIN_RUN") == 0,
+            "RUN after restart must be rejected for the saved hold before MAIN_RUN");
+
+        await ApplyDeviceRecipes("restart-st-ok");
+        await SendLotActivated("restart-st-ok", nextLot);
+        await Checkpoint("restart-awaiting-active-lot");
+        Assert(Directory.GetFiles(dir, "lot-recipe-hold.state", SearchOption.AllDirectories).Length == 1,
+            "The hold must remain until the active lot is confirmed too");
+        await SendReservation(nextLot, null);
+        await WaitAck("restart-st-ok", "DONE");
+        Assert(Directory.GetFiles(dir, "lot-recipe-hold.state", SearchOption.AllDirectories).Length == 0 &&
+            R2CommandCount(dir, "MAIN_RUN") == 0, "Confirmed activation must release the hold without starting the belt");
+        allowFeed = false;
+        await Command("restart-run-confirmed", "RUN");
+        await WaitAck("restart-run-confirmed", "DONE");
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 1, "The operator's RUN after verified activation must start the belt exactly once");
+    }, start: false);
+
+    async Task ApplyDeviceRecipes(string id)
+    {
+        await Command(id, "START_LOT", nextLot);
+        await WaitAck(id, "ACK");
+        foreach (string device in new[] { "r3", "r5" })
+        {
+            var apply = await Wait($"line/{device}/cmd", j => Str(j, "cmd") == "APPLY_RECIPE" && Str(j, "lotNo") == nextLot);
+            await Send($"line/{device}/reply", new { cmdId = Str(apply, "cmdId"), status = "DONE", lotNo = nextLot,
+                recipeId = 1, recipeVersion = 1 });
+        }
+        await WaitLotActivation(id, nextLot);
+    }
+}
+
+async Task WaitLotActivation(string id, string lotNo)
+{
+    var command = await Wait("line/mes/lot/activate", j => Str(j, "cmdId") == id);
+    Assert(Str(command, "cmd") == "ACTIVATE_LOT" && Str(command, "lotNo") == lotNo &&
+        command.GetProperty("recipeId").GetInt32() == 1 && command.GetProperty("recipeVersion").GetInt32() == 1 &&
+        !seen.Any(row => row.Topic == "line/mes/cmd" && Str(row.Body, "cmd") == "LOT_ACTIVATE"),
+        "R6 activation contract requires its new topic, message name, lot and recipe identity");
+}
+
+Task SendLotActivated(string id, string lotNo) => Send("mes/line/lot/activate/result", new
+    { cmdId = id, status = "DONE", lotNo, recipeId = 1, recipeVersion = 1 });
 
 Task Command(string cmdId, string cmd, string? lotNo = null) => Send("line/cmd", new
     { cmdId, cmd, ts = DateTimeOffset.UtcNow, user = "test", args = lotNo is null ? null : new { lotNo } });
@@ -920,17 +998,19 @@ async Task DockAccess(string jobId, string requestId, string dock, bool granted,
 }
 Task SendLot(string lot, string recipe = "STD", int version = 1) =>
     Send("mes/lot", new { lot_no = lot, status = "RUN", recipe = new { name = recipe, version } }, retain: true);
-Task SendReservation(string lot, string? nextLot) =>
+Task SendReservation(string lot, string? nextLot, int activeRecipeId = 1, string? legacyNextLot = null) =>
     Send("mes/lot", new
     {
-        lot_no = lot, status = "RUN", recipe = new { id = 1, name = "STD", version = 1 },
-        next = nextLot is null ? null : new
+        lot_no = lot, status = "RUN", recipe = new { id = activeRecipeId, name = "STD", version = 1 },
+        next_lot = PendingLot(nextLot),
+        next = PendingLot(legacyNextLot),
+    }, retain: true);
+static object? PendingLot(string? lotNo) => lotNo is null ? null : new
         {
-            lot_no = nextLot, status = "PENDING",
+            lot_no = lotNo, status = "PENDING",
             recipe = new { id = 1, name = "STD", version = 1, belt_speed_mm_s = 35,
                 @params = new { inspect = new { open_px = 7 }, marking = "DOT" } },
-        },
-    }, retain: true);
+        };
 
 async Task Send(string topic, object payload, bool retain = false) =>
     await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic).WithRetainFlag(retain)

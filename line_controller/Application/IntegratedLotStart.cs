@@ -6,9 +6,27 @@ namespace LineController;
 
 internal sealed partial class IntegratedLine
 {
+    private const string MesLotActivateTopic = "line/mes/lot/activate";
+    private const string MesLotActivateResultTopic = "mes/line/lot/activate/result";
+    private const string LotRecipeHoldState = "lot-recipe-hold";
     private static readonly TimeSpan LotStartTimeout = TimeSpan.FromSeconds(30);
     private LotStart? _lotStart;
     private bool _lotRecipeUnconfirmed;
+
+    private sealed record LotRecipeHold(string TargetLotNo, MesLot? LastAppliedLot);
+
+    public void RestoreLotRecipeHold()
+    {
+        if (pendingMes.ReadLineState(LotRecipeHoldState) is not { } saved)
+            return;
+        if (saved.Deserialize<LotRecipeHold>(LineMessageJson.Options) is not { TargetLotNo.Length: > 0 } hold)
+            throw new InvalidDataException("저장된 레시피 운전 보류 상태를 확인할 수 없습니다.");
+
+        // R1이 재시작돼도 장비에 적용된 값은 남아 있을 수 있다. MES 유지 메시지만으로는 RUN을 허용하지 않는다.
+        _lotRecipeUnconfirmed = true;
+        _appliedLot = hold.LastAppliedLot;
+        log.Write("lot-recipe-hold-restored", new { targetLotNo = hold.TargetLotNo, lastAppliedLot = _appliedLot?.Number });
+    }
 
     private sealed class LotStart(string commandId, MesLot lot, int recipeId, string r3Id, string r5Id,
         long startedAt)
@@ -68,7 +86,9 @@ internal sealed partial class IntegratedLine
             Reply(id, AckStatus.Err, "R2의 벨트 정지와 공급기 대기 상태를 확인하세요.");
             return;
         }
-        // 응답이 유실돼도 장비에 설정이 반영됐을 수 있으므로, 송신 전부터 RUN을 보류한다.
+        // 응답을 못 받거나 R1이 종료돼도 장비가 이미 적용했을 수 있다. 첫 장비에 보내기 전에 운전 보류를 저장한다.
+        pendingMes.SaveLineState(LotRecipeHoldState,
+            JsonSerializer.SerializeToElement(new LotRecipeHold(lot.Number, _appliedLot), LineMessageJson.Options));
         _lotRecipeUnconfirmed = true;
         long startedAt = Stopwatch.GetTimestamp();
         if (!r2.TryApplyRecipe(lot.Number, recipeId, lot.RecipeVersion, beltSpeed, token))
@@ -92,9 +112,9 @@ internal sealed partial class IntegratedLine
         if (_lotStart is not { } start || body.Str("cmdId") is not { } id)
             return false;
 
-        if (topic == "mes/line/reply" && start.ActivationRequested && id == start.CommandId)
+        if (topic == MesLotActivateResultTopic && start.ActivationRequested && id == start.CommandId)
         {
-            if (body.Str("type") == "LOT_ERR")
+            if (body.Str("status") == "ERR")
             {
                 // R6 응답의 원래 코드와 예약 번호는 진단에 남기고, WPF에는 작업자가 확인할 내용을 보낸다.
                 string? mesReason = body.Str("reason");
@@ -104,10 +124,11 @@ internal sealed partial class IntegratedLine
                 });
                 FailLotStart(MesLotErrorMessage(mesReason));
             }
-            else if (body.Str("type") == "LOT_ACTIVATED")
+            else if (body.Str("status") == "DONE")
             {
-                if (body.Str("lotNo") != start.Lot.Number || body.Int("recipeVersion") != start.Lot.RecipeVersion)
-                    FailLotStart("MES가 확인한 로트 번호 또는 레시피 버전이 착수 요청과 다릅니다.");
+                if (body.Str("lotNo") != start.Lot.Number || body.Int("recipeId") != start.RecipeId ||
+                    body.Int("recipeVersion") != start.Lot.RecipeVersion)
+                    FailLotStart("MES가 확인한 로트 번호 또는 레시피 ID·버전이 착수 요청과 다릅니다.");
                 else
                 {
                     start.MesConfirmed = true;
@@ -141,7 +162,11 @@ internal sealed partial class IntegratedLine
             if (start.R3Id is null && start.R5Id is null)
             {
                 start.ActivationRequested = true;
-                Send("line/mes/cmd", new { cmd = "LOT_ACTIVATE", cmdId = start.CommandId, lotNo = start.Lot.Number });
+                Send(MesLotActivateTopic, new
+                {
+                    cmd = "ACTIVATE_LOT", cmdId = start.CommandId, lotNo = start.Lot.Number,
+                    recipeId = start.RecipeId, recipeVersion = start.Lot.RecipeVersion,
+                });
             }
         }
 
@@ -163,7 +188,7 @@ internal sealed partial class IntegratedLine
     {
         if (_lotStart is not { } start)
             return false;
-        if (!start.ActivationRequested && !SameLotVersion(_reservedLot, start.Lot))
+        if (!start.ActivationRequested && !SameLotRecipe(_reservedLot, start.Lot))
         {
             FailLotStart("장비 레시피를 적용하는 동안 대기 로트가 변경되거나 취소됐습니다.");
             return false;
@@ -174,10 +199,11 @@ internal sealed partial class IntegratedLine
     private bool TryCompleteLotStart(LotStart start)
     {
         // MES의 성공 응답과 유지 메시지 순서가 달라도 두 근거를 모두 확인한 뒤 현재 로트를 바꾼다.
-        if (!start.MesConfirmed || !SameLotVersion(_latestMesLot, start.Lot))
+        if (!start.MesConfirmed || !SameLotRecipe(_latestMesLot, start.Lot))
             return false;
 
         SetAppliedMesLot(start.Lot);
+        pendingMes.ClearLineState(LotRecipeHoldState);
         _lotStart = null;
         _lotRecipeUnconfirmed = false;
         Send(LineTopics.State, State, retain: true);
@@ -185,8 +211,9 @@ internal sealed partial class IntegratedLine
         return true;
     }
 
-    private static bool SameLotVersion(MesLot? actual, MesLot expected) =>
-        actual is not null && actual.Number == expected.Number && actual.RecipeVersion == expected.RecipeVersion;
+    private static bool SameLotRecipe(MesLot? actual, MesLot expected) =>
+        actual is not null && actual.Number == expected.Number && actual.RecipeVersion == expected.RecipeVersion &&
+        actual.Recipe.Int("id") == expected.Recipe.Int("id");
 
     private void CheckLotStartTimeout()
     {

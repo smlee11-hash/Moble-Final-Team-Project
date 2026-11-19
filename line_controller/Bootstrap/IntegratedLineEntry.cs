@@ -33,6 +33,7 @@ internal static class IntegratedLineEntry
             var line = new IntegratedLine(r2, new LineJournal(directory), port is null ? "모의 R2" : $"USB {port}", pendingMes,
                 allowConcurrentMarking);
             line.RestoreDockReservation();
+            line.RestoreLotRecipeHold();
             try
             {
                 string mode = allowConcurrentMarking ? "여러 장 모의 운전" : "한 장 순차 운전";

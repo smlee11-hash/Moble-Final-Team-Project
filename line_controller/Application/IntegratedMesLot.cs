@@ -25,8 +25,8 @@ internal sealed partial class IntegratedLine
             return;
         }
 
-        // MES의 next는 예약 또는 취소 정보다. 착수 전에는 현재 운전에 적용한 로트를 유지한다.
-        bool hasNext = body.TryGetProperty("next", out var next);
+        // MES 새 규격의 next_lot을 우선한다. 명시적 null은 예약 취소이므로 예전 next로 되돌아가지 않는다.
+        bool hasNext = body.TryGetProperty("next_lot", out var next) || body.TryGetProperty("next", out next);
         string? nextLotNumber = hasNext && next.ValueKind == JsonValueKind.Object
             ? next.Str("lot_no")
             : null;
@@ -37,12 +37,13 @@ internal sealed partial class IntegratedLine
         _nextLotNumber = nextLotNumber;
 
         bool activeLotApplied = false;
-        // MES에서 같은 활성 로트를 다시 보내면 고정한 레시피 사본을 유지한다.
-        if (lot?.Number != _latestMesLot?.Number)
+        // MES가 실제 보고한 설정과 R1이 적용한 사본을 따로 유지해 착수 완료 때 레시피까지 대조한다.
+        bool activeLotChanged = lot is null ? _latestMesLot is not null : !SameLotRecipe(_latestMesLot, lot);
+        if (activeLotChanged)
         {
             // 초기 활성 로트와 이전 MES 형식은 기존 방식으로 읽는다. 새 형식의 로트 교체는 착수 응답과 대조한다.
             _allowAutomaticLotUpdate = !_receivedMesLot || !hasNext || lot is null;
-            _latestMesLot = lot?.Number == _appliedLot?.Number ? _appliedLot : lot;
+            _latestMesLot = lot;
             activeLotApplied = ApplyMesLotIfStopped();
             if (!activeLotApplied && LotChangePending && _lotStart is null)
             {
