@@ -23,7 +23,7 @@ public static class Topics
     public const string AgvDispatchEvent = "agv/dispatch/event";   // 배차 → MES: {"type":"task"|"shipped"|"pallets"|"alarm", ...} (MES가 화면·원판 상태 갱신)
     public const string AgvDispatchState = "agv/dispatch/state";   // 배차 → 모두 (유지): {"online":true,"agv_state":"IDLE","paused":false,...}
     // R1 ↔ 배차 프로그램 (R1 「AGV 배차 도크 허가·교체 완료 연동 협의안」 2026-11-19). QoS 1, 유지 안 함
-    public const string LineAgvCmd = "line/agv/cmd";                 // R1 → 배차: {"cmd":"SWAP_REQUEST","jobId":"swap-009","dock":"A"}
+    public const string LineAgvCmd = "line/agv/cmd";                 // R1 → 배차 (예비. R1은 기존 line/mes/cmd 를 계속 씀): {"cmd":"SWAP_REQUEST","jobId":"swap-009","dock":"A"}
     public const string AgvLineReply = "agv/line/reply";             // 배차 → R1: SWAP_ACK · SWAP_PROGRESS · SWAP_DONE · SWAP_ERR
     public const string AgvLineDockRequest = "agv/line/dock/request"; // 배차 → R1: {"type":"DOCK_ACCESS_REQUEST","requestId":"dock-009-1","jobId":"swap-009","dock":"A"}
     public const string LineAgvDockReply = "line/agv/dock/reply";    // R1 → 배차: {"type":"DOCK_ACCESS_RESULT","requestId":"dock-009-1","jobId":"swap-009","dock":"A","granted":true}
@@ -34,7 +34,7 @@ public static class Topics
     /// <summary>MES가 구독. AGV 배차는 배차 프로그램이 맡으므로 agv/event는 구독하지 않음 (agv/state는 설비 상태 기록·3D 화면용)</summary>
     public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, LineMesLotActivate, AgvState, AgvDispatchEvent, AgvDispatchState];
     /// <summary>배차 프로그램이 구독 (R1 교체 요청·도크 허가 · AGV 보고 · 배차 요청).
-    /// line/req · line/mes/cmd 는 R1이 line/agv/cmd 로 옮길 때까지 같이 받음</summary>
+    /// R1 회신(2026-11-19 실물 재검·도크 허가): 교체는 기존 line/mes/cmd(요청) · mes/line/reply(응답)를 계속 씀. line/agv/cmd 도 받음</summary>
     public static readonly string[] DispatcherSubscriptions = [LineAgvCmd, LineAgvDockReply, LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
 
     // 발행 (MES → 라인·화면)

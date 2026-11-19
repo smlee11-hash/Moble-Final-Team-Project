@@ -6,7 +6,7 @@
 // MES가 보내는 명령에도 반응: HOLD_FEED(공급 멈춤) / RELEASE_FEED / HOLD_DISC·RELEASE_DISC(원판 하나) / ALARM_ACK, agv/cmd SWAP.
 // AGV 교체(SWAP_REQUEST 응답·agv/cmd)는 배차 프로그램(agv/dispatcher)이 맡으므로 MES와 배차 프로그램을 둘 다 켜고 실행.
 // R1처럼: 이벤트마다 eventId → MES의 EVENT_SAVED가 3초 안에 안 오면 같은 ID로 재전송, 시작 때 STATE?, 만재 후 SWAP_REQUEST → SWAP_DONE을 받고 도크 재사용.
-// 교체 요청은 line/agv/cmd → 배차 프로그램, 답은 agv/line/reply. 배차 프로그램의 도크 사용 허가 요청(agv/line/dock/request)에는 바로 허가.
+// 교체 요청은 line/mes/cmd → 배차 프로그램, 답은 mes/line/reply (R1 회신 2026-11-19: 기존 교체 토픽 유지). 배차 프로그램의 도크 사용 허가 요청(agv/line/dock/request)에는 바로 허가.
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
@@ -213,7 +213,7 @@ sealed class FakeLine(Args a)
         if (topic is "mes/line/reply" or "mes/line/event/result" or "agv/line/reply")
         {
             var type = p["type"]?.ToString();
-            if (topic == "mes/line/reply" && type?.StartsWith("SWAP_") == true) return;   // 교체 응답은 배차 프로그램의 agv/line/reply 로 받음 (같은 내용이 옮기는 동안 두 토픽에 옴)
+            if (topic == "agv/line/reply" && type?.StartsWith("SWAP_") == true) return;   // 교체 응답은 mes/line/reply 로 받음 (배차 프로그램은 agv/line/reply 에도 같은 내용을 보냄)
             switch (type)
             {
                 case "EVENT_SAVED" or "EVENT_CONFLICT":
@@ -431,7 +431,7 @@ sealed class FakeLine(Args a)
                 // 로봇이 도크 작업 구역을 벗어난 뒤 교체 요청
                 var swapId = $"swap-{_boot}-{Interlocked.Increment(ref _swapSeq)}";
                 _dockBusy[full] = swapId;
-                _ = Task.Run(async () => { await Sleep(0.8); await Pub("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = swapId, dock = full, ts = Ts() }); Console.WriteLine($"  ⇄ SWAP_REQUEST {swapId} {full}"); });   // R1 → 배차 프로그램
+                _ = Task.Run(async () => { await Sleep(0.8); await Req(new { cmd = "SWAP_REQUEST", jobId = swapId, dock = full, ts = Ts() }); Console.WriteLine($"  ⇄ SWAP_REQUEST {swapId} {full}"); });   // R1 → 배차 프로그램 (line/mes/cmd)
             }
         }
         else

@@ -19,7 +19,7 @@
       "Enabled": true,
       "StateStaleS": 30.0,
       "DockPermitRequired": true,
-      "DockRetryS": 10.0
+      "DockRetryS": 5.0
     },
     "Compat": {
       "LegacyTopics": false,

@@ -26,10 +26,10 @@
 R1 「역할 분담 v2 연동 협의안」(2026-11-18) 3절: MES 웹을 다시 켜도 AGV 작업이 끊기지 않도록 배차를 MES 밖으로 뺐습니다.
 
 - 실행: `dispatcher/run_dispatcher.bat` (MES와 같은 PC, 창을 켜 둠). 설정은 `dispatcher/dispatcher.json` — DB·브로커가 MES `appsettings.json`과 같아야 함
-- 받는 것: `line/agv/cmd`의 `SWAP_REQUEST`·`SWAP_STATUS?`, `line/agv/dock/reply`의 `DOCK_ACCESS_RESULT` (R1, 2026-11-19 협의안. 옮기는 동안 `line/mes/cmd`·`line/req`도), `agv/dispatch/cmd` (MES 웹·WPF: `DISPATCH`[시험 설정에서만]·`RETURN_PALLET`·`PAUSE`·`RESUME`·`STATUS?`), `agv/event`·`agv/state` (AGV)
-- 보내는 것: `agv/line/reply` (R1에 `SWAP_ACK/PROGRESS/DONE/ERR`, 옮기는 동안 `mes/line/reply`에도), `agv/line/dock/request` (R1에 `DOCK_ACCESS_REQUEST`), `agv/cmd` (AGV), `agv/dispatch/reply`·`agv/dispatch/event` (MES·WPF), `agv/dispatch/state` (유지, 5초마다 · 꺼지면 `online:false`)
+- 받는 것: `line/mes/cmd`의 `SWAP_REQUEST`·`SWAP_STATUS?`, `line/agv/dock/reply`의 `DOCK_ACCESS_RESULT` (R1. 교체는 기존 토픽 유지 — R1 회신 2026-11-19. `line/agv/cmd`·`line/req`도 받음), `agv/dispatch/cmd` (MES 웹·WPF: `DISPATCH`[시험 설정에서만]·`RETURN_PALLET`·`PAUSE`·`RESUME`·`STATUS?`), `agv/event`·`agv/state` (AGV)
+- 보내는 것: `mes/line/reply` (R1에 `SWAP_ACK/PROGRESS/DONE/ERR`, `agv/line/reply`에도 같이), `agv/line/dock/request` (R1에 `DOCK_ACCESS_REQUEST`), `agv/cmd` (AGV), `agv/dispatch/reply`·`agv/dispatch/event` (MES·WPF), `agv/dispatch/state` (유지, 5초마다 · 꺼지면 `online:false`)
 - 안전 (R7 PR #24 검토 2026-11-19): 일시정지 중에는 AGV에 명령을 보내지 않음(새 작업·재전송·도크 허가 요청). 다시 켰을 때나 브로커에 다시 붙었을 때 끝나지 않은 작업이 있으면 **일시정지로 시작** → 차량·팔레트를 확인하고 WPF에서 [재개]. 끊기기 직전 발행 대기열에 남은 SWAP도 재개 전에는 버리고, 재개 뒤 같은 번호로 다시 보냄
-- `dispatcher.json`: `DockPermitRequired`(R1 도크 허가, 기본 켬. 끄는 건 `TestMode`일 때만 통함) · `DockRetryS`(거절·무응답 뒤 다시 묻기, 10초) · `TestMode`(MES 직접 교환 받기, 기본 끔) · `Compat.SwapOnMesTopic`(예전 토픽에도 답, R1이 옮기면 끔)
+- `dispatcher.json`: `DockPermitRequired`(R1 도크 허가, 기본 켬. 끄는 건 `TestMode`일 때만 통함) · `DockRetryS`(거절·무응답 뒤 같은 jobId·새 요청 ID로 다시 묻기, 5초 — R1 회신) · `TestMode`(MES 직접 교환 받기, 기본 끔) · `Compat.SwapOnMesTopic`(`mes/line/reply`로 답, R1이 쓰는 토픽이라 켜 둠)
 - `agv/dispatch/*` 토픽 이름과 AGV `PAUSE`/`RESUME` 명령은 R6 제안 — 미정 / 담당 R1·R7 확인
 - 시험: `mes/tests/WaferMes.Tests/AgvDispatcherTests.cs` (`mes/run_tests.bat`)
 

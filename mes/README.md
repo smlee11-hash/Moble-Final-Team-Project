@@ -30,7 +30,7 @@ MES는 기록·로트·화면, 배차 프로그램은 AGV 판단. 둘은 같은 
 | **원판 추적**: "7번 원판 어떻게 됐어?" → 한 문장 답 + 웨이퍼 맵 + 시간순 기록 + 재투입 이력 | Traceability | 웹 「원판 추적」, `GET /api/discs/7` |
 | **SPC 연속 불량 경고**: 같은 다이 위치 3장 연속 불량 → 경고(다이 위치·원판 번호·불량 종류), 공급은 계속. `SpcAutoHold=true`면 공급 보류 명령 + 알람, 사유 남기고 해제 | SPC · Auto Hold | 웹 「알람 · 보류」 |
 | **알람 관리**: 발생 → 확인(누가) → 해제, 지속 시간, MTTR·MTBF | Alarm Management | 웹 「알람 · 보류」 |
-| **AGV 배차** (배차 프로그램): R1 교체 요청(`line/agv/cmd`) → 예비 팔레트 확인 → R1 도크 사용 허가 → SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열, 일시정지·재개 (재시작·재연결 뒤에도 작업자 재개 전에는 안 보냄) | MCS / AMHS | 웹 「팔레트 · AGV」 |
+| **AGV 배차** (배차 프로그램): R1 교체 요청(`line/mes/cmd`) → 예비 팔레트 확인 → R1 도크 사용 허가 → SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열, 일시정지·재개 (재시작·재연결 뒤에도 작업자 재개 전에는 안 보냄) | MCS / AMHS | 웹 「팔레트 · AGV」 |
 | **로트 전환**: 웹에서 다음 로트 예약(적용 대기) → WPF 비우기·착수 → R1 활성화 요청(`ACTIVATE_LOT`, 로트·레시피 ID·버전 확인) 때 이전 로트 종료 + 새 로트 적용을 한 번에. 이벤트의 `lotNo`로 늦게 온 결과도 원래 로트에, 모르는 로트는 '귀속 확인 필요' | Lot Tracking | 웹 「로트 · 레시피」 |
 | **실물 재검**: 원판 보류 → 이송 중이면 분리 예약 → 분리 완료/불가, 이미 끝난 원판은 위치와 함께 회수 대상 → [회수 완료] | Hold · Rework | 웹 「알람 · 보류」 |
 | **팔레트 전자 맵**: 도크 5곳 · 팔레트 4장 · 칸마다 원판 번호 | FOUP map | 웹 「팔레트 · AGV」 |
@@ -134,7 +134,7 @@ R1 「운전 설계 초안」 반영: `STATE?` 상태 응답 · 이벤트마다 
 `runId`로 원판 추적 · `SWAP_REQUEST` → `SWAP_ACK/PROGRESS/DONE/ERR`(배차 프로그램이 답함) · `HOLD_DISC`(원판 하나 보류) · 적재 방향 판정 · 배출 추정.
 역할 분담 v2(2026-11-18): 로트 예약, 이벤트 `lotNo`·`recipeVersion`·`cycleId`, 분리 예약·회수 대상.
 R1 문서 반영(2026-11-19): 로트 활성화 `line/mes/lot/activate` ↔ `mes/line/lot/activate/result`, `mes/lot`의 `next_lot`,
-AGV 교체 `line/agv/cmd` ↔ `agv/line/reply`, 도크 허가 `agv/line/dock/request` ↔ `line/agv/dock/reply`. 예전 토픽도 R1이 옮길 때까지 같이 받음.
+AGV 교체는 기존 `line/mes/cmd` ↔ `mes/line/reply` 유지(R1 회신 2026-11-19), 도크 허가 `agv/line/dock/request` ↔ `line/agv/dock/reply`(재요청 5초). 로트 예전 형식도 R1이 옮길 때까지 같이 받음.
 토픽 표: [통신계약_MES_v0.1.md](docs/통신계약_MES_v0.1.md)
 가짜 라인도 같은 방식으로 동작 (`--lose-acks`: 저장 확인을 못 받은 척 → 재전송 시연).
 
