@@ -317,7 +317,7 @@ public sealed class MesServiceTests : IDisposable
             Assert.Equal(("RECOVER", "P1-1"), (h.Separation, h.Location));
         }
         Assert.True((await _mes.RecoverHoldAsync(hid2, "조민경", "책상으로 가져감")).Ok);
-        Assert.Empty(_out.Cmds("line/cmd").Where(c => c.Str("cmd") == "RELEASE_DISC" && c.Str("holdId") == cmd2.Str("id")));   // 라인 밖 원판 → 해제 명령 없음
+        Assert.DoesNotContain(_out.Cmds("line/cmd"), c => c.Str("cmd") == "RELEASE_DISC" && c.Str("holdId") == cmd2.Str("id"));   // 라인 밖 원판 → 해제 명령 없음
         using var t3 = T();
         var h3 = t3.One<Hold>("SELECT * FROM holds WHERE id=@hid2", new { hid2 })!;
         Assert.Equal(("RECOVERED", "조민경"), (h3.Separation, h3.RecoveredBy));
@@ -702,7 +702,7 @@ public sealed class MesServiceTests : IDisposable
         Assert.False(J(await _mes.ActivatePendingLotAsync("web")).Bool("ok"));      // '시험: 바로 적용'
         Assert.False(J(await _mes.ManualDispatchAsync("A")).Bool("ok"));           // MES 직접 A/B 교환
         await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });       // 자동 배차도 안 함
-        Assert.Empty(_out.Cmds("agv/dispatch/cmd").Where(c => c.Str("cmd") == "DISPATCH"));
+        Assert.DoesNotContain(_out.Cmds("agv/dispatch/cmd"), c => c.Str("cmd") == "DISPATCH");
         _o.TestMode = true;
         Assert.True(J(await _mes.ActivatePendingLotAsync("web")).Bool("ok"));
     }

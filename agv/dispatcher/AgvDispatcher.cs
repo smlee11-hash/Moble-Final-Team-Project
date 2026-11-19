@@ -539,7 +539,7 @@ public sealed partial class AgvDispatcher
         var task = rid == null ? null : t.One<AgvTask>("SELECT * FROM agv_tasks WHERE permit_req=@rid ORDER BY id DESC LIMIT 1", new { rid });
         var dock = p.Str("dock")?.ToUpperInvariant();
         var job = p.Str("jobId");
-        if (task == null || task.Status != "QUEUED" || task.Permit != "REQUESTED"
+        if (task == null || task.Status is not ("QUEUED" or "WAIT_SPARE") || task.Permit != "REQUESTED"
             || (dock != null && dock != task.Dock) || (job != null && job != JobOf(task)) || Paused)
         {   // 지난 요청·끝난 작업·다른 도크의 응답, 또는 일시정지 중 (재개 뒤 새로 요청) → 진입하지 않음
             Event("task", ("event", "DOCK_IGNORED"), ("text", $"도크 허가 응답 {rid} 무시 (현재 요청과 다름{(Paused ? " · 일시정지 중" : "")})"));
@@ -674,7 +674,7 @@ public sealed partial class AgvDispatcher
             {
                 // 일시정지 중이거나 브로커에 안 붙어 있으면 재전송·시간 초과 판정을 하지 않음 (재개·재연결 확인 전에 이전 SWAP이 다시 나가지 않게)
                 var live = !Paused && MqttConnected;
-                if (live && t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='QUEUED' AND permit IN ('REQUESTED','DENIED')")
+                if (live && t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') AND permit IN ('REQUESTED','DENIED')")
                         .Any(x => x.PermitAt is not { } at || (now - at).TotalSeconds >= O.Agv.DockRetryS))
                     PumpAgv(t);   // 도크 허가 응답 없음 / 거절 → 다시 요청
                 foreach (var task in live ? t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='SENT'") : Enumerable.Empty<AgvTask>())

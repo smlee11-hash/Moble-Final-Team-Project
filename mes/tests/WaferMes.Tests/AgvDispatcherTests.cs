@@ -297,13 +297,13 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "PAUSE", by = "wpf", ts = "2026-11-18T10:00:00" });
         var ok = _bus.On("agv/dispatch/reply")[^1];
         Assert.Equal(("w-1", true), (ok.Str("cmdId"), ok.Bool("ok")));
-        Assert.Single(_bus.On("agv/cmd").Where(c => c.Str("cmd") == "PAUSE"));
+        Assert.Single(_bus.On("agv/cmd"), c => c.Str("cmd") == "PAUSE");
         Assert.True(_bus.On("agv/dispatch/state")[^1].Bool("paused"));
         Assert.True(_mes.DispatchState.Bool("paused"));
 
         await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "PAUSE", by = "wpf", ts = "2026-11-18T10:00:00" });   // 같은 메시지 두 번 전달
         Assert.True(_bus.On("agv/dispatch/reply")[^1].Bool("again"));
-        Assert.Single(_bus.On("agv/cmd").Where(c => c.Str("cmd") == "PAUSE"));
+        Assert.Single(_bus.On("agv/cmd"), c => c.Str("cmd") == "PAUSE");
 
         await Send("line/mes/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
         Assert.Equal("PAUSED", R1("SWAP_PROGRESS")[^1].Str("stage"));
@@ -416,8 +416,8 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-2", dock = "B" });   // 새 요청도 확인 전에는 대기
         await Tick(10); await Tick(200);
         Assert.Single(AgvCmds());
-        Assert.Empty(DockReqs().Where(q => q.Str("jobId") == "swap-2"));
-        Assert.Empty(_bus.On("agv/cmd").Where(c => c.Str("cmd") == "RESUME"));   // AGV에 멋대로 재개 명령도 안 보냄
+        Assert.DoesNotContain(DockReqs(), q => q.Str("jobId") == "swap-2");
+        Assert.DoesNotContain(_bus.On("agv/cmd"), c => c.Str("cmd") == "RESUME");   // AGV에 멋대로 재개 명령도 안 보냄
 
         foreach (var n in new[] { "AT_DOCK", "LIFTED", "AT_OUT", "DROPPED", "AT_SPARE", "LIFTED", "AT_DOCK", "DROPPED", "DONE" }) await Agv(id, n);
         Assert.Single(AgvCmds());                                     // 앞 작업이 끝나도 재개 전에는 다음 작업 안 보냄
