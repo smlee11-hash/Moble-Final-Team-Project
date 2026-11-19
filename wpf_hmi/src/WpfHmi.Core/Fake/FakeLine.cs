@@ -35,6 +35,7 @@ public sealed partial class FakeLine
             Bin = _o.BinMax - 1;
             for (var i = 0; i < _o.PalletSlots - 1; i++) Docks[0].Slots[i] = 90 + i;
         }
+        InitLots();
         _stateDirty = _palletsDirty = _alarmsDirty = true;
     }
 
@@ -123,6 +124,9 @@ public sealed partial class FakeLine
             SetRun(Discs.Count > 0 ? RunState.Paused : RunState.Idle);
             Emit("OPERATOR", detail: $"장비 상태 확인 끝 → {DisplayText.Of(Run)}");
         }
+
+        // 시간 지나 할 일 (착수 적용 등) — 비상정지 중에도 응답은 보냄
+        StepLater();
 
         // 명령 결과는 비상정지 중에도 보냄 (안 보내면 화면에 "응답 없음"이 뜸)
         foreach (var (at, ack) in _pendingAcks.Where(p => p.At <= _t).ToList())
@@ -420,7 +424,7 @@ public sealed partial class FakeLine
     {
         if (_stateDirty || Math.Floor(_t) != Math.Floor(_t - 1e-9) || _t - _lastCountersAt >= 1)
         {
-            _out.Add(new StateMessage(new LineStateInfo(Run, Mode, RecipeName, RecipeVersion, _o.Lot, _runTime)));
+            _out.Add(new StateMessage(new LineStateInfo(Run, Mode, RecipeName, RecipeVersion, _lot, _runTime, _next?.Lot)));
             _stateDirty = false;
         }
         if (_t - _lastCountersAt >= 1)

@@ -37,6 +37,12 @@ public sealed class LineOptions
         ["DRAIN"] = 5,
     };
 
+    /// <summary>
+    /// START_LOT: ACK를 받은 시각부터 완료(DONE)를 기다리는 시간. ACK 대기는 <see cref="AckTimeoutSec"/> 그대로.
+    /// R1·R7 11-19 정함: 30 s (장비·MES 실측 후 조정). DoneTimeoutSec와 따로 둔다 — 보낸 시각이 아니라 ACK 시각부터 셈.
+    /// </summary>
+    public double StartLotDoneAfterAckSec { get; set; } = 30;
+
     public double DoneTimeoutFor(string cmd) =>
         DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 5;
 

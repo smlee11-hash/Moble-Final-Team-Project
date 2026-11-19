@@ -21,6 +21,20 @@ public sealed class FakeOptions
     public int RecipeVersion { get; set; } = 3;
     public string Lot { get; set; } = "L-FAKE-01";
 
+    // ---- 대기 로트·착수 (11-19, 가짜 MES 예약 흉내) ----
+    /// <summary>시작할 때 대기 로트 (비면 없음). 실행 중에는 Ctrl+Shift+L 넣기 / Ctrl+Shift+K 빼기.</summary>
+    public string NextLot { get; set; } = "";
+    /// <summary>대기 로트의 레시피 — 착수하면 이 이름·버전이 그대로 현재 레시피가 됨.</summary>
+    public string NextRecipe { get; set; } = "WAFER-8MM";
+    public int NextRecipeVersion { get; set; } = 4;
+    /// <summary>START_LOT을 받고 로트를 바꾸기까지 (s).</summary>
+    public double StartLotApplySec { get; set; } = 2;
+    /// <summary>
+    /// 착수 시험용 응답 방식: StateFirst(기본, line/state 먼저 → DONE) / DoneFirst(DONE 먼저 → line/state) /
+    /// NoReply(응답·기록 없음) / Err(거부) / AckLate(ACK를 6 s 뒤에).
+    /// </summary>
+    public string StartLotMode { get; set; } = "StateFirst";
+
     // ---- 기구 (시작값) ----
     public double MainBeltMmPerSec { get; set; } = 50;
     public double MainBeltLengthMm { get; set; } = 500;  // 공급 → 게이트

@@ -42,7 +42,7 @@
                     </Border>
                     <Border Style="{StaticResource Chip}">
                         <TextBlock Style="{StaticResource T.Chip}">
-                            <Run Text="로트" /> <Run Text="{Binding LotText, Mode=OneWay}" FontWeight="Bold" />
+                            <Run Text="{Binding LotText, Mode=OneWay}" FontWeight="Bold" />
                         </TextBlock>
                     </Border>
                     <Border Style="{StaticResource Chip}" Background="{StaticResource B.Warn}"

@@ -21,9 +21,17 @@ public enum AckStatus { Ack, Done, Err }
 
 public enum ConnectionState { Disconnected, Connecting, Connected }
 
-/// <summary>line/state (유지 메시지).</summary>
+/// <summary>
+/// line/state (유지 메시지). Lot = 현재(활성) 로트, NextLot = 대기 로트 (11-19 R1·R7, contracts "로트 표시와 착수").
+/// 둘 다 null이면 없음 — R1의 빈 문자열·미포함도 매퍼(<c>LineMapper.ToState</c>)가 null로 바꾼다.
+/// Recipe·RecipeVersion은 현재 로트의 레시피.
+/// </summary>
 public sealed record LineStateInfo(
-    RunState Run, ControlMode Mode, string Recipe, int RecipeVersion, string Lot, double UptimeSec);
+    RunState Run, ControlMode Mode, string Recipe, int RecipeVersion, string? Lot, double UptimeSec, string? NextLot = null)
+{
+    /// <summary>null·빈 문자열·공백 → null (로트 없음).</summary>
+    public static string? LotOrNull(string? lot) => string.IsNullOrWhiteSpace(lot) ? null : lot.Trim();
+}
 
 /// <summary>line/equip/{설비}. Sub는 화면에 그대로 쓰는 한 줄 상태(데이터목록 초안: R1이 한국어로 보냄).</summary>
 public sealed record EquipStatus(string Key, EquipState State, string Sub);
@@ -100,4 +108,7 @@ public static class Cmds
     public const string SetMode = "SET_MODE";
     public const string Manual = "MANUAL";
     // RECIPE_SELECT는 없앰 (11-18 결정: 로트·레시피는 MES, WPF는 표시만)
+
+    /// <summary>대기 로트 착수 (11-19 R1·R7). args.lotNo = line/state.nextLot. 운전 시작은 따로 RUN.</summary>
+    public const string StartLot = "START_LOT";
 }

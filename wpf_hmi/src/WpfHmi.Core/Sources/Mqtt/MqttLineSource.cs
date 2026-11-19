@@ -174,6 +174,31 @@ public sealed class MqttLineSource : ILineSource
         }
     }
 
+    /// <summary>
+    /// line/state 다시 받기 (착수 결과 확인): 같은 토픽을 다시 구독하면 브로커가 유지 발행(retain)된 최신 line/state를 다시 보낸다.
+    /// </summary>
+    public async Task RefreshStateAsync()
+    {
+        if (_client is not { IsConnected: true } client)
+        {
+            _log.LogWarning("MQTT에 연결되지 않아 line/state를 다시 받지 못함");
+            return;
+        }
+        try
+        {
+            var opts = _factory.CreateSubscribeOptionsBuilder()
+                .WithTopicFilter(f => f.WithTopic(LineMapper.StateTopic).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce))
+                .Build();
+            await client.SubscribeAsync(opts);
+            _log.LogInformation("line/state 다시 구독 (최신 상태 확인)");
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning("line/state 다시 구독 실패: {Message}", ex.Message);
+            Error?.Invoke(ex);
+        }
+    }
+
     private async Task PublishAsync(string topic, byte[] payload)
     {
         var client = _client ?? throw new InvalidOperationException("연결 끊김");

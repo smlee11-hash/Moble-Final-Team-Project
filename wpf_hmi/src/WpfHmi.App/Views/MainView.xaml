@@ -193,6 +193,22 @@
                                 </Button.ContextMenu>
                             </Button>
                         </UniformGrid>
+                        <!-- 로트 착수 (11-19): 대기 로트가 있고 IDLE일 때만. 착수 완료 뒤 운전은 따로 [운전] -->
+                        <DockPanel Margin="0,8,0,0">
+                            <Button DockPanel.Dock="Right" Content="결과 다시 확인" Style="{StaticResource Btn}" Margin="8,0,0,0"
+                                    Command="{Binding RecheckStartLotCommand}"
+                                    Visibility="{Binding ShowRecheck, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="같은 번호로 결과 조회 + 라인 상태 다시 받기 (착수를 다시 보내지 않음)" />
+                            <Button Content="{Binding StartLotButtonText}" Style="{StaticResource Btn}" Command="{Binding StartLotCommand}"
+                                    ToolTip="대기 로트로 바꾸기 (START_LOT) — 라인이 비고 정지(정지 가능)일 때만. 운전은 착수 완료 뒤 [운전]"
+                                    ToolTipService.ShowOnDisabled="True" />
+                        </DockPanel>
+                        <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap"
+                                   Text="{Binding StartLotText}" Foreground="{Binding StartLotTone, Converter={StaticResource FgBrush}}"
+                                   Visibility="{Binding StartLotText, Converter={StaticResource NotEmptyToVis}}" />
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap" FontWeight="Bold"
+                                   Text="{Binding LockedNote, Mode=OneWay}" Foreground="{StaticResource B.WarnText}"
+                                   Visibility="{Binding ShowLockedNote, Converter={StaticResource BoolToVis}}" />
                         <!-- 명령 결과 (번호 → 받음 → 완료/거부/응답 없음) -->
                         <TextBlock Margin="0,8,0,0" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap"
                                    Visibility="{Binding LastCommand, Converter={StaticResource NotEmptyToVis}}"

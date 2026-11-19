@@ -15,7 +15,7 @@ public sealed class WpfDispatcher : IUiDispatcher
     }
 }
 
-/// <summary>확인 창 (비우기·수동 전환·원판 뺌·레시피 변경). 테스트에서 바꿔 끼울 수 있게 인터페이스로.</summary>
+/// <summary>확인 창 (비우기·수동 전환·원판 뺌·레시피 새 버전 저장). 테스트에서 바꿔 끼울 수 있게 인터페이스로.</summary>
 public interface IDialogService
 {
     bool Confirm(string title, string message);

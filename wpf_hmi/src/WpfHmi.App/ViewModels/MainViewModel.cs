@@ -16,9 +16,19 @@ public sealed partial class MainViewModel : PageViewModel
     private readonly IDialogService _dialog;
     private readonly WaferViewModel? _wafer;
 
-    public MainViewModel(LineStore store, CommandService commands, IDialogService dialog, WaferViewModel? wafer = null) : base("운전")
+    public MainViewModel(LineStore store, CommandService commands, IDialogService dialog, WaferViewModel? wafer = null,
+        StartLotService? startLot = null) : base("운전")
     {
         _wafer = wafer;
+        _startLot = startLot;
+        if (_startLot is not null)
+        {
+            _startLot.Changed += OnStartLotChanged;
+            _startLot.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(StartLotService.Text) or nameof(StartLotService.Tone)) OnStartLotChanged();
+            };
+        }
         _store = store;
         _commands = commands;
         _dialog = dialog;
@@ -113,7 +123,11 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>MQTT가 끊기면 보내도 R1에 닿지 않으므로 운전 버튼·작업자 신호를 잠금 (계획서 7-2).</summary>
     private bool Online => _store.Connection == ConnectionState.Connected;
 
-    private bool CanRun() => Online && !RunCmdPending && !Pausing && !Manual && Run is RunState.Paused or RunState.Draining or RunState.Idle;
+    /// <summary>착수를 보낸 뒤 착수 완료(DONE + line/state.lot = 대상)가 아니면 운전 잠금 (ERR·미확인 포함, 11-19).</summary>
+    private bool StartLotLocked => _startLot?.RunLocked == true;
+
+    private bool CanRun() => Online && !RunCmdPending && !Pausing && !Manual && !StartLotLocked
+                             && Run is RunState.Paused or RunState.Draining or RunState.Idle;
     private bool CanPause() => Online && !Pausing && Run is RunState.Running or RunState.Draining;
     private bool CanDrain() => Online && !RunCmdPending && !Pausing && Run == RunState.Running;
 
@@ -144,6 +158,40 @@ public sealed partial class MainViewModel : PageViewModel
     {
         if (_dialog.Confirm("비우기", "공급을 멈추고, 라인에 들어간 원판은 끝까지 처리합니다.\n비우기를 시작할까요?"))
             SendRunCommand(Cmds.Drain);
+    }
+
+    // ---------- 로트 착수 (11-19) ----------
+    private readonly StartLotService? _startLot;
+
+    private bool CanStartLot() => _startLot?.CanStart == true;
+    private bool CanRecheckStartLot() => _startLot?.CanRecheck == true;
+
+    /// <summary>[착수 · L-002] — 대기 로트가 없으면 [착수].</summary>
+    public string StartLotButtonText => _store.State?.NextLot is { } n ? $"착수 · {n}" : "착수";
+
+    public string StartLotText => _startLot?.Text ?? "";
+    public Tone StartLotTone => _startLot?.Tone ?? Tone.Neutral;
+    public bool ShowRecheck => _startLot?.Phase == StartLotPhase.Unconfirmed;
+    public bool ShowLockedNote => _startLot?.ShowLockedNote == true;
+    public string LockedNote => DisplayText.StartLotLockedNote;
+
+    [RelayCommand(CanExecute = nameof(CanStartLot))]
+    private void StartLot() => _startLot?.Start();
+
+    /// <summary>[결과 다시 확인] — 같은 번호로 조회 + line/state 다시 받기. 착수를 다시 보내지 않음.</summary>
+    [RelayCommand(CanExecute = nameof(CanRecheckStartLot))]
+    private void RecheckStartLot() => _startLot?.Recheck();
+
+    private void OnStartLotChanged()
+    {
+        OnPropertyChanged(nameof(StartLotText));
+        OnPropertyChanged(nameof(StartLotTone));
+        OnPropertyChanged(nameof(ShowRecheck));
+        OnPropertyChanged(nameof(ShowLockedNote));
+        OnPropertyChanged(nameof(StartLotButtonText));
+        StartLotCommand.NotifyCanExecuteChanged();
+        RecheckStartLotCommand.NotifyCanExecuteChanged();
+        NotifyRunButtons();
     }
 
     [RelayCommand(CanExecute = nameof(CanSignal))]
@@ -189,6 +237,8 @@ public sealed partial class MainViewModel : PageViewModel
         MagRefilledCommand.NotifyCanExecuteChanged();
         BinEmptiedCommand.NotifyCanExecuteChanged();
         PalletReturnedCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(StartLotButtonText));
+        StartLotCommand.NotifyCanExecuteChanged();
     }
 
     public static string FormatUptime(double sec)

@@ -68,6 +68,12 @@ public sealed partial class LineStore : ObservableObject
     [ObservableProperty] private IReadOnlyList<LinkStatus> _links = [];
 
     /// <summary>
+    /// 비우기 완료 (R1·R7 11-18): DRAIN_DONE 이벤트를 받음. IDLE과 같이 있으면 위쪽 띠 "비우기 완료".
+    /// 운전 상태가 IDLE·DRAINING 밖으로 바뀌면 false. 이벤트·상태의 도착 순서는 상관없음.
+    /// </summary>
+    [ObservableProperty] private bool _drainFinished;
+
+    /// <summary>
     /// line/link에서 라인 컨트롤러로 보는 줄의 owner.
     /// TODO(R1 확인): "owner R1 줄 = 라인 컨트롤러" 규칙 (11-18 R1 main 코드 기준, R1 자신은 owner "R1" 줄 하나뿐).
     /// </summary>
@@ -111,7 +117,11 @@ public sealed partial class LineStore : ObservableObject
         LastMessageAt = DateTime.Now;
         switch (message)
         {
-            case StateMessage m: State = m.State; break;
+            case StateMessage m:
+                // 비우기 완료 표시는 다른 운전 상태(운전·일시정지·알람 …)로 바뀌면 끝
+                if (m.State.Run is not (RunState.Idle or RunState.Draining)) DrainFinished = false;
+                State = m.State;
+                break;
             case CountersMessage m: Counters = m.Counters; break;
             case PalletsMessage m: Pallets = m.Pallets; break;
             case DiscsMessage m: Discs = m.Discs; break;
@@ -127,6 +137,7 @@ public sealed partial class LineStore : ObservableObject
                     LastInspection = insp;
                     if (insp.Result == InspectResult.Ng) LastNg = insp;
                 }
+                if (m.Event.Type == "DRAIN_DONE") DrainFinished = true;
                 var row = EventText.ToRow(m.Event);
                 if (m.Event.Type == "ALARM") _log.LogWarning("{Category} {Text}", row.Category, row.Text);
                 else if (m.Event.Type is "ALARM_CLEARED" or "RUN_STATE" or "DISC_REMOVED" or "OPERATOR") _log.LogInformation("{Category} {Text}", row.Category, row.Text);

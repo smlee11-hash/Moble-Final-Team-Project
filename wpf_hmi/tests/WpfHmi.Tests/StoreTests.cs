@@ -34,7 +34,15 @@ internal sealed class StubSource : ILineSource
     public void MessageReceivedHook(Action<LineMessage> handler) => MessageReceived += handler;
     public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
     public Task StopAsync() => Task.CompletedTask;
-    public Task SendAsync(LineCommand command) { Sent.Add(command); return Task.CompletedTask; }
+    public Task SendAsync(LineCommand command) { Sent.Add(command); OnSend?.Invoke(command); return Task.CompletedTask; }
+
+    /// <summary>보낸 명령을 받아 응답을 넣을 곳 (예: 가짜 라인에 넘기기).</summary>
+    public Action<LineCommand>? OnSend { get; set; }
+
+    /// <summary>line/state 다시 받기 요청 수 (착수 결과 확인).</summary>
+    public int Refreshed { get; private set; }
+    public Action? OnRefresh { get; set; }
+    public Task RefreshStateAsync() { Refreshed++; OnRefresh?.Invoke(); return Task.CompletedTask; }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 

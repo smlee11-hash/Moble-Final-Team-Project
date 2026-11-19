@@ -109,6 +109,7 @@ public partial class App : Application
         services.AddSingleton<IDialogService, DialogService>();
         services.AddSingleton<LineStore>();
         services.AddSingleton<CommandService>();
+        services.AddSingleton<StartLotService>();
 
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<WaferViewModel>();
@@ -169,6 +170,8 @@ public partial class App : Application
     /// <summary>개발용 오류 넣기: Ctrl+Shift+F1~F12 (가짜 라인에서만, 계획서 9-4).</summary>
     private static void AddFaultHotkeys(Window window, IFaultInjector injector)
     {
+        // 진짜 라인(MQTT)에서는 개발용 단축키를 아예 걸지 않음 (오류 넣기·비상정지 흉내·대기 로트 넣기/빼기)
+        if (injector is not FakeLineSource) return;
         var codes = injector.FaultCodes;
         for (var i = 0; i < codes.Count && i < 12; i++)
         {
@@ -179,6 +182,9 @@ public partial class App : Application
         // 비상정지는 라인 옆 하드웨어 버튼 — 가짜 라인에서만 흉내: Ctrl+Shift+E 누름, Ctrl+Shift+R 해제
         window.InputBindings.Add(new KeyBinding(new RelayCommand(() => injector.Inject("ESTOP")), Key.E, ModifierKeys.Control | ModifierKeys.Shift));
         window.InputBindings.Add(new KeyBinding(new RelayCommand(() => injector.Inject("ESTOP_RELEASE")), Key.R, ModifierKeys.Control | ModifierKeys.Shift));
+        // 대기 로트(MES 예약 흉내) — 가짜 라인에서만: Ctrl+Shift+L 넣기, Ctrl+Shift+K 빼기
+        window.InputBindings.Add(new KeyBinding(new RelayCommand(() => injector.Inject(FakeLine.ReserveNextLot)), Key.L, ModifierKeys.Control | ModifierKeys.Shift));
+        window.InputBindings.Add(new KeyBinding(new RelayCommand(() => injector.Inject(FakeLine.CancelNextLot)), Key.K, ModifierKeys.Control | ModifierKeys.Shift));
     }
 
     protected override async void OnExit(ExitEventArgs e)

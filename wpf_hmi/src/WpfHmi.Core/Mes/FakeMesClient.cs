@@ -92,7 +92,7 @@ public sealed partial class FakeMesClient : IMesClient
             switch (m)
             {
                 case StateMessage s:
-                    _lot = s.State.Lot;
+                    _lot = s.State.Lot ?? "-";
                     _recipe = $"{s.State.Recipe} v{s.State.RecipeVersion}";
                     break;
                 case DiscsMessage d:
