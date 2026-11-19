@@ -38,5 +38,63 @@
   "resultNotFound": {
     "topic": "line/cmd/result",
     "payload": {"cmdId":"W20261117T090000-1","found":false}
+  },
+  "startLotRequest": {
+    "topic": "line/cmd",
+    "payload": {
+      "cmdId": "W20261119T102900-ab12-3",
+      "ts": "2026-11-19T10:29:00+09:00",
+      "user": "시험 작업자",
+      "cmd": "START_LOT",
+      "args": {
+        "lotNo": "L-002"
+      }
+    }
+  },
+  "startLotAck": {
+    "topic": "line/cmd/ack",
+    "payload": {
+      "cmdId": "W20261119T102900-ab12-3",
+      "status": "ACK"
+    }
+  },
+  "startLotDone": {
+    "topic": "line/cmd/ack",
+    "payload": {
+      "cmdId": "W20261119T102900-ab12-3",
+      "status": "DONE"
+    }
+  },
+  "startLotErr": {
+    "topic": "line/cmd/ack",
+    "payload": {
+      "cmdId": "W20261119T102900-ab12-3",
+      "status": "ERR",
+      "reason": "착수할 대기 로트와 레시피를 확인할 수 없습니다."
+    }
+  },
+  "lotPending": {
+    "topic": "line/state",
+    "payload": {
+      "run": "IDLE",
+      "mode": "AUTO",
+      "recipe": "STD",
+      "recipeVersion": 2,
+      "lot": "L-001",
+      "nextLot": "L-002",
+      "uptimeSec": 225
+    }
+  },
+  "lotActivated": {
+    "topic": "line/state",
+    "payload": {
+      "run": "IDLE",
+      "mode": "AUTO",
+      "recipe": "STD",
+      "recipeVersion": 3,
+      "lot": "L-002",
+      "nextLot": null,
+      "uptimeSec": 240
+    }
   }
 }
