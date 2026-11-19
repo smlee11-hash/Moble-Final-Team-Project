@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R5 · 실제 형상 플로터 & CAM2 시뮬레이터</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><div><div class="eyebrow">WAFER LINE / R5 DIGITAL MOCKUP</div><h1>우리 플로터, CAM2와 함께</h1><p>2모터 이동 본체 · 전방 펜 팔 · 고정형 상부 카메라</p></div><span class="badge">가상 장비 / 실제 장비 제어 없음</span></header>
+<main>
+<section class="scene-card">
+ <div class="scene-top"><span><i class="live"></i> 3D 마킹 스테이션</span><div class="views"><button data-view="iso" class="active">전체</button><button data-view="top">위에서</button><button data-view="side">펜·벨트 높이</button><button data-view="plotter">플로터 확대</button></div></div>
+ <div id="viewport"><div id="labels"></div><div class="orbit-hint">드래그: 회전 · 휠: 확대/축소</div><div id="render-error" hidden>3D 화면을 표시할 수 없습니다. Edge 또는 Chrome에서 다시 열어 주세요.</div></div>
+ <div class="options"><label><input id="show-labels" type="checkbox" checked> 부품 이름</label><label><input id="show-fov" type="checkbox" checked> CAM2 촬영 범위</label><label><input id="show-path" type="checkbox" checked> 펜 이동 경로</label><button id="capture">현재 3D 화면 저장</button></div>
+ <div class="transport"><button id="play" class="primary">▶ 자동 재생</button><button id="step">다음 단계 →</button><button id="reset">처음으로</button><label>재생 속도 <select id="speed"><option value="0.5">0.5배</option><option value="1" selected>1배</option><option value="2">2배</option><option value="4">4배</option></select></label><span id="clock">00.0 s</span></div>
+ <div class="timeline" id="timeline"></div>
+</section>
+<aside>
+ <section class="panel camera-panel"><div class="section-title"><h2>CAM2 가상 영상</h2><span id="cam-status">대기</span></div><div class="camera-wrap"><canvas id="cam-view"></canvas><span class="cam-chip">CAM2 / TOP VIEW</span></div><div class="cam-note" id="cam-note">원판 도착 후 기준점으로 위치를 다시 측정합니다.</div></section>
+ <section class="panel"><div class="section-title"><h2 id="phase-name">01 · 원판 이송 대기</h2><span id="phase-index">1 / 8</span></div><p id="phase-desc"></p><div class="meters"><div><span>보조 벨트</span><strong id="belt-state">정지</strong></div><div><span>펜 상태</span><strong id="pen-state">상승</strong></div><div><span>펜 X / Y <small>mm</small></span><strong id="xy">−43.0 / 0.0</strong></div><div><span>마킹 확인</span><strong id="count">0 / 2</strong></div></div><div id="signal">R1 → R2 : 이송 준비</div></section>
+ <section class="panel"><h2>CAM1에서 받은 불량 목록 <span class="mini">예시 입력</span></h2><p class="muted">선택한 다이에만 점을 찍습니다. 실제 불량 검출 결과는 아닙니다.</p><div class="dies"><label><input type="checkbox" value="D1" class="die" checked> D1 · 왼쪽 위</label><label><input type="checkbox" value="D2" class="die"> D2 · 오른쪽 위</label><label><input type="checkbox" value="D4" class="die"> D4 · 왼쪽 아래</label><label><input type="checkbox" value="D3" class="die" checked> D3 · 오른쪽 아래</label></div><div class="wafer-input"><label>도착 각도 <input id="angle" type="range" min="-25" max="25" value="12"><output id="angle-val">12°</output></label><label>X 치우침 <input id="offset" type="range" min="-8" max="8" value="3"><output id="offset-val">3 mm</output></label></div><p class="small">변경하면 작업이 초기화됩니다. CAM2가 회전·치우침을 반영해 목표 좌표를 변환하는 모습을 확인하세요.</p></section>
+</aside>
+<section class="details"><div><div class="eyebrow">HOW IT IS MOUNTED</div><h2>플로터는 벨트 옆, 카메라는 벨트 위</h2><p>사진과 같은 레일·2개 모터·전방 펜 팔 구조를 간략화했습니다. 받침대로 펜을 원판 높이에 맞추고, CAM2는 별도 고정 프레임에 설치했습니다. 촬영할 때는 펜 팔을 옆으로 빼서 시야를 확보합니다.</p><div class="chips"><span>① 플로터 높이 받침</span><span>② 펜 승강 서보</span><span>③ CAM2 고정 브래킷</span><span>④ 확산 조명</span></div></div><div class="scope"><h3>이 시뮬레이터에서 확인하는 것</h3><p>장비 배치, 카메라 시야, XY 좌표 변환, 펜 승강과 공정 순서.</p><h3>실물에서 맞출 것</h3><p>프레임 치수·작업 범위·펜 높이·좌표 보정·USB 명령. 화면 치수는 배치 설명용 가정이며 실제 키트 CAD가 아닙니다.</p><p class="small">실제 라인: R1 순서 제어 → R2 벨트 실행 → R5 측정·마킹·확인 → R1에 결과 보고. 게이트·클램프 없이 벨트 정지로 표현했습니다.</p></div></section>
+</main><footer>R5 · NG MARKING + CAM2 &nbsp; / &nbsp; 사진 기반 개념 시뮬레이터 v1.0 · 2026.11.12</footer>
+<script src="vendor/three.min.js"></script><script src="app.js"></script></body></html>
