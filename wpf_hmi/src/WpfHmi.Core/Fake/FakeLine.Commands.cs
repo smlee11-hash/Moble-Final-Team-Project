@@ -171,8 +171,6 @@ public sealed partial class FakeLine
                 return null;
             case Cmds.Manual:
                 return ExecuteManual(c);
-            case Cmds.RecipeSelect:
-                return SelectRecipe(c);
             default:
                 return $"모르는 명령입니다 ({c.Cmd})";
         }

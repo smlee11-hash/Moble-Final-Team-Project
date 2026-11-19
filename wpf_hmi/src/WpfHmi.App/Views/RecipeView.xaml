@@ -71,10 +71,8 @@
                             <ToggleButton Content="{Binding CompareLabel}" IsChecked="{Binding Comparing}" IsEnabled="{Binding CanCompare}"
                                           MinHeight="40" Padding="12,0" Margin="0,0,8,0" FontSize="14" />
                             <Button Content="되돌리기" Style="{StaticResource Btn}" Margin="0,0,8,0" Command="{Binding ResetEditsCommand}" />
-                            <Button Content="새 버전으로 저장" Style="{StaticResource Btn.Primary}" Margin="0,0,8,0" Command="{Binding SaveNewVersionCommand}"
+                            <Button Content="새 버전으로 저장" Style="{StaticResource Btn.Primary}" Command="{Binding SaveNewVersionCommand}"
                                     ToolTip="기존 버전은 고치지 않고 다음 버전으로 저장 (확인 창)" ToolTipService.ShowOnDisabled="True" />
-                            <Button Content="다음 로트에 사용" Style="{StaticResource Btn}" Command="{Binding UseForNextLotCommand}"
-                                    ToolTip="RECIPE_SELECT — 지금 쓰는 레시피면 꺼짐 (확인 창)" ToolTipService.ShowOnDisabled="True" />
                         </StackPanel>
                         <TextBlock Text="{Binding SelectedTitle}" Style="{StaticResource T.PageTitle}" />
                     </DockPanel>
@@ -85,11 +83,6 @@
                                    Visibility="{Binding EditState, Converter={StaticResource NotEmptyToVis}}" />
                         <TextBlock Text="{Binding SaveResult}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.Ok}"
                                    Visibility="{Binding SaveResult, Converter={StaticResource NotEmptyToVis}}" />
-                        <TextBlock Style="{StaticResource T.Base}" FontSize="13"
-                                   Visibility="{Binding UseResult, Converter={StaticResource NotEmptyToVis}}"
-                                   Foreground="{Binding UseResult.Tone, Converter={StaticResource FgBrush}}">
-                            <Run Text="→" /> <Run Text="{Binding UseResult.Text, Mode=OneWay}" />
-                        </TextBlock>
                     </StackPanel>
 
                     <!-- 묶음(이송·검사·로봇·마킹·자동 보류) -->

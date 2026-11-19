@@ -99,5 +99,5 @@ public static class Cmds
     public const string PalletReturned = "PALLET_RETURNED";
     public const string SetMode = "SET_MODE";
     public const string Manual = "MANUAL";
-    public const string RecipeSelect = "RECIPE_SELECT";
+    // RECIPE_SELECT는 없앰 (11-18 결정: 로트·레시피는 MES, WPF는 표시만)
 }

@@ -406,7 +406,6 @@ public sealed partial class FakeLine
     {
         if (Run == s) return;
         Run = s;
-        if (s == RunState.Idle) ApplyPendingRecipe();
         _stateDirty = true;
         Emit("RUN_STATE", detail: DisplayText.Of(s));
     }

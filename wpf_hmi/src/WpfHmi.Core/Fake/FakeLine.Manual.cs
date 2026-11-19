@@ -3,7 +3,7 @@ using WpfHmi.Core.Store;
 
 namespace WpfHmi.Core.Fake;
 
-/// <summary>가짜 라인 — 수동 점검 동작, 설비 연결 목록, 레시피 선택.</summary>
+/// <summary>가짜 라인 — 수동 점검 동작, 설비 연결 목록, 지금 레시피.</summary>
 public sealed partial class FakeLine
 {
     // ---------- 수동 점검 상태 (화면 표시용, 실물값 아님) ----------
@@ -21,22 +21,11 @@ public sealed partial class FakeLine
     private double BeltSpeed => _beltSpeed > 0 ? _beltSpeed : _o.MainBeltMmPerSec;
     private string RobotPose => _robotPose ?? (_o.RobotPoses.Length > 0 ? _o.RobotPoses[0] : "대기 자세");
 
-    // ---------- 레시피 ----------
+    // ---------- 레시피 (지금 로트의 레시피 — 로트·레시피는 MES가 정함, 11-18) ----------
     private string? _recipeName;
     private int? _recipeVersion;
-    private (string Name, int Version)? _pendingRecipe;
     public string RecipeName => _recipeName ?? _o.Recipe;
     public int RecipeVersion => _recipeVersion ?? _o.RecipeVersion;
-
-    private void ApplyPendingRecipe()
-    {
-        if (_pendingRecipe is not { } p) return;
-        _recipeName = p.Name;
-        _recipeVersion = p.Version;
-        _pendingRecipe = null;
-        _stateDirty = true;
-        Emit("OPERATOR", detail: $"레시피 {p.Name} v{p.Version} 적용");
-    }
 
     /// <summary>MANUAL 명령 (수동 모드에서만). 거부면 이유.</summary>
     private string? ExecuteManual(LineCommand c)
@@ -109,17 +98,6 @@ public sealed partial class FakeLine
         _swapLeft = 8;
         _palletsDirty = true;
         Emit("AGV_SWAP", to: dock.Name, detail: $"도크 {dock.Name} 교환 시작 (수동, 예비 {Spare})");
-        return null;
-    }
-
-    /// <summary>RECIPE_SELECT: 정지 가능 상태면 바로, 아니면 다음 로트(= 다음 정지 가능)부터.</summary>
-    private string? SelectRecipe(LineCommand c)
-    {
-        var name = Arg(c, "name");
-        if (string.IsNullOrWhiteSpace(name) || !int.TryParse(Arg(c, "version"), out var ver)) return "레시피 이름·버전이 없습니다";
-        _pendingRecipe = (name, ver);
-        if (Run is RunState.Idle or RunState.Booting) ApplyPendingRecipe();
-        else Emit("OPERATOR", detail: $"레시피 {name} v{ver} 선택 — 다음 로트부터 (지금 로트가 끝나면 적용)", user: c.User);
         return null;
     }
 

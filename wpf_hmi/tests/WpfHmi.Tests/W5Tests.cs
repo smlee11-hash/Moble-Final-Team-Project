@@ -103,18 +103,14 @@ public class FakeManualTests
     }
 
     [Fact]
-    public void 레시피_선택은_지금_로트가_끝나면_적용된다()
+    public void 레시피_선택_명령은_없앴다()
     {
+        // 11-18 결정: 로트·레시피는 MES가 정하고 WPF는 표시만 → RECIPE_SELECT 없음 (가짜 라인도 모르는 명령으로 거부)
         var line = new FakeLine(Pipe.Quiet());
         Run(line, 20);
-        Assert.Equal(AckStatus.Done, Send(line, Cmds.RecipeSelect, ("name", "TEST-SLOW"), ("version", "1")).Status);
-        Assert.Equal("WAFER-8MM", line.RecipeName);           // 운전 중 → 아직
-        Send(line, Cmds.Drain);
-        var msgs = Run(line, 120);
-        Assert.Equal(RunState.Idle, line.Run);
-        Assert.Equal("TEST-SLOW", line.RecipeName);
-        Assert.Equal(1, line.RecipeVersion);
-        Assert.Equal("TEST-SLOW", msgs.OfType<StateMessage>().Last().State.Recipe);
+        var ack = Send(line, "RECIPE_SELECT", ("name", "TEST-SLOW"), ("version", "1"));
+        Assert.Equal(AckStatus.Err, ack.Status);
+        Assert.Equal("WAFER-8MM", line.RecipeName);
     }
 
     [Fact]
@@ -229,7 +225,6 @@ public class RecipeViewModelTests
         Assert.True(rig.Recipe.Selected!.InUse);
         Assert.StartsWith("사용 중", rig.Recipe.Selected.Sub);
         Assert.Equal(["이송 (R2)", "검사 (R3)", "로봇 (R4)"], rig.Recipe.Groups.Select(g => g.Title));
-        Assert.False(rig.Recipe.UseForNextLotCommand.CanExecute(null));   // 이미 쓰는 중
     }
 
     [Fact]
@@ -278,18 +273,6 @@ public class RecipeViewModelTests
 
         rig.Recipe.Selected = rig.Recipe.Recipes.Single(c => c.Title == "TEST-SLOW v1");
         Assert.False(rig.Recipe.CanCompare);
-    }
-
-    [Fact]
-    public async Task 다른_레시피는_확인_창_뒤_RECIPE_SELECT를_보낸다()
-    {
-        var rig = await Open();
-        rig.Recipe.Selected = rig.Recipe.Recipes.Single(c => c.Title == "TEST-SLOW v1");
-        rig.Recipe.UseForNextLotCommand.Execute(null);
-        var cmd = Assert.Single(rig.Source.Sent);
-        Assert.Equal(Cmds.RecipeSelect, cmd.Cmd);
-        Assert.Equal("TEST-SLOW", cmd.Args!["name"]);
-        Assert.Equal("1", cmd.Args["version"]);
     }
 
     [Fact]

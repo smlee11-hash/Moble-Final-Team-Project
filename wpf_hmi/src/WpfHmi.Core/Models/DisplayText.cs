@@ -47,7 +47,6 @@ public static class DisplayText
         Cmds.PalletReturned => "빈 팔레트 반납",
         Cmds.SetMode => "모드 변경",
         Cmds.Manual => "수동 조작",
-        Cmds.RecipeSelect => "레시피 선택",
         _ => cmd,
     };
 

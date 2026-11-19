@@ -70,12 +70,14 @@ public sealed record LinkRow(LinkStatus Link)
     public string Latency => Link.LatencyMs is int ms ? $"{ms} ms" : "-";
 }
 
-/// <summary>⑥ 레시피·설비: 레시피 목록·값 편집·새 버전 저장·다음 로트에 사용 + 설비 연결 표.</summary>
+/// <summary>
+/// ⑥ 레시피·설비: 레시피 목록·값 편집·새 버전 저장 + 설비 연결 표.
+/// 로트에 쓸 레시피 고르기(RECIPE_SELECT)는 없앰 — 로트·레시피는 MES가 정하고 WPF는 표시만 (11-18 결정).
+/// </summary>
 public sealed partial class RecipeViewModel : PageViewModel
 {
     private readonly IMesClient _mes;
     private readonly LineStore _store;
-    private readonly CommandService _commands;
     private readonly IDialogService _dialog;
     private readonly string _operator;
     private IReadOnlyList<RecipeField> _fields = [];
@@ -86,7 +88,6 @@ public sealed partial class RecipeViewModel : PageViewModel
     {
         _mes = mes;
         _store = store;
-        _commands = commands;
         _dialog = dialog;
         _operator = string.IsNullOrWhiteSpace(options.Value.Operator) ? "-" : options.Value.Operator;
         _store.PropertyChanged += OnStoreChanged;
@@ -99,7 +100,6 @@ public sealed partial class RecipeViewModel : PageViewModel
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SelectedTitle), nameof(CompareLabel), nameof(CanCompare))]
-    [NotifyCanExecuteChangedFor(nameof(UseForNextLotCommand))]
     private RecipeCard? _selected;
 
     public string SelectedTitle => Selected?.Title ?? "레시피를 고르세요";
@@ -121,7 +121,6 @@ public sealed partial class RecipeViewModel : PageViewModel
     {
         var s = _store.State;
         foreach (var c in Recipes) c.InUse = s is not null && c.Info.Name == s.Recipe && c.Info.Version == s.RecipeVersion;
-        UseForNextLotCommand.NotifyCanExecuteChanged();
     }
 
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
@@ -181,7 +180,7 @@ public sealed partial class RecipeViewModel : PageViewModel
         foreach (var r in _all) Recipes.Add(new RecipeCard(r));
         MarkInUse();
         Selected = Recipes.First(c => c.Info.Name == saved.Name && c.Info.Version == saved.Version);
-        SaveResult = $"{saved.Name} v{saved.Version} 저장됨 — 쓰려면 [다음 로트에 사용]";
+        SaveResult = $"{saved.Name} v{saved.Version} 저장됨 — 로트에 쓰는 레시피는 MES 웹에서 로트를 만들 때 고름";
     }
 
     [ObservableProperty] private string _saveResult = "";
@@ -207,20 +206,6 @@ public sealed partial class RecipeViewModel : PageViewModel
     {
         var prev = value ? Previous : null;
         foreach (var f in AllFields) f.CompareValue = prev?.Values.GetValueOrDefault(f.Field.Key, "-");
-    }
-
-    // ---------- 다음 로트에 사용 ----------
-    [ObservableProperty] private SentCommand? _useResult;
-
-    private bool CanUse() => Selected is { InUse: false };
-
-    [RelayCommand(CanExecute = nameof(CanUse))]
-    private void UseForNextLot()
-    {
-        var r = Selected!.Info;
-        if (!_dialog.Confirm("레시피 변경", $"{r.Name} v{r.Version}을(를) 사용합니다.\n레시피는 로트 시작 때 고정되므로 지금 로트가 끝난 뒤(다음 로트)부터 적용됩니다.\n바꿀까요?"))
-            return;
-        UseResult = _commands.Send(Cmds.RecipeSelect, new Dictionary<string, string> { ["name"] = r.Name, ["version"] = r.Version.ToString() });
     }
 
     // ---------- 설비 연결 ----------
