@@ -4,11 +4,11 @@
 2. 실제 다이와 가장 닮게 기준 다이에 흐림·이동 번짐을 입혀 보고, ±몇 px 안에서 위치를 맞춘다
    (정규화 상관 → 밝기·대비가 달라도 상관없음).
 3. 밝기 차이를 직선(gain·offset)으로 맞춘 뒤 '실제 잉크 − 기준 잉크' 차이 영상을 만든다.
-4. 차이 덩어리 넓이가 기준 이상이면 불량.
+4. 충분한 면적의 차이에서 불량 근거를 찾는다.
    잉크 빠짐은 패드 하나의 대부분이 사라진 경우만 패드누락으로,
-   배선을 실제로 둘로 끊은 경우만 끊김으로 판정한다. 따라서 패드·선의
+   배선을 가르는 빈 구간이 최소 길이를 넘고 배선이 갈라질 때만 끊김으로 판정한다. 따라서 패드·선의
    표면 스크래치처럼 연결과 윤곽이 남아 있는 작은 빠짐은 무시한다.
-   잉크 추가가 서로 다른 배선 2개 이상에 닿으면 브리지, 그 밖은 기타다.
+   실제 잉크가 서로 다른 기준 배선 사이를 연결하면 브리지, 그 밖은 기타다.
 """
 from __future__ import annotations
 
@@ -77,6 +77,10 @@ class Reference:
         # 작은 스크래치도 패드누락으로 오판한다.
         count, pad_labels = cv2.connectedComponents(pads, connectivity=8)
         self.pad_components = tuple(pad_labels == i for i in range(1, count))
+        rim_px = max(1, round(0.1 * ppm))
+        rim_kernel = np.ones((2 * rim_px + 1, 2 * rim_px + 1), np.uint8)
+        self.pad_rims = tuple(pad & ~cv2.erode(pad.astype(np.uint8), rim_kernel).astype(bool)
+                              for pad in self.pad_components)
         self._cache: dict = {}
 
     def blurred(self, sigma: float, motion: float, direction: tuple[float, float]) -> np.ndarray:
@@ -111,27 +115,41 @@ def _subpixel(res: np.ndarray, loc: tuple[int, int]) -> tuple[float, float]:
     return x + float(np.clip(fx, -0.5, 0.5)), y + float(np.clip(fy, -0.5, 0.5))
 
 
-def _missing_pad(blob: np.ndarray, ref: Reference, min_coverage: float) -> bool:
-    """한 기준 패드의 대부분이 사라졌을 때만 True.
-
-    ``blob`` 안에 패드가 조금 들어 있는지만 보지 않고, 패드 전체 면적 중
-    실제로 빠진 비율을 잰다. 복사본의 긁힘·번짐은 보통 이 기준을 넘지 않는다.
-    """
-    return any(float(blob[pad].mean()) >= min_coverage for pad in ref.pad_components)
+def _missing_pads(absent_ink: np.ndarray, ref: Reference, min_coverage: float):
+    """정렬된 영상에서 패드 면적과 테두리의 잉크 손실을 각각 측정한다."""
+    for pad, rim in zip(ref.pad_components, ref.pad_rims):
+        if absent_ink[pad].mean() >= min_coverage and absent_ink[rim].mean() >= min_coverage:
+            yield pad
 
 
-def _breaks_net(blob: np.ndarray, ref: Reference) -> bool:
-    """빠진 잉크가 기준 배선을 둘 이상으로 실제 분리했는지 확인한다."""
+def _breaks_net(blob: np.ndarray, ref: Reference, min_gap_mm: float) -> bool:
+    """충분히 넓은 빈 구간이 기준 배선을 의미 있는 두 조각으로 나누는지 확인한다."""
     # 펴는 과정의 보간 때문에 실제 끊김 가장자리에 잉크 1~2 px가 남을 수 있다.
     # 그 여유만큼만 넓혀 연결을 확인한다. 작은 표면 흠집은 여전히 선 폭을
     # 가로지르지 못하므로 여기서 끊김으로 바뀌지 않는다.
+    min_gap_px = max(1, min_gap_mm * ref.ppm)
     cut = cv2.dilate(blob.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     touched = set(np.unique(ref.nets[cut])) - {0}
     for net_id in touched:
-        remaining = ((ref.nets == net_id) & ~cut).astype(np.uint8)
-        components, _, _, _ = cv2.connectedComponentsWithStats(remaining, connectivity=8)
-        # connectedComponents의 0번은 배경이다. 배선 조각이 2개 이상이면 끊김.
-        if components - 1 >= 2:
+        net = ref.nets == net_id
+        gap = cv2.distanceTransform((net & blob).astype(np.uint8), cv2.DIST_L2, 5)
+        if 2 * gap.max() - 1 < min_gap_px:
+            continue
+        remaining = (net & ~cut).astype(np.uint8)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(remaining, connectivity=8)
+        if np.count_nonzero(stats[1:, cv2.CC_STAT_AREA] >= min_gap_px ** 2) >= 2:
+            return True
+    return False
+
+
+def _bridges_nets(blob: np.ndarray, ref: Reference, observed_ink: np.ndarray) -> bool:
+    """차이 주변에서 연속된 실물 잉크가 두 기준 배선에 연결되는지 확인한다."""
+    neighborhood = cv2.dilate(blob.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+    if len(set(np.unique(ref.nets[neighborhood])) - {0}) < 2:
+        return False
+    _, labels = cv2.connectedComponents((neighborhood & observed_ink).astype(np.uint8), connectivity=8)
+    for label in set(np.unique(labels[blob])) - {0}:
+        if len(set(np.unique(ref.nets[labels == label])) - {0}) >= 2:
             return True
     return False
 
@@ -172,8 +190,19 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
     th = j["diff_threshold"]
     kernel = np.ones((j["open_px"], j["open_px"]), np.uint8)
     min_px = j["min_defect_area_mm2"] * ref.ppm ** 2
+    min_gap_mm = j.get("min_open_gap_mm", 0.25)
+    observed_ink = ink >= 0.5
     cx_mm, cy_mm = G.DIE_CENTERS[die_id]
     defects: list[Defect] = []
+    missing_pad_area = np.zeros_like(observed_ink)
+    absent_ink = ~observed_ink
+    for pad in _missing_pads(absent_ink, ref, j["pad_overlap_ratio"]):
+        ys, xs = np.nonzero(pad & absent_ink)
+        if len(xs) < min_px:
+            continue
+        missing_pad_area |= pad
+        defects.append(Defect("MISSING_PAD", len(xs) / ref.ppm ** 2,
+                              (cx_mm + (xs.mean() - n / 2) / ref.ppm, cy_mm + (n / 2 - ys.mean()) / ref.ppm)))
     for polarity, mask in (("missing", diff < -th), ("extra", diff > th)):
         mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, kernel)
         cnt, lab, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
@@ -183,17 +212,13 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
                 continue
             blob = lab == k
             if polarity == "missing":
-                if _missing_pad(blob, ref, j["pad_overlap_ratio"]):
-                    kind = "MISSING_PAD"
-                elif _breaks_net(blob, ref):
+                if _breaks_net(blob & ~missing_pad_area, ref, min_gap_mm):
                     kind = "OPEN"
                 else:
                     # 패드/선의 표면 스크래치: 패드 전체도, 배선 연결도 잃지 않음.
                     continue
             else:
-                grown = cv2.dilate(blob.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
-                touched = set(np.unique(ref.nets[grown])) - {0}
-                kind = "BRIDGE" if len(touched) >= 2 else "OTHER"
+                kind = "BRIDGE" if _bridges_nets(blob, ref, observed_ink) else "OTHER"
             u, v = cents[k]
             defects.append(Defect(kind, area / ref.ppm ** 2,
                                   (cx_mm + (u - n / 2) / ref.ppm, cy_mm + (n / 2 - v) / ref.ppm)))
@@ -201,10 +226,8 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
     defects.sort(key=lambda d: -d.area_mm2)
     if corr < j["min_correlation"]:
         state = "OTHER"
-    elif defects:
-        state = defects[0].kind
     else:
-        state = "OK"
+        state = next((d.kind for d in defects if d.kind != "OTHER"), "OTHER" if defects else "OK")
     result = DieResult(die_id, state, G.STATE_LABELS[state], float(corr), float(sum(d.area_mm2 for d in defects)),
                        (cx_mm, cy_mm), defects, sigma, motion, (sx - m, sy - m))
     return result, {"aligned_ink": ink, "reference": r, "diff": diff}

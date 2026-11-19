@@ -30,8 +30,8 @@ def test_state_reply_and_ir_entry_to_one_final_event(tmp_path):
     assert before == {"cmdId": "r1-1", "type": "STATE", "ready": False, "zoneEmpty": True,
                       "lastFrameAt": None, "sessionId": "cam1-test", "lastPassSeq": 0}
 
-    receipt = r3.handle_entry_signal({"type": "DISC_ENTERED", "triggerId": "plc-8", "source": "plc"}, now=1.0)
-    assert receipt.inspection_id == "cam1-test-1"
+    opened = r3.start_pass(source="camera")
+    assert opened["inspectionId"] == "cam1-test-1"
     assert r3.handle_command({"cmd": "STATE?", "cmdId": "r1-2"}, now=1.0)["zoneEmpty"] is False
 
     assert r3.on_inspection_frame(_result(2), now=1.0) is None

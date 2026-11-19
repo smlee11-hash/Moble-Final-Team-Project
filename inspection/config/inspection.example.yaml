@@ -16,7 +16,7 @@ camera:
   height: 1200
   fps: 30
   fourcc: MJPG
-  exposure: null         # TODO(A-4): 실물에서 정함. null = 카메라 기본값
+  exposure: null         # 카메라 기본값. DirectShow에서 -9는 약 1.95 ms, -8은 약 3.91 ms.
   gain: null
   # 카메라1 한 화소의 크기 (mm/px). TODO: 실물 측정(A-4) 후 바꿀 것.
   # 지금 값은 계획값: 높이 약 200 mm, 가로 시야 약 90 mm, 1920 px.
@@ -59,6 +59,7 @@ judge:
   open_px: 3
   # 차이 덩어리 넓이가 이 값 이상이면 불량 (mm²). 진행기록 2단계 제안값 0.12
   min_defect_area_mm2: 0.12
+  min_open_gap_mm: 0.25   # 배선을 가르는 빈 구간의 최소 길이
   # 기준 패드 하나에서 이 비율 이상 잉크가 사라져야 패드누락.
   # 패드 표면의 작은 스크래치·복사 번짐은 패드누락으로 보지 않는다.
   pad_overlap_ratio: 0.65
@@ -85,19 +86,15 @@ tracker:
   roi_mm: 52                  # 판정할 때 원판 주변만 잘라서 처리 (빠르게)
 
 r3:
-  # 광센서 신호 뒤에 같은 원판에서 모을 프레임 수와 최종 결과 최소 합의 수.
+  # 원판 전체가 화면에 들어온 뒤 모을 프레임 수와 최종 결과 최소 합의 수.
   frames_per_pass: 7
   min_consensus_frames: 3
   # 7장 중 품질 점수가 좋은 프레임만 이 수만큼 최종 투표에 사용한다.
   max_selected_frames: 5
   # 기준 마크 정렬·다이 패턴·번호 코드 점수(0~1)가 이보다 낮으면 최종 투표에서 제외.
   min_frame_quality: 0.35
-  # IR 센서가 흔들려 같은 원판에서 여러 펄스를 내도 이 시간 안의 중복은 무시한다.
-  trigger_debounce_ms: 150
-  # 실측 뒤 입력: IR 센서에서 CAM1 검사 중심까지 거리. 지금 책상 시험은 0.
-  sensor_to_camera_mm: 0.0
-  # 위 거리가 0보다 클 때 대기 시간을 계산할 실제 컨베이어 속도.
-  belt_speed_mm_s: 50.0
+  # 첫 프레임을 모은 뒤 판정용 프레임을 채울 때까지 기다리는 최대 시간.
+  capture_timeout_s: 2.0
 
 health:
   stale_timeout_s: 0.5        # 카메라1 새 영상이 이 시간 동안 없으면 CAM1_STALE (신호표 8-4)

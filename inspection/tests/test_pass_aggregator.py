@@ -36,3 +36,16 @@ def test_missing_id_becomes_inspect_fail_and_reentry_gets_new_id():
     assert fail["type"] == "INSPECT_FAIL" and fail["reason"] == "NO_DISC_ID"
 
     assert agg.begin()["inspectionId"] == "cam1-test-2"
+
+
+def test_consensus_other_requires_review_without_marking_coordinates():
+    agg = PassAggregator(frames_per_pass=3, min_consensus_frames=3, session_id="cam1-test")
+    info = agg.begin()
+    result = _result(4, ("OPEN", "OK", "OK", "OTHER"))
+    for _ in range(2):
+        assert agg.add(result) is None
+
+    assert agg.add(result) == {
+        "type": "INSPECT_FAIL", **info, "discNo": 4, "verdict": "UNKNOWN", "reason": "OTHER_REVIEW_REQUIRED",
+    }
+    assert agg.last_audit["frames"][0]["dies"] == {"D1": "OPEN", "D2": "OK", "D3": "OK", "D4": "OTHER"}

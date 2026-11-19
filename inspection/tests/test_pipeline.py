@@ -79,6 +79,32 @@ def test_empty_belt_is_inspect_fail(inspector):
     assert ev["event"] == "INSPECT_FAIL" and ev["result"] == "UNKNOWN"
 
 
+def test_disc_id_retries_at_printed_row_when_die_offset_misses(inspector, cfg):
+    from inspection.core.align import Rectified, mm_to_image_affine
+    from inspection.core.disc_id import _read_at, ink_levels, read_disc_id
+    from inspection.core.fiducials import to_gray
+
+    img, _ = render_frame(14, {}, _base(14, angle_deg=-12))
+    result = inspector.inspect(img)
+    rect = Rectified(to_gray(img), mm_to_image_affine(result.fiducial), inspector.ppm)
+    paper, ink = ink_levels(rect)
+    settings = cfg["disc_id"]
+    half = round(settings["sample_mm"] * rect.ppm / 2)
+    offset = (0.0, 8.0)
+
+    assert not _read_at(rect, paper, paper - ink, half, settings["threshold"], settings["margin"], offset).ok
+    assert read_disc_id(rect, cfg, (paper, ink), offset).number == 14
+
+
+def test_all_empty_id_cells_are_unread(inspector):
+    image, _ = render_frame(0, {}, _base(14, angle_deg=-12))
+    result = inspector.inspect(image)
+
+    assert result.ok
+    assert result.disc_no is None
+    assert not result.disc_id.ok
+
+
 def test_event_format(inspector):
     no, defects = SAMPLES[15]  # 16번: D1 끊김, D3 브리지
     img, _ = render_frame(no, defects, _base(16))
@@ -97,18 +123,57 @@ def test_event_format(inspector):
 
 def test_pad_missing_requires_most_of_one_pad(cfg):
     """패드 안의 작은 흠집은 무시하고, 패드 대부분이 없을 때만 패드누락이다."""
-    from inspection.core.judge import Reference, _missing_pad
+    from inspection.core.judge import Reference, _missing_pads
 
     ref = Reference(cfg, cfg["rectify"]["px_per_mm"])
     pad = ref.pad_components[0]
+    rim = ref.pad_rims[0]
     ys, xs = np.where(pad)
     scratch = np.zeros_like(pad)
     # 패드 중심의 3x3 픽셀 긁힘: 패드 전체를 잃은 것이 아니다.
     cy, cx = int(np.median(ys)), int(np.median(xs))
     scratch[cy - 1:cy + 2, cx - 1:cx + 2] = True
 
-    assert not _missing_pad(scratch, ref, cfg["judge"]["pad_overlap_ratio"])
-    assert _missing_pad(pad, ref, cfg["judge"]["pad_overlap_ratio"])
+    coverage = cfg["judge"]["pad_overlap_ratio"]
+    assert not list(_missing_pads(scratch, ref, coverage))
+    assert not list(_missing_pads(pad & ~rim, ref, coverage))
+    assert len(list(_missing_pads(pad, ref, coverage))) == 1
+
+
+def test_open_requires_gap_width_even_when_scratch_crosses_trace():
+    from types import SimpleNamespace
+
+    from inspection.core.judge import _breaks_net
+
+    nets = np.zeros((40, 48), dtype=np.int32)
+    nets[12:22, 4:42] = 1
+    ref = SimpleNamespace(nets=nets, ppm=20)
+    scratch = np.zeros_like(nets, dtype=bool)
+    scratch[12:22, 20:22] = True
+    open_gap = np.zeros_like(scratch)
+    open_gap[12:22, 20:26] = True
+
+    assert not _breaks_net(scratch, ref, 0.25)
+    assert _breaks_net(open_gap, ref, 0.25)
+
+
+def test_bridge_requires_continuous_ink_between_two_traces():
+    from types import SimpleNamespace
+
+    from inspection.core.judge import _bridges_nets
+
+    nets = np.zeros((30, 36), dtype=np.int32)
+    nets[8:12, 4:32] = 1
+    nets[17:21, 4:32] = 2
+    ref = SimpleNamespace(nets=nets)
+    excess = np.zeros_like(nets, dtype=bool)
+    excess[12:17, 16:20] = True
+    connected = (nets > 0) | excess
+    disconnected = connected.copy()
+    disconnected[14, :] = False
+
+    assert not _bridges_nets(excess, ref, disconnected)
+    assert _bridges_nets(excess, ref, connected)
 
 
 @pytest.mark.parametrize("name", ["real_01_center.jpg", "real_01_edge_rot26.jpg"])

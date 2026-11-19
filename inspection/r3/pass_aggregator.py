@@ -210,6 +210,10 @@ class PassAggregator:
             states[die_id] = state
             picked[die_id] = next(d for _, d in candidates if d.state == state)
 
+        if "OTHER" in states.values():
+            return self._finish(current, selected, {"type": "INSPECT_FAIL", **common, "discNo": disc_no,
+                                                    "verdict": "UNKNOWN", "reason": "OTHER_REVIEW_REQUIRED"})
+
         defects = []
         for die_id, state in states.items():
             if state == "OK":
@@ -248,6 +252,7 @@ class PassAggregator:
                     "selected": c.number in selected_numbers,
                     "discNo": c.result.disc_no,
                     "result": getattr(c.result, "result", "UNKNOWN"),
+                    "dies": {f"D{d.id}": d.state for d in c.result.dies},
                     "quality": c.quality.to_dict(),
                 }
                 for c in current.candidates

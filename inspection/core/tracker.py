@@ -50,12 +50,17 @@ class DiscTracker:
         disc_px = math.pi * (G.DISC_D / 2 / self.mpp / ds) ** 2
         tol = float(self.t["disc_area_tolerance"])
         self.area_lo, self.area_hi = disc_px * (1 - tol), disc_px * (1 + tol)
+        self.edge_max_span = 1.35 * G.DISC_D / self.mpp / ds
 
     def reset(self):
         self.tracks.clear()
 
     # ---- 대략 찾기 ----
     def detect(self, gray: np.ndarray) -> list[tuple[float, float]]:
+        return self.observe(gray)[0]
+
+    def observe(self, gray: np.ndarray) -> tuple[list[tuple[float, float]], bool]:
+        """화면 안에 온 원판 중심과 가장자리에 아직 걸친 원판 여부."""
         ds = self.ds
         small = cv2.resize(gray, (gray.shape[1] // ds, gray.shape[0] // ds), interpolation=cv2.INTER_AREA)
         # 밝기 기준: 자동(Otsu)과 가장 밝은 부분(상위 0.5 %)의 중간.
@@ -66,20 +71,24 @@ class DiscTracker:
         binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out = []
+        edge_visible = False
         sh, sw = small.shape
         for c in contours:
             area = cv2.contourArea(c)
-            if not (self.area_lo <= area <= self.area_hi):
-                continue
             x, y, bw, bh = cv2.boundingRect(c)
             if x <= 0 or y <= 0 or x + bw >= sw or y + bh >= sh:
-                continue  # 화면 가장자리에 걸친 원판은 아직 판단하지 않음
+                if (max(6, self.area_lo * 0.02) <= area <= self.area_hi
+                        and max(bw, bh) <= self.edge_max_span):
+                    edge_visible = True
+                continue  # 화면 가장자리에 걸친 원판은 존재 확인에만 사용
+            if not (self.area_lo <= area <= self.area_hi):
+                continue
             per = cv2.arcLength(c, True)
             if per <= 0 or 4 * math.pi * area / per ** 2 < 0.6:
                 continue
             mo = cv2.moments(c)
             out.append(((mo["m10"] / mo["m00"] + 0.5) * ds - 0.5, (mo["m01"] / mo["m00"] + 0.5) * ds - 0.5))
-        return out
+        return out, edge_visible
 
     def offset_mm(self, x: float, y: float) -> float:
         return ((x - self.w / 2) * self.dir[0] + (y - self.h / 2) * self.dir[1]) * self.mpp
