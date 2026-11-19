@@ -34,31 +34,56 @@
 </header>
 <main>
 <div class="grid g-2">
-  <div class="panel"><h3>새 로트 시작 <span class="right muted">레시피는 시작할 때 버전째 고정(사본 저장)</span></h3>
+  <div class="panel"><h3>다음 로트 예약 <span class="right muted">예약 → WPF 비우기·착수 → 라인(R1) 확인 때 적용 · 레시피는 버전째 고정</span></h3>
     <div class="form-row"><select id="recipe"></select><input id="qty" type="number" placeholder="계획 수량" style="width:110px" value="20">
-      <input id="op" placeholder="작업자" style="width:110px"><button class="btn primary" onclick="start()">로트 시작</button>
+      <input id="op" placeholder="작업자" style="width:110px"><button class="btn primary" onclick="start()">다음 로트 예약</button>
       <button class="btn danger" onclick="endLot()">현재 로트 종료</button></div>
+    <div class="form-row mt" id="next"></div>
   </div>
   <div class="panel"><h3>레시피 새 버전 <span class="right muted">같은 이름이면 버전 +1, 이전 버전은 그대로</span></h3>
     <div class="form-row"><input id="rn" placeholder="이름 (예: STD)" style="width:110px"><input id="rs" type="number" placeholder="벨트 mm/s" style="width:100px">
       <input id="rc" type="number" placeholder="이상 사이클 s" style="width:120px"><input id="rnote" placeholder="메모" style="flex:1"><button class="btn" onclick="newRecipe()">저장</button></div>
   </div>
 </div>
-<div class="panel mt"><h3>로트 목록</h3><table id="lots"></table></div>
+<div class="panel mt" id="unassigned-panel" style="display:none"><h3>귀속 확인 필요 <span class="right muted">이벤트의 로트 번호가 MES에 없거나 서로 다름 → 확인한 로트에 붙이면 집계에 들어감</span></h3><table id="unassigned"></table></div>
+<div class="panel mt"><h3>로트 목록 <span class="right muted">마감 수량: 투입(라인 투입 수) · 검사 · 양품</span></h3><table id="lots"></table></div>
 <div class="panel mt"><h3>레시피</h3><table id="recipes"></table></div>
 <script>
 async function draw() {
-  const [lots, recs] = await Promise.all([api("/api/lots"), api("/api/recipes")]);
+  const [lots, recs, un, h] = await Promise.all([api("/api/lots"), api("/api/recipes"), api("/api/discs/unassigned"), api("/api/health")]);
+  const st = { PENDING: ["w", "적용 대기"], RUN: ["OK", "진행 중"], DONE: ["s", "종료"], CANCELED: ["s", "예약 취소"] };
+  const pend = lots.find((l) => l.status === "PENDING");
+  $("#next").innerHTML = pend
+    ? `예약: <b class="mono">${pend.lot_no}</b> ${pend.recipe ? `${esc(pend.recipe.name)} v${pend.recipe.version}` : ""} — 라인 확인(ACTIVATE_LOT) 대기
+       <button class="btn" onclick="cancelNext()">예약 취소</button>
+       ${h.test_mode ? `<button class="btn" title="시험 설정(TestMode)일 때만 보임" onclick="activateNext()">시험: 바로 적용</button>` : ""}`
+    : `<span class="muted">예약된 다음 로트 없음</span>`;
+  $("#unassigned-panel").style.display = un.length ? "" : "none";
+  $("#unassigned").innerHTML = `<tr><th>원판</th><th>처리 건</th><th>결과</th><th>받은 로트 번호</th><th>사유</th><th>검사 시각</th><th>붙일 로트</th></tr>` +
+    un.map((d) => `<tr><td>${d.disc_no ?? "?"}번</td><td class="mono">${esc(d.cycle_id || d.run_id || "–")}</td><td>${d.result || "–"}</td>
+      <td class="mono">${esc(d.sent_lot_no || "–")}</td><td>${d.lot_check === "LOT_MISMATCH" ? "다른 로트 번호" : "모르는 로트"}</td>
+      <td class="mono">${(d.inspected_at || "").replace("T", " ")}</td>
+      <td><select id="as-${d.id}">${lots.filter((l) => l.status === "RUN" || l.status === "DONE").map((l) => `<option>${l.lot_no}</option>`).join("")}</select>
+        <button class="btn" onclick="assign(${d.id})">붙이기</button></td></tr>`).join("");
   $("#recipe").innerHTML = recs.map((r) => `<option value="${r.id}">${r.name} v${r.version} · ${r.belt_speed_mm_s}mm/s</option>`).join("");
   $("#lots").innerHTML = `<tr><th>로트</th><th>상태</th><th>레시피</th><th>계획</th><th>투입</th><th>검사</th><th>OK</th><th>수율</th><th>작업자</th><th>시작</th><th>종료</th><th></th></tr>` +
-    lots.map((l) => `<tr><td class="mono">${l.lot_no}</td><td><span class="tag ${l.status === "RUN" ? "OK" : "s"}">${l.status === "RUN" ? "진행 중" : "종료"}</span></td>
+    lots.map((l) => `<tr><td class="mono">${l.lot_no}</td><td><span class="tag ${(st[l.status] || ["s"])[0]}">${(st[l.status] || [l.status, l.status])[1]}</span></td>
       <td>${l.recipe ? `${l.recipe.name} v${l.recipe.version}` : "–"}</td><td>${l.planned_qty ?? "–"}</td><td>${l.fed}</td><td>${l.inspected}</td><td>${l.ok}</td>
       <td>${l.inspected ? pct(l.ok / l.inspected) : "–"}</td><td>${esc(l.operator || "")}</td><td class="mono">${(l.started_at || "").replace("T", " ")}</td><td class="mono">${(l.ended_at || "").replace("T", " ")}</td>
       <td><a class="btn" href="/api/lots/${l.id}/export.xlsx">엑셀</a></td></tr>`).join("");
   $("#recipes").innerHTML = `<tr><th>이름</th><th>버전</th><th>벨트 속도</th><th>이상 사이클</th><th>설정</th><th>메모</th><th>만든 시각</th></tr>` +
     recs.map((r) => `<tr><td>${r.name}</td><td>v${r.version}</td><td>${r.belt_speed_mm_s} mm/s</td><td>${r.ideal_cycle_s} s</td><td class="mono" style="font-size:12px">${esc(JSON.stringify(r.params))}</td><td>${esc(r.note || "")}</td><td class="mono">${r.created_at.replace("T", " ")}</td></tr>`).join("");
 }
-async function start() { const r = await post("/api/lots", { recipe_id: +$("#recipe").value, qty: +$("#qty").value || null, operator: $("#op").value || null }); toast(`로트 ${r.lot_no} 시작`); draw(); refreshTop(); }
+async function start() {
+  // R1 역할 분담 v2 (2026-11-18): 예약만 하고, 진행 중 로트 종료·새 로트 적용은 라인(R1)이 착수를 확인한 뒤 한 번에
+  if (!confirm("다음 로트로 예약합니다.\n\n지금 로트는 계속 진행되고, WPF에서 [비우기] → [착수] 후 라인(R1)이 확인하면 그때 바뀝니다.\n계속할까요?")) return;
+  const r = await post("/api/lots", { recipe_id: +$("#recipe").value, qty: +$("#qty").value || null, operator: $("#op").value || null, reqId: "web-" + Date.now() });
+  toast(r.ok ? `로트 ${r.lot_no} 예약 (적용 대기)` : r.msg); draw(); refreshTop(); }
+async function cancelNext() { if (!confirm("예약을 취소할까요?")) return; const r = await post("/api/lots/pending/cancel"); toast(r.ok ? `${r.lot_no} 예약 취소` : r.msg); draw(); }
+async function activateNext() {
+  if (!confirm("R1 없이 시험할 때만 쓰세요.\n라인 확인 없이 예약 로트를 바로 적용하고 진행 중 로트를 종료합니다. 계속할까요?")) return;
+  const r = await post("/api/lots/pending/activate", { by: "web" }); toast(r.ok ? `${r.lot_no} 적용` : r.msg); draw(); refreshTop(); }
+async function assign(id) { const lot = $("#as-" + id).value; const r = await post(`/api/discs/pass/${id}/lot`, { lotNo: lot, by: "web" }); toast(r.msg || (r.ok ? "붙임" : "실패")); draw(); }
 async function endLot() { if (!confirm("현재 로트를 종료할까요?")) return; const r = await post("/api/lots/current/end"); toast(r.ok ? `${r.lot_no} 종료` : r.msg); draw(); refreshTop(); }
 async function newRecipe() { const r = await post("/api/recipes", { name: $("#rn").value, belt_speed_mm_s: +$("#rs").value || 50, ideal_cycle_s: +$("#rc").value || 12, note: $("#rnote").value });
   toast(r.ok ? `저장: v${r.version}` : r.msg); draw(); }

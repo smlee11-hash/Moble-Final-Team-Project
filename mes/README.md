@@ -1,8 +1,8 @@
 # Wafer Line MES (C#) — 2팀 최종 프로젝트 R6 (MES 서버 · DB · 웹)
 
-> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-17
+> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-19
 
-최근 진행: 2026-11-13 → [docs/진행기록.md](docs/진행기록.md)
+최근 진행: 2026-11-18 → [docs/진행기록.md](docs/진행기록.md)
 
 라인에서 오는 모든 보고(MQTT)를 받아 **기록하고, 판단하고, 보여 주는** 공장 서버입니다.
 **C# · ASP.NET Core (.NET 10) · Dapper + MySQL/SQLite · MQTTnet · ClosedXML**
@@ -12,11 +12,15 @@
  ② 설비 제어  C# 라인 컨트롤러(R1) + 검사·로봇·마킹 서비스
                  │  line/+/event · line/+/state · line/alarm          ▲ mes/line/cmd (HOLD_DISC 등)
                  ▼                                                     │
- ③ MES ─────  [MqttWorker] → [MesService: 원판 추적 · 알람 · SPC 경고 · AGV 배차] → MySQL
-                 │  mes/kpi · mes/disc/{번호} · mes/pallets (유지)     │ agv/cmd SWAP
-                 ▼                                                     ▼
- ④ 화면      WPF 운전 화면(R7) · 이 MES 관리 웹(REST/SSE) · 엑셀         AGV
+ ③ MES ─────  [MqttWorker] → [MesService: 원판 추적 · 로트 · 알람 · SPC 경고] → MySQL ◀─ 같은 DB
+                 │  mes/kpi · mes/disc/{번호} · mes/pallets (유지)     ▲ agv/dispatch/*        │
+                 ▼                                                     ▼                       │
+    AGV 배차 ─  [agv/dispatcher: 따로 실행 · 대기열 · 재전송 · R1 SWAP 응답] ─ agv/cmd SWAP ─▶ AGV
+ ④ 화면      WPF 운전 화면(R7) · 이 MES 관리 웹(REST/SSE) · 엑셀
 ```
+
+역할 분담 v2 (R1 협의안 2026-11-18): **AGV 배차는 별도 프로그램**([../agv/dispatcher](../agv/dispatcher))이 맡아 MES 웹을 다시 켜도 AGV 작업이 끊기지 않습니다.
+MES는 기록·로트·화면, 배차 프로그램은 AGV 판단. 둘은 같은 DB를 씁니다.
 
 ## 할 수 있는 것
 
@@ -26,7 +30,9 @@
 | **원판 추적**: "7번 원판 어떻게 됐어?" → 한 문장 답 + 웨이퍼 맵 + 시간순 기록 + 재투입 이력 | Traceability | 웹 「원판 추적」, `GET /api/discs/7` |
 | **SPC 연속 불량 경고**: 같은 다이 위치 3장 연속 불량 → 경고(다이 위치·원판 번호·불량 종류), 공급은 계속. `SpcAutoHold=true`면 공급 보류 명령 + 알람, 사유 남기고 해제 | SPC · Auto Hold | 웹 「알람 · 보류」 |
 | **알람 관리**: 발생 → 확인(누가) → 해제, 지속 시간, MTTR·MTBF | Alarm Management | 웹 「알람 · 보류」 |
-| **AGV 배차**: 팔레트 만재 → 예비 팔레트 예약 후 SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열 | MCS / AMHS | 웹 「팔레트 · AGV」 |
+| **AGV 배차** (배차 프로그램): R1 교체 요청(`line/agv/cmd`) → 예비 팔레트 확인 → R1 도크 사용 허가 → SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열, 일시정지·재개 (재시작·재연결 뒤에도 작업자 재개 전에는 안 보냄) | MCS / AMHS | 웹 「팔레트 · AGV」 |
+| **로트 전환**: 웹에서 다음 로트 예약(적용 대기) → WPF 비우기·착수 → R1 활성화 요청(`ACTIVATE_LOT`, 로트·레시피 ID·버전 확인) 때 이전 로트 종료 + 새 로트 적용을 한 번에. 이벤트의 `lotNo`로 늦게 온 결과도 원래 로트에, 모르는 로트는 '귀속 확인 필요' | Lot Tracking | 웹 「로트 · 레시피」 |
+| **실물 재검**: 원판 보류 → 이송 중이면 분리 예약 → 분리 완료/불가, 이미 끝난 원판은 위치와 함께 회수 대상 → [회수 완료] | Hold · Rework | 웹 「알람 · 보류」 |
 | **팔레트 전자 맵**: 도크 5곳 · 팔레트 4장 · 칸마다 원판 번호 | FOUP map | 웹 「팔레트 · AGV」 |
 | **KPI**: 수율, UPH, 택트, 불량 파레토, 다이 위치별 불량률, 마킹 정확도 | Yield · Pareto | 웹 「대시보드」 |
 | **OEE**: 설비 상태를 SEMI E10 6분류로 → 가용률 × 성능 × 품질 | OEE · E10 | 웹 「대시보드」 |
@@ -42,7 +48,13 @@
 4. 가짜 라인: **WaferMes.FakeLine** 오른쪽 클릭 → 디버그 → 새 인스턴스 시작
    (또는 `run_fake_line.bat`)
 
-Visual Studio 없이: `run_mes.bat` → `run_fake_line.bat` (둘 다 .NET 10 SDK 필요)
+5. AGV 배차 프로그램: **WaferAgv.Dispatcher** 오른쪽 클릭 → 디버그 → 새 인스턴스 시작 (또는 `../agv/dispatcher/run_dispatcher.bat`).
+   켜지 않으면 AGV 교체 요청에 답이 없고 R1 `STATE?`의 `agvState`가 `UNKNOWN`입니다.
+
+Visual Studio 없이: `run_mes.bat` → `../agv/dispatcher/run_dispatcher.bat` → `run_fake_line.bat` (모두 .NET 10 SDK 필요)
+
+**시험 설정**: 가짜 장치로 시험할 때만 `appsettings.json`과 `../agv/dispatcher/dispatcher.json`의 `"TestMode": true`.
+그때만 로트 '시험: 바로 적용', 웹 'AGV 교환'(MES가 A/B 도크로 직접 보내는 교환)이 열립니다. 기본은 `false` (R7 PR #24 검토 2026-11-19).
 
 ## 실행 방법 ② — 설치 없이 바로 (실행판 zip)
 
@@ -84,7 +96,7 @@ MySQL을 쓰려면 먼저 `mes` 계정을 만드세요: MySQL Workbench에서 `s
 
 1. 「공정 3D」 띄우고 가짜 라인 실행 → 원판이 검사·로봇·마킹·AGV를 실제 이벤트대로 지나감. 대시보드로 넘어가 KPI 확인
 2. `--spc-demo`의 6번째 원판에서 **SPC 연속 불량 경고** 확인 → 기본 설정에서는 공급 계속. `SpcAutoHold=true`로 별도 설정한 경우에만 자동 보류 → 사유 입력 후 해제 → 공급 재개
-3. 팔레트 4칸 참 → 「팔레트·AGV」에서 **자동 배차**, 재전송(↻) 표시, 두 번째 팔레트는 **대기열**
+3. 팔레트 4칸 참 → R1 교체 요청 → 배차 프로그램이 배차, 재전송(↻) 표시, 두 번째 팔레트는 **대기열**. MES 창을 닫았다 다시 켜도 AGV 작업은 계속
 4. 「원판 추적」에 `7` → 한 문장 답 + 웨이퍼 맵(불량 위치·마킹 점) + 시간순 기록
 5. 「로트」에서 엑셀 내려받기 → 6장 시트
 
@@ -98,7 +110,7 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   Contracts.cs                   MQTT 토픽 · 원판 상태 · 알람 코드 · E10 약속
   Data/Db.cs                     DB 연결, CREATE TABLE(12개, MySQL·SQLite 공용), 트랜잭션(Tx)
   Data/Rows.cs                   표 한 줄 = C# 클래스 (Dapper가 snake_case ↔ PascalCase 연결)
-  Services/MesService.cs         ★ 핵심 판단: 원판 추적 · 알람 · SPC 경고(선택 자동 보류) · AGV 대기열 배차
+  Services/MesService.cs         ★ 핵심 판단: 원판 추적 · 로트 예약·활성화 · 알람 · SPC 경고(선택 자동 보류) · 실물 재검. AGV는 배차 프로그램에 요청만
   Services/KpiCalc.cs            수율 · UPH · 파레토 · OEE(E10) 계산
   Services/MqttWorker.cs         MQTT 연결·재연결, 받은 메시지 순서대로 처리, 0.5 s 주기 작업
   Services/ExcelExport.cs        엑셀 6장 (ClosedXML)
@@ -107,7 +119,8 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   wwwroot/                       웹 화면 (HTML · JS · Chart.js · three.js r128, 인터넷 없이 동작)
   wwwroot/static/line3d.js       공정 3D: SSE 이벤트 → 3D 동작 (장치마다 대기열)
 tools/WaferMes.FakeLine/         가짜 라인 + 가짜 AGV (MQTTnet)
-tests/WaferMes.Tests/            자동 시험 (xUnit, 브로커·MySQL 없이) → run_tests.bat
+tests/WaferMes.Tests/            자동 시험 (xUnit, 브로커·MySQL 없이, MES + 배차 프로그램) → run_tests.bat
+../agv/dispatcher/               AGV 배차 프로그램 (따로 실행, 같은 DB, 솔루션에 포함)
 sql/  docs/  deploy/             DB 계정 · 표 정의 / 통신 계약 · DB 설계 · REST API / Mosquitto 설정
 ```
 
@@ -118,7 +131,11 @@ sql/  docs/  deploy/             DB 계정 · 표 정의 / 통신 계약 · DB �
 [../docs/협의/R1_R6_연동_MES구현_v0.2.md](../docs/협의/R1_R6_연동_MES구현_v0.2.md)
 
 R1 「운전 설계 초안」 반영: `STATE?` 상태 응답 · 이벤트마다 `EVENT_SAVED` 저장 확인(같은 ID 재전송 = 한 번만 기록, 다른 내용 = 충돌) ·
-`runId`로 원판 추적 · `SWAP_REQUEST` → `SWAP_ACK/PROGRESS/DONE/ERR` · `HOLD_DISC`(원판 하나 보류) · 적재 방향 판정 · 배출 추정.
+`runId`로 원판 추적 · `SWAP_REQUEST` → `SWAP_ACK/PROGRESS/DONE/ERR`(배차 프로그램이 답함) · `HOLD_DISC`(원판 하나 보류) · 적재 방향 판정 · 배출 추정.
+역할 분담 v2(2026-11-18): 로트 예약, 이벤트 `lotNo`·`recipeVersion`·`cycleId`, 분리 예약·회수 대상.
+R1 문서 반영(2026-11-19): 로트 활성화 `line/mes/lot/activate` ↔ `mes/line/lot/activate/result`, `mes/lot`의 `next_lot`,
+AGV 교체 `line/agv/cmd` ↔ `agv/line/reply`, 도크 허가 `agv/line/dock/request` ↔ `line/agv/dock/reply`. 예전 토픽도 R1이 옮길 때까지 같이 받음.
+토픽 표: [통신계약_MES_v0.1.md](docs/통신계약_MES_v0.1.md)
 가짜 라인도 같은 방식으로 동작 (`--lose-acks`: 저장 확인을 못 받은 척 → 재전송 시연).
 
 ## 팀원과 맞출 것

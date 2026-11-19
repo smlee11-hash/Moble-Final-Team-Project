@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\WaferMes\WaferMes.csproj" />
+    <ProjectReference Include="..\..\..\agv\dispatcher\WaferAgv.Dispatcher.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -10,7 +10,8 @@ public sealed record MarkDto(string Die, double? XMm, double? YMm, bool? Inside,
 public sealed record DiscDto(
     long Id, int? Disc, int Pass, long? LotId, string Result, string? UnknownReason, string State, string StateLabel,
     double? AngleDeg, string? Pallet, int? Slot, double? NotchErrDeg, bool OnHold, string? InspectedAt, string? FinishedAt,
-    List<DieDto> Dies, List<MarkDto> Marks, string? RunId = null, bool? SlotAngleOk = null, bool BinEstimated = false);
+    List<DieDto> Dies, List<MarkDto> Marks, string? RunId = null, bool? SlotAngleOk = null, bool BinEstimated = false,
+    string? CycleId = null, int? RecipeVersion = null, string? LotCheck = null);
 
 public sealed record AlarmDto(
     long Id, string Code, string Name, string Level, string Source, string? Equip, int? Disc, string? Message,

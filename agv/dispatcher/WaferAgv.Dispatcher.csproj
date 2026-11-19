@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>WaferAgv</RootNamespace>
+  </PropertyGroup>
+
+  <!-- MES와 같은 DB 표·토픽 약속(Contracts.cs)·설정(MesOptions)을 그대로 씀 → 이름이 어긋나지 않음 -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\mes\src\WaferMes\WaferMes.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="dispatcher.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

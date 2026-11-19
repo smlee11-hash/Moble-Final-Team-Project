@@ -1,0 +1,30 @@
+{
+  "Mes": {
+    "Database": {
+      "Provider": "sqlite",
+      "SqliteFile": "../../mes/src/WaferMes/mes_dev.db",
+      "MySql": "Server=127.0.0.1;Port=3306;Database=wafer_mes;User ID=mes;Password=mes1234;CharSet=utf8mb4"
+    },
+    "Mqtt": {
+      "Host": "127.0.0.1",
+      "Port": 1883,
+      "ClientId": "wafer-agv-dispatcher"
+    },
+    "Line": {
+      "PalletSlots": 4
+    },
+    "Agv": {
+      "AckTimeoutS": 3.0,
+      "TaskTimeoutS": 180.0,
+      "Enabled": true,
+      "StateStaleS": 30.0,
+      "DockPermitRequired": true,
+      "DockRetryS": 10.0
+    },
+    "Compat": {
+      "LegacyTopics": false,
+      "SwapOnMesTopic": true
+    },
+    "TestMode": false
+  }
+}

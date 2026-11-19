@@ -22,11 +22,12 @@ public sealed class MesServiceTests : IDisposable
     private readonly Capture _out = new();
     private readonly MesService _mes;
     private readonly Db _db;
+    private readonly MesOptions _o;
 
     public MesServiceTests()
     {
-        // 예전 시험은 "만재 → MES 자동 배차" 방식 기준. R1 방식(SWAP_REQUEST) 시험은 각 시험에서 false로 바꿈
-        var o = new MesOptions { KpiPublishIntervalS = 0, Database = new DatabaseOptions { Provider = "sqlite", SqliteFile = _file }, Agv = new AgvOptions { AutoDispatch = true }, Rules = new RuleOptions { SpcAutoHold = true } };
+        // AutoDispatch=true + TestMode(가짜 장치 시험): 만재 때 MES가 배차 프로그램에 DISPATCH 요청 (AGV 배차 자체 시험은 AgvDispatcherTests)
+        var o = _o = new MesOptions { KpiPublishIntervalS = 0, TestMode = true, Database = new DatabaseOptions { Provider = "sqlite", SqliteFile = _file }, Agv = new AgvOptions { AutoDispatch = true }, Rules = new RuleOptions { SpcAutoHold = true } };
         _db = new Db(o.Database);
         _db.Init(o, () => _t);
         _mes = new MesService(o, _db, _out, new LiveHub(), () => _t);
@@ -161,71 +162,6 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Agv_dispatch_retries_then_alarms()
-    {
-        for (var i = 1; i <= 4; i++) await OkDisc(i, slot: i);
-        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
-        var cmds = _out.Cmds("agv/cmd");
-        Assert.Equal(("SWAP", "P1", "P3"), (cmds[0].Str("cmd"), cmds[0].Str("pallet"), cmds[0].Str("spare")));
-        Adv(4); await _mes.TickAsync();        // ACK 없음 → 같은 번호 재전송
-        cmds = _out.Cmds("agv/cmd");
-        Assert.Equal(2, cmds.Count);
-        Assert.Equal(cmds[0].Str("id"), cmds[1].Str("id"));
-        Adv(4); await _mes.TickAsync();        // 또 없음 → 알람
-        using var t = T();
-        Assert.Equal("ERR", t.One<AgvTask>("SELECT * FROM agv_tasks")!.Status);
-        Assert.NotNull(t.One<Alarm>("SELECT * FROM alarms WHERE code='AGV_COMM_LOST'"));
-        Assert.Equal("SPARE", t.One<Pallet>("SELECT * FROM pallets WHERE code='P3'")!.Status);   // 예약 풀림
-    }
-
-    [Fact]
-    public async Task Agv_swap_done_moves_pallets_and_ships_discs()
-    {
-        for (var i = 1; i <= 4; i++) await OkDisc(i, slot: i);
-        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
-        var id = _out.Cmds("agv/cmd")[0].Str("id");
-        foreach (var n in new[] { "ACK", "AT_DOCK", "LIFTED", "DROPPED", "DONE" })
-        {
-            Adv(1);
-            await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id, name = n }));
-        }
-        using var t = T();
-        var p1 = t.One<Pallet>("SELECT * FROM pallets WHERE code='P1'")!;
-        var p3 = t.One<Pallet>("SELECT * FROM pallets WHERE code='P3'")!;
-        Assert.Equal(("OUT", "SHIPPED", 1), (p1.Dock, p1.Status, p1.Trips));
-        Assert.Equal(("A", "FILLING"), (p3.Dock, p3.Status));
-        Assert.Equal(4, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE state='SHIPPED'"));
-    }
-
-    [Fact]
-    public async Task Second_full_pallet_waits_for_agv_and_gets_other_spare()
-    {
-        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
-        await Ev("robot", "PALLET_FULL", new { dock = "B", pallet = "P2" });   // AGV가 A 교환 중에 B도 참
-        var cmds = _out.Cmds("agv/cmd");
-        Assert.Single(cmds);
-        Assert.Equal("P3", cmds[0].Str("spare"));
-        using (var t = T())
-            Assert.Equal(["SENT", "QUEUED"], t.Q<string>("SELECT status FROM agv_tasks ORDER BY id"));
-        foreach (var n in new[] { "ACK", "LIFTED", "DROPPED", "DONE" })
-            await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id = cmds[0].Str("id"), name = n }));
-        cmds = _out.Cmds("agv/cmd");
-        Assert.Equal(2, cmds.Count);
-        Assert.Equal(("B", "P4"), (cmds[1].Str("dock"), cmds[1].Str("spare")));   // 다른 예비
-    }
-
-    [Fact]
-    public async Task No_spare_waits_then_dispatches_after_return()
-    {
-        using (var t = _db.BeginWrite()) { t.Exec("UPDATE pallets SET dock='OUT', status='SHIPPED' WHERE status='SPARE'"); t.Commit(); }
-        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
-        using (var t = T()) Assert.Equal("WAIT_SPARE", t.One<AgvTask>("SELECT * FROM agv_tasks")!.Status);
-        Assert.Empty(_out.Cmds("agv/cmd"));
-        await Ev("operator", "PALLET_RETURNED", new { pallet = "P3" });
-        Assert.Equal("P3", _out.Cmds("agv/cmd")[^1].Str("spare"));
-    }
-
-    [Fact]
     public async Task Alarm_lifecycle_and_ack_request()
     {
         var raise = JsonSerializer.Serialize(new { code = "FEED_JAM", level = "ALARM", state = "RAISED", equip = "feeder" });
@@ -331,57 +267,22 @@ public sealed class MesServiceTests : IDisposable
     [Fact]
     public async Task R1_state_request_reports_mes_db_agv()
     {
-        await _mes.HandleAsync("line/req", "STATE? req-1");   // 글자 형식
+        await _mes.HandleAsync("line/req", "STATE? req-1");   // 글자 형식 · 배차 프로그램 소식 없음 → UNKNOWN
         var r = Replies("STATE")[^1];
         Assert.Equal(("req-1", true, true, "UNKNOWN"), (r.Str("reqId"), r.Bool("mesOnline"), r.Bool("dbWritable"), r.Str("agvState")));
-        await _mes.HandleAsync("agv/state", JsonSerializer.Serialize(new { state = "IDLE", battery = 90 }));
+        // 역할 분담 v2: AGV 상태는 배차 프로그램이 agv/dispatch/state 로 알려 줌
+        await _mes.HandleAsync("agv/dispatch/state", JsonSerializer.Serialize(new { online = true, agv_state = "IDLE", paused = false }));
         await _mes.HandleAsync("line/req", JsonSerializer.Serialize(new { type = "STATE?", reqId = "req-2" }));   // JSON 형식
         Assert.Equal(("req-2", "IDLE"), (Replies("STATE")[^1].Str("reqId"), Replies("STATE")[^1].Str("agvState")));
+        Adv(31);   // 배차 프로그램 소식이 끊김 (StateStaleS 30 s)
+        await _mes.HandleAsync("line/req", "STATE? req-2b");
+        Assert.Equal("UNKNOWN", Replies("STATE")[^1].Str("agvState"));
+        await _mes.HandleAsync("agv/dispatch/state", JsonSerializer.Serialize(new { online = false }));   // 배차 프로그램 꺼짐 (Last Will)
+        await _mes.HandleAsync("line/req", "STATE? req-2c");
+        Assert.Equal("UNKNOWN", Replies("STATE")[^1].Str("agvState"));
         _mes.O.Agv.Enabled = false;
         await _mes.HandleAsync("line/req", "STATE? req-3");
         Assert.Equal("NOT_CONFIGURED", Replies("STATE")[^1].Str("agvState"));
-    }
-
-    [Fact]
-    public async Task R1_swap_request_ack_progress_done_and_same_id_again()
-    {
-        _mes.O.Agv.AutoDispatch = false;
-        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
-        Assert.Empty(_out.Cmds("agv/cmd"));                       // R1 방식: 만재만으로는 배차 안 함
-        await _mes.HandleAsync("line/req", "SWAP_REQUEST swap-9 A");   // 로봇이 A 구역을 벗어난 뒤 R1이 요청
-        Assert.Equal("swap-9", Replies("SWAP_ACK")[0].Str("swapId"));
-        Assert.Equal("DISPATCHED", Replies("SWAP_PROGRESS")[^1].Str("step"));
-        var id = Assert.Single(_out.Cmds("agv/cmd")).Str("id");
-        async Task Agv(string n) => await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id, name = n }));
-        foreach (var n in new[] { "ACK", "AT_DOCK", "LIFTED", "AT_OUT", "DROPPED" }) await Agv(n);
-        Assert.Equal("FULL_REMOVED", Replies("SWAP_PROGRESS")[^1].Str("step"));
-        // 교체 중 B도 요청 → AGV 1대라 대기
-        await _mes.HandleAsync("line/req", JsonSerializer.Serialize(new { type = "SWAP_REQUEST", swapId = "swap-10", dock = "B" }));
-        var waitB = Replies("SWAP_PROGRESS").Last(x => x.Str("swapId") == "swap-10");
-        Assert.Equal("WAITING_AGV", waitB.Str("step"));
-        foreach (var n in new[] { "AT_SPARE", "LIFTED", "AT_DOCK", "DROPPED", "DONE" }) await Agv(n);
-        var done = Assert.Single(Replies("SWAP_DONE"));
-        Assert.Equal(("swap-9", "A"), (done.Str("swapId"), done.Str("dock")));
-        Assert.Equal(2, _out.Cmds("agv/cmd").Count);                   // A가 끝나자 B 출발
-        // R1이 결과를 못 받아 같은 ID로 다시 물음 → 새 배차 없이 완료를 다시 답함
-        await _mes.HandleAsync("line/req", "SWAP_REQUEST swap-9 A");
-        Assert.Equal(2, Replies("SWAP_DONE").Count);
-        Assert.Equal(2, _out.Cmds("agv/cmd").Count);
-    }
-
-    [Fact]
-    public async Task R1_swap_error_after_full_removed_is_empty_placement_failed()
-    {
-        _mes.O.Agv.AutoDispatch = false;
-        await _mes.HandleAsync("line/req", "SWAP_REQUEST swap-1 A");
-        var id = _out.Cmds("agv/cmd")[0].Str("id");
-        foreach (var n in new[] { "ACK", "AT_OUT", "DROPPED", "AT_SPARE" })
-            await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id, name = n }));
-        await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id, name = "ERR", reason = "빈 팔레트 위치 못 맞춤" }));
-        var err = Assert.Single(Replies("SWAP_ERR"));
-        Assert.Equal(("swap-1", "EMPTY_PLACEMENT_FAILED"), (err.Str("swapId"), err.Str("reason")));
-        await _mes.HandleAsync("line/req", "SWAP_REQUEST swap-9 S1");   // 라인 도크가 아님
-        Assert.Equal("INVALID_DOCK", Replies("SWAP_ERR")[^1].Str("reason"));
     }
 
     [Fact]
@@ -397,12 +298,72 @@ public sealed class MesServiceTests : IDisposable
         long hid; using (var t = T()) hid = t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC'")!.Id;
         Assert.True((await _mes.ReleaseHoldAsync(hid, "조민경", "확인 끝")).Ok);
         Assert.Contains(_out.Cmds("line/cmd"), c => c.Str("cmd") == "RELEASE_DISC" && c.Int("discNo") == 5);
-        // 이미 배출된 원판 → 라인이 ALREADY_FINISHED → 보류 자동 종료
+        // 이미 처리가 끝난 원판 → 라인이 ALREADY_FINISHED → v2: 보류는 열린 채 '회수 대상'(위치 표시) → 작업자가 [회수 완료]
         await _mes.HoldDiscAsync(5, "조민경", "다시");
         var cmd2 = _out.Cmds("line/cmd").Last(c => c.Str("cmd") == "HOLD_DISC");
         await _mes.HandleAsync("line/cmd/ack", JsonSerializer.Serialize(new { id = cmd2.Str("id"), result = "ALREADY_FINISHED" }));
-        using var t2 = T();
-        Assert.Equal(0, t2.Scalar<long>("SELECT COUNT(*) FROM holds WHERE released_at IS NULL"));
+        long hid2;
+        using (var t2 = T())
+        {   // MES에는 아직 최종 위치(적재·수거) 기록이 없음 → 회수 대상이 아니라 '분리 불가, 위치 확인 기다림'
+            var h = t2.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = cmd2.Str("id") })!;
+            Assert.Equal(("FAILED", (DateTime?)null), (h.Separation, h.ReleasedAt));
+            hid2 = h.Id;
+        }
+        Assert.False((await _mes.RecoverHoldAsync(hid2, "조민경", "위치 모름")).Ok);   // 최종 위치 확인 전에는 회수 완료를 받지 않음
+        await R1Ev("robot", new { @event = "SLOT_VERIFIED", eventId = "e2", runId = "run-018", discNo = 5, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        using (var t2 = T())
+        {   // 최종 적재 위치 확인 → 회수 대상
+            var h = t2.One<Hold>("SELECT * FROM holds WHERE id=@hid2", new { hid2 })!;
+            Assert.Equal(("RECOVER", "P1-1"), (h.Separation, h.Location));
+        }
+        Assert.True((await _mes.RecoverHoldAsync(hid2, "조민경", "책상으로 가져감")).Ok);
+        Assert.DoesNotContain(_out.Cmds("line/cmd"), c => c.Str("cmd") == "RELEASE_DISC" && c.Str("holdId") == cmd2.Str("id"));   // 라인 밖 원판 → 해제 명령 없음
+        using var t3 = T();
+        var h3 = t3.One<Hold>("SELECT * FROM holds WHERE id=@hid2", new { hid2 })!;
+        Assert.Equal(("RECOVERED", "조민경"), (h3.Separation, h3.RecoveredBy));
+        Assert.NotNull(h3.ReleasedAt);
+        var d5 = t3.One<Disc>("SELECT * FROM discs WHERE disc_no=5 ORDER BY id DESC LIMIT 1")!;
+        Assert.Equal(("REMOVED", false), (d5.State, d5.OnHold));
+    }
+
+    [Fact]
+    public async Task R1_release_done_comes_with_release_cmd_id_and_in_motion_then_finished()
+    {
+        // R1 회신(2026-11-17): 해제 결과 DONE은 해제 요청 ID로, 이송 중이면 IN_MOTION → 끝나면 ALREADY_FINISHED
+        await R1Ev("inspect", new { @event = "INSPECTED", eventId = "e1", runId = "run-018", discNo = 5, result = "OK", dies = OkDies() });
+        await _mes.HoldDiscAsync(5, "조민경", "확인");
+        var hold = _out.Cmds("mes/line/cmd").Last(c => c.Str("cmd") == "HOLD_DISC");
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = hold.Str("cmdId"), result = "HOLD_APPLIED" }));
+        long hid; using (var t = T()) hid = t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC'")!.Id;
+        await _mes.ReleaseHoldAsync(hid, "조민경", "확인 끝");
+        var rel = _out.Cmds("mes/line/cmd").Last(c => c.Str("cmd") == "RELEASE_DISC");
+        Assert.Equal(hold.Str("cmdId"), rel.Str("holdId"));
+        using (var t = T()) { var h = t.One<Hold>("SELECT * FROM holds WHERE id=@hid", new { hid })!; Assert.Equal((rel.Str("cmdId"), (string?)null), (h.ReleaseCmdId, h.ReleaseAck)); }
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = rel.Str("cmdId"), result = "DONE" }));
+        using (var t = T())
+        {
+            var h = t.One<Hold>("SELECT * FROM holds WHERE id=@hid", new { hid })!;
+            Assert.Equal(("HOLD_APPLIED", "DONE"), (h.AckResult, h.ReleaseAck));   // 보류 응답은 그대로, 해제 응답만 기록
+        }
+
+        // 이송 중 보류: ACK는 무시, IN_MOTION = 분리 예약 → (분리 못 하고) 끝나면 ALREADY_FINISHED = 회수 대상 (v2 실물 재검)
+        await _mes.HoldDiscAsync(5, "조민경", "이송 중");
+        var hold2 = _out.Cmds("mes/line/cmd").Last(c => c.Str("cmd") == "HOLD_DISC");
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = hold2.Str("cmdId"), result = "ACK" }));
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = hold2.Str("cmdId"), result = "IN_MOTION" }));
+        using (var t = T())
+        {
+            var h = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = hold2.Str("cmdId") })!;
+            Assert.Equal(("IN_MOTION", "RESERVED", (DateTime?)null), (h.AckResult, h.Separation, h.ReleasedAt));
+        }
+        await R1Ev("robot", new { @event = "AUX_EMPTY", eventId = "e2", runId = "run-018", discNo = 5 });   // 최종 위치: 수거함
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = hold2.Str("cmdId"), result = "ALREADY_FINISHED" }));
+        using (var t = T())
+        {
+            var h = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = hold2.Str("cmdId") })!;
+            Assert.Equal(("ALREADY_FINISHED", "RECOVER", "수거함", (DateTime?)null), (h.AckResult, h.Separation, h.Location, h.ReleasedAt));
+            Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE on_hold=1"));   // 회수 전까지 보류 표시 유지
+        }
     }
 
     [Fact]
@@ -492,33 +453,6 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Draft_swap_job_id_stage_done_fields_and_error_last_stage()
-    {
-        _mes.O.Agv.AutoDispatch = false;
-        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "SWAP_REQUEST", jobId = "swap-9", dock = "A" }));
-        Assert.Equal(("swap-9", "A"), (On("mes/line/reply", "SWAP_ACK")[0].Str("jobId"), On("mes/line/reply", "SWAP_ACK")[0].Str("dock")));
-        Assert.Equal("DISPATCHED", On("mes/line/reply", "SWAP_PROGRESS")[^1].Str("stage"));
-        var id = _out.Cmds("agv/cmd")[0].Str("id");
-        async Task Agv(string n) => await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id, name = n }));
-        foreach (var n in new[] { "ACK", "AT_DOCK", "LIFTED", "AT_OUT", "DROPPED" }) await Agv(n);
-        Assert.Equal("FULL_REMOVED", On("mes/line/reply", "SWAP_PROGRESS")[^1].Str("stage"));
-        foreach (var n in new[] { "AT_SPARE", "LIFTED", "AT_DOCK", "DROPPED", "DONE" }) await Agv(n);
-        var done = Assert.Single(On("mes/line/reply", "SWAP_DONE"));
-        Assert.Equal(("swap-9", "A", true, true), (done.Str("jobId"), done.Str("dock"), done.Bool("fullRemoved"), done.Bool("emptyPlaced")));
-
-        // 만재 반출 뒤 빈 적재함 배치 실패 → SWAP_ERR + 마지막 확인 단계 FULL_REMOVED
-        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "SWAP_REQUEST", jobId = "swap-10", dock = "B" }));
-        var id2 = _out.Cmds("agv/cmd")[^1].Str("id");
-        foreach (var n in new[] { "ACK", "AT_OUT", "DROPPED", "AT_SPARE" })
-            await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id = id2, name = n }));
-        await _mes.HandleAsync("agv/event", JsonSerializer.Serialize(new { id = id2, name = "ERR", reason = "빈 팔레트 위치 못 맞춤" }));
-        var err = Assert.Single(On("mes/line/reply", "SWAP_ERR"));
-        Assert.Equal(("swap-10", "EMPTY_PLACEMENT_FAILED", "FULL_REMOVED"), (err.Str("jobId"), err.Str("reason"), err.Str("lastStage")));
-        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "SWAP_REQUEST", dock = "A" }));
-        Assert.Equal("MISSING_JOB_ID", On("mes/line/reply", "SWAP_ERR")[^1].Str("reason"));
-    }
-
-    [Fact]
     public async Task Draft_hold_disc_cmd_id_on_new_topic_and_result()
     {
         await _mes.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "INSPECTED", eventId = "e1", runId = "run-018", discNo = 5, result = "OK", dies = OkDies() }));
@@ -559,5 +493,217 @@ public sealed class MesServiceTests : IDisposable
         using var t = T();
         var runs = t.Q<Disc>("SELECT * FROM discs WHERE disc_no=7 ORDER BY id").Select(x => x.RunId).ToList();
         Assert.Equal(["run-a", "run-b"], runs);   // 재투입은 공정 건이 따로 남음 → ?no=7 목록, ?runId= 상세로 구분
+    }
+
+    // ═════════════ R1 역할 분담 v2 연동 협의안 (2026-11-18) ═════════════
+    private static JsonObject J(object o) => JsonNode.Parse(Json.Ser(o))!.AsObject();
+
+    /// <summary>웹에서 예약 → R1이 착수 확인 뒤 LOT_ACTIVATE → 활성화된 로트 번호</summary>
+    private async Task<string> ReserveAndActivate(string reqId, string cmdId)
+    {
+        var lotNo = J(await _mes.StartLotAsync(null, 10, "조민경", reqId)).Str("lot_no")!;
+        Adv(1);
+        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "LOT_ACTIVATE", cmdId, lotNo }));
+        return lotNo;
+    }
+
+    private async Task V2(object body) { Adv(0.5); await _mes.HandleAsync("line/mes/event", JsonSerializer.Serialize(body)); }
+
+    [Fact]
+    public async Task V2_lot_reserved_then_activated_by_line_once()
+    {
+        await OkDisc(1);   // 예약 전 생산 → 자동 로트
+        var r1 = J(await _mes.StartLotAsync(null, 10, "조민경", "web-1"));
+        var pend = r1.Str("lot_no")!;
+        Assert.Equal("PENDING", r1.Str("status"));
+        Assert.True(J(await _mes.StartLotAsync(null, 10, "조민경", "web-1")).Bool("again"));   // 같은 요청 재전송 → 같은 예약
+        Assert.False(J(await _mes.StartLotAsync(null, 5, "조민경", "web-2")).Bool("ok"));      // 예약은 하나만
+        Assert.Equal(pend, _out.Cmds("mes/lot")[^1]["next"]!["lot_no"]!.GetValue<string>());
+        using (var t = T()) Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM lots WHERE status='RUN'"));   // 아직 이전 로트 진행 중
+
+        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "LOT_ACTIVATE", cmdId = "r1-1", lotNo = pend }));
+        var ok = On("mes/line/reply", "LOT_ACTIVATED")[^1];
+        Assert.Equal(("r1-1", pend, 1), (ok.Str("cmdId"), ok.Str("lotNo"), ok.Int("recipeVersion")));
+        Assert.StartsWith("AUTO-", ok.Str("prevLotNo"));
+        using (var t = T())
+        {
+            var run = Assert.Single(t.Q<Lot>("SELECT * FROM lots WHERE status='RUN'"));
+            Assert.Equal((pend, "r1-1"), (run.LotNo, run.ActivateCmdId));
+            Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM lots WHERE status='DONE'"));
+        }
+        Assert.Equal(pend, _out.Cmds("mes/lot")[^1].Str("lot_no"));
+        Assert.Null(_out.Cmds("mes/lot")[^1]["next"]);
+
+        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "LOT_ACTIVATE", cmdId = "r1-1", lotNo = pend }));   // 응답을 못 받아 재전송
+        Assert.True(On("mes/line/reply", "LOT_ACTIVATED")[^1].Bool("again"));
+        using (var t = T()) Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM lots WHERE status='DONE'"));   // 다시 바꾸지 않음
+        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "LOT_ACTIVATE", cmdId = "r1-2", lotNo = "L-X" }));
+        Assert.Equal("NO_PENDING_LOT", On("mes/line/reply", "LOT_ERR")[^1].Str("reason"));
+
+        // 예약 → 취소, 다른 번호로 활성화 요청 → LOT_MISMATCH
+        var p2 = J(await _mes.StartLotAsync(null, 3, "조민경", "web-3")).Str("lot_no")!;
+        await _mes.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(new { cmd = "LOT_ACTIVATE", cmdId = "r1-3", lotNo = "L-OTHER" }));
+        Assert.Equal(("LOT_MISMATCH", p2), (On("mes/line/reply", "LOT_ERR")[^1].Str("reason"), On("mes/line/reply", "LOT_ERR")[^1].Str("pendingLotNo")));
+        Assert.True(J(await _mes.CancelPendingLotAsync()).Bool("ok"));
+        using var t2 = T();
+        Assert.Equal("CANCELED", t2.One<Lot>("SELECT * FROM lots WHERE lot_no=@p2", new { p2 })!.Status);
+        Assert.Equal(pend, t2.One<Lot>("SELECT * FROM lots WHERE status='RUN'")!.LotNo);
+    }
+
+    [Fact]
+    public async Task V2_drain_done_does_not_end_lot()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await Ev("line", "DRAIN_DONE");
+        using var t = T();
+        Assert.Equal("RUN", t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotA", new { lotA })!.Status);
+    }
+
+    [Fact]
+    public async Task V2_late_result_goes_to_its_lot_and_unknown_lot_needs_check()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", runId = "run-7", cycleId = "c-1", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        var saved = On("mes/line/event/result", "EVENT_SAVED")[^1];
+        Assert.Equal(("c-1", lotA, "ASSIGNED"), (saved.Str("cycleId"), saved.Str("lotNo"), saved.Str("lotStatus")));
+
+        var lotB = await ReserveAndActivate("w-2", "r1-2");   // 로트 바뀜 → A 종료
+        // A의 늦은 결과: 적재 확인 + A로 투입됐던 다른 원판의 검사 결과
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e2", runId = "run-7", cycleId = "c-1", lotNo = lotA, discNo = 5, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        await V2(new { @event = "INSPECTED", eventId = "e3", runId = "run-7", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        // 같은 처리 건 검사 결과가 다른 eventId로 다시 옴 → 원판을 새로 만들지 않음
+        await V2(new { @event = "INSPECTED", eventId = "e3b", runId = "run-7", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        // 모르는 로트 번호 → 저장은 하고 '귀속 확인 필요'
+        await V2(new { @event = "INSPECTED", eventId = "e4", runId = "run-8", cycleId = "c-3", lotNo = "L-NOPE", recipeVersion = 1, discNo = 7, result = "OK", dies = OkDies() });
+        Assert.Equal(("L-NOPE", "UNASSIGNED"), (On("mes/line/event/result", "EVENT_SAVED")[^1].Str("lotNo"), On("mes/line/event/result", "EVENT_SAVED")[^1].Str("lotStatus")));
+
+        long d7;
+        using (var t = T())
+        {
+            var a = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotA", new { lotA })!;
+            Assert.Equal("DONE", a.Status);
+            var d5 = t.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-1'")!;
+            Assert.Equal((a.Id, "IN_PALLET", "run-7", 1), (d5.LotId, d5.State, d5.RunId, d5.RecipeVersion));
+            Assert.Equal(a.Id, t.Scalar<long>("SELECT lot_id FROM events WHERE name='SLOT_VERIFIED'"));
+            Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE cycle_id='c-2'"));
+            Assert.Equal(a.Id, t.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-2'")!.LotId);
+            var u = t.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-3'")!;
+            Assert.Equal(((long?)null, "UNKNOWN_LOT"), (u.LotId, u.LotCheck));
+            d7 = u.Id;
+        }
+        Assert.True((await _mes.AssignLotAsync(d7, lotB, "조민경")).Ok);
+        using var t2 = T();
+        var b = t2.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotB", new { lotB })!;
+        var d = t2.One<Disc>("SELECT * FROM discs WHERE id=@d7", new { d7 })!;
+        Assert.Equal((b.Id, (string?)null), (d.LotId, d.LotCheck));
+    }
+
+    [Fact]
+    public async Task V2_in_motion_hold_is_separated_then_recovered()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", runId = "run-1", cycleId = "c-9", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "OK", dies = OkDies() });
+        Assert.True((await _mes.HoldDiscAsync(6, "조민경", "스티커 재확인")).Ok);
+        var cmd = _out.Cmds("mes/line/cmd").Last(c => c.Str("cmd") == "HOLD_DISC");
+        Assert.Equal("c-9", cmd.Str("cycleId"));
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = cmd.Str("cmdId"), result = "IN_MOTION", step = "ROBOT" }));
+        long resvId; using (var t = T()) resvId = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = cmd.Str("cmdId") })!.Id;
+        Assert.False((await _mes.RecoverHoldAsync(resvId, "조민경", null)).Ok);   // 분리 예약 중 → 아직 회수 완료 못 받음
+        await V2(new { @event = "DISC_SEPARATED", eventId = "e2", runId = "run-1", cycleId = "c-9", lotNo = lotA, discNo = 6, holdId = cmd.Str("cmdId"), location = "재검 트레이" });
+        long hid;
+        using (var t = T())
+        {
+            var h = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = cmd.Str("cmdId") })!;
+            Assert.Equal(("SEPARATED", "재검 트레이", (DateTime?)null), (h.Separation, h.Location, h.ReleasedAt));
+            Assert.Equal("SEPARATED", t.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-9'")!.State);
+            hid = h.Id;
+        }
+        Assert.True((await _mes.RecoverHoldAsync(hid, "조민경", null)).Ok);
+        Assert.False((await _mes.RecoverHoldAsync(hid, "조민경", null)).Ok);   // 이미 끝남
+        // 늦게 온 이벤트(분리 불가·적재 확인)는 회수 완료 기록을 덮어쓰지 않음
+        await V2(new { @event = "SEPARATE_FAILED", eventId = "e2b", runId = "run-1", cycleId = "c-9", lotNo = lotA, discNo = 6, holdId = cmd.Str("cmdId"), reason = "LATE" });
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e2c", runId = "run-1", cycleId = "c-9", lotNo = lotA, discNo = 6, palletId = "P1", slot = "A2", angleErrDeg = 1.0 });
+        await V2(new { @event = "DISC_SEPARATED", eventId = "e2d", runId = "run-1", cycleId = "c-9", lotNo = lotA, discNo = 6, holdId = cmd.Str("cmdId"), location = "다른 자리" });
+        using (var t2 = T())
+        {
+            var h2 = t2.One<Hold>("SELECT * FROM holds WHERE id=@hid", new { hid })!;
+            Assert.Equal("RECOVERED", h2.Separation);
+            Assert.NotNull(h2.ReleasedAt);
+            var d6 = t2.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-9'")!;
+            Assert.Equal(("REMOVED", false), (d6.State, d6.OnHold));
+        }
+
+        // 분리 불가 → 원래 경로로 계속 (보류는 열린 채, 끝나면 ALREADY_FINISHED로 회수 대상)
+        await V2(new { @event = "INSPECTED", eventId = "e3", runId = "run-1", cycleId = "c-10", lotNo = lotA, recipeVersion = 1, discNo = 8, result = "OK", dies = OkDies() });
+        await _mes.HoldDiscAsync(8, "조민경", "확인");
+        var cmd2 = _out.Cmds("mes/line/cmd").Last(c => c.Str("cmd") == "HOLD_DISC");
+        await V2(new { @event = "SEPARATE_FAILED", eventId = "e4", runId = "run-1", cycleId = "c-10", lotNo = lotA, discNo = 8, holdId = cmd2.Str("cmdId"), reason = "ROBOT_BUSY" });
+        long hid2;
+        using (var t3 = T())
+        {
+            var h = t3.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = cmd2.Str("cmdId") })!;
+            Assert.Equal("FAILED", h.Separation);
+            Assert.Equal("INSPECTED", t3.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-10'")!.State);
+            hid2 = h.Id;
+        }
+        Assert.False((await _mes.RecoverHoldAsync(hid2, "조민경", null)).Ok);   // 분리 불가 + 위치 모름 → 아직 회수 완료 못 함
+        // 분리에 실패한 원판이 원래 경로로 팔레트에 적재됨 → 최종 위치 확인 → 회수 대상
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e5", runId = "run-1", cycleId = "c-10", lotNo = lotA, discNo = 8, palletId = "P1", slot = "A3", angleErrDeg = 1.0 });
+        using (var t3 = T())
+        {
+            var h = t3.One<Hold>("SELECT * FROM holds WHERE id=@hid2", new { hid2 })!;
+            Assert.Equal(("RECOVER", "P1-3", (DateTime?)null), (h.Separation, h.Location, h.ReleasedAt));
+        }
+        Assert.True((await _mes.RecoverHoldAsync(hid2, "조민경", "팔레트에서 뺌")).Ok);
+    }
+
+    // ═════════════ R1 로트 활성화 회신안 (2026-11-18): line/mes/lot/activate → mes/line/lot/activate/result ═════════════
+    private List<JsonObject> LotResults() => _out.Cmds("mes/line/lot/activate/result");
+
+    private async Task Activate(object body) { Adv(0.5); await _mes.HandleAsync("line/mes/lot/activate", JsonSerializer.Serialize(body)); }
+
+    [Fact]
+    public async Task Lot_activate_draft_topic_checks_lot_recipe_and_cmd_id()
+    {
+        var pend = J(await _mes.StartLotAsync(null, 10, "조민경", "web-1")).Str("lot_no")!;
+        var next = _out.Cmds("mes/lot")[^1]["next_lot"]!.AsObject();   // 대기 로트 + 고정 레시피
+        Assert.Equal(pend, next.Str("lot_no"));
+        var rid = next["recipe"]!["id"]!.GetValue<int>();
+        var ver = next["recipe"]!["version"]!.GetValue<int>();
+
+        await Activate(new { cmdId = "W-LOT-001", cmd = "ACTIVATE_LOT", lotNo = pend, recipeId = rid });   // 버전 빠짐
+        Assert.Equal(("ERR", "MISSING_FIELD"), (LotResults()[^1].Str("status"), LotResults()[^1].Str("reason")));
+        await Activate(new { cmdId = "W-LOT-002", cmd = "ACTIVATE_LOT", lotNo = pend, recipeId = rid, recipeVersion = ver + 1 });   // 장비에 다른 버전 적용됨
+        Assert.Equal(("ERR", "RECIPE_VERSION_MISMATCH"), (LotResults()[^1].Str("status"), LotResults()[^1].Str("reason")));
+        using (var t = T()) Assert.Equal("PENDING", t.One<Lot>("SELECT * FROM lots WHERE lot_no=@pend", new { pend })!.Status);
+
+        await Activate(new { cmdId = "W-LOT-003", cmd = "ACTIVATE_LOT", lotNo = pend, recipeId = rid, recipeVersion = ver });
+        var ok = LotResults()[^1];
+        Assert.Equal(("W-LOT-003", "DONE", pend, rid, ver), (ok.Str("cmdId"), ok.Str("status"), ok.Str("lotNo"), ok.Int("recipeId"), ok.Int("recipeVersion")));
+        Assert.Empty(On("mes/line/reply", "LOT_ACTIVATED"));   // 새 토픽으로 온 요청은 새 토픽으로만 답함
+        Assert.Equal(pend, _out.Cmds("mes/lot")[^1].Str("lot_no"));
+        Assert.Null(_out.Cmds("mes/lot")[^1]["next_lot"]);
+
+        await Activate(new { cmdId = "W-LOT-003", cmd = "ACTIVATE_LOT", lotNo = pend, recipeId = rid, recipeVersion = ver });   // 재전송 → 같은 결과
+        Assert.Equal(("DONE", true), (LotResults()[^1].Str("status"), LotResults()[^1].Bool("again")));
+        await Activate(new { cmdId = "W-LOT-003", cmd = "ACTIVATE_LOT", lotNo = "L-OTHER", recipeId = rid, recipeVersion = ver });   // 같은 ID, 다른 내용 → 거절
+        Assert.Equal(("ERR", "CMD_ID_CONFLICT"), (LotResults()[^1].Str("status"), LotResults()[^1].Str("reason")));
+        using var t2 = T();
+        Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM lots WHERE status='RUN'"));
+        Assert.All(_out.Sent.Where(s => s.Topic == "mes/line/lot/activate/result"), s => Assert.False(s.Retain));
+    }
+
+    // ═════════════ R7 PR #24 검토 (2026-11-19): 시험 설정에서만 열리는 것 ═════════════
+    [Fact]
+    public async Task Test_only_buttons_refused_without_test_mode()
+    {
+        _o.TestMode = false;
+        J(await _mes.StartLotAsync(null, 10, "조민경", "web-1"));
+        Assert.False(J(await _mes.ActivatePendingLotAsync("web")).Bool("ok"));      // '시험: 바로 적용'
+        Assert.False(J(await _mes.ManualDispatchAsync("A")).Bool("ok"));           // MES 직접 A/B 교환
+        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });       // 자동 배차도 안 함
+        Assert.DoesNotContain(_out.Cmds("agv/dispatch/cmd"), c => c.Str("cmd") == "DISPATCH");
+        _o.TestMode = true;
+        Assert.True(J(await _mes.ActivatePendingLotAsync("web")).Bool("ok"));
     }
 }

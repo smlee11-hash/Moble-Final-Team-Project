@@ -10,6 +10,9 @@ public sealed class MesOptions
     public AgvOptions Agv { get; set; } = new();
     public CompatOptions Compat { get; set; } = new();
     public double KpiPublishIntervalS { get; set; } = 1.0;
+    /// <summary>가짜 장치 시험(run_fake_line) 때만 true. true일 때만 열리는 것:
+    /// 로트 '시험: 바로 적용', MES 웹·자동 배차(A/B 도크로 직접 보내는 교환) — R1 도크 허가가 연결될 때까지 (R7 PR #24 검토 2026-11-19)</summary>
+    public bool TestMode { get; set; } = false;
 }
 
 /// <summary>R1↔R6 연동규격 초안으로 토픽·필드 이름을 바꾼 뒤에도, 예전 이름을 쓰는 쪽과 시험할 수 있게</summary>
@@ -17,6 +20,9 @@ public sealed class CompatOptions
 {
     /// <summary>true면 응답·명령을 예전 토픽(mes/reply, line/cmd)에도 같이 보냄. 받는 쪽은 항상 예전·새 토픽 둘 다 구독</summary>
     public bool LegacyTopics { get; set; } = true;
+    /// <summary>true면 배차 프로그램이 SWAP_* 응답을 예전 토픽(mes/line/reply)에도 같이 보냄.
+    /// R1이 agv/line/reply 로 옮기면 false (R1 도크 허가 협의안 2026-11-19)</summary>
+    public bool SwapOnMesTopic { get; set; } = true;
 }
 
 public sealed class MqttOptions
@@ -82,4 +88,8 @@ public sealed class AgvOptions
     public bool Enabled { get; set; } = true;
     /// <summary>agv/state가 이 시간(s) 넘게 안 오면 STATE? 에 UNKNOWN</summary>
     public double StateStaleS { get; set; } = 30.0;
+    /// <summary>true면 AGV를 A/B 도크로 보내기 전에 R1 도크 사용 허가(DOCK_ACCESS_REQUEST → granted:true)를 받음</summary>
+    public bool DockPermitRequired { get; set; } = true;
+    /// <summary>도크 허가 응답이 없거나 거절되면 이 시간(s) 뒤 새 요청 ID로 다시 요청</summary>
+    public double DockRetryS { get; set; } = 10.0;
 }
