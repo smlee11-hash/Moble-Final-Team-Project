@@ -113,7 +113,7 @@ public sealed partial class StartLotService : ObservableObject
     /// <summary>착수 기능을 씀 (Line:StartLotEnabled, 기본 = 가짜 라인일 때만). false면 START_LOT을 절대 보내지 않음.</summary>
     public bool Enabled { get; }
 
-    /// <summary>ERR·미확인 뒤 대기 로트가 없어져 [착수]를 누를 수 없음 → 다시 켜야 잠금이 풀린다는 안내.</summary>
+    /// <summary>ERR·미확인 뒤 대기 로트가 없어져 [착수]를 누를 수 없음 → 잠금 안내 (가짜 라인 시험 전용, 실제 연동 때 R1 복구 신호로 해제 — 후속).</summary>
     public bool ShowLockedNote => Phase is StartLotPhase.Rejected or StartLotPhase.Unconfirmed && _store.State?.NextLot is null;
 
     /// <summary>[착수] 버튼·잠금 등 계산 값이 바뀜 (화면이 버튼을 다시 계산).</summary>
