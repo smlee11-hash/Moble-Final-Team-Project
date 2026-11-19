@@ -1,0 +1,90 @@
+name: CI 마킹
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'marking/**'
+      - 'pytest.ini'
+      - '.github/workflows/ci-marking.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  push:
+    branches: [main]
+    paths:
+      - 'marking/**'
+      - 'pytest.ini'
+      - '.github/workflows/ci-marking.yml'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  marking-linux:
+    name: 마킹 설치·시험 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: marking/requirements.txt
+
+      - name: Qt 라이브러리 설치
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1
+
+      - name: 새 가상환경에 의존성 설치
+        run: |
+          python -m venv "$RUNNER_TEMP/marking-venv"
+          "$RUNNER_TEMP/marking-venv/bin/python" -m pip install -r marking/requirements.txt
+
+      - name: 문법 검사
+        run: '"$RUNNER_TEMP/marking-venv/bin/python" -m compileall -q marking'
+
+      - name: 마킹 모듈 불러오기
+        working-directory: marking
+        run: '"$RUNNER_TEMP/marking-venv/bin/python" -c "import main, mqtt_virtual"'
+
+      - name: 마킹 시험
+        working-directory: marking
+        run: |
+          "$RUNNER_TEMP/marking-venv/bin/python" -m pip install pytest==9.2.0
+          "$RUNNER_TEMP/marking-venv/bin/python" -m pytest tests
+
+  marking-windows:
+    name: 마킹 새로 설치 (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: marking/requirements.txt
+
+      # 설치_실행.cmd와 같은 Python 선택. 화면과 장비는 시작하지 않는다.
+      - name: 새 가상환경에 설치하고 모듈 불러오기
+        shell: pwsh
+        working-directory: marking
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP 'marking-venv'
+          py -3.12 -m venv $venv
+          $python = Join-Path $venv 'Scripts\python.exe'
+          & $python -m pip install -r requirements.txt
+          & $python -c "import main, mqtt_virtual"
