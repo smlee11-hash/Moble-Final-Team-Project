@@ -1,5 +1,5 @@
 @echo off
-rem Camera test program - live judging, pixel size, answer check, threshold sliders
+rem Camera test program - live inspection, detection records, pixel size and threshold sliders
 rem (ASCII only: cmd misreads Korean text in .bat files)
 cd /d "%~dp0.."
 if not exist "inspection\.venv\Scripts\python.exe" goto novenv

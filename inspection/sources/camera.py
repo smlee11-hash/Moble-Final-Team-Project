@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 
@@ -43,17 +44,26 @@ class CameraSource(FrameSource):
                           (cv2.CAP_PROP_FPS, "fps"), (cv2.CAP_PROP_GAIN, "gain")):
             if self.c.get(key) is not None:
                 cap.set(prop, float(self.c[key]))
-        if self.c.get("exposure") is not None:
-            # 값의 뜻은 드라이버마다 다름 (DirectShow: 2의 거듭제곱 초, 예 -8 ≈ 3.9 ms). TODO: 실물에서 확인
-            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
-            cap.set(cv2.CAP_PROP_EXPOSURE, float(self.c["exposure"]))
+        backend_name = cap.getBackendName()
+        exposure = self.c.get("exposure")
+        exposure_set = False
+        if exposure is not None:
+            # DirectShow는 수동 모드에 0을 사용하며 노출 단위는 log2(초)다.
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.0 if backend_name == "DSHOW" else 0.25)
+            exposure_set = cap.set(cv2.CAP_PROP_EXPOSURE, float(exposure))
         ok, img = cap.read()
         if not ok or img is None:
             cap.release()
             raise SourceError(f"카메라 {self.index}번이 열렸지만 영상이 들어오지 않습니다. 해상도·fps 설정을 낮추거나 "
                               f"backend 를 msmf 로 바꿔 보세요.")
         self.actual = {"width": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), "height": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-                       "fps": round(cap.get(cv2.CAP_PROP_FPS), 1)}
+                       "fps": round(cap.get(cv2.CAP_PROP_FPS), 1), "backend": backend_name}
+        if exposure is not None:
+            reported = cap.get(cv2.CAP_PROP_EXPOSURE)
+            applied = exposure_set and math.isclose(reported, float(exposure), abs_tol=1e-3)
+            self.actual.update(exposure_requested=exposure, exposure_reported=reported, exposure_applied=applied)
+            if applied and backend_name == "DSHOW":
+                self.actual["exposure_ms"] = 1000 * 2.0 ** reported
         self.cap = cap
         self._stop.clear()
         self._thread = threading.Thread(target=self._grab_loop, name="camera-grab", daemon=True)
