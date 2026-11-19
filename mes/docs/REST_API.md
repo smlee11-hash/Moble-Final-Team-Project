@@ -6,7 +6,7 @@
 
 | 메서드 | 주소 | 설명 |
 |---|---|---|
-| GET | `/api/health` | MQTT·DB 연결, 설비별 마지막 응답(초), AGV 상태, `dispatcher`(배차 프로그램 상태)·`dispatcher_online` |
+| GET | `/api/health` | MQTT·DB 연결, 설비별 마지막 응답(초), AGV 상태, `dispatcher`(배차 프로그램 상태)·`dispatcher_online`, `test_mode`(시험 설정) |
 | GET | `/api/kpi?lot={id}` | KPI 전체 (lot 생략 = 진행 중 로트). 아래 예시 |
 | GET | `/api/discs?lot=&result=NG&limit=100` | 원판 목록 (최신순) |
 | GET | `/api/discs/{번호}` | **"7번 원판 어떻게 됐어?"** → `story`(한 문장), `disc`, `timeline`, `history`, `alarms` |
@@ -28,14 +28,14 @@
 |---|---|---|---|
 | POST | `/api/lots` | `{"recipeId":1,"qty":20,"operator":"조민경","reqId":"web-1"}` | **다음 로트 예약** (적용 대기, 레시피 버전 고정). 같은 `reqId` 재요청 = 같은 예약. 실제 적용은 R1 `LOT_ACTIVATE` |
 | POST | `/api/lots/pending/cancel` | – | 예약 취소 |
-| POST | `/api/lots/pending/activate` | `{"by":"web"}` | R1 없이 시험할 때만: 예약 로트 바로 적용 |
+| POST | `/api/lots/pending/activate` | `{"by":"web"}` | 시험 설정(`TestMode: true`)일 때만: R1 없이 예약 로트 바로 적용. 아니면 `ok:false` |
 | POST | `/api/lots/current/end` | – | 현재 로트 종료 |
 | POST | `/api/recipes` | `{"name":"STD","belt_speed_mm_s":50,"ideal_cycle_s":12,"note":"..."}` | 레시피 새 버전 |
 | POST | `/api/alarms/{id}/ack` | `{"by":"작업자"}` | 알람 확인 (라인 알람은 라인에 `ALARM_ACK` 요청) |
 | POST | `/api/holds/{id}/release` | `{"by":"조민경","note":"조명 조정"}` | 보류 해제 → `RELEASE_FEED` / `RELEASE_DISC` |
-| POST | `/api/holds/{id}/recovered` | `{"by":"조민경","note":"재검 책상"}` | 실물 재검: 분리됐거나 회수 대상인 원판을 가져감 (해제 명령 없음) |
+| POST | `/api/holds/{id}/recovered` | `{"by":"조민경","note":"재검 책상"}` | 실물 재검: 분리 완료 또는 최종 적재·수거 위치가 확인된 회수 대상만 받음 (그 밖에는 `ok:false`, 해제 명령 없음) |
 | POST | `/api/discs/pass/{id}/lot` | `{"lotNo":"L-251118-1000","by":"조민경"}` | 귀속 확인 필요 원판을 확인한 로트에 붙임 |
-| POST | `/api/agv/dispatch` | `{"dock":"A"}` | AGV 교환 수동 요청 → 배차 프로그램에 `agv/dispatch/cmd` DISPATCH (`msg`에 결과 안내) |
+| POST | `/api/agv/dispatch` | `{"dock":"A"}` | 시험 설정(`TestMode: true`)일 때만: AGV 교환 요청 → 배차 프로그램에 `agv/dispatch/cmd` DISPATCH. 아니면 `ok:false` (실제 교체는 R1 교체 요청) |
 | POST | `/api/pallets/return` | `{"pallet":"P1"}` | 반출 팔레트 반납 → 배차 프로그램에 RETURN_PALLET |
 
 ## `/api/discs/7` 예시

@@ -40,6 +40,7 @@ public static class Api
                 mqtt = mes.MqttConnected, db = dbOk, db_name = db.Describe, received = mes.Received,
                 last_seen_s = mes.LastSeen.ToDictionary(kv => kv.Key, kv => Math.Round((now - kv.Value).TotalSeconds, 1)),
                 agv = mes.AgvState, agv_state = mes.AgvStateCode(), dispatcher = mes.DispatchState, dispatcher_online = mes.DispatcherOnline(),
+                test_mode = opt.TestMode,   // 시험 설정: 로트 '시험: 바로 적용'·AGV 교환 버튼은 이때만
                 time = Fmt.Iso(now),
             }, Json.Opts);
         });

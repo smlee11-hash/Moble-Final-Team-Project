@@ -182,6 +182,8 @@ public sealed class Db
             ("lots", "reserved_at", dt), ("lots", "req_id", "VARCHAR(40)"), ("lots", "activate_cmd_id", "VARCHAR(40)"),
             ("discs", "cycle_id", "VARCHAR(40)"), ("discs", "recipe_version", "INT"), ("discs", "lot_check", "VARCHAR(20)"),
             ("holds", "separation", "VARCHAR(20)"), ("holds", "location", "VARCHAR(40)"), ("holds", "recovered_at", dt), ("holds", "recovered_by", "VARCHAR(30)"),
+            // R1 도크 허가 협의안 (2026-11-19): 진입 전 R1 도크 사용 허가
+            ("agv_tasks", "permit", "VARCHAR(12)"), ("agv_tasks", "permit_req", "VARCHAR(40)"), ("agv_tasks", "permit_at", dt),
         ];
         foreach (var (t, col, type) in add)
         {

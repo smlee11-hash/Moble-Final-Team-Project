@@ -63,6 +63,10 @@ client.DisconnectedAsync += _ =>
 
 Console.WriteLine($"\n  AGV 배차 프로그램 · DB: {db.Describe} · MQTT: {opt.Mqtt.Host}:{opt.Mqtt.Port} ({opt.Mqtt.ClientId})");
 Console.WriteLine("  MES 웹을 다시 켜도 이 창이 켜져 있으면 AGV 작업은 계속됩니다. 끝내려면 Ctrl+C\n");
+if (disp.Paused)
+    Console.WriteLine("  ⚠ 끝나지 않은 AGV 작업이 남아 있어 일시정지로 시작합니다.\n    차량·팔레트 위치를 확인한 뒤 WPF에서 [재개]하기 전에는 AGV 명령을 보내지 않습니다.\n");
+if (!opt.Agv.DockPermitRequired && !opt.TestMode) Console.WriteLine("  ⚠ DockPermitRequired=false 는 시험 설정(TestMode)에서만 통합니다 → R1 도크 허가를 받습니다\n");
+if (opt.TestMode) Console.WriteLine("  [시험 설정] MES 웹·자동 교환(DISPATCH)을 받습니다. 실제 라인에서는 TestMode=false\n");
 
 var connector = Task.Run(async () =>
 {
@@ -77,8 +81,7 @@ var connector = Task.Run(async () =>
                 var sub = factory.CreateSubscribeOptionsBuilder();
                 foreach (var t in Topics.DispatcherSubscriptions) sub.WithTopicFilter(f => f.WithTopic(t).WithAtLeastOnceQoS());
                 await client.SubscribeAsync(sub.Build(), ct);
-                disp.MqttConnected = true;
-                await disp.OnConnectedAsync();
+                await disp.OnConnectedAsync();   // 여기서 MqttConnected=true (끝나지 않은 작업이 있으면 먼저 일시정지)
                 Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] MQTT 연결 {opt.Mqtt.Host}:{opt.Mqtt.Port}");
                 delay = 1;
             }
@@ -98,7 +101,9 @@ var sender = Task.Run(async () =>
     {
         await foreach (var (topic, payload, retain) in outbox.Queue.Reader.ReadAllAsync(ct))
         {
-            while (!client.IsConnected && !ct.IsCancellationRequested) await Task.Delay(300, ct);
+            // 다시 붙은 뒤 일시정지 판단(OnConnectedAsync)이 끝나야 보냄
+            while ((!client.IsConnected || !disp.MqttConnected) && !ct.IsCancellationRequested) await Task.Delay(300, ct);
+            if (!disp.AllowOut(topic, payload)) { Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] 일시정지 중이라 AGV SWAP 보내지 않음 (재개하면 다시 보냄): {payload}"); continue; }
             try { await client.PublishAsync(Msg(topic, payload, retain), ct); }
             catch (Exception ex) when (!ct.IsCancellationRequested) { Console.WriteLine($"발행 실패 {topic}: {ex.Message}"); }
             if (topic is Topics.AgvCmd) Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] → agv/cmd {payload}");

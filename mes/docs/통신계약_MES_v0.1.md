@@ -1,6 +1,6 @@
 # MES 통신 계약 v0.1 (MQTT)
 
-> 2팀 최종 프로젝트 · 2026-11-12 · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
+> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-19) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
 > 기준: 시스템구조 제안 v0.2 3-1절(토픽 초안), 신호표 v0.3(이벤트 이름), 상태기계 v0.1(도크·설비 상태)
 > 모든 메시지는 **JSON 한 줄, UTF-8**. `ts`(ISO 8601, 밀리초)는 되도록 넣어 주세요 → 재전송 중복을 MES가 걸러 냅니다.
 
@@ -19,10 +19,16 @@
 | `agv/dispatch/cmd` | MES 웹·WPF → 배차 프로그램 | | `DISPATCH`·`RETURN_PALLET`·`PAUSE`·`RESUME`·`STATUS?` (미정 / 담당 R6·R7 확인) |
 | `agv/dispatch/reply` | 배차 프로그램 → 요청한 쪽 | | `{"cmdId","ok","msg"}` (미정 / 담당 R6·R7 확인) |
 | `agv/dispatch/event` | 배차 프로그램 → MES | | 작업 진행·반출·알람 알림 → MES가 화면·원판 상태 갱신 |
-| `agv/dispatch/state` | 배차 프로그램 → 모두 | ✓ | `online`·`agv_state`·`paused`·대기 수, 5초마다 · Last Will `online:false` |
+| `agv/dispatch/state` | 배차 프로그램 → 모두 | ✓ | `online`·`agv_state`·`paused`·`pause_reason`·대기 수, 5초마다 · Last Will `online:false` |
+| `line/agv/cmd` | R1 → 배차 프로그램 | | `SWAP_REQUEST`·`SWAP_STATUS?` (R1 협의안 2026-11-19. 옮기는 동안 `line/mes/cmd`도 받음) |
+| `agv/line/reply` | 배차 프로그램 → R1 | | `SWAP_ACK`·`SWAP_PROGRESS`·`SWAP_DONE`·`SWAP_ERR` (옮기는 동안 `mes/line/reply`에도 같이) |
+| `agv/line/dock/request` | 배차 프로그램 → R1 | | `DOCK_ACCESS_REQUEST` 도크 사용 허가 요청 |
+| `line/agv/dock/reply` | R1 → 배차 프로그램 | | `DOCK_ACCESS_RESULT` (`granted`, 거절 시 `reason`) |
+| `line/mes/lot/activate` | R1 → MES | | `ACTIVATE_LOT` 로트 활성화 요청 (R1 회신안 2026-11-18. 옮기는 동안 `line/mes/cmd`의 `LOT_ACTIVATE`도 받음) |
+| `mes/line/lot/activate/result` | MES → R1 | | `status` `DONE` / `ERR` |
 | `mes/disc/{번호}` | MES → WPF | ✓ | 원판 하나의 최신 이력 |
 | `mes/kpi` | MES → WPF | ✓ | 수율·UPH·OEE·파레토 등 |
-| `mes/lot` | MES → WPF·라인 | ✓ | 현재 로트 + **고정된 레시피** |
+| `mes/lot` | MES → WPF·라인 | ✓ | 현재 로트 + **고정된 레시피** + 대기 로트 `next_lot` (없으면 `null`. 예전 이름 `next`도 당분간 같이) |
 | `mes/alarms/active` | MES → WPF | ✓ | 진행 중 알람 목록 |
 | `mes/pallets` | MES → WPF·라인 | ✓ | 도크·팔레트·칸 맵, AGV 배차 |
 | `mes/status` | MES → 모두 | ✓ | `online/offline` (Last Will) |
@@ -109,6 +115,39 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 - **ACK가 3초 안에 없으면 MES가 같은 번호로 1회 재전송** → 또 없으면 `AGV_COMM_LOST` 알람. AGV는 같은 번호를 두 번 실행하지 않아야 함
 - 상태 (`agv/state`, 유지): `{"state":"IDLE|BUSY|ALARM|CHARGING","pos":"도크 A","battery":85}`
 - 인터록 ⑧(그 도크로 가는 로봇 작업 없음)은 라인이 `PALLET_FULL`을 보낼 때 이미 **도크 예약**으로 보장 → MES는 `PALLET_FULL`을 받은 뒤에만 배차
+
+### 5-1. R1 도크 사용 허가 (R1 협의안 2026-11-19)
+
+배차 프로그램은 AGV를 A/B 도크로 보내기 **전에** R1의 허가를 받습니다. 예비 빈 팔레트가 없으면 허가를 묻지 않고 기다립니다.
+
+```json
+{"type":"DOCK_ACCESS_REQUEST","requestId":"dock-swap-009-1","jobId":"swap-009","dock":"A"}
+{"type":"DOCK_ACCESS_RESULT","requestId":"dock-swap-009-1","jobId":"swap-009","dock":"A","granted":true}
+```
+- 기다리는 동안 R1에 `SWAP_PROGRESS` `stage:"WAITING_DOCK_ACCESS"` (거절이면 `reason`도)
+- 거절·응답 없음 → 10초(`Agv.DockRetryS`) 뒤 **새 요청 ID**(`-2`, `-3` …)로 다시 요청. 거절이면 `AGV_DOCK_WAIT` 경고
+- 마지막 요청 ID·작업 ID·도크가 모두 맞는 응답만 반영 (지난 요청의 늦은 허가, 다른 도크는 무시)
+- 같은 `jobId`에 다른 도크로 `SWAP_REQUEST`가 오면 `SWAP_ERR` `reason:"JOB_ID_DOCK_MISMATCH"`
+- 지금은 **첫 진입 한 번만** 허가를 받음. 만재 반출 뒤 빈 팔레트를 놓으러 다시 들어갈 때의 허가는 AGV 명령을 둘로 나눠야 해서 미정 / 담당 R1·R6 확인
+
+### 5-2. 일시정지·재시작·재연결 (R7 PR #24 검토 2026-11-19)
+
+- 일시정지 중에는 AGV에 **아무 명령도 보내지 않음** (새 작업, ACK 재전송, 도크 허가 요청 모두)
+- 배차 프로그램이 다시 켜졌는데 끝나지 않은 작업이 있으면 **일시정지로 시작** (`pause_reason:"RESTART"`), 브로커에 다시 연결됐는데 끝나지 않은 작업이 있으면 일시정지 (`"RECONNECT"`). 둘 다 `AGV_NEED_CHECK` 알람
+- 브로커가 끊기기 직전 발행 대기열에 남아 있던 SWAP도 일시정지 중에는 보내지 않음 (재개 뒤 같은 번호로 다시 보냄)
+- R1 도크 허가는 기본 켬(`Agv.DockPermitRequired: true`). 끄는 설정은 `TestMode: true`일 때만 통함
+- 풀리는 것은 작업자 `RESUME`(WPF)뿐. 재개하면 도크 허가는 새로 받고, ACK를 못 받은 작업은 그때부터 다시 3초 기다린 뒤 1회 재전송
+- MES 웹 [교환]·자동 배차(`DISPATCH`)는 **시험 설정(`TestMode: true`)에서만**. 실제 교체는 R1 `SWAP_REQUEST`로
+
+### 5-3. 로트 활성화 (R1 회신안 2026-11-18)
+
+```json
+{"cmdId":"W-LOT-002","cmd":"ACTIVATE_LOT","lotNo":"L-002","recipeId":1,"recipeVersion":3}
+{"cmdId":"W-LOT-002","status":"DONE","lotNo":"L-002","recipeId":1,"recipeVersion":3}
+```
+- 로트·레시피 ID·버전이 대기 로트(`next_lot`)와 같아야 함. 기존 로트 종료 + 새 로트 활성화를 한 번에 저장한 뒤 `DONE`, 그다음 `mes/lot` 발행
+- `ERR` `reason`: `MISSING_FIELD` · `NO_PENDING_LOT` · `LOT_MISMATCH` · `RECIPE_MISMATCH` · `RECIPE_VERSION_MISMATCH` · `CMD_ID_CONFLICT`(같은 ID에 다른 내용)
+- 같은 ID·같은 내용 재전송 → 다시 활성화하지 않고 `DONE` + `again:true`
 
 ## 6. 확인이 필요한 것 (회의 안건)
 

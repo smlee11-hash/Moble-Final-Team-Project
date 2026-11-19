@@ -31,7 +31,7 @@ erDiagram
 | `equipment_states` | 설비 상태 구간 | equip, state, **e10**, started_at, ended_at | SEMI E10 분류 → 가동률·OEE |
 | `pallets` | 팔레트 | code, dock, status, trips | 도크 맵 |
 | `pallet_slots` | 칸 적재 이력 | pallet_id, slot_no, disc_id, placed_at, emptied_at | `emptied_at IS NULL` = 지금 그 칸에 있음 |
-| `agv_tasks` | AGV 배차 (배차 프로그램이 기록) | **cmd_id(UNIQUE, A7)**, dock, full/spare, trigger_src, status, retries, req_id | 명령 번호로 ACK·재전송·중복 실행 방지 |
+| `agv_tasks` | AGV 배차 (배차 프로그램이 기록) | **cmd_id(UNIQUE, A7)**, dock, full/spare, trigger_src, status, retries, req_id, permit·permit_req·permit_at | 명령 번호로 ACK·재전송·중복 실행 방지, R1 도크 사용 허가(마지막 요청 ID) |
 | `holds` | SPC 보류 · 원판 보류 | rule_name, die, disc_ids, triggered_at, released_by, separation, location, recovered_at/by | 누가 왜 풀었는지, 실물 재검 분리·회수까지 남김 |
 
 ## 자주 쓰는 SQL

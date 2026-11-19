@@ -6,6 +6,7 @@
 // MES가 보내는 명령에도 반응: HOLD_FEED(공급 멈춤) / RELEASE_FEED / HOLD_DISC·RELEASE_DISC(원판 하나) / ALARM_ACK, agv/cmd SWAP.
 // AGV 교체(SWAP_REQUEST 응답·agv/cmd)는 배차 프로그램(agv/dispatcher)이 맡으므로 MES와 배차 프로그램을 둘 다 켜고 실행.
 // R1처럼: 이벤트마다 eventId → MES의 EVENT_SAVED가 3초 안에 안 오면 같은 ID로 재전송, 시작 때 STATE?, 만재 후 SWAP_REQUEST → SWAP_DONE을 받고 도크 재사용.
+// 교체 요청은 line/agv/cmd → 배차 프로그램, 답은 agv/line/reply. 배차 프로그램의 도크 사용 허가 요청(agv/line/dock/request)에는 바로 허가.
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
@@ -203,9 +204,16 @@ sealed class FakeLine(Args a)
     {
         JsonObject p;
         try { p = JsonNode.Parse(body) as JsonObject ?? []; } catch { return; }
-        if (topic is "mes/line/reply" or "mes/line/event/result")
+        if (topic == "agv/line/dock/request" && !a.AgvOnly)   // --agv-only = 진짜 라인(R1)이 허가함
+        {   // R1 도크 사용 허가 (R1 도크 허가 협의안 2026-11-19): 가짜 라인은 로봇이 늘 비켜 있다고 보고 바로 허가
+            Console.WriteLine($"  ⇄ 도크 {p["dock"]} 사용 허가 요청 {p["requestId"]} → 허가");
+            await Pub("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = p["requestId"]?.ToString(), jobId = p["jobId"]?.ToString(), dock = p["dock"]?.ToString(), granted = true, ts = Ts() });
+            return;
+        }
+        if (topic is "mes/line/reply" or "mes/line/event/result" or "agv/line/reply")
         {
             var type = p["type"]?.ToString();
+            if (topic == "mes/line/reply" && type?.StartsWith("SWAP_") == true) return;   // 교체 응답은 배차 프로그램의 agv/line/reply 로 받음 (같은 내용이 옮기는 동안 두 토픽에 옴)
             switch (type)
             {
                 case "EVENT_SAVED" or "EVENT_CONFLICT":
@@ -218,7 +226,7 @@ sealed class FakeLine(Args a)
                 case "EVENT_FAILED": Console.WriteLine($"  ! {p["eventId"]} 저장 실패: {p["reason"]} → 보관 후 재전송"); break;
                 case "STATE": _stateWait?.TrySetResult(p); break;
                 case "SWAP_ACK": Console.WriteLine($"  ⇄ {p["jobId"]} 접수 — 도크 {p["dock"]} 교체 대기"); break;
-                case "SWAP_PROGRESS": Console.WriteLine($"  ⇄ {p["jobId"]} {p["stage"] switch { var x when x?.ToString() == "WAITING_AGV" => "AGV 대기", var x when x?.ToString() == "WAITING_EMPTY_PALLET" => "빈 팔레트 대기", var x when x?.ToString() == "FULL_REMOVED" => "만재 반출 확인", var x when x?.ToString() == "DISPATCHED" => "AGV 출발", var x => x?.ToString() }}"); break;
+                case "SWAP_PROGRESS": Console.WriteLine($"  ⇄ {p["jobId"]} {p["stage"] switch { var x when x?.ToString() == "WAITING_AGV" => "AGV 대기", var x when x?.ToString() == "WAITING_EMPTY_PALLET" => "빈 팔레트 대기", var x when x?.ToString() == "FULL_REMOVED" => "만재 반출 확인", var x when x?.ToString() == "DISPATCHED" => "AGV 출발", var x when x?.ToString() == "WAITING_DOCK_ACCESS" => "도크 허가 대기", var x => x?.ToString() }}"); break;
                 case "SWAP_DONE":
                 {
                     var dock = p["dock"]?.ToString() ?? "";
@@ -423,7 +431,7 @@ sealed class FakeLine(Args a)
                 // 로봇이 도크 작업 구역을 벗어난 뒤 교체 요청
                 var swapId = $"swap-{_boot}-{Interlocked.Increment(ref _swapSeq)}";
                 _dockBusy[full] = swapId;
-                _ = Task.Run(async () => { await Sleep(0.8); await Req(new { cmd = "SWAP_REQUEST", jobId = swapId, dock = full, ts = Ts() }); Console.WriteLine($"  ⇄ SWAP_REQUEST {swapId} {full}"); });
+                _ = Task.Run(async () => { await Sleep(0.8); await Pub("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = swapId, dock = full, ts = Ts() }); Console.WriteLine($"  ⇄ SWAP_REQUEST {swapId} {full}"); });   // R1 → 배차 프로그램
             }
         }
         else
@@ -486,6 +494,8 @@ sealed class FakeLine(Args a)
             .WithTopicFilter(t => t.WithTopic("agv/cmd").WithAtLeastOnceQoS())
             .WithTopicFilter(t => t.WithTopic("mes/pallets").WithAtLeastOnceQoS())
             .WithTopicFilter(t => t.WithTopic("mes/line/reply").WithAtLeastOnceQoS())
+            .WithTopicFilter(t => t.WithTopic("agv/line/reply").WithAtLeastOnceQoS())
+            .WithTopicFilter(t => t.WithTopic("agv/line/dock/request").WithAtLeastOnceQoS())
             .WithTopicFilter(t => t.WithTopic("mes/line/event/result").WithAtLeastOnceQoS()).Build());
         Console.WriteLine("브로커 연결됨");
         await Task.Delay(1000);

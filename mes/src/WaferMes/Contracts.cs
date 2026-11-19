@@ -22,11 +22,20 @@ public static class Topics
     public const string AgvDispatchReply = "agv/dispatch/reply";   // 배차 → 요청한 쪽: {"cmdId":"M12","ok":true,"msg":"..."}
     public const string AgvDispatchEvent = "agv/dispatch/event";   // 배차 → MES: {"type":"task"|"shipped"|"pallets"|"alarm", ...} (MES가 화면·원판 상태 갱신)
     public const string AgvDispatchState = "agv/dispatch/state";   // 배차 → 모두 (유지): {"online":true,"agv_state":"IDLE","paused":false,...}
+    // R1 ↔ 배차 프로그램 (R1 「AGV 배차 도크 허가·교체 완료 연동 협의안」 2026-11-19). QoS 1, 유지 안 함
+    public const string LineAgvCmd = "line/agv/cmd";                 // R1 → 배차: {"cmd":"SWAP_REQUEST","jobId":"swap-009","dock":"A"}
+    public const string AgvLineReply = "agv/line/reply";             // 배차 → R1: SWAP_ACK · SWAP_PROGRESS · SWAP_DONE · SWAP_ERR
+    public const string AgvLineDockRequest = "agv/line/dock/request"; // 배차 → R1: {"type":"DOCK_ACCESS_REQUEST","requestId":"dock-009-1","jobId":"swap-009","dock":"A"}
+    public const string LineAgvDockReply = "line/agv/dock/reply";    // R1 → 배차: {"type":"DOCK_ACCESS_RESULT","requestId":"dock-009-1","jobId":"swap-009","dock":"A","granted":true}
+    // R1 → MES 로트 활성화 (R1 「로트 활성화와 AGV 배차 분리 회신안」 2026-11-18). 유지 안 함
+    public const string LineMesLotActivate = "line/mes/lot/activate";            // R1 → MES: {"cmdId":"W-LOT-002","cmd":"ACTIVATE_LOT","lotNo":"L-002","recipeId":1,"recipeVersion":3}
+    public const string MesLineLotActivateResult = "mes/line/lot/activate/result"; // MES → R1: {"cmdId":"W-LOT-002","status":"DONE"|"ERR",...}
 
     /// <summary>MES가 구독. AGV 배차는 배차 프로그램이 맡으므로 agv/event는 구독하지 않음 (agv/state는 설비 상태 기록·3D 화면용)</summary>
-    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, AgvState, AgvDispatchEvent, AgvDispatchState];
-    /// <summary>배차 프로그램이 구독 (R1 교체 요청 · AGV 보고 · 배차 요청)</summary>
-    public static readonly string[] DispatcherSubscriptions = [LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
+    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, LineMesLotActivate, AgvState, AgvDispatchEvent, AgvDispatchState];
+    /// <summary>배차 프로그램이 구독 (R1 교체 요청·도크 허가 · AGV 보고 · 배차 요청).
+    /// line/req · line/mes/cmd 는 R1이 line/agv/cmd 로 옮길 때까지 같이 받음</summary>
+    public static readonly string[] DispatcherSubscriptions = [LineAgvCmd, LineAgvDockReply, LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
 
     // 발행 (MES → 라인·화면)
     public const string LineCmd = "line/cmd";          // (예전) MES → R1 명령 — Compat.LegacyTopics일 때 같이 보냄          // {"id":"M12","cmd":"HOLD_FEED"} · {"id":"M13","cmd":"HOLD_DISC","discNo":5,"runId":"run-018"}
@@ -46,10 +55,13 @@ public static class Topics
 /// <summary>R1 ↔ R6 요청 이름 중 아직 확정 전인 것 (미정 / 담당 R1 확인) — 바꾸면 여기만 고침</summary>
 public static class ReqNames
 {
-    /// <summary>R1 → MES (line/mes/cmd): 착수 확인 뒤 예약 로트 활성화 요청 {"cmd":"LOT_ACTIVATE","cmdId":"r1-77","lotNo":"L-002"}</summary>
+    /// <summary>R1 → MES (line/mes/lot/activate): 장비 적용 확인 뒤 예약 로트 활성화 요청 → 답은 mes/line/lot/activate/result 의 status DONE / ERR</summary>
+    public const string ActivateLot = "ACTIVATE_LOT";
+    /// <summary>(예전 R6 제안 — R1이 옮길 때까지 같이 받음) line/mes/cmd 의 LOT_ACTIVATE → mes/line/reply 의 LOT_ACTIVATED / LOT_ERR</summary>
     public const string LotActivate = "LOT_ACTIVATE";
-    /// <summary>MES → R1 (mes/line/reply): 활성화 결과</summary>
     public const string LotActivated = "LOT_ACTIVATED", LotErr = "LOT_ERR";
+    /// <summary>배차 ↔ R1 도크 사용 허가</summary>
+    public const string DockAccessRequest = "DOCK_ACCESS_REQUEST", DockAccessResult = "DOCK_ACCESS_RESULT";
     /// <summary>R1 → MES (line/mes/event): 실물 재검 분리 결과 이벤트 이름</summary>
     public const string DiscSeparated = "DISC_SEPARATED", SeparateFailed = "SEPARATE_FAILED";
 }
@@ -129,6 +141,7 @@ public static class Names
         ["SPC_HOLD"] = "SPC 자동 보류(MES)", ["SPC_WARN"] = "SPC 연속 불량 경고(MES)", ["MAG_EMPTY"] = "매거진 비었음", ["NOTCH_ERR"] = "노치 방향 오차",
         ["AGV_COMM_LOST"] = "AGV 응답 없음", ["AGV_FAIL"] = "AGV 교환 실패", ["AGV_NO_SPARE"] = "예비 팔레트 없음",
         ["AGV_DEST_OCCUPIED"] = "반출 자리 참", ["ESTOP"] = "비상정지",
+        ["AGV_NEED_CHECK"] = "AGV 작업 확인 필요", ["AGV_DOCK_WAIT"] = "도크 허가 대기",
     };
 
     public static string AlarmName(string code) => AlarmText.GetValueOrDefault(code, code);

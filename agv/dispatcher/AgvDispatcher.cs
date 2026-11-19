@@ -11,8 +11,11 @@ namespace WaferAgv;
 /// <summary>
 /// AGV 배차 프로그램 (MES 웹과 따로 실행 — R1 역할 분담 v2 연동 협의안 3절).
 /// MES 웹을 다시 켜도 AGV 작업이 끊기지 않도록, 배차 판단·대기열·재전송·시간 초과를 여기서 한다.
-///  · R1 교체 요청: line/mes/cmd · line/req 의 SWAP_REQUEST / SWAP_STATUS? → mes/line/reply 로 SWAP_ACK/PROGRESS/DONE/ERR (토픽·작업 ID 그대로)
-///  · MES 웹·WPF 요청: agv/dispatch/cmd (DISPATCH · RETURN_PALLET · PAUSE · RESUME · STATUS?) → agv/dispatch/reply
+///  · R1 교체 요청: line/agv/cmd 의 SWAP_REQUEST / SWAP_STATUS? → agv/line/reply 로 SWAP_ACK/PROGRESS/DONE/ERR
+///    (R1 도크 허가 협의안 2026-11-19. 옮기는 동안 line/mes/cmd · line/req 도 받고, 답은 mes/line/reply 에도 같이 — Compat.SwapOnMesTopic)
+///  · R1 도크 사용 허가: AGV를 A/B 도크로 보내기 전 agv/line/dock/request DOCK_ACCESS_REQUEST → line/agv/dock/reply granted:true 를 받은 뒤 출발
+///  · 안전: 일시정지 중·배차 프로그램 재시작 뒤·브로커 재연결 뒤에는 작업자가 [재개]할 때까지 AGV 명령(새 작업·재전송)을 보내지 않음
+///  · MES 웹·WPF 요청: agv/dispatch/cmd (DISPATCH[시험 설정에서만] · RETURN_PALLET · PAUSE · RESUME · STATUS?) → agv/dispatch/reply
 ///  · AGV: agv/cmd 로 명령, agv/event · agv/state 를 받음
 ///  · MES에 알림: agv/dispatch/event (작업 진행·반출·알람) · agv/dispatch/state (유지, 살아 있음 표시)
 /// DB는 MES와 같은 DB를 쓴다. 배차 프로그램이 바꾸는 것: agv_tasks, 교체 중 팔레트 위치·상태, AGV 알람, AGV 이벤트 기록.
@@ -34,9 +37,12 @@ public sealed partial class AgvDispatcher
     private DateTime? _agvSeen;
 
     public JsonObject AgvState { get; private set; } = [];
-    /// <summary>일시정지 중이면 새 작업을 AGV에 보내지 않음 (진행 중 작업은 AGV에 PAUSE 명령)</summary>
+    /// <summary>일시정지 중이면 AGV에 아무 명령도 보내지 않음 (새 작업·재전송·도크 허가 요청 모두). 풀리는 것은 작업자 [재개](RESUME)뿐</summary>
     public bool Paused { get; private set; }
+    /// <summary>WPF(작업자 일시정지) · RESTART(배차 프로그램이 다시 켜졌는데 끝나지 않은 작업 있음) · RECONNECT(브로커 재연결 뒤 끝나지 않은 작업 있음)</summary>
+    public string? PauseReason { get; private set; }
     public bool MqttConnected { get; set; }
+    private int _connects;
     public DateTime Now => _now();
 
     private static readonly string[] Active = ["SENT", "ACKED", "RUNNING"];
@@ -48,7 +54,11 @@ public sealed partial class AgvDispatcher
         using var t = db.Begin();
         _seq = t.Q<string>("SELECT cmd_id FROM agv_tasks").Select(i => CmdNo().Match(i ?? "")).Where(m => m.Success)
             .Select(m => int.Parse(m.Groups[1].Value)).DefaultIfEmpty(0).Max();   // 재시작 후 명령 번호가 겹치지 않게
+        // 끝나지 않은 작업이 남아 있으면 일시정지로 시작: 작업자가 차량·팔레트를 확인하고 [재개]하기 전에는 이전 SWAP을 다시 보내지 않음
+        if (t.Scalar<long?>("SELECT id FROM agv_tasks WHERE status IN @Open LIMIT 1", new { Open }) != null) { Paused = true; PauseReason = "RESTART"; }
     }
+
+    private static readonly string[] Open = ["QUEUED", "WAIT_SPARE", "SENT", "ACKED", "RUNNING"];
 
     private string NextCmdId() => $"A{++_seq}";
     private void Later(string topic, object body, bool retain = false) => _after.Add((topic, body, retain));
@@ -87,7 +97,7 @@ public sealed partial class AgvDispatcher
     private void Process(string topic, JsonObject p)
     {
         var now = Now;
-        if (topic is Topics.LineReq or Topics.LineMesCmd)
+        if (topic is Topics.LineAgvCmd or Topics.LineReq or Topics.LineMesCmd)
         {
             var r = ReqOf(p);
             switch ((r.Str("type") ?? "").ToUpperInvariant())
@@ -111,6 +121,7 @@ public sealed partial class AgvDispatcher
             AgvState = p;
         }
         else if (topic == Topics.AgvDispatchCmd) OnCmd(p, now);
+        else if (topic == Topics.LineAgvDockReply) OnDockReply(p, now);
         PublishState(force: false);
     }
 
@@ -150,7 +161,7 @@ public sealed partial class AgvDispatcher
     private static string Trunc(string s, int n) => s.Length > n ? s[..n] : s;
 
     // ───────────────────────── 응답·알림 ─────────────────────────
-    /// <summary>R1에 교체 진행 보고 (MES가 하던 것과 같은 토픽·이름: jobId·cmdId·stage + 예전 이름 swapId·step)</summary>
+    /// <summary>R1에 교체 진행 보고: agv/line/reply (jobId·cmdId·stage + 예전 이름 swapId·step). R1이 옮길 때까지 mes/line/reply 에도</summary>
     private void Reply(string type, params (string K, JsonNode? V)[] kv)
     {
         var o = new JsonObject { ["type"] = type };
@@ -160,7 +171,8 @@ public sealed partial class AgvDispatcher
         if (type == "SWAP_PROGRESS") Mirror("step", "stage");
         o["ts"] = Fmt.IsoMs(Now);
         o["from"] = "agv-dispatcher";
-        Later(Topics.MesLineReply, o);
+        Later(Topics.AgvLineReply, o);
+        if (O.Compat.SwapOnMesTopic) Later(Topics.MesLineReply, o.DeepClone());
         if (O.Compat.LegacyTopics) Later(Topics.MesReply, o.DeepClone());
     }
 
@@ -219,7 +231,7 @@ public sealed partial class AgvDispatcher
         catch { /* DB 잠깐 안 됨 */ }
         return new JsonObject
         {
-            ["online"] = true, ["agv_state"] = AgvStateCode(), ["paused"] = Paused, ["active"] = active, ["queue"] = queue,
+            ["online"] = true, ["agv_state"] = AgvStateCode(), ["paused"] = Paused, ["pause_reason"] = PauseReason, ["active"] = active, ["queue"] = queue,
             ["agv"] = AgvState.DeepClone(), ["ts"] = Fmt.IsoMs(Now),
         };
     }
@@ -228,7 +240,7 @@ public sealed partial class AgvDispatcher
     private void PublishState(bool force)
     {
         var s = StateBody();
-        var sig = $"{s["agv_state"]}|{s["paused"]}|{s["active"]}|{s["queue"]}";
+        var sig = $"{s["agv_state"]}|{s["paused"]}|{s["pause_reason"]}|{s["active"]}|{s["queue"]}";
         if (!force && sig == _stateSig && (Now - _stateAt).TotalSeconds < 5) return;
         _stateSig = sig;
         _stateAt = Now;
@@ -259,6 +271,8 @@ public sealed partial class AgvDispatcher
             {
                 var dock = p.Str("dock")?.ToUpperInvariant();
                 if (O.Line.Kind(dock) != "LINE") { Fail("INVALID_DOCK", "라인 도크(A/B)만 교환할 수 있음"); break; }
+                // R7 PR #24 검토 (2026-11-19): MES가 A/B 도크로 직접 보내는 교환(웹 버튼·자동)은 가짜 장치 시험에서만. 실제 교체는 R1 SWAP_REQUEST로
+                if (!O.TestMode) { Fail("TEST_ONLY", "MES 직접 교환은 시험 설정(TestMode)에서만 — 실제 교체는 R1 교체 요청으로"); break; }
                 if (!O.Agv.Enabled) { Fail("AGV_NOT_CONFIGURED", "AGV 미연동 (설정 Agv.Enabled=false)"); break; }
                 using var t = Db.BeginWrite();
                 var task = DispatchSwap(t, dock!, (p.Str("trigger") ?? "MANUAL").ToUpperInvariant());
@@ -287,16 +301,26 @@ public sealed partial class AgvDispatcher
                 break;
             }
             case "PAUSE":
-                Paused = true;
+            {
+                using var t = Db.BeginWrite();
+                Pause(t, "WPF");
+                t.Commit();
                 SendPauseResume("PAUSE", by);
-                Ok("AGV 배차 일시정지 — 새 작업을 보내지 않음");
+                Ok("AGV 배차 일시정지 — 새 작업·재전송을 보내지 않음");
                 Event("task", ("text", $"AGV 배차 일시정지 ({by})"));
                 break;
+            }
             case "RESUME":
             {
+                var why = PauseReason;
                 Paused = false;
-                SendPauseResume("RESUME", by);
+                PauseReason = null;
+                if (why == "WPF") SendPauseResume("RESUME", by);   // AGV에 PAUSE를 보낸 경우만 (재시작·재연결 정지는 AGV를 멈춘 게 아님)
                 using var t = Db.BeginWrite();
+                ClearPermits(t);   // 재개 뒤 도크에 들어갈 때는 새 허가
+                // 보내 놓고 ACK를 못 받은 작업은 지금부터 다시 ACK를 기다림 (재전송은 그 뒤 1회)
+                t.Exec("UPDATE agv_tasks SET sent_at=@now WHERE status='SENT'", new { now });
+                t.Exec("UPDATE alarms SET cleared_at=@now WHERE code='AGV_NEED_CHECK' AND cleared_at IS NULL", new { now });
                 PumpAgv(t);   // 기다리던 작업 다시 시도
                 t.Commit();
                 Ok("AGV 배차 다시 시작");
@@ -331,6 +355,12 @@ public sealed partial class AgvDispatcher
         using var t = Db.BeginWrite();
         Record(t, Topics.LineMesCmd, "SWAP_REQUEST", p, now);
         var old = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE req_id=@swapId ORDER BY id DESC LIMIT 1", new { swapId });
+        if (old != null && dock != null && dock != old.Dock)
+        {   // 같은 작업 ID에 다른 도크 → 거절 (R1 도크 허가 협의안 4절)
+            Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "JOB_ID_DOCK_MISMATCH"), ("jobDock", old.Dock));
+            t.Commit();
+            return;
+        }
         if (old != null) { SwapStatus(old, again: true); t.Commit(); return; }
         if (O.Line.Kind(dock) != "LINE") { Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "INVALID_DOCK")); t.Commit(); return; }
         if (!O.Agv.Enabled) { Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "AGV_NOT_CONFIGURED")); t.Commit(); return; }
@@ -367,7 +397,9 @@ public sealed partial class AgvDispatcher
 
     private string ProgressStep(AgvTask task) => task.Status switch
     {
-        "QUEUED" => Paused ? "PAUSED" : "WAITING_AGV",
+        "QUEUED" when Paused => "PAUSED",
+        "QUEUED" when task.Permit is "REQUESTED" or "DENIED" => "WAITING_DOCK_ACCESS",
+        "QUEUED" => "WAITING_AGV",
         "WAIT_SPARE" => "WAITING_EMPTY_PALLET",
         _ when task.FullRemovedAt != null => "FULL_REMOVED",
         _ => "DISPATCHED",
@@ -403,7 +435,7 @@ public sealed partial class AgvDispatcher
         if (reqId != null) Reply("SWAP_ACK", ("swapId", reqId), ("dock", dock), ("cmdId", task.CmdId), ("fullPallet", task.FullPallet));
         PumpAgv(t);
         var cur = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE id=@Id", task)!;
-        if (cur.Status == "QUEUED" && reqId != null)   // AGV가 다른 도크 교환 중 (또는 일시정지)
+        if (cur.Status == "QUEUED" && reqId != null && cur.Permit == null)   // AGV가 다른 도크 교환 중 (또는 일시정지). 도크 허가 대기는 RequestDock이 이미 알림
             Reply("SWAP_PROGRESS", ("swapId", reqId), ("dock", dock), ("step", ProgressStep(cur)));
         return cur;
     }
@@ -425,6 +457,11 @@ public sealed partial class AgvDispatcher
                 if (task.ReqId != null) Reply("SWAP_PROGRESS", ("swapId", task.ReqId), ("dock", task.Dock), ("step", "WAITING_EMPTY_PALLET"));
                 RaiseAlarm(t, "AGV_NO_SPARE", "WARN", $"도크 {task.Dock} 교환 대기: 예비 빈 팔레트 없음 → 반출된 팔레트를 비워 반납하세요");
             }
+        }
+        else if (DockPermitOn && task.Permit != "GRANTED")
+        {   // 예비 팔레트는 있음 → 도크에 들어가기 전에 R1 허가부터 (허가 동안 R1은 그 구역 로봇 작업을 보류하므로, 예비가 없을 때는 묻지 않음)
+            RequestDock(t, task);
+            return;
         }
         else
         {
@@ -449,6 +486,83 @@ public sealed partial class AgvDispatcher
         });
         t.Exec("UPDATE agv_tasks SET status='SENT', sent_at=@now, spare_pallet=@SparePallet, spare_dock=@SpareDock, retries=@Retries WHERE id=@Id",
             new { now, task.SparePallet, task.SpareDock, task.Retries, task.Id });
+    }
+
+    // ───────────────────────── 일시정지 · R1 도크 사용 허가 ─────────────────────────
+    private void Pause(Tx t, string why)
+    {
+        Paused = true;
+        PauseReason = why;
+        ClearPermits(t);
+    }
+
+    /// <summary>아직 출발 안 한 작업의 도크 허가를 버림 → 다시 들어갈 때 새 허가 (R1 도크 허가 협의안: 새로 진입할 때는 새 허가)</summary>
+    private void ClearPermits(Tx t)
+    {
+        if (t.Exec("UPDATE agv_tasks SET permit=NULL WHERE status IN ('QUEUED','WAIT_SPARE') AND permit IS NOT NULL") > 0) _changed = true;
+    }
+
+    /// <summary>R1에 보내는 교체 작업 ID: R1이 준 jobId, 없으면(시험용 MES 직접 교환) 배차 번호</summary>
+    private static string JobOf(AgvTask task) => task.ReqId ?? task.CmdId;
+
+    /// <summary>agv/line/dock/request DOCK_ACCESS_REQUEST. 응답이 없거나 거절되면 DockRetryS 뒤 새 요청 ID(dock-swap-009-2)로 다시</summary>
+    private void RequestDock(Tx t, AgvTask task)
+    {
+        var now = Now;
+        if (task.Permit is "REQUESTED" or "DENIED" && task.PermitAt is { } at && (now - at).TotalSeconds < O.Agv.DockRetryS) return;
+        var job = JobOf(task);
+        var last = task.PermitReq;
+        var n = (last != null && int.TryParse(last[(last.LastIndexOf('-') + 1)..], out var k) ? k : 0) + 1;
+        var rid = $"dock-{job}-{n}";
+        var first = task.Permit == null;
+        t.Exec("UPDATE agv_tasks SET permit='REQUESTED', permit_req=@rid, permit_at=@now WHERE id=@Id", new { rid, now, task.Id });
+        task.Permit = "REQUESTED"; task.PermitReq = rid; task.PermitAt = now;
+        Later(Topics.AgvLineDockRequest, new JsonObject
+        {
+            ["type"] = ReqNames.DockAccessRequest, ["requestId"] = rid, ["jobId"] = job, ["dock"] = task.Dock, ["ts"] = Fmt.IsoMs(now),
+        });
+        if (first)
+        {
+            if (task.ReqId != null) Reply("SWAP_PROGRESS", ("swapId", task.ReqId), ("dock", task.Dock), ("step", "WAITING_DOCK_ACCESS"));
+            TaskEvent(task, "DOCK_REQUEST", $"도크 {task.Dock} 사용 허가 요청 ({rid})");
+        }
+        _changed = true;
+    }
+
+    /// <summary>line/agv/dock/reply DOCK_ACCESS_RESULT. 마지막으로 보낸 요청 ID·작업·도크가 모두 맞을 때만 반영 (지난 응답은 무시)</summary>
+    private void OnDockReply(JsonObject p, DateTime now)
+    {
+        var rid = p.Str("requestId");
+        var granted = p.Bool("granted") == true;
+        using var t = Db.BeginWrite();
+        Record(t, Topics.LineAgvDockReply, granted ? "DOCK_GRANTED" : "DOCK_DENIED", p, now);
+        var task = rid == null ? null : t.One<AgvTask>("SELECT * FROM agv_tasks WHERE permit_req=@rid ORDER BY id DESC LIMIT 1", new { rid });
+        var dock = p.Str("dock")?.ToUpperInvariant();
+        var job = p.Str("jobId");
+        if (task == null || task.Status != "QUEUED" || task.Permit != "REQUESTED"
+            || (dock != null && dock != task.Dock) || (job != null && job != JobOf(task)) || Paused)
+        {   // 지난 요청·끝난 작업·다른 도크의 응답, 또는 일시정지 중 (재개 뒤 새로 요청) → 진입하지 않음
+            Event("task", ("event", "DOCK_IGNORED"), ("text", $"도크 허가 응답 {rid} 무시 (현재 요청과 다름{(Paused ? " · 일시정지 중" : "")})"));
+            t.Commit();
+            return;
+        }
+        if (granted)
+        {
+            t.Exec("UPDATE agv_tasks SET permit='GRANTED', permit_at=@now WHERE id=@Id", new { now, task.Id });
+            t.Exec("UPDATE alarms SET cleared_at=@now WHERE code='AGV_DOCK_WAIT' AND cleared_at IS NULL", new { now });
+            TaskEvent(task, "DOCK_GRANTED", $"도크 {task.Dock} 사용 허가 ({rid})");
+            PumpAgv(t);   // 허가 받음 → 출발
+        }
+        else
+        {
+            var why = Trunc(p.Str("reason") ?? "REASON_UNKNOWN", 60);
+            t.Exec("UPDATE agv_tasks SET permit='DENIED', permit_at=@now WHERE id=@Id", new { now, task.Id });
+            if (task.ReqId != null) Reply("SWAP_PROGRESS", ("swapId", task.ReqId), ("dock", task.Dock), ("step", "WAITING_DOCK_ACCESS"), ("reason", why));
+            RaiseAlarm(t, "AGV_DOCK_WAIT", "WARN", $"도크 {task.Dock} 사용 허가 거절: {why} → {O.Agv.DockRetryS:0}s 뒤 다시 요청");
+            TaskEvent(task, "DOCK_DENIED", $"도크 {task.Dock} 사용 허가 거절 ({why})");
+        }
+        _changed = true;
+        t.Commit();
     }
 
     private void Unreserve(Tx t, AgvTask task)
@@ -558,7 +672,12 @@ public sealed partial class AgvDispatcher
             var now = Now;
             using (var t = Db.BeginWrite())
             {
-                foreach (var task in t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='SENT'"))
+                // 일시정지 중이거나 브로커에 안 붙어 있으면 재전송·시간 초과 판정을 하지 않음 (재개·재연결 확인 전에 이전 SWAP이 다시 나가지 않게)
+                var live = !Paused && MqttConnected;
+                if (live && t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='QUEUED' AND permit IN ('REQUESTED','DENIED')")
+                        .Any(x => x.PermitAt is not { } at || (now - at).TotalSeconds >= O.Agv.DockRetryS))
+                    PumpAgv(t);   // 도크 허가 응답 없음 / 거절 → 다시 요청
+                foreach (var task in live ? t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='SENT'") : Enumerable.Empty<AgvTask>())
                 {
                     if (task.SentAt is not { } sent || (now - sent).TotalSeconds <= O.Agv.AckTimeoutS) continue;
                     if (task.Retries == 0)
@@ -576,7 +695,7 @@ public sealed partial class AgvDispatcher
                         PumpAgv(t);
                     }
                 }
-                foreach (var task in t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('ACKED','RUNNING') AND error IS NULL"))
+                foreach (var task in live ? t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('ACKED','RUNNING') AND error IS NULL") : Enumerable.Empty<AgvTask>())
                 {
                     if (task.SentAt is { } sent && (now - sent).TotalSeconds > O.Agv.TaskTimeoutS)
                     {
@@ -594,6 +713,42 @@ public sealed partial class AgvDispatcher
         });
     }
 
-    /// <summary>브로커에 (다시) 붙었을 때: 상태를 바로 발행 + MES가 팔레트 지도를 다시 읽게</summary>
-    public async Task OnConnectedAsync() => await Locked(() => { PublishState(force: true); _changed = true; return 0; });
+    /// <summary>R1 도크 허가를 받을지. 허가 생략(DockPermitRequired=false)은 시험 설정(TestMode)에서만 통함 (R7 PR #24 검토)</summary>
+    public bool DockPermitOn => O.Agv.DockPermitRequired || !O.TestMode;
+
+    /// <summary>보내기 직전 마지막 확인 (Program의 발행 대기열). 일시정지 중이면 AGV SWAP은 버림:
+    /// 브로커가 끊기기 직전 대기열에 남아 있던 SWAP이 다시 붙은 뒤 확인 없이 나가지 않게. 재개하면 재전송으로 다시 보냄</summary>
+    public bool AllowOut(string topic, string payload)
+    {
+        if (topic != Topics.AgvCmd || !Paused) return true;
+        try { return (JsonNode.Parse(payload)?["cmd"]?.GetValue<string>() ?? "SWAP") != "SWAP"; }
+        catch { return false; }
+    }
+
+    /// <summary>브로커에 (다시) 붙었을 때: 상태를 바로 발행 + MES가 팔레트 지도를 다시 읽게.
+    /// 처음 연결인데 재시작으로 일시정지돼 있거나, 다시 연결됐는데 끝나지 않은 작업이 있으면 → 일시정지 + '작업 확인 필요' 알람</summary>
+    public async Task OnConnectedAsync() => await Locked(() =>
+    {
+        try { return Reconnected(); }
+        finally { MqttConnected = true; }   // 일시정지 판단이 끝난 뒤에야 발행 대기열이 움직임 (Program)
+    });
+
+    private int Reconnected()
+    {
+        _connects++;
+        using var t = Db.BeginWrite();
+        var open = t.Scalar<long?>("SELECT COUNT(*) FROM agv_tasks WHERE status IN @Open", new { Open }) ?? 0;
+        string? why = null;
+        if (_connects == 1 && PauseReason == "RESTART") why = "배차 프로그램이 다시 켜짐";
+        else if (_connects > 1 && open > 0 && PauseReason != "WPF") { Pause(t, "RECONNECT"); why = "브로커에 다시 연결됨"; }
+        if (why != null)
+        {
+            RaiseAlarm(t, "AGV_NEED_CHECK", "ALARM", $"{why} — 끝나지 않은 AGV 작업 {open}건. 차량·팔레트 위치를 확인한 뒤 WPF에서 [재개]하세요");
+            Event("task", ("text", $"AGV 배차 일시정지: {why} (작업 확인 필요)"));
+        }
+        t.Commit();
+        PublishState(force: true);
+        _changed = true;
+        return 0;
+    }
 }

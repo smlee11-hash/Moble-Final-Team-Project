@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS agv_tasks (
   full_pallet VARCHAR(10), spare_pallet VARCHAR(10), spare_dock VARCHAR(10), trigger_src VARCHAR(10) NOT NULL,
   status VARCHAR(16) NOT NULL, step VARCHAR(20), retries INT NOT NULL DEFAULT 0, error VARCHAR(100),
   created_at DATETIME(3) NOT NULL, sent_at DATETIME(3), acked_at DATETIME(3), done_at DATETIME(3), req_id VARCHAR(40), full_removed_at DATETIME(3),
+  permit VARCHAR(12), permit_req VARCHAR(40), permit_at DATETIME(3),
   INDEX ix_agv_status (status),
   UNIQUE KEY uq_agv_cmd (cmd_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

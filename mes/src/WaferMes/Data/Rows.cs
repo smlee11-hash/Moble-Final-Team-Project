@@ -156,6 +156,9 @@ public sealed class AgvTask
     public string TriggerSrc { get; set; } = "AUTO";   // AUTO / MANUAL / R1
     public string? ReqId { get; set; }                // R1의 교체 작업 ID (swap-9)
     public DateTime? FullRemovedAt { get; set; }      // 만재 팔레트를 반출 자리에 내려놓은 시각
+    public string? Permit { get; set; }               // R1 도크 허가: null(아직) / REQUESTED / GRANTED / DENIED
+    public string? PermitReq { get; set; }            // 마지막 허가 요청 ID (dock-swap-009-1)
+    public DateTime? PermitAt { get; set; }           // 마지막 허가 요청·응답 시각
     public string Status { get; set; } = "QUEUED";
     public string? Step { get; set; }
     public int Retries { get; set; }

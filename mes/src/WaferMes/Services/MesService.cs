@@ -142,6 +142,7 @@ public sealed partial class MesService
             _lotNoReply = _lotStatus = null;
             Normalize(p);
             if (topic is Topics.LineReq or Topics.LineMesCmd) { LastSeen["line"] = Now; OnRequest(ReqOf(p), now); return 0; }
+            if (topic == Topics.LineMesLotActivate) { LastSeen["line"] = Now; ActivateLot(ReqOf(p), now, legacy: false); return 0; }
             var eventId = EventIdOf(p);
             var mark = _after.Count;
             try
@@ -376,6 +377,7 @@ public sealed partial class MesService
     /// <summary>원판이 바뀌면: 이벤트에 원판 연결 + WPF용 유지 메시지 + 화면 알림</summary>
     private void Touch(Tx t, Disc d, string label)
     {
+        GuardSeparation(t, d, ref label);
         if (_curP != null && LotNoOf(_curP) is { } ln) CheckLot(t, d, ln);
         SaveDisc(t, d);
         if (_curEventId.HasValue)
@@ -521,7 +523,7 @@ public sealed partial class MesService
                     t.Exec("UPDATE pallets SET status='FULL', updated_at=@now WHERE id=@id", new { now, id = pal.Id });
                     Dirty("pallets");
                     text = $"팔레트 만재 {pal.Code}@{pal.Dock}";
-                    if (O.Agv.AutoDispatch && pal.Dock != null)   // 예전 방식: 만재만 보고 배차 → 배차 프로그램에 요청
+                    if (O.Agv.AutoDispatch && O.TestMode && pal.Dock != null)   // 예전 방식(시험 설정에서만): 만재만 보고 배차 → 배차 프로그램에 요청
                         RequestDispatch(new JsonObject { ["cmd"] = "DISPATCH", ["dock"] = pal.Dock, ["trigger"] = "AUTO", ["by"] = "mes" });
                 }
                 break;
@@ -730,8 +732,8 @@ public sealed partial class MesService
                 break;
             case "SWAP_REQUEST" or "SWAP_STATUS?":
                 break;   // AGV 교체는 배차 프로그램(agv/dispatcher)이 같은 토픽을 구독해서 답함 → MES는 답하지 않음
-            case ReqNames.LotActivate:
-                ActivateLot(p, now);
+            case ReqNames.LotActivate or ReqNames.ActivateLot:   // 예전 토픽으로 온 활성화 요청 (R1이 line/mes/lot/activate 로 옮길 때까지)
+                ActivateLot(p, now, legacy: true);
                 break;
             default:
                 Reply("REQ_ERR", ("reqId", ReqIdOf(p)), ("reason", $"UNKNOWN_REQUEST {type}"));
@@ -755,37 +757,58 @@ public sealed partial class MesService
     }
 
     // ───────────────────────── 로트 활성화 (R1 착수 확인 뒤) ─────────────────────────
-    /// <summary>R1: WPF 착수 → 라인 비움·R2·R3·R5 새 레시피 적용 확인 → LOT_ACTIVATE.
-    /// MES는 기존 로트 종료 + 예약 로트 활성화를 한 번에 반영하고 같은 요청 ID로 답한 뒤 mes/lot 발행.
-    /// 같은 요청 ID를 다시 받으면 다시 활성화하지 않고 같은 결과를 답함.</summary>
-    private void ActivateLot(JsonObject p, DateTime now)
+    /// <summary>R1: WPF 착수 → 라인 비움·R2·R3·R5 새 레시피 적용 확인 → 활성화 요청 (R1 로트 활성화 회신안 2026-11-18).
+    ///  · 새 형식: line/mes/lot/activate {"cmdId","cmd":"ACTIVATE_LOT","lotNo","recipeId","recipeVersion"}
+    ///    → mes/line/lot/activate/result {"cmdId","status":"DONE"|"ERR","lotNo","recipeId","recipeVersion"(,"reason")}
+    ///  · 예전 형식(R1이 옮길 때까지): line/mes/cmd LOT_ACTIVATE → mes/line/reply LOT_ACTIVATED / LOT_ERR
+    /// 요청의 로트·레시피 ID·버전이 대기 로트와 같아야 함. 기존 로트 종료 + 새 로트 활성화를 한 번에 저장한 뒤 DONE, 그다음 mes/lot 발행.
+    /// 같은 요청 ID·같은 내용이 다시 오면 다시 활성화하지 않고 같은 결과(again:true), 같은 ID에 내용이 바뀌면 거절(CMD_ID_CONFLICT).</summary>
+    private void ActivateLot(JsonObject p, DateTime now, bool legacy)
     {
         var cid = ReqIdOf(p);
         var want = LotNoOf(p);
+        var wantRid = p.Int("recipeId") ?? p.Int("recipe_id");
+        var wantVer = p.Int("recipeVersion") ?? p.Int("recipe_version");
         using var t = Db.BeginWrite();
-        Record(t, Topics.LineMesCmd, "line", ReqNames.LotActivate, p, now);
-        if (cid != null && t.One<Lot>("SELECT * FROM lots WHERE activate_cmd_id=@cid", new { cid }) is { } done)
+        Record(t, legacy ? Topics.LineMesCmd : Topics.LineMesLotActivate, "line", legacy ? ReqNames.LotActivate : ReqNames.ActivateLot, p, now);
+
+        void Done(Lot l, bool again, string? prevNo)
         {
-            Reply(ReqNames.LotActivated, ("cmdId", cid), ("lotNo", done.LotNo), ("recipeVersion", RecipeVersionOf(done)), ("again", true));
-            t.Commit();
-            return;
+            if (legacy) Reply(ReqNames.LotActivated, ("cmdId", cid), ("lotNo", l.LotNo), ("recipeVersion", RecipeVersionOf(l)), again ? ("again", (JsonNode?)true) : ("prevLotNo", (JsonNode?)prevNo));
+            else Later(Topics.MesLineLotActivateResult, new JsonObject
+            {
+                ["cmdId"] = cid, ["status"] = "DONE", ["lotNo"] = l.LotNo, ["recipeId"] = RecipeIdOf(l), ["recipeVersion"] = RecipeVersionOf(l),
+                ["again"] = again ? true : null, ["prevLotNo"] = again ? null : prevNo, ["ts"] = Fmt.IsoMs(Now),
+            });
         }
-        var pend = PendingLot(t);
-        if (pend == null)
+        void Err(string reason, Lot? pend = null)
         {
-            Reply(ReqNames.LotErr, ("cmdId", cid), ("lotNo", want), ("reason", "NO_PENDING_LOT"));
-            t.Commit();
-            return;
+            if (legacy) Reply(ReqNames.LotErr, ("cmdId", cid), ("lotNo", want), ("pendingLotNo", pend?.LotNo), ("reason", reason));
+            else Later(Topics.MesLineLotActivateResult, new JsonObject
+            {
+                ["cmdId"] = cid, ["status"] = "ERR", ["lotNo"] = want, ["recipeId"] = wantRid, ["recipeVersion"] = wantVer, ["reason"] = reason,
+                ["pendingLotNo"] = pend?.LotNo, ["ts"] = Fmt.IsoMs(Now),
+            });
         }
-        if (want != null && want != pend.LotNo)
+        bool Same(Lot l) => (want == null || want == l.LotNo) && (wantRid == null || wantRid == RecipeIdOf(l)) && (wantVer == null || wantVer == RecipeVersionOf(l));
+
+        if (!legacy && (cid == null || want == null || wantRid == null || wantVer == null)) Err("MISSING_FIELD");   // 새 형식은 네 값 모두 필요
+        else if (!legacy && (p.Str("type") ?? ReqNames.ActivateLot).ToUpperInvariant() != ReqNames.ActivateLot) Err("UNKNOWN_CMD");
+        else if (cid != null && t.One<Lot>("SELECT * FROM lots WHERE activate_cmd_id=@cid", new { cid }) is { } done)
         {
-            Reply(ReqNames.LotErr, ("cmdId", cid), ("lotNo", want), ("pendingLotNo", pend.LotNo), ("reason", "LOT_MISMATCH"));
-            t.Commit();
-            return;
+            if (Same(done)) Done(done, again: true, null);   // 같은 요청 재전송 → 다시 활성화하지 않음
+            else Err("CMD_ID_CONFLICT");                    // 같은 요청 ID에 다른 내용 → 거절
         }
-        var prev = DoActivate(t, pend, cid, now);
+        else if (PendingLot(t) is not { } pend) Err("NO_PENDING_LOT");
+        else if (want != null && want != pend.LotNo) Err("LOT_MISMATCH", pend);
+        else if (wantRid != null && wantRid != RecipeIdOf(pend)) Err("RECIPE_MISMATCH", pend);
+        else if (wantVer != null && wantVer != RecipeVersionOf(pend)) Err("RECIPE_VERSION_MISMATCH", pend);
+        else
+        {
+            var prev = DoActivate(t, pend, cid, now);
+            Done(pend, again: false, prev?.LotNo);
+        }
         t.Commit();
-        Reply(ReqNames.LotActivated, ("cmdId", cid), ("lotNo", pend.LotNo), ("recipeVersion", RecipeVersionOf(pend)), ("prevLotNo", prev?.LotNo));
     }
 
     /// <summary>진행 중 로트(있으면) 종료 + 예약 로트 활성화를 같은 트랜잭션에서</summary>
@@ -802,6 +825,7 @@ public sealed partial class MesService
     }
 
     private static int? RecipeVersionOf(Lot l) => Json.Node(l.RecipeSnapshot) is JsonObject s ? s.Int("version") : null;
+    private static int? RecipeIdOf(Lot l) => Json.Node(l.RecipeSnapshot) is JsonObject s ? s.Int("id") : null;
 
     // ───────────────────────── AGV 배차 프로그램과 연결 ─────────────────────────
     // 배차(대기열·예비 팔레트·AGV 명령·재전송·R1 교체 응답)는 agv/dispatcher 가 따로 실행하며 맡는다.
@@ -1093,11 +1117,20 @@ public sealed partial class MesService
             t.Exec("UPDATE holds SET separation=COALESCE(separation,'RESERVED') WHERE id=@Id", h);
         if (res == "ALREADY_FINISHED" && h.ReleasedAt == null)
         {
-            if (disc)
-            {   // v2: 이미 적재·수거가 끝난 원판 → 확인된 위치를 회수 대상으로 관리 (작업자가 「알람 · 보류」에서 [회수 완료])
-                var loc = DiscLocation(t, h);
-                t.Exec("UPDATE holds SET separation='RECOVER', location=@loc WHERE id=@Id", new { loc, h.Id });
-                ko += $" ({loc})";
+            if (disc && h.Separation is ("SEPARATED" or "RECOVER")) { /* 이미 분리 완료·회수 대상 → 그대로 */ }
+            else if (disc)
+            {   // v2: 이미 적재·수거가 끝난 원판 → MES가 최종 위치(팔레트 칸·수거함)를 확인했으면 회수 대상 (작업자가 「알람 · 보류」에서 [회수 완료]).
+                // 아직 최종 위치 기록이 안 왔으면 '분리 불가'로 두고, 적재·수거 기록이 오면 그때 회수 대상으로 올림 (Touch)
+                if (FinalLocation(HoldDisc(t, h)) is { } loc)
+                {
+                    t.Exec("UPDATE holds SET separation='RECOVER', location=@loc WHERE id=@Id", new { loc, h.Id });
+                    ko += $" ({loc})";
+                }
+                else
+                {
+                    t.Exec("UPDATE holds SET separation='FAILED' WHERE id=@Id", h);
+                    ko = "이미 처리된 원판 → 최종 위치 확인되면 회수 대상";
+                }
             }
             else
             {
@@ -1117,18 +1150,40 @@ public sealed partial class MesService
         return h.DiscNo == null ? null : t.One<Disc>("SELECT * FROM discs WHERE disc_no=@n ORDER BY id DESC LIMIT 1", new { n = h.DiscNo });
     }
 
-    /// <summary>회수할 위치: 팔레트 칸("P1-3", 반출됐으면 표시) · 수거함 · 그 밖의 상태 이름</summary>
-    private static string DiscLocation(Tx t, Hold h)
+    /// <summary>회수할 최종 위치: 팔레트 칸("P1-3", 반출됐으면 표시) · 수거함. 아직 최종 적재·수거 기록이 없으면 null</summary>
+    private static string? FinalLocation(Disc? d) => d is null ? null : d.State switch
     {
-        var d = HoldDisc(t, h);
-        if (d == null) return "위치 모름";
-        return d.State switch
+        DiscState.InPallet when d.PalletCode != null => $"{d.PalletCode}-{d.SlotNo}",
+        DiscState.Shipped when d.PalletCode != null => $"{d.PalletCode}-{d.SlotNo} (반출됨)",
+        DiscState.InBin => "수거함",
+        _ => null,
+    };
+
+    /// <summary>원판 기록이 바뀔 때 실물 재검 상태를 지킴 (R7 PR #24 검토 2026-11-19).
+    ///  · 회수 완료·분리 완료된 원판에 늦게 온 기록은 상태를 덮어쓰지 않음 (기록은 남김)
+    ///  · 분리 불가였던 원판이 최종 적재·수거 위치에 닿으면 → 회수 대상으로 올림</summary>
+    private void GuardSeparation(Tx t, Disc d, ref string label)
+    {
+        if (d.DiscNo == null) return;
+        var h = t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC' AND disc_no=@n AND separation IS NOT NULL ORDER BY id DESC LIMIT 1", new { n = d.DiscNo });
+        if (h == null || HoldDisc(t, h)?.Id != d.Id) return;
+        switch (h.Separation)
         {
-            DiscState.InPallet when d.PalletCode != null => $"{d.PalletCode}-{d.SlotNo}",
-            DiscState.Shipped when d.PalletCode != null => $"{d.PalletCode}-{d.SlotNo} (반출됨)",
-            DiscState.InBin => "수거함",
-            _ => DiscState.LabelOf(d.State),
-        };
+            case "RECOVERED" when d.State != DiscState.Removed:
+                d.State = DiscState.Removed;
+                label += " (회수 완료 뒤 늦게 온 기록 — 회수 완료 유지)";
+                break;
+            case "SEPARATED" when d.State != DiscState.Separated:
+                d.State = DiscState.Separated;
+                label += " (분리 완료 뒤 늦게 온 기록 — 분리 완료 유지)";
+                break;
+            case "FAILED" when h.ReleasedAt == null && FinalLocation(d) is { } loc:
+                t.Exec("UPDATE holds SET separation='RECOVER', location=@loc WHERE id=@Id", new { loc, h.Id });
+                label += $" → 재검 회수 대상 ({loc})";
+                Dirty("alarms");
+                Notify("hold", ("disc", d.DiscNo), ("text", $"{d.DiscNo}번 원판 최종 위치 확인 → 회수 대상 ({loc})"));
+                break;
+        }
     }
 
     /// <summary>R1 → DISC_SEPARATED(분리 완료) / SEPARATE_FAILED(분리 불가). 보류 건과는 holdId(보류 명령 ID) → 없으면 원판 번호로 연결.
@@ -1141,9 +1196,15 @@ public sealed partial class MesService
         var h = (hid != null ? t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@hid", new { hid }) : null)
                 ?? (d != null ? t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC' AND disc_no=@n AND released_at IS NULL ORDER BY id DESC LIMIT 1", new { n = d.DiscNo }) : null);
         var loc = p.Str("location") ?? (ok ? "재검 자리" : null);
+        if (h != null && (h.ReleasedAt != null || h.Separation is not (null or "RESERVED")))
+        {   // 이미 분리 완료·회수 대상·회수 완료로 정해진 뒤 늦게 온 결과 → 기록만, 상태는 그대로
+            var late = $"늦게 온 재검 {(ok ? "분리 완료" : "분리 불가")} 무시 (이미 {h.Separation ?? "해제"})";
+            Notify("hold", ("disc", d?.DiscNo ?? h.DiscNo), ("text", late));
+            return late;
+        }
         if (h != null)
             t.Exec("UPDATE holds SET separation=@sep, location=COALESCE(@loc, location) WHERE id=@Id", new { sep = ok ? "SEPARATED" : "FAILED", loc, h.Id });
-        var text = ok ? $"재검 분리 완료 ({loc})" : $"재검 분리 불가: {p.Str("reason") ?? "-"} → 원래 경로로 처리";
+        var text = ok ? $"재검 분리 완료 ({loc})" : $"재검 분리 불가: {p.Str("reason") ?? "-"} → 최종 위치 확인되면 회수 대상";
         if (d != null)
         {
             if (ok)
@@ -1167,6 +1228,14 @@ public sealed partial class MesService
             var h = t.One<Hold>("SELECT * FROM holds WHERE id=@id", new { id });
             if (h == null || h.ReleasedAt != null) return OpResult.Fail("이미 끝났거나 없는 보류");
             if (h.RuleName != "DISC") return OpResult.Fail("원판 보류만 회수 기록을 남길 수 있음");
+            // 분리 완료 또는 최종 적재·수거 위치가 확인된 회수 대상일 때만 (R7 PR #24 검토)
+            if (!(h.Separation == "SEPARATED" || (h.Separation == "RECOVER" && !string.IsNullOrEmpty(h.Location))))
+                return OpResult.Fail(h.Separation switch
+                {
+                    "RESERVED" => "분리 예약 중 — 분리 완료나 최종 위치가 확인된 뒤 회수할 수 있음",
+                    "FAILED" => "분리 불가 — 최종 적재·수거 위치가 확인되면 회수 대상이 됨",
+                    _ => "분리 완료나 최종 위치가 확인된 원판만 회수 완료를 받을 수 있음",
+                });
             var now = Now;
             var why = string.IsNullOrWhiteSpace(note) ? "회수 완료" : Trunc(note.Trim(), 200);
             t.Exec("""
@@ -1229,9 +1298,10 @@ public sealed partial class MesService
         return r;
     }
 
-    /// <summary>웹: R1 없이 시험할 때만 — 라인 확인 없이 예약 로트를 바로 적용 (R1이 LOT_ACTIVATE를 구현하기 전 연습용)</summary>
+    /// <summary>웹: R1 없이 시험할 때만 — 라인 확인 없이 예약 로트를 바로 적용. 시험 설정(TestMode)이 켜져 있을 때만 (R7 PR #24 검토)</summary>
     public async Task<object> ActivatePendingLotAsync(string by)
     {
+        if (!O.TestMode) return OpResult.Fail("시험 설정(TestMode)에서만 쓸 수 있음 — 실제 라인은 R1 활성화 요청으로 적용");
         var r = await Locked<object>(() =>
         {
             using var t = Db.BeginWrite();
@@ -1284,9 +1354,11 @@ public sealed partial class MesService
         return r;
     }
 
-    /// <summary>웹 [교환] → 배차 프로그램에 요청 (실제 배차·응답은 배차 프로그램)</summary>
+    /// <summary>웹 [교환] → 배차 프로그램에 요청 (실제 배차·응답은 배차 프로그램).
+    /// MES가 A/B 도크로 직접 보내는 교환은 R1 도크 허가가 연결될 때까지 시험 설정(TestMode)에서만 (R7 PR #24 검토)</summary>
     public async Task<object> ManualDispatchAsync(string dock)
     {
+        if (!O.TestMode) return OpResult.Fail("MES 직접 교환은 시험 설정(TestMode)에서만 — 실제 교체는 R1 교체 요청으로");
         var r = await Locked<object>(() =>
         {
             var cid = RequestDispatch(new JsonObject { ["cmd"] = "DISPATCH", ["dock"] = dock, ["trigger"] = "MANUAL", ["by"] = "web" });
@@ -1423,9 +1495,10 @@ public sealed partial class MesService
         using var t = Db.Begin();
         var lot = CurrentLot(t, false);
         var pend = PendingLot(t);
-        // 진행 중 로트(없으면 lot_no:null = "로트 없음") + 다음 로트 예약(next, 없으면 null)
+        // 진행 중 로트(없으면 lot_no:null = "로트 없음") + 대기 로트 next_lot (없으면 null) — R1 로트 활성화 회신안 (2026-11-18)
         var o = lot != null ? System.Text.Json.JsonSerializer.SerializeToNode(Fmt.Lot(lot), Json.Opts) as JsonObject ?? [] : new JsonObject { ["lot_no"] = null };
-        o["next"] = pend == null ? null : System.Text.Json.JsonSerializer.SerializeToNode(Fmt.Lot(pend), Json.Opts);
+        o["next_lot"] = pend == null ? null : System.Text.Json.JsonSerializer.SerializeToNode(Fmt.Lot(pend), Json.Opts);
+        o["next"] = o["next_lot"]?.DeepClone();   // 예전 이름 (R7 WPF가 next_lot 으로 옮기면 지움)
         return o;
     }
 

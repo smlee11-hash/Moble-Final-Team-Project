@@ -32,8 +32,9 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     private readonly MesOptions _o;
     private readonly Db _db;
     private MesService _mes;
-    private readonly AgvDispatcher _disp;
+    private AgvDispatcher _disp;
     private bool _mesDown;   // MES 웹이 꺼져 있는 동안 (메시지를 못 받음)
+    private bool _autoGrant = true;   // 가짜 R1: 도크 사용 허가 요청에 바로 허가
 
     public AgvDispatcherTests()
     {
@@ -69,6 +70,11 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
             var (topic, raw) = _bus.Pending.Dequeue();
             if (!_mesDown && Topics.Subscriptions.Any(f => Match(f, topic))) await _mes.HandleAsync(topic, raw);
             if (Topics.DispatcherSubscriptions.Any(f => Match(f, topic))) await _disp.HandleAsync(topic, raw);
+            if (topic == "agv/line/dock/request" && _autoGrant)
+            {
+                var q = JsonNode.Parse(raw)!.AsObject();
+                _bus.Pending.Enqueue(("line/agv/dock/reply", JsonSerializer.Serialize(new { type = "DOCK_ACCESS_RESULT", requestId = q.Str("requestId"), jobId = q.Str("jobId"), dock = q.Str("dock"), granted = true })));
+            }
         }
     }
 
@@ -114,14 +120,15 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     }
 
     private List<JsonObject> AgvCmds() => _bus.On("agv/cmd").Where(c => c.Str("cmd") == "SWAP").ToList();
-    private List<JsonObject> R1(string type) => _bus.On("mes/line/reply", type);
+    private List<JsonObject> R1(string type) => _bus.On("agv/line/reply", type);   // R1 도크 허가 협의안: 배차 → R1 교체 응답
+    private List<JsonObject> DockReqs() => _bus.On("agv/line/dock/request");
     private Tx T() => _db.Begin();
 
     // ───────────── 만재 → MES가 배차 요청 → 배차 프로그램 (예전 자동 배차 방식) ─────────────
     [Fact]
     public async Task Auto_dispatch_retries_then_alarms()
     {
-        _o.Agv.AutoDispatch = true;
+        _o.Agv.AutoDispatch = true; _o.TestMode = true;   // MES 직접 배차는 가짜 장치 시험에서만
         for (var i = 1; i <= 4; i++) await OkDisc(i, i);
         await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
         var req = Assert.Single(_bus.On("agv/dispatch/cmd"));
@@ -144,7 +151,7 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     [Fact]
     public async Task Swap_done_moves_pallets_and_mes_ships_discs()
     {
-        _o.Agv.AutoDispatch = true;
+        _o.Agv.AutoDispatch = true; _o.TestMode = true;   // MES 직접 배차는 가짜 장치 시험에서만
         for (var i = 1; i <= 4; i++) await OkDisc(i, i);
         await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
         var id = AgvCmds()[0].Str("id");
@@ -161,7 +168,7 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     [Fact]
     public async Task Second_full_pallet_waits_for_agv_and_gets_other_spare()
     {
-        _o.Agv.AutoDispatch = true;
+        _o.Agv.AutoDispatch = true; _o.TestMode = true;   // MES 직접 배차는 가짜 장치 시험에서만
         await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
         await Ev("robot", "PALLET_FULL", new { dock = "B", pallet = "P2" });   // AGV가 A 교환 중에 B도 참
         var cmds = AgvCmds();
@@ -178,7 +185,7 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     [Fact]
     public async Task No_spare_waits_then_dispatches_after_return()
     {
-        _o.Agv.AutoDispatch = true;
+        _o.Agv.AutoDispatch = true; _o.TestMode = true;   // MES 직접 배차는 가짜 장치 시험에서만
         using (var t = _db.BeginWrite()) { t.Exec("UPDATE pallets SET dock='OUT', status='SHIPPED' WHERE status='SPARE'"); t.Commit(); }
         await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
         using (var t = T())
@@ -217,7 +224,8 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         await Send("line/req", "SWAP_REQUEST swap-9 A");
         Assert.Equal(2, R1("SWAP_DONE").Count);
         Assert.Equal(2, AgvCmds().Count);
-        Assert.Empty(R1("REQ_ERR"));                                     // MES는 SWAP 요청에 오류로 답하지 않음
+        Assert.Empty(_bus.On("mes/line/reply", "REQ_ERR"));             // MES는 SWAP 요청에 오류로 답하지 않음
+        Assert.Equal(2, _bus.On("mes/line/reply", "SWAP_DONE").Count);  // R1이 옮길 때까지 예전 토픽에도 같은 답 (Compat.SwapOnMesTopic)
     }
 
     [Fact]
@@ -280,7 +288,7 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
 
         await Send("agv/state", new { state = "IDLE" });           // 배차 프로그램 상태 바뀜 → 바로 발행 → MES가 받음
         await Send("line/mes/cmd", new { cmd = "STATE?", cmdId = "c-1" });
-        Assert.Equal("IDLE", R1("STATE")[^1].Str("agvState"));
+        Assert.Equal("IDLE", _bus.On("mes/line/reply", "STATE")[^1].Str("agvState"));   // STATE? 는 MES가 답함
     }
 
     [Fact]
@@ -310,6 +318,7 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     [Fact]
     public async Task Web_buttons_go_through_dispatcher()
     {
+        _o.TestMode = true;
         var r = JsonNode.Parse(Json.Ser(await _mes.ManualDispatchAsync("A")))!.AsObject();
         Assert.StartsWith("M", r.Str("cmd_id"));
         Assert.DoesNotContain("응답 없음", r.Str("msg"));          // 배차 프로그램이 켜져 있음
@@ -322,5 +331,138 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         Assert.Equal("INVALID_DOCK", _bus.On("agv/dispatch/reply")[^1].Str("reason"));
         await Send("agv/dispatch/cmd", new { cmdId = "w-10", cmd = "RETURN_PALLET" });   // 반출된 팔레트 없음
         Assert.False(_bus.On("agv/dispatch/reply")[^1].Bool("ok"));
+    }
+
+    // ───────────── R7 PR #24 검토 (2026-11-19): MES 직접 A/B 교환은 시험 설정에서만 ─────────────
+    [Fact]
+    public async Task Mes_direct_dispatch_refused_without_test_mode()
+    {
+        _o.Agv.AutoDispatch = true;                                   // TestMode=false (기본)
+        Assert.False(JsonNode.Parse(Json.Ser(await _mes.ManualDispatchAsync("A")))!.AsObject().Bool("ok"));
+        await Ev("robot", "PALLET_FULL", new { dock = "A", pallet = "P1" });
+        Assert.Empty(_bus.On("agv/dispatch/cmd"));                    // 자동 배차 요청도 안 감
+        await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "DISPATCH", dock = "A" });   // 배차 프로그램도 직접 요청을 거절
+        Assert.Equal("TEST_ONLY", _bus.On("agv/dispatch/reply")[^1].Str("reason"));
+        Assert.Empty(AgvCmds());
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });   // R1 교체 요청은 됨
+        Assert.Single(AgvCmds());
+    }
+
+    // ───────────── R1 도크 허가 협의안 (2026-11-19) ─────────────
+    [Fact]
+    public async Task Swap_waits_for_r1_dock_permit_and_ignores_stale_replies()
+    {
+        _autoGrant = false;
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-009", dock = "A" });
+        Assert.Equal(("swap-009", "A"), (R1("SWAP_ACK")[0].Str("jobId"), R1("SWAP_ACK")[0].Str("dock")));
+        var q = Assert.Single(DockReqs());
+        Assert.Equal(("DOCK_ACCESS_REQUEST", "dock-swap-009-1", "swap-009", "A"), (q.Str("type"), q.Str("requestId"), q.Str("jobId"), q.Str("dock")));
+        Assert.Equal("WAITING_DOCK_ACCESS", R1("SWAP_PROGRESS")[^1].Str("stage"));
+        Assert.Empty(AgvCmds());                                      // 허가 전에는 출발 안 함
+
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-1", jobId = "swap-009", dock = "A", granted = false, reason = "ROBOT_IN_DOCK_ZONE" });
+        Assert.Equal(("WAITING_DOCK_ACCESS", "ROBOT_IN_DOCK_ZONE"), (R1("SWAP_PROGRESS")[^1].Str("stage"), R1("SWAP_PROGRESS")[^1].Str("reason")));
+        using (var t = T()) Assert.NotNull(t.One<Alarm>("SELECT * FROM alarms WHERE code='AGV_DOCK_WAIT' AND cleared_at IS NULL"));
+        await Tick(5);
+        Assert.Single(DockReqs());                                    // 거절 뒤 바로 다시 묻지 않음
+        await Tick(6);
+        Assert.Equal("dock-swap-009-2", DockReqs()[^1].Str("requestId"));   // DockRetryS 뒤 새 요청 ID
+
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-1", jobId = "swap-009", dock = "A", granted = true });   // 지난 요청의 늦은 허가
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-2", jobId = "swap-009", dock = "B", granted = true });   // 다른 도크
+        Assert.Empty(AgvCmds());
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-2", jobId = "swap-009", dock = "A", granted = true });
+        Assert.Single(AgvCmds());
+        Assert.Equal("DISPATCHED", R1("SWAP_PROGRESS")[^1].Str("stage"));
+        using (var t = T()) Assert.Null(t.One<Alarm>("SELECT * FROM alarms WHERE code='AGV_DOCK_WAIT' AND cleared_at IS NULL"));
+
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-009", dock = "B" });   // 같은 작업 ID에 다른 도크 → 거절
+        Assert.Equal(("swap-009", "JOB_ID_DOCK_MISMATCH"), (R1("SWAP_ERR")[^1].Str("jobId"), R1("SWAP_ERR")[^1].Str("reason")));
+        Assert.Single(AgvCmds());
+    }
+
+    // ───────────── R7 PR #24 검토: 일시정지·재시작·재연결 뒤 이전 SWAP이 저절로 나가지 않음 ─────────────
+    [Fact]
+    public async Task Pause_stops_resend_until_resume()
+    {
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
+        Assert.Single(AgvCmds());                                     // ACK 아직 없음
+        await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "PAUSE", by = "wpf" });
+        await Tick(4); await Tick(4); await Tick(200);
+        Assert.Single(AgvCmds());                                     // 일시정지 중: 재전송·실패 처리 없음
+        using (var t = T()) Assert.Equal("SENT", t.One<AgvTask>("SELECT * FROM agv_tasks")!.Status);
+        await Send("agv/dispatch/cmd", new { cmdId = "w-2", cmd = "RESUME", by = "wpf" });
+        await Tick(2);
+        Assert.Single(AgvCmds());                                     // 재개 뒤 다시 ACK를 기다림
+        await Tick(2);
+        Assert.Equal(2, AgvCmds().Count);                             // 그다음 같은 번호로 1회 재전송
+        Assert.Equal(AgvCmds()[0].Str("id"), AgvCmds()[1].Str("id"));
+    }
+
+    [Fact]
+    public async Task Restart_with_open_job_starts_paused_until_operator_resumes()
+    {
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        await Agv(id, "ACK");
+
+        _disp = new AgvDispatcher(_o, _db, _bus, () => _t);           // 배차 프로그램을 껐다 켬 (작업은 RUNNING 중이었음)
+        Assert.True(_disp.Paused);
+        Assert.Equal("RESTART", _disp.PauseReason);
+        await _disp.OnConnectedAsync(); await Pump();
+        using (var t = T()) Assert.NotNull(t.One<Alarm>("SELECT * FROM alarms WHERE code='AGV_NEED_CHECK' AND cleared_at IS NULL"));
+        Assert.Equal("RESTART", _bus.On("agv/dispatch/state")[^1].Str("pause_reason"));
+
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-2", dock = "B" });   // 새 요청도 확인 전에는 대기
+        await Tick(10); await Tick(200);
+        Assert.Single(AgvCmds());
+        Assert.Empty(DockReqs().Where(q => q.Str("jobId") == "swap-2"));
+        Assert.Empty(_bus.On("agv/cmd").Where(c => c.Str("cmd") == "RESUME"));   // AGV에 멋대로 재개 명령도 안 보냄
+
+        foreach (var n in new[] { "AT_DOCK", "LIFTED", "AT_OUT", "DROPPED", "AT_SPARE", "LIFTED", "AT_DOCK", "DROPPED", "DONE" }) await Agv(id, n);
+        Assert.Single(AgvCmds());                                     // 앞 작업이 끝나도 재개 전에는 다음 작업 안 보냄
+        await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "RESUME", by = "wpf" });   // 작업자가 확인하고 재개
+        Assert.Equal(2, AgvCmds().Count);
+        Assert.Equal("B", AgvCmds()[^1].Str("dock"));
+        using (var t = T()) Assert.Null(t.One<Alarm>("SELECT * FROM alarms WHERE code='AGV_NEED_CHECK' AND cleared_at IS NULL"));
+    }
+
+    [Fact]
+    public async Task Broker_reconnect_with_open_job_pauses()
+    {
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
+        _disp.MqttConnected = false;                                  // 브로커 끊김
+        await Tick(4); await Tick(4);
+        Assert.Single(AgvCmds());                                     // 끊긴 동안 재전송이 쌓이지 않음
+        var queued = _bus.Raw.Last(m => m.Topic == "agv/cmd").Raw;   // 끊기기 직전 발행 대기열에 남아 있던 SWAP이라고 보면
+        await _disp.OnConnectedAsync(); await Pump();                 // 다시 연결
+        Assert.Equal(("RECONNECT", true), (_disp.PauseReason, _disp.Paused));
+        Assert.True(_disp.MqttConnected);
+        Assert.False(_disp.AllowOut("agv/cmd", queued));              // 대기열에 남은 SWAP은 재개 전에는 안 나감
+        Assert.True(_disp.AllowOut("agv/cmd", """{"id":"AP-1","cmd":"PAUSE"}"""));   // AGV 정지 명령은 나감
+        Assert.True(_disp.AllowOut("agv/dispatch/state", "{}"));
+        await Tick(4); await Tick(4);
+        Assert.Single(AgvCmds());
+        await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "RESUME", by = "wpf" });   // 작업자 확인 뒤 재개
+        Assert.True(_disp.AllowOut("agv/cmd", queued));
+        await Tick(4);
+        Assert.Equal(2, AgvCmds().Count);                             // 재개 뒤에 같은 번호로 다시 보냄
+    }
+
+    [Fact]
+    public async Task Dock_permit_is_on_by_default_and_off_only_in_test_mode()
+    {
+        Assert.True(new AgvOptions().DockPermitRequired);             // 기본값 켬
+        _o.Agv.DockPermitRequired = false;                            // 시험 설정 없이 끄면 → 무시하고 허가 받음
+        _autoGrant = false;
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
+        Assert.Single(DockReqs());
+        Assert.Empty(AgvCmds());
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-1-1", jobId = "swap-1", dock = "A", granted = true });
+        foreach (var n in new[] { "ACK", "DONE" }) await Agv(Assert.Single(AgvCmds()).Str("id"), n);
+        _o.TestMode = true;                                           // 가짜 장치 시험에서만 허가 생략
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-2", dock = "B" });
+        Assert.Equal(2, AgvCmds().Count);
+        Assert.Single(DockReqs());                                    // B는 허가 요청 없이 출발
     }
 }

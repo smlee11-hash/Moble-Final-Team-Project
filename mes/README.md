@@ -1,6 +1,6 @@
 # Wafer Line MES (C#) — 2팀 최종 프로젝트 R6 (MES 서버 · DB · 웹)
 
-> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-18
+> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-19
 
 최근 진행: 2026-11-18 → [docs/진행기록.md](docs/진행기록.md)
 
@@ -30,8 +30,8 @@ MES는 기록·로트·화면, 배차 프로그램은 AGV 판단. 둘은 같은 
 | **원판 추적**: "7번 원판 어떻게 됐어?" → 한 문장 답 + 웨이퍼 맵 + 시간순 기록 + 재투입 이력 | Traceability | 웹 「원판 추적」, `GET /api/discs/7` |
 | **SPC 연속 불량 경고**: 같은 다이 위치 3장 연속 불량 → 경고(다이 위치·원판 번호·불량 종류), 공급은 계속. `SpcAutoHold=true`면 공급 보류 명령 + 알람, 사유 남기고 해제 | SPC · Auto Hold | 웹 「알람 · 보류」 |
 | **알람 관리**: 발생 → 확인(누가) → 해제, 지속 시간, MTTR·MTBF | Alarm Management | 웹 「알람 · 보류」 |
-| **AGV 배차** (배차 프로그램): R1 교체 요청 → 예비 팔레트 예약 후 SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열, 일시정지·재개 | MCS / AMHS | 웹 「팔레트 · AGV」 |
-| **로트 전환**: 웹에서 다음 로트 예약(적용 대기) → WPF 비우기·착수 → R1 확인(`LOT_ACTIVATE`) 때 이전 로트 종료 + 새 로트 적용을 한 번에. 이벤트의 `lotNo`로 늦게 온 결과도 원래 로트에, 모르는 로트는 '귀속 확인 필요' | Lot Tracking | 웹 「로트 · 레시피」 |
+| **AGV 배차** (배차 프로그램): R1 교체 요청(`line/agv/cmd`) → 예비 팔레트 확인 → R1 도크 사용 허가 → SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열, 일시정지·재개 (재시작·재연결 뒤에도 작업자 재개 전에는 안 보냄) | MCS / AMHS | 웹 「팔레트 · AGV」 |
+| **로트 전환**: 웹에서 다음 로트 예약(적용 대기) → WPF 비우기·착수 → R1 활성화 요청(`ACTIVATE_LOT`, 로트·레시피 ID·버전 확인) 때 이전 로트 종료 + 새 로트 적용을 한 번에. 이벤트의 `lotNo`로 늦게 온 결과도 원래 로트에, 모르는 로트는 '귀속 확인 필요' | Lot Tracking | 웹 「로트 · 레시피」 |
 | **실물 재검**: 원판 보류 → 이송 중이면 분리 예약 → 분리 완료/불가, 이미 끝난 원판은 위치와 함께 회수 대상 → [회수 완료] | Hold · Rework | 웹 「알람 · 보류」 |
 | **팔레트 전자 맵**: 도크 5곳 · 팔레트 4장 · 칸마다 원판 번호 | FOUP map | 웹 「팔레트 · AGV」 |
 | **KPI**: 수율, UPH, 택트, 불량 파레토, 다이 위치별 불량률, 마킹 정확도 | Yield · Pareto | 웹 「대시보드」 |
@@ -52,6 +52,9 @@ MES는 기록·로트·화면, 배차 프로그램은 AGV 판단. 둘은 같은 
    켜지 않으면 AGV 교체 요청에 답이 없고 R1 `STATE?`의 `agvState`가 `UNKNOWN`입니다.
 
 Visual Studio 없이: `run_mes.bat` → `../agv/dispatcher/run_dispatcher.bat` → `run_fake_line.bat` (모두 .NET 10 SDK 필요)
+
+**시험 설정**: 가짜 장치로 시험할 때만 `appsettings.json`과 `../agv/dispatcher/dispatcher.json`의 `"TestMode": true`.
+그때만 로트 '시험: 바로 적용', 웹 'AGV 교환'(MES가 A/B 도크로 직접 보내는 교환)이 열립니다. 기본은 `false` (R7 PR #24 검토 2026-11-19).
 
 ## 실행 방법 ② — 설치 없이 바로 (실행판 zip)
 
@@ -129,7 +132,10 @@ sql/  docs/  deploy/             DB 계정 · 표 정의 / 통신 계약 · DB �
 
 R1 「운전 설계 초안」 반영: `STATE?` 상태 응답 · 이벤트마다 `EVENT_SAVED` 저장 확인(같은 ID 재전송 = 한 번만 기록, 다른 내용 = 충돌) ·
 `runId`로 원판 추적 · `SWAP_REQUEST` → `SWAP_ACK/PROGRESS/DONE/ERR`(배차 프로그램이 답함) · `HOLD_DISC`(원판 하나 보류) · 적재 방향 판정 · 배출 추정.
-역할 분담 v2(2026-11-18): 로트 예약·`LOT_ACTIVATE`, 이벤트 `lotNo`·`recipeVersion`·`cycleId`, 분리 예약·회수 대상. 새 이름은 미정 / 담당 R1 확인 (R6 회신 2026-11-18)
+역할 분담 v2(2026-11-18): 로트 예약, 이벤트 `lotNo`·`recipeVersion`·`cycleId`, 분리 예약·회수 대상.
+R1 문서 반영(2026-11-19): 로트 활성화 `line/mes/lot/activate` ↔ `mes/line/lot/activate/result`, `mes/lot`의 `next_lot`,
+AGV 교체 `line/agv/cmd` ↔ `agv/line/reply`, 도크 허가 `agv/line/dock/request` ↔ `line/agv/dock/reply`. 예전 토픽도 R1이 옮길 때까지 같이 받음.
+토픽 표: [통신계약_MES_v0.1.md](docs/통신계약_MES_v0.1.md)
 가짜 라인도 같은 방식으로 동작 (`--lose-acks`: 저장 확인을 못 받은 척 → 재전송 시연).
 
 ## 팀원과 맞출 것

@@ -50,13 +50,13 @@
 <div class="panel mt"><h3>레시피</h3><table id="recipes"></table></div>
 <script>
 async function draw() {
-  const [lots, recs, un] = await Promise.all([api("/api/lots"), api("/api/recipes"), api("/api/discs/unassigned")]);
+  const [lots, recs, un, h] = await Promise.all([api("/api/lots"), api("/api/recipes"), api("/api/discs/unassigned"), api("/api/health")]);
   const st = { PENDING: ["w", "적용 대기"], RUN: ["OK", "진행 중"], DONE: ["s", "종료"], CANCELED: ["s", "예약 취소"] };
   const pend = lots.find((l) => l.status === "PENDING");
   $("#next").innerHTML = pend
-    ? `예약: <b class="mono">${pend.lot_no}</b> ${pend.recipe ? `${esc(pend.recipe.name)} v${pend.recipe.version}` : ""} — 라인 확인(LOT_ACTIVATE) 대기
+    ? `예약: <b class="mono">${pend.lot_no}</b> ${pend.recipe ? `${esc(pend.recipe.name)} v${pend.recipe.version}` : ""} — 라인 확인(ACTIVATE_LOT) 대기
        <button class="btn" onclick="cancelNext()">예약 취소</button>
-       <button class="btn" title="R1 없이 시험할 때만" onclick="activateNext()">시험: 바로 적용</button>`
+       ${h.test_mode ? `<button class="btn" title="시험 설정(TestMode)일 때만 보임" onclick="activateNext()">시험: 바로 적용</button>` : ""}`
     : `<span class="muted">예약된 다음 로트 없음</span>`;
   $("#unassigned-panel").style.display = un.length ? "" : "none";
   $("#unassigned").innerHTML = `<tr><th>원판</th><th>처리 건</th><th>결과</th><th>받은 로트 번호</th><th>사유</th><th>검사 시각</th><th>붙일 로트</th></tr>` +

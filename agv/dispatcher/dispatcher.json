@@ -17,10 +17,14 @@
       "AckTimeoutS": 3.0,
       "TaskTimeoutS": 180.0,
       "Enabled": true,
-      "StateStaleS": 30.0
+      "StateStaleS": 30.0,
+      "DockPermitRequired": true,
+      "DockRetryS": 10.0
     },
     "Compat": {
-      "LegacyTopics": false
-    }
+      "LegacyTopics": false,
+      "SwapOnMesTopic": true
+    },
+    "TestMode": false
   }
 }
