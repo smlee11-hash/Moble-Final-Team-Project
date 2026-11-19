@@ -11,8 +11,8 @@ namespace WaferAgv;
 /// <summary>
 /// AGV 배차 프로그램 (MES 웹과 따로 실행 — R1 역할 분담 v2 연동 협의안 3절).
 /// MES 웹을 다시 켜도 AGV 작업이 끊기지 않도록, 배차 판단·대기열·재전송·시간 초과를 여기서 한다.
-///  · R1 교체 요청: line/agv/cmd 의 SWAP_REQUEST / SWAP_STATUS? → agv/line/reply 로 SWAP_ACK/PROGRESS/DONE/ERR
-///    (R1 도크 허가 협의안 2026-11-19. 옮기는 동안 line/mes/cmd · line/req 도 받고, 답은 mes/line/reply 에도 같이 — Compat.SwapOnMesTopic)
+///  · R1 교체 요청: line/mes/cmd 의 SWAP_REQUEST / SWAP_STATUS? → mes/line/reply 로 SWAP_ACK/PROGRESS/DONE/ERR
+///    (R1 회신 2026-11-19: 기존 교체 토픽 유지 — Compat.SwapOnMesTopic. line/agv/cmd · line/req 도 받고 agv/line/reply 에도 같이 답함)
 ///  · R1 도크 사용 허가: AGV를 A/B 도크로 보내기 전 agv/line/dock/request DOCK_ACCESS_REQUEST → line/agv/dock/reply granted:true 를 받은 뒤 출발
 ///  · 안전: 일시정지 중·배차 프로그램 재시작 뒤·브로커 재연결 뒤에는 작업자가 [재개]할 때까지 AGV 명령(새 작업·재전송)을 보내지 않음
 ///  · MES 웹·WPF 요청: agv/dispatch/cmd (DISPATCH[시험 설정에서만] · RETURN_PALLET · PAUSE · RESUME · STATUS?) → agv/dispatch/reply
@@ -505,7 +505,8 @@ public sealed partial class AgvDispatcher
     /// <summary>R1에 보내는 교체 작업 ID: R1이 준 jobId, 없으면(시험용 MES 직접 교환) 배차 번호</summary>
     private static string JobOf(AgvTask task) => task.ReqId ?? task.CmdId;
 
-    /// <summary>agv/line/dock/request DOCK_ACCESS_REQUEST. 응답이 없거나 거절되면 DockRetryS 뒤 새 요청 ID(dock-swap-009-2)로 다시</summary>
+    /// <summary>agv/line/dock/request DOCK_ACCESS_REQUEST. 응답이 없거나 거절되면 DockRetryS(5초, R1 회신) 뒤 같은 jobId·새 요청 ID(dock-swap-009-2)로 다시.
+    /// 허가는 교체 작업 하나에 한 번: 만재 반출 뒤 빈 팔레트를 놓으러 다시 들어갈 때도 같은 허가를 씀 (R1 회신 2026-11-19)</summary>
     private void RequestDock(Tx t, AgvTask task)
     {
         var now = Now;

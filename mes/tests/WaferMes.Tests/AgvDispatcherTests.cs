@@ -363,10 +363,12 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-1", jobId = "swap-009", dock = "A", granted = false, reason = "ROBOT_IN_DOCK_ZONE" });
         Assert.Equal(("WAITING_DOCK_ACCESS", "ROBOT_IN_DOCK_ZONE"), (R1("SWAP_PROGRESS")[^1].Str("stage"), R1("SWAP_PROGRESS")[^1].Str("reason")));
         using (var t = T()) Assert.NotNull(t.One<Alarm>("SELECT * FROM alarms WHERE code='AGV_DOCK_WAIT' AND cleared_at IS NULL"));
-        await Tick(5);
+        Assert.Equal(5.0, new AgvOptions().DockRetryS);               // R1 회신: 재요청 5초
+        await Tick(3);
         Assert.Single(DockReqs());                                    // 거절 뒤 바로 다시 묻지 않음
-        await Tick(6);
-        Assert.Equal("dock-swap-009-2", DockReqs()[^1].Str("requestId"));   // DockRetryS 뒤 새 요청 ID
+        await Tick(3);
+        Assert.Equal("dock-swap-009-2", DockReqs()[^1].Str("requestId"));   // DockRetryS(5초) 뒤 같은 jobId·새 요청 ID
+        Assert.Equal("swap-009", DockReqs()[^1].Str("jobId"));
 
         await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-1", jobId = "swap-009", dock = "A", granted = true });   // 지난 요청의 늦은 허가
         await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-2", jobId = "swap-009", dock = "B", granted = true });   // 다른 도크

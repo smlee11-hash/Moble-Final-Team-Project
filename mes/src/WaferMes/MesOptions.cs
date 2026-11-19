@@ -21,7 +21,7 @@ public sealed class CompatOptions
     /// <summary>true면 응답·명령을 예전 토픽(mes/reply, line/cmd)에도 같이 보냄. 받는 쪽은 항상 예전·새 토픽 둘 다 구독</summary>
     public bool LegacyTopics { get; set; } = true;
     /// <summary>true면 배차 프로그램이 SWAP_* 응답을 예전 토픽(mes/line/reply)에도 같이 보냄.
-    /// R1이 agv/line/reply 로 옮기면 false (R1 도크 허가 협의안 2026-11-19)</summary>
+    /// R1 회신(2026-11-19 실물 재검·도크 허가): 교체는 기존 line/mes/cmd · mes/line/reply 를 계속 씀 → true 유지</summary>
     public bool SwapOnMesTopic { get; set; } = true;
 }
 
@@ -91,5 +91,5 @@ public sealed class AgvOptions
     /// <summary>true면 AGV를 A/B 도크로 보내기 전에 R1 도크 사용 허가(DOCK_ACCESS_REQUEST → granted:true)를 받음</summary>
     public bool DockPermitRequired { get; set; } = true;
     /// <summary>도크 허가 응답이 없거나 거절되면 이 시간(s) 뒤 새 요청 ID로 다시 요청</summary>
-    public double DockRetryS { get; set; } = 10.0;
+    public double DockRetryS { get; set; } = 5.0;
 }

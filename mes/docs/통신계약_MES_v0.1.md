@@ -20,8 +20,8 @@
 | `agv/dispatch/reply` | 배차 프로그램 → 요청한 쪽 | | `{"cmdId","ok","msg"}` (미정 / 담당 R6·R7 확인) |
 | `agv/dispatch/event` | 배차 프로그램 → MES | | 작업 진행·반출·알람 알림 → MES가 화면·원판 상태 갱신 |
 | `agv/dispatch/state` | 배차 프로그램 → 모두 | ✓ | `online`·`agv_state`·`paused`·`pause_reason`·대기 수, 5초마다 · Last Will `online:false` |
-| `line/agv/cmd` | R1 → 배차 프로그램 | | `SWAP_REQUEST`·`SWAP_STATUS?` (R1 협의안 2026-11-19. 옮기는 동안 `line/mes/cmd`도 받음) |
-| `agv/line/reply` | 배차 프로그램 → R1 | | `SWAP_ACK`·`SWAP_PROGRESS`·`SWAP_DONE`·`SWAP_ERR` (옮기는 동안 `mes/line/reply`에도 같이) |
+| `line/mes/cmd` | R1 → 배차 프로그램 | | `SWAP_REQUEST`·`SWAP_STATUS?` (R1 회신 2026-11-19: 기존 교체 토픽 유지. `line/agv/cmd`도 받음) |
+| `mes/line/reply` | 배차 프로그램 → R1 | | `SWAP_ACK`·`SWAP_PROGRESS`·`SWAP_DONE`·`SWAP_ERR` (`agv/line/reply`에도 같이) |
 | `agv/line/dock/request` | 배차 프로그램 → R1 | | `DOCK_ACCESS_REQUEST` 도크 사용 허가 요청 |
 | `line/agv/dock/reply` | R1 → 배차 프로그램 | | `DOCK_ACCESS_RESULT` (`granted`, 거절 시 `reason`) |
 | `line/mes/lot/activate` | R1 → MES | | `ACTIVATE_LOT` 로트 활성화 요청 (R1 회신안 2026-11-18. 옮기는 동안 `line/mes/cmd`의 `LOT_ACTIVATE`도 받음) |
@@ -125,10 +125,11 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 {"type":"DOCK_ACCESS_RESULT","requestId":"dock-swap-009-1","jobId":"swap-009","dock":"A","granted":true}
 ```
 - 기다리는 동안 R1에 `SWAP_PROGRESS` `stage:"WAITING_DOCK_ACCESS"` (거절이면 `reason`도)
-- 거절·응답 없음 → 10초(`Agv.DockRetryS`) 뒤 **새 요청 ID**(`-2`, `-3` …)로 다시 요청. 거절이면 `AGV_DOCK_WAIT` 경고
+- 거절·응답 없음 → 5초(`Agv.DockRetryS`, R1 회신) 뒤 같은 `jobId`·**새 요청 ID**(`-2`, `-3` …)로 다시 요청. 거절이면 `AGV_DOCK_WAIT` 경고
 - 마지막 요청 ID·작업 ID·도크가 모두 맞는 응답만 반영 (지난 요청의 늦은 허가, 다른 도크는 무시)
 - 같은 `jobId`에 다른 도크로 `SWAP_REQUEST`가 오면 `SWAP_ERR` `reason:"JOB_ID_DOCK_MISMATCH"`
-- 지금은 **첫 진입 한 번만** 허가를 받음. 만재 반출 뒤 빈 팔레트를 놓으러 다시 들어갈 때의 허가는 AGV 명령을 둘로 나눠야 해서 미정 / 담당 R1·R6 확인
+- 허가는 **교체 작업 하나에 한 번**. 만재 반출 뒤 빈 팔레트를 놓으러 다시 들어갈 때도 같은 허가를 씀 (R1 회신 2026-11-19). 허가 반납 메시지는 없음
+- R1은 같은 `jobId`의 `SWAP_DONE`과 만재 반출·빈 팔레트 배치·AGV 최종 이탈이 확인되면 도크 예약을 풂. 이탈을 무엇으로 확인할지는 미정 / 담당 R1·R6 확인
 
 ### 5-2. 일시정지·재시작·재연결 (R7 PR #24 검토 2026-11-19)
 
