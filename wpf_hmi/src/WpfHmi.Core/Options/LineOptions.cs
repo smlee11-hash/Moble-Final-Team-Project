@@ -43,6 +43,16 @@ public sealed class LineOptions
     /// </summary>
     public double StartLotDoneAfterAckSec { get; set; } = 30;
 
+    /// <summary>
+    /// 착수(START_LOT) 기능을 켤지. 비우면(null) 가짜 라인(Mode=fake)일 때만 켬.
+    /// 실물 R1에는 아직 착수 처리·실패 뒤 복구 신호가 없어 진짜 라인(MQTT)에서는 기본으로 끔 (PR #29 점검 11-19).
+    /// 꺼지면 [착수]·[결과 다시 확인]을 끄고 START_LOT을 보내지 않는다.
+    /// </summary>
+    public bool? StartLotEnabled { get; set; }
+
+    /// <summary>실제로 착수를 쓰는지 (StartLotEnabled, 없으면 가짜 라인이면 true).</summary>
+    public bool StartLotOn => StartLotEnabled ?? IsFake;
+
     public double DoneTimeoutFor(string cmd) =>
         DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 5;
 

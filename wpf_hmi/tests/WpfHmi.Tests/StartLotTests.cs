@@ -309,7 +309,7 @@ public class StartLotTests
     }
 
     [Fact]
-    public void 거부_뒤_대기_로트가_없어지면_착수_꺼짐과_잠금_안내_다시_켜면_잠금_없음()
+    public void 거부_뒤_대기_로트가_없어지면_착수_꺼짐과_잠금_안내()
     {
         var k = Make();
         k.State(RunState.Idle, "L-001", "L-002");
@@ -318,15 +318,57 @@ public class StartLotTests
         k.State(RunState.Idle, "L-001", null);
         Assert.False(k.Main.StartLotCommand.CanExecute(null));
         Assert.True(k.Main.ShowLockedNote);
-        Assert.Equal("착수 결과를 확인하지 못해 운전 시작이 잠겨 있습니다. 라인 컨트롤러 담당 확인 후 프로그램을 다시 시작하세요.", k.Main.LockedNote);
+        Assert.Equal("착수 결과를 확인하지 못해 운전 시작이 잠겨 있습니다. 가짜 라인 시험 전용. 실제 연동 때 R1 복구 신호로 잠금 해제(후속).", k.Main.LockedNote);
         Assert.False(k.RunEnabled);
+    }
 
-        // 프로그램을 다시 켬 = 새 서비스 (잠금은 메모리에만)
-        var again = Make();
-        again.State(RunState.Idle, "L-001", null);
-        Assert.False(again.Lot.RunLocked);
-        Assert.True(again.RunEnabled);
-        Assert.False(again.Main.ShowLockedNote);
+    // ===================== 가짜 라인 전용 (PR #29 점검) =====================
+
+    private static Kit MakeMode(string mode, bool? enabled = null)
+    {
+        var src = new StubSource();
+        var ui = new ImmediateDispatcher();
+        var store = new LineStore(src, ui);
+        var opts = Options.Create(new LineOptions { Mode = mode, StartLotEnabled = enabled, Operator = "테스트" });
+        var cmds = new CommandService(src, store, ui, opts);
+        var lot = new StartLotService(src, store, cmds, ui, opts);
+        return new Kit(src, store, cmds, lot, new MainViewModel(store, cmds, new FakeDialog(true), null, lot));
+    }
+
+    [Fact]
+    public void MQTT_모드면_착수_꺼짐_START_LOT_0건과_준비_전_표시()
+    {
+        var k = MakeMode("mqtt");
+        k.State(RunState.Idle, "L-001", "L-002");                                       // 착수 조건은 다 맞아도
+        Assert.False(k.Lot.Enabled);
+        Assert.False(k.Main.StartLotCommand.CanExecute(null));
+        Assert.False(k.Main.RecheckStartLotCommand.CanExecute(null));
+        Assert.Equal("라인 컨트롤러 착수 기능 준비 전", k.Main.StartLotText);
+        Assert.Null(k.Lot.Start());                                                      // 직접 불러도 안 보냄
+        k.Lot.Recheck();
+        k.Main.StartLotCommand.Execute(null);
+        Assert.Equal(0, k.StartLotSent);
+        Assert.Empty(k.Src.Queried);
+        Assert.False(k.Lot.RunLocked);
+        Assert.True(k.RunEnabled);                                                       // 평소 운전 조건은 그대로
+        Assert.Equal("현재 L-001 · 다음 L-002 (적용 대기)", DisplayText.LotText("L-001", "L-002"));   // 표시는 그대로
+    }
+
+    [Fact]
+    public void 가짜_라인은_기본으로_착수_켜짐_설정으로_끌_수_있음()
+    {
+        var fake = MakeMode("fake");
+        fake.State(RunState.Idle, "L-001", "L-002");
+        Assert.True(fake.Lot.Enabled);
+        fake.Main.StartLotCommand.Execute(null);
+        Assert.Equal(1, fake.StartLotSent);
+        Assert.False(fake.RunEnabled);                                                   // 지금처럼 착수 완료 전 잠금
+
+        var off = MakeMode("fake", enabled: false);
+        off.State(RunState.Idle, "L-001", "L-002");
+        Assert.False(off.Main.StartLotCommand.CanExecute(null));
+        Assert.Equal(0, off.StartLotSent);
+        Assert.True(new LineOptions { Mode = "mqtt", StartLotEnabled = true }.StartLotOn);   // 명시하면 MQTT도 켤 수 있음
     }
 
     // ===================== 비우기 표시 =====================

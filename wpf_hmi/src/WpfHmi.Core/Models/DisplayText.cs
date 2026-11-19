@@ -43,7 +43,8 @@ public static class DisplayText
     public const string StartLotChecking = "착수 확인 중";
     public const string StartLotDone = "착수 완료";
     public const string StartLotUnresolved = "착수 결과 미확인";
-    public const string StartLotLockedNote = "착수 결과를 확인하지 못해 운전 시작이 잠겨 있습니다. 라인 컨트롤러 담당 확인 후 프로그램을 다시 시작하세요.";
+    public const string StartLotLockedNote = "착수 결과를 확인하지 못해 운전 시작이 잠겨 있습니다. 가짜 라인 시험 전용. 실제 연동 때 R1 복구 신호로 잠금 해제(후속).";
+    public const string StartLotNotReady = "라인 컨트롤러 착수 기능 준비 전";
 
     public static Tone ToneOf(RunState s) => s switch
     {

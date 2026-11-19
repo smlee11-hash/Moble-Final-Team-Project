@@ -36,7 +36,8 @@ public enum StartLotPhase
 /// <item>응답을 놓치면 같은 cmdId로 line/cmd/result/get + line/state 다시 받기. 확인 안 되면 "착수 결과 미확인". <b>자동 재전송 없음.</b></item>
 /// <item>착수 완료 = 같은 cmdId DONE(직접 또는 조회 답) + line/state.lot = 대상. 도착 순서 무관, 대기 시간이 지난 뒤 온 것도 같은 조건.</item>
 /// <item>착수를 보낸 뒤 완료 전까지 RUN 잠금. ERR·미확인이면 잠금 유지 (실패 뒤 기존 로트로 운전하는 조건은 R1과 합의 뒤).</item>
-/// <item>잠금은 이번 실행 동안 메모리에만 (저장하지 않음) — 프로그램을 다시 켜면 풀림.</item>
+/// <item>가짜 라인 시험 전용 (Line:StartLotEnabled, 기본 = 가짜 라인일 때만). 꺼지면 착수를 보내지 않고 "라인 컨트롤러 착수 기능 준비 전".</item>
+/// <item>잠금은 이번 실행 동안 메모리에만 둔다. 실제 연동 때는 R1 복구 신호로 잠금을 풀도록 바꾼다 (후속, 담당 R1 확인).</item>
 /// </list>
 /// </summary>
 public sealed partial class StartLotService : ObservableObject
@@ -62,6 +63,13 @@ public sealed partial class StartLotService : ObservableObject
         _ui = ui;
         _o = options.Value;
         _log = logger ?? NullLogger<StartLotService>.Instance;
+        Enabled = _o.StartLotOn;
+        if (!Enabled)
+        {
+            // 착수 기능 꺼짐 — 응답도 보지 않음 (보낸 착수가 없으므로)
+            Text = DisplayText.StartLotNotReady;
+            return;
+        }
         store.AckReceived += OnAck;
         store.ResultReceived += OnResult;
         store.PropertyChanged += OnStoreChanged;
@@ -97,10 +105,13 @@ public sealed partial class StartLotService : ObservableObject
     private bool Online => _store.Connection == ConnectionState.Connected;
 
     /// <summary>[착수]: 연결됨 + IDLE + 대기 로트 있음 + 끝나지 않은 착수 없음 + 수동 모드 아님.</summary>
-    public bool CanStart => Online && _store.State is { Run: RunState.Idle, NextLot: { } } s && s.Mode != ControlMode.Manual && !Unresolved;
+    public bool CanStart => Enabled && Online && _store.State is { Run: RunState.Idle, NextLot: { } } s && s.Mode != ControlMode.Manual && !Unresolved;
 
     /// <summary>[결과 다시 확인]: 미확인일 때만 (조회만, 착수를 다시 보내지 않음).</summary>
-    public bool CanRecheck => Online && Phase == StartLotPhase.Unconfirmed;
+    public bool CanRecheck => Enabled && Online && Phase == StartLotPhase.Unconfirmed;
+
+    /// <summary>착수 기능을 씀 (Line:StartLotEnabled, 기본 = 가짜 라인일 때만). false면 START_LOT을 절대 보내지 않음.</summary>
+    public bool Enabled { get; }
 
     /// <summary>ERR·미확인 뒤 대기 로트가 없어져 [착수]를 누를 수 없음 → 다시 켜야 잠금이 풀린다는 안내.</summary>
     public bool ShowLockedNote => Phase is StartLotPhase.Rejected or StartLotPhase.Unconfirmed && _store.State?.NextLot is null;
@@ -113,7 +124,7 @@ public sealed partial class StartLotService : ObservableObject
     /// <summary>화면의 nextLot으로 착수를 보낸다. 보낼 수 없으면 null.</summary>
     public SentCommand? Start()
     {
-        if (!CanStart || _store.State?.NextLot is not { } lot) return null;
+        if (!Enabled || !CanStart || _store.State?.NextLot is not { } lot) return null;
         var gen = 0;
         // 번호·대상·ACK 대기는 보내기 전에 정함 — 응답이 바로 와도(가짜 라인) 놓치지 않게
         var sent = _commands.Send(Cmds.StartLot, new Dictionary<string, string> { ["lotNo"] = lot }, watchedElsewhere: true,
@@ -139,7 +150,7 @@ public sealed partial class StartLotService : ObservableObject
     /// <summary>[결과 다시 확인]: 같은 cmdId로 결과 조회 + line/state 다시 받기. 착수를 다시 보내지 않는다.</summary>
     public void Recheck()
     {
-        if (!CanRecheck) return;
+        if (!Enabled || !CanRecheck) return;
         Query(QueryWhy.Recheck, "다시 확인");
     }
 
