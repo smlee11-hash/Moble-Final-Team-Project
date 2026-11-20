@@ -1,6 +1,6 @@
 # MES 통신 계약 v0.1 (MQTT)
 
-> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-19) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
+> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-20) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
 > 기준: 시스템구조 제안 v0.2 3-1절(토픽 초안), 신호표 v0.3(이벤트 이름), 상태기계 v0.1(도크·설비 상태)
 > 모든 메시지는 **JSON 한 줄, UTF-8**. `ts`(ISO 8601, 밀리초)는 되도록 넣어 주세요 → 재전송 중복을 MES가 걸러 냅니다.
 
@@ -55,7 +55,9 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 | `MARK_DOT` *(신규 제안)* | marking | `disc`, `die`, `x_mm`, `y_mm` | 점 좌표 저장 |
 | `MARK_VERIFIED` | marking | `disc`, `dies:[{die, inside, err_mm}]` | 점이 다이 안인지 저장 |
 | `MARK_SKIPPED` | marking | `disc`, `reason` | 마킹 생략 기록 |
-| `AUX_EMPTY` | marking | `disc` | **수거함 확정**, 수거함 개수 +1 |
+| `MARK_RESULT` | marking | `cycleId`, `die`, `result` | `OK`·`MISSING`(점 누락)·`OUTSIDE`(다이 밖)·`UNKNOWN`(확인 불가)을 따로 저장·표시. `UNKNOWN`은 다이 안 비율·연속 불량 수에서 뺌 (R1 2026-11-20) |
+| `AUX_DISCHARGED` | marking | `cycleId` | **원판별 수거 확정**, 수거함 개수 +1 (한 원판은 한 번만. 같은 `eventId`는 저장 응답만) (R1 2026-11-20) |
+| `AUX_EMPTY` | marking | (원판 없음) | 보조 벨트 전체 비움 기록만. **수거 수 안 올림**. 예전처럼 `disc`가 오면 그 원판 수거로 처리하되 이미 센 원판은 다시 안 셈 |
 | `DISC_REMOVED` / `DISC_LOST` | operator / robot | `disc` | 작업자 제거 / 유실로 마감 |
 | `PALLET_FULL` | robot | `dock`, `pallet` | 팔레트 만재 → **AGV 자동 배차** |
 | `PALLET_PRESENT` | robot | `dock`, `pallet` | 새 팔레트 도크 도착 확인 |
@@ -129,7 +131,9 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 - 마지막 요청 ID·작업 ID·도크가 모두 맞는 응답만 반영 (지난 요청의 늦은 허가, 다른 도크는 무시)
 - 같은 `jobId`에 다른 도크로 `SWAP_REQUEST`가 오면 `SWAP_ERR` `reason:"JOB_ID_DOCK_MISMATCH"`
 - 허가는 **교체 작업 하나에 한 번**. 만재 반출 뒤 빈 팔레트를 놓으러 다시 들어갈 때도 같은 허가를 씀 (R1 회신 2026-11-19). 허가 반납 메시지는 없음
-- R1은 같은 `jobId`의 `SWAP_DONE`과 만재 반출·빈 팔레트 배치·AGV 최종 이탈이 확인되면 도크 예약을 풂. 이탈을 무엇으로 확인할지는 미정 / 담당 R1·R6 확인
+- R1은 같은 `jobId`의 `SWAP_DONE`과 만재 반출·빈 팔레트 배치·AGV 최종 이탈이 확인되면 도크 예약을 풂. 차량 `DONE` = 빈 팔레트를 놓고 후진해 이탈선(임시 250mm)에 도착 → 그때만 `SWAP_DONE`
+- `agv/cmd` SWAP에 `jobId`. 차량 보고의 `jobId`·`dock`이 배차 기록과 다르거나 끝난 작업의 늦은 보고면 반영 안 함
+- 빈 팔레트를 내려놓은 뒤 20초(`Agv.ExitTimeoutS`) 안에 `DONE`이 없으면 `SWAP_PROGRESS` `stage:"DELAYED"` `reason:"AGV_EXIT_TIMEOUT"` 한 번 (예약 유지). 작업 전체 제한 시간 초과는 `reason:"AGV_TASK_TIMEOUT"`
 
 ### 5-2. 일시정지·재시작·재연결 (R7 PR #24 검토 2026-11-19)
 
@@ -138,6 +142,12 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 - 브로커가 끊기기 직전 발행 대기열에 남아 있던 SWAP도 일시정지 중에는 보내지 않음 (재개 뒤 같은 번호로 다시 보냄)
 - R1 도크 허가는 기본 켬(`Agv.DockPermitRequired: true`). 끄는 설정은 `TestMode: true`일 때만 통함
 - 풀리는 것은 작업자 `RESUME`(WPF)뿐. 재개하면 도크 허가는 새로 받고, ACK를 못 받은 작업은 그때부터 다시 3초 기다린 뒤 1회 재전송
+- 작업 중인 차량이 있으면 일시정지 때 R1에 `SWAP_PROGRESS` `stage:"PAUSED"` `dockPosition:"UNKNOWN"`
+- **작업 중(ACK 뒤) 재개** (R1 2026-11-20): `RESUME`에 작업자가 고른 `dockPosition`(`INSIDE`/`OUTSIDE`) 필요. 차량 `agv/state`의 `jobId`가 같고, 30초 안에 받았고, `lastStep`이 배차 기록의 마지막 단계와 같아야 함
+  - 위치 없음 → `PAUSED` + `dockPosition:"UNKNOWN"`, 맞지 않음 → `PAUSED` + 고른 위치 + `reason:"DOCK_STATE_UNCONFIRMED"`. 둘 다 일시정지 유지
+  - 맞으면 같은 `jobId`·`dock`, 새 `requestId`로 `DOCK_ACCESS_REQUEST` + `resume:true`·`dockPosition` (거절·무응답은 5초 뒤 다시, 일시정지 중에도)
+  - 허가가 오면 일시정지 풀고 `agv/cmd` `{"id":"A7","cmd":"RESUME","jobId":"swap-009","dock":"A"}`. 차량은 `lastStep` 다음 단계부터
+  - `agv/state` 추가 칸: `id`, `jobId`, `lastStep` (차량 쪽 미구현 — 담당 R6 AGV)
 - MES 웹 [교환]·자동 배차(`DISPATCH`)는 **시험 설정(`TestMode: true`)에서만**. 실제 교체는 R1 `SWAP_REQUEST`로
 
 ### 5-3. 로트 활성화 (R1 회신안 2026-11-18)

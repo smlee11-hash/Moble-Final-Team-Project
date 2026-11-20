@@ -1,6 +1,12 @@
-# MES DB 설계 (MySQL 8 / MariaDB 10.11)
+# MES DB 설계 (SQLite)
 
-표 12개. 정의는 `src/WaferMes/Data/Db.cs`(CREATE TABLE)와 `Data/Rows.cs`(C# 클래스), 같은 내용의 SQL은 `sql/schema_mysql.sql`.
+> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-20
+
+DB는 **SQLite 파일 하나**(`src/WaferMes/mes_dev.db`)입니다. 설치·계정이 필요 없고, MES와 AGV 배차 프로그램이 같은 파일을 씁니다 (WAL 모드라 한쪽이 읽는 중에도 다른 쪽이 기록 가능).
+2026-11-20부터 MySQL 지원은 뺐습니다.
+
+표 12개. 정의는 `src/WaferMes/Data/Db.cs`(CREATE TABLE)와 `Data/Rows.cs`(C# 클래스), 같은 내용의 SQL은 `sql/schema_sqlite.sql`.
+날짜는 글자(TEXT), JSON도 글자(TEXT), 참·거짓은 0/1(INTEGER)로 저장합니다.
 
 열 이름은 `snake_case`(disc_no), C# 속성은 `PascalCase`(DiscNo) — Dapper가 자동으로 연결합니다.
 
@@ -57,7 +63,7 @@ GROUP BY defect_type ORDER BY 건수 DESC;
 SELECT die, ROUND(AVG(status='NG')*100,1) AS 불량률 FROM die_results GROUP BY die;
 
 -- 알람 MTTR (초)
-SELECT code, COUNT(*) AS 횟수, ROUND(AVG(TIMESTAMPDIFF(SECOND, raised_at, cleared_at)),1) AS MTTR
+SELECT code, COUNT(*) AS 횟수, ROUND(AVG((julianday(cleared_at) - julianday(raised_at)) * 86400),1) AS MTTR
 FROM alarms WHERE level='ALARM' AND cleared_at IS NOT NULL GROUP BY code;
 
 -- 지금 팔레트 맵

@@ -5,7 +5,7 @@ using WaferMes.Services;
 
 namespace WaferMes.Tests;
 
-/// <summary>MES 자동 시험 — 브로커·MySQL 없이 (SQLite 임시 파일 + 가짜 발행 + 가짜 시계). 실행: dotnet test</summary>
+/// <summary>MES 자동 시험 — 브로커 없이 (SQLite 임시 파일 + 가짜 발행 + 가짜 시계). 실행: dotnet test</summary>
 public sealed class MesServiceTests : IDisposable
 {
     private sealed class Capture : IMqttOut
@@ -27,7 +27,7 @@ public sealed class MesServiceTests : IDisposable
     public MesServiceTests()
     {
         // AutoDispatch=true + TestMode(가짜 장치 시험): 만재 때 MES가 배차 프로그램에 DISPATCH 요청 (AGV 배차 자체 시험은 AgvDispatcherTests)
-        var o = _o = new MesOptions { KpiPublishIntervalS = 0, TestMode = true, Database = new DatabaseOptions { Provider = "sqlite", SqliteFile = _file }, Agv = new AgvOptions { AutoDispatch = true }, Rules = new RuleOptions { SpcAutoHold = true } };
+        var o = _o = new MesOptions { KpiPublishIntervalS = 0, TestMode = true, Database = new DatabaseOptions { SqliteFile = _file }, Agv = new AgvOptions { AutoDispatch = true }, Rules = new RuleOptions { SpcAutoHold = true } };
         _db = new Db(o.Database);
         _db.Init(o, () => _t);
         _mes = new MesService(o, _db, _out, new LiveHub(), () => _t);
@@ -222,11 +222,12 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
-    public void MySql_schema_has_twelve_tables()
+    public void Sqlite_schema_has_twelve_tables()
     {
-        var sql = new Db(new DatabaseOptions { Provider = "mysql" }).SchemaSql();
+        var sql = new Db(new DatabaseOptions()).SchemaSql();
         Assert.Equal(12, sql.Split("CREATE TABLE").Length - 1);
-        Assert.Contains("DATETIME(3)", sql);
+        Assert.Contains("INTEGER PRIMARY KEY AUTOINCREMENT", sql);
+        Assert.DoesNotContain("ENGINE=InnoDB", sql);
     }
 
     // ═════════════ R1 ↔ R6 운전 설계 (2026-11-13) ═════════════
@@ -399,7 +400,7 @@ public sealed class MesServiceTests : IDisposable
     public async Task Spc_warn_only_keeps_feeding_and_marks_nothing_on_hold()
     {
         // 기본값(SpcAutoHold=false): 경고만 남기고 공급은 계속 (R1↔R6 협의 2026-11-17)
-        var o = new MesOptions { KpiPublishIntervalS = 0, Database = new DatabaseOptions { Provider = "sqlite", SqliteFile = _file2 } };
+        var o = new MesOptions { KpiPublishIntervalS = 0, Database = new DatabaseOptions { SqliteFile = _file2 } };
         var db = new Db(o.Database);
         db.Init(o, () => _t);
         var outs = new Capture();
@@ -705,5 +706,58 @@ public sealed class MesServiceTests : IDisposable
         Assert.DoesNotContain(_out.Cmds("agv/dispatch/cmd"), c => c.Str("cmd") == "DISPATCH");
         _o.TestMode = true;
         Assert.True(J(await _mes.ActivatePendingLotAsync("web")).Bool("ok"));
+    }
+
+    // ═════════════ R1 통합 확인 협의 (2026-11-20) ═════════════
+    [Fact]
+    public async Task Aux_discharged_counts_each_disc_once_and_aux_empty_does_not_recount()
+    {
+        await R1Ev("inspect", new { @event = "INSPECTED", eventId = "e1", runId = "run-005", discNo = 5, result = "NG", dies = NgDies("D2", "OPEN") });
+        await R1Ev("inspect", new { @event = "INSPECTED", eventId = "e2", runId = "run-006", discNo = 6, result = "NG", dies = NgDies("D1", "OPEN") });
+        await R1Ev("marking", new { @event = "AUX_DISCHARGED", eventId = "e3", runId = "run-005", discNo = 5 });   // 5번만 수거 IR 통과
+        Assert.Equal(1, _mes.BinCount);
+        await R1Ev("marking", new { @event = "AUX_DISCHARGED", eventId = "e3", runId = "run-005", discNo = 5 });   // 같은 eventId 재전송
+        await R1Ev("marking", new { @event = "AUX_EMPTY", eventId = "e4" });                                       // 벨트 비움 신호 (원판 지정 없음)
+        await R1Ev("marking", new { @event = "AUX_EMPTY", eventId = "e5", runId = "run-005", discNo = 5 });        // 이미 수거로 센 원판
+        Assert.Equal(1, _mes.BinCount);
+        using (var t = T())
+        {
+            Assert.Equal("IN_BIN", t.One<Disc>("SELECT * FROM discs WHERE run_id='run-005'")!.State);
+            Assert.NotEqual("IN_BIN", t.One<Disc>("SELECT * FROM discs WHERE run_id='run-006'")!.State);   // 6번은 아직 보조 벨트
+        }
+        await R1Ev("marking", new { @event = "AUX_DISCHARGED", eventId = "e6", runId = "run-006", discNo = 6 });
+        Assert.Equal(2, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task Mark_result_keeps_missing_outside_unknown_apart()
+    {
+        await R1Ev("inspect", new { @event = "INSPECTED", eventId = "e1", runId = "run-007", discNo = 7, result = "NG", dies = NgDies("D2", "OPEN") });
+        await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e2", runId = "run-007", discNo = 7, die = "D1", result = "MISSING" });
+        await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e3", runId = "run-007", discNo = 7, die = "D2", result = "OUTSIDE" });
+        Assert.Equal(2, _mes.MarkOutStreak);
+        await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e4", runId = "run-007", discNo = 7, die = "D3", result = "UNKNOWN" });
+        Assert.Equal(2, _mes.MarkOutStreak);                                                   // 확인 불가는 연속 불량 수를 바꾸지 않음
+        await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e5", runId = "run-007", discNo = 7, die = "D4", result = "WHAT" });   // 모르는 값
+        using (var t = T())
+        {
+            var m = t.Q<Mark>("SELECT * FROM marks ORDER BY die").ToDictionary(x => x.Die);
+            Assert.Equal(("MISSING", (bool?)false), (m["D1"].Result, m["D1"].Inside));
+            Assert.Equal(("OUTSIDE", (bool?)false), (m["D2"].Result, m["D2"].Inside));
+            Assert.Equal(("UNKNOWN", (bool?)null), (m["D3"].Result, m["D3"].Inside));       // 다이 안 비율 계산에서 빠짐
+            Assert.Equal("UNKNOWN", m["D4"].Result);
+        }
+        await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e6", runId = "run-007", discNo = 7, die = "D2", result = "OK" });
+        Assert.Equal(0, _mes.MarkOutStreak);
+    }
+
+    [Fact]
+    public void Test32_trial_recipe_is_ready()
+    {
+        using var t = T();
+        var r = t.One<Recipe>("SELECT * FROM recipes WHERE name='TEST32'")!;
+        Assert.Equal(32.0, r.BeltSpeedMmS);
+        Assert.Equal(1, t.Scalar<long>("SELECT id FROM recipes ORDER BY id LIMIT 1"));   // 기본(첫) 레시피는 그대로 STD
+        Assert.Equal("STD", t.One<Recipe>("SELECT * FROM recipes WHERE id=1")!.Name);
     }
 }

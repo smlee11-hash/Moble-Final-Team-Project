@@ -38,7 +38,7 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
 
     public AgvDispatcherTests()
     {
-        _o = new MesOptions { KpiPublishIntervalS = 0, Database = new DatabaseOptions { Provider = "sqlite", SqliteFile = _file }, Agv = new AgvOptions { AutoDispatch = false } };
+        _o = new MesOptions { KpiPublishIntervalS = 0, Database = new DatabaseOptions { SqliteFile = _file }, Agv = new AgvOptions { AutoDispatch = false } };
         _db = new Db(_o.Database);
         _db.Init(_o, () => _t);
         _mes = new MesService(_o, _db, _bus, new LiveHub(), () => _t);
@@ -466,5 +466,96 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-2", dock = "B" });
         Assert.Equal(2, AgvCmds().Count);
         Assert.Single(DockReqs());                                    // B는 허가 요청 없이 출발
+    }
+
+    // ───────────── R1 통합 확인 협의 (2026-11-20): 작업 중 재개 허가 · 최종 이탈 지연 ─────────────
+    private JsonObject Last(string type) => R1(type)[^1];
+    private JsonObject DispReply() => _bus.On("agv/dispatch/reply")[^1];
+
+    [Fact]
+    public async Task Resume_in_flight_needs_position_vehicle_check_and_new_permit()
+    {
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-009", dock = "A" });
+        var cmd = Assert.Single(AgvCmds());
+        var id = cmd.Str("id");
+        Assert.Equal(("swap-009", "A"), (cmd.Str("jobId"), cmd.Str("dock")));     // agv/cmd에 jobId
+        await Agv(id, "ACK"); await Agv(id, "AT_DOCK");
+        _autoGrant = false;
+
+        await Send("agv/dispatch/cmd", new { cmdId = "w-1", cmd = "PAUSE", by = "wpf" });
+        Assert.Equal(("PAUSED", "UNKNOWN", "swap-009"), (Last("SWAP_PROGRESS").Str("stage"), Last("SWAP_PROGRESS").Str("dockPosition"), Last("SWAP_PROGRESS").Str("jobId")));
+
+        await Send("agv/dispatch/cmd", new { cmdId = "w-2", cmd = "RESUME", by = "wpf" });   // 위치를 안 고름
+        Assert.Equal((false, "NEED_DOCK_POSITION"), (DispReply().Bool("ok"), DispReply().Str("reason")));
+        Assert.True(_disp.Paused);
+
+        await Send("agv/state", new { state = "PAUSED", id, jobId = "swap-009", lastStep = "LIFTED" });   // 차량 단계 ≠ 기록(AT_DOCK)
+        await Send("agv/dispatch/cmd", new { cmdId = "w-3", cmd = "RESUME", by = "wpf", dockPosition = "INSIDE" });
+        Assert.Equal("DOCK_STATE_UNCONFIRMED", DispReply().Str("reason"));
+        Assert.Equal(("PAUSED", "INSIDE", "DOCK_STATE_UNCONFIRMED"), (Last("SWAP_PROGRESS").Str("stage"), Last("SWAP_PROGRESS").Str("dockPosition"), Last("SWAP_PROGRESS").Str("reason")));
+
+        await Send("agv/state", new { state = "PAUSED", id, jobId = "swap-009", lastStep = "AT_DOCK" });
+        await Tick(31);                                                // 차량 상태가 30초 넘게 지남
+        await Send("agv/dispatch/cmd", new { cmdId = "w-4", cmd = "RESUME", by = "wpf", dockPosition = "INSIDE" });
+        Assert.Equal("DOCK_STATE_UNCONFIRMED", DispReply().Str("reason"));
+        Assert.Single(DockReqs());                                     // 재개 허가 요청 보류
+
+        await Send("agv/state", new { state = "PAUSED", id, jobId = "swap-009", lastStep = "AT_DOCK" });
+        await Send("agv/dispatch/cmd", new { cmdId = "w-5", cmd = "RESUME", by = "wpf", dockPosition = "INSIDE" });
+        Assert.True(DispReply().Bool("ok"));
+        var q = DockReqs()[^1];
+        Assert.Equal(("dock-swap-009-2", "swap-009", "A", true, "INSIDE"), (q.Str("requestId"), q.Str("jobId"), q.Str("dock"), q.Bool("resume"), q.Str("dockPosition")));
+        Assert.True(_disp.Paused);                                     // 허가 전에는 계속 일시정지
+        Assert.DoesNotContain(_bus.On("agv/cmd"), c => c.Str("cmd") == "RESUME");
+
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-2", jobId = "swap-009", dock = "A", granted = false, reason = "ROBOT_IN_DOCK_ZONE" });
+        Assert.Equal(("PAUSED", "ROBOT_IN_DOCK_ZONE"), (Last("SWAP_PROGRESS").Str("stage"), Last("SWAP_PROGRESS").Str("reason")));
+        await Tick(6);                                                 // 5초 뒤 같은 jobId·새 requestId (일시정지 중에도)
+        q = DockReqs()[^1];
+        Assert.Equal(("dock-swap-009-3", true, "INSIDE"), (q.Str("requestId"), q.Bool("resume"), q.Str("dockPosition")));
+
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-2", jobId = "swap-009", dock = "A", granted = true });   // 지난 요청
+        Assert.True(_disp.Paused);
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = "dock-swap-009-3", jobId = "swap-009", dock = "A", granted = true });
+        Assert.False(_disp.Paused);
+        var r = Assert.Single(_bus.On("agv/cmd"), c => c.Str("cmd") == "RESUME");
+        Assert.Equal((id, "swap-009", "A"), (r.Str("id"), r.Str("jobId"), r.Str("dock")));
+        Assert.Single(AgvCmds());                                      // SWAP을 다시 보내지 않음
+    }
+
+    [Fact]
+    public async Task Exit_delay_after_empty_placed_is_reported_once()
+    {
+        Assert.Equal(20.0, new AgvOptions().ExitTimeoutS);
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        foreach (var n in new[] { "ACK", "AT_DOCK", "LIFTED", "AT_OUT", "DROPPED", "AT_SPARE", "LIFTED" }) await Agv(id, n);
+        await Tick(30);
+        Assert.DoesNotContain(R1("SWAP_PROGRESS"), x => x.Str("stage") == "DELAYED");   // 빈 팔레트를 놓기 전에는 이탈 시간 안 셈
+        await Agv(id, "AT_DOCK"); await Agv(id, "DROPPED");            // 빈 팔레트 배치
+        await Tick(10);
+        Assert.DoesNotContain(R1("SWAP_PROGRESS"), x => x.Str("stage") == "DELAYED");
+        await Tick(15); await Tick(15);
+        var d = Assert.Single(R1("SWAP_PROGRESS"), x => x.Str("stage") == "DELAYED");
+        Assert.Equal(("AGV_EXIT_TIMEOUT", "swap-1"), (d.Str("reason"), d.Str("jobId")));
+        Assert.Empty(R1("SWAP_DONE"));                                 // 예약 유지 (끝내지 않음)
+        await Send("line/agv/cmd", new { cmd = "SWAP_STATUS?", jobId = "swap-1" });
+        Assert.Equal("DELAYED", Last("SWAP_PROGRESS").Str("stage"));
+        await Agv(id, "DONE");                                         // 이탈선 도착
+        Assert.Single(R1("SWAP_DONE"));
+    }
+
+    [Fact]
+    public async Task Agv_report_for_other_job_or_finished_job_is_ignored()
+    {
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId = "swap-1", dock = "A" });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        await Agv(id, "ACK", new { jobId = "swap-1", dock = "A" });
+        await Agv(id, "AT_DOCK", new { jobId = "swap-x", dock = "A" });   // 다른 교체 건
+        using (var t = T()) Assert.Equal(("ACKED", (string?)null), (t.One<AgvTask>("SELECT * FROM agv_tasks")!.Status, t.One<AgvTask>("SELECT * FROM agv_tasks")!.Step));
+        await Agv(id, "DONE", new { jobId = "swap-1", dock = "A" });
+        await Agv(id, "AT_DOCK", new { jobId = "swap-1", dock = "A" });   // 끝난 작업의 늦은 보고
+        using (var t = T()) Assert.Equal("DONE", t.One<AgvTask>("SELECT * FROM agv_tasks")!.Status);
+        Assert.Single(R1("SWAP_DONE"));
     }
 }

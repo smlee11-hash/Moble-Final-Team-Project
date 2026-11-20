@@ -16,7 +16,7 @@ var file = File.Exists("dispatcher.json") ? Path.GetFullPath("dispatcher.json") 
 var cfg = new ConfigurationBuilder().AddJsonFile(file, optional: true).AddCommandLine(args).Build();
 var opt = cfg.GetSection("Mes").Get<MesOptions>() ?? new MesOptions();
 // SQLite 파일 경로가 상대 경로면 dispatcher.json 위치 기준 (어디서 실행해도 MES와 같은 파일)
-if (!opt.Database.Provider.Equals("mysql", StringComparison.OrdinalIgnoreCase) && !Path.IsPathRooted(opt.Database.SqliteFile))
+if (!Path.IsPathRooted(opt.Database.SqliteFile))
     opt.Database.SqliteFile = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, opt.Database.SqliteFile));
 if (opt.Mqtt.ClientId == "wafer-mes") opt.Mqtt.ClientId = "wafer-agv-dispatcher";   // MES와 같은 이름이면 브로커가 서로 끊어 버림
 

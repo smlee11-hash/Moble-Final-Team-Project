@@ -291,7 +291,8 @@ sealed class FakeLine(Args a)
     {
         string S(string k) => p[k]?.ToString() ?? "";
         var cid = S("id");
-        await Pub("agv/event", new { id = cid, name = "ACK", ts = Ts() });
+        var job = S("jobId");
+        await Pub("agv/event", new { id = cid, name = "ACK", jobId = job, dock = S("dock"), ts = Ts() });
         if (!_agvSeen.TryAdd(cid, true)) return;   // 같은 번호 재전송 → 다시 실행하지 않고 ACK만 (신호표 2절 규칙)
         await _agvBusy.WaitAsync();                  // AGV 1대: 한 번에 한 작업
         try
@@ -305,10 +306,10 @@ sealed class FakeLine(Args a)
             })
             {
                 await Sleep(s);
-                await Pub("agv/event", new { id = cid, name = step, ts = Ts() });
-                await Pub("agv/state", new { state = "BUSY", pos, battery = 86, ts = Ts() }, true);
+                await Pub("agv/event", new { id = cid, name = step, jobId = job, dock = S("dock"), ts = Ts() });
+                await Pub("agv/state", new { state = "BUSY", id = cid, jobId = job, lastStep = step, pos, battery = 86, ts = Ts() }, true);
             }
-            await Pub("agv/event", new { id = cid, name = "DONE", ts = Ts() });
+            await Pub("agv/event", new { id = cid, name = "DONE", jobId = job, dock = S("dock"), ts = Ts() });
             await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 85, ts = Ts() }, true);
         }
         finally { _agvBusy.Release(); }
@@ -460,12 +461,13 @@ sealed class FakeLine(Args a)
                 foreach (var (die, inside, err) in ver)
                 {
                     await Sleep(0.3);
-                    await Ev("marking", "MARK_RESULT", D(("disc", no), ("markRequestId", $"req-{no}"), ("die", die), ("result", inside ? "OK" : "OUT"), ("err_mm", err), ("source", "CAM2")));
+                    await Ev("marking", "MARK_RESULT", D(("disc", no), ("markRequestId", $"req-{no}"), ("die", die), ("result", inside ? "OK" : "OUTSIDE"), ("err_mm", err), ("source", "CAM2")));
                 }
             }
             else await Ev("marking", "MARK_SKIPPED", D(("disc", no), ("reason", "UNKNOWN 원판")));
             // 수거함이 카메라 시야 밖이면 배출을 추정으로 보고
-            await Sleep(1.2); await Ev("marking", "AUX_EMPTY", D(("disc", no), ("estimated", _rng.NextDouble() < 0.25)));
+            await Sleep(1.2); await Ev("marking", "AUX_DISCHARGED", D(("disc", no), ("estimated", _rng.NextDouble() < 0.25)));   // 원판별 수거 (한 번만 셈)
+            await Ev("marking", "AUX_EMPTY", D());                                                                              // 보조 벨트 전체 비움 (수거 수 안 올림)
         }
     }
 

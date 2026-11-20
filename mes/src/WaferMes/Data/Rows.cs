@@ -77,7 +77,8 @@ public sealed class Mark
     public string Die { get; set; } = "";
     public double? XMm { get; set; }
     public double? YMm { get; set; }
-    public bool? Inside { get; set; }            // 카메라2: 점이 다이 안인가
+    public bool? Inside { get; set; }            // 카메라2: 점이 다이 안인가 (UNKNOWN이면 null)
+    public string? Result { get; set; }          // R1 MARK_RESULT: OK · MISSING(점 누락) · OUTSIDE(다이 밖) · UNKNOWN(확인 불가)
     public double? ErrMm { get; set; }
     public bool Skipped { get; set; }
     public DateTime MarkedAt { get; set; }
@@ -156,6 +157,8 @@ public sealed class AgvTask
     public string TriggerSrc { get; set; } = "AUTO";   // AUTO / MANUAL / R1
     public string? ReqId { get; set; }                // R1의 교체 작업 ID (swap-9)
     public DateTime? FullRemovedAt { get; set; }      // 만재 팔레트를 반출 자리에 내려놓은 시각
+    public DateTime? EmptyPlacedAt { get; set; }      // 빈 팔레트를 라인 도크에 내려놓은 시각 (이 뒤 이탈선 도착 = DONE)
+    public bool ExitLate { get; set; }                // 빈 팔레트 배치 뒤 ExitTimeoutS 안에 DONE 없음 → DELAYED(AGV_EXIT_TIMEOUT) 보냄
     public string? Permit { get; set; }               // R1 도크 허가: null(아직) / REQUESTED / GRANTED / DENIED
     public string? PermitReq { get; set; }            // 마지막 허가 요청 ID (dock-swap-009-1)
     public DateTime? PermitAt { get; set; }           // 마지막 허가 요청·응답 시각
