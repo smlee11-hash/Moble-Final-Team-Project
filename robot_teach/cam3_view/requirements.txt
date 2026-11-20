@@ -1,0 +1,4 @@
+# Independent PC viewer; never install into the robot Pi environment.
+PySide6-Essentials==6.11.2
+opencv-python-headless==5.0.0.93
+numpy==2.4.6
