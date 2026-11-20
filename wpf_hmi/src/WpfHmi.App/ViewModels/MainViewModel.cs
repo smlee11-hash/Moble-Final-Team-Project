@@ -40,6 +40,8 @@ public sealed partial class MainViewModel : PageViewModel
             if (e.PropertyName == nameof(CommandService.PauseInProgress)) NotifyRunButtons();
         };
         WaferCells = DieCell.From(null);
+        if (_store.Equip.TryGetValue("mainbelt", out var belt)) belt.PropertyChanged += (_, _) => UpdateBelt();
+        UpdateBelt();
         EventsView = new ListCollectionView(_store.Events) { Filter = o => !OnlyAlarms || o is EventRow { Tone: not Tone.Neutral } };
     }
 
@@ -126,7 +128,13 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>착수를 보낸 뒤 착수 완료(DONE + line/state.lot = 대상)가 아니면 운전 잠금 (ERR·미확인 포함, 11-19).</summary>
     private bool StartLotLocked => _startLot?.RunLocked == true;
 
-    private bool CanRun() => Online && !RunCmdPending && !Pausing && !Manual && !StartLotLocked
+    /// <summary>
+    /// 라인 컨트롤러(R1)가 살아 있음 — 위쪽 띠 ●와 같은 값 (LineStore.LineControllerOnline, line/link의 R1 줄).
+    /// 끊김(○)·미확인(?)이면 운전 시작을 잠금. WPF의 MQTT가 끊기면 LineStore가 null로 바꿈.
+    /// </summary>
+    private bool LineControllerOnline => _store.LineControllerOnline == true;
+
+    private bool CanRun() => Online && LineControllerOnline && !RunCmdPending && !Pausing && !Manual && !StartLotLocked
                              && Run is RunState.Paused or RunState.Draining or RunState.Idle;
     private bool CanPause() => Online && !Pausing && Run is RunState.Running or RunState.Draining;
     private bool CanDrain() => Online && !RunCmdPending && !Pausing && Run == RunState.Running;
@@ -209,7 +217,12 @@ public sealed partial class MainViewModel : PageViewModel
         switch (e.PropertyName)
         {
             case nameof(LineStore.State): UpdateState(); break;
+            case nameof(LineStore.LineControllerOnline):
+                UpdateBelt();
+                StartRunCommand.NotifyCanExecuteChanged();   // R1 끊김·미확인·다시 붙음 → 바로 다시 판정
+                break;
             case nameof(LineStore.Connection):
+                UpdateBelt();
                 NotifyRunButtons();
                 MagRefilledCommand.NotifyCanExecuteChanged();
                 BinEmptiedCommand.NotifyCanExecuteChanged();
@@ -228,8 +241,6 @@ public sealed partial class MainViewModel : PageViewModel
         var s = _store.State;
         if (s is null) return;
         _uptime.Value = FormatUptime(s.UptimeSec);
-        // 주 벨트는 운전 중 멈추지 않음(상태기계 1절). TODO(R1): 속도 표시는 line/equip/mainbelt detail이 오면
-        BeltText = s.Run == RunState.EStop ? "주 벨트 · 정지" : "주 벨트 · 도는 중";
         MagazineText = _store.Equip.TryGetValue("feeder", out var f) ? f.Status : "-";
         StartRunCommand.NotifyCanExecuteChanged();
         PauseCommand.NotifyCanExecuteChanged();
@@ -239,6 +250,16 @@ public sealed partial class MainViewModel : PageViewModel
         PalletReturnedCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(StartLotButtonText));
         StartLotCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// 주 벨트 문구 = line/equip/mainbelt (라인 상태 RUN과 따로 — 실제 출력 상태).
+    /// WPF MQTT 끊김·R1 끊김(○)·R1 모름(?)·아직(다시) 못 받음은 "상태 미확인".
+    /// </summary>
+    private void UpdateBelt()
+    {
+        var b = _store.Equip.TryGetValue("mainbelt", out var item) ? item : null;
+        BeltText = DisplayText.BeltText(Online && LineControllerOnline, b?.Received == true, b?.State ?? EquipState.Idle, b?.Status);
     }
 
     public static string FormatUptime(double sec)

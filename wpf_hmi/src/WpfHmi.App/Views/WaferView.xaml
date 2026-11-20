@@ -113,6 +113,9 @@
                         <Run Text="{Binding DetailTitle, Mode=OneWay}" /> <Run Text="{Binding DetailResult, Mode=OneWay}" Foreground="{Binding DetailTone, Converter={StaticResource FgBrush}}" />
                     </TextBlock>
                     <TextBlock Text="{Binding DetailSub}" Style="{StaticResource T.Sub}" FontSize="13" Margin="0,2,0,0" />
+                    <!-- 고른 처리 건을 MES가 못 찾음 -->
+                    <TextBlock Margin="0,8,0,0" Text="{Binding DetailNote}" Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold"
+                               Foreground="{StaticResource B.WarnText}" Visibility="{Binding HasDetailNote, Converter={StaticResource BoolToVis}}" />
                     <!-- MES 한 문장 답 (진짜 MES만) -->
                     <Border Margin="0,8,0,0" Padding="10,6" Background="{StaticResource B.Bg}" CornerRadius="4"
                             Visibility="{Binding HasStory, Converter={StaticResource BoolToVis}}">

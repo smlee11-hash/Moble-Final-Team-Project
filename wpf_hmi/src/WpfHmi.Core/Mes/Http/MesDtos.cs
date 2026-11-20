@@ -12,7 +12,8 @@ namespace WpfHmi.Core.Mes.Http;
 public sealed record MesDisc(
     long Id, int? Disc, int Pass, long? LotId, string? Result, string? UnknownReason, string? State, string? StateLabel,
     double? AngleDeg, string? Pallet, int? Slot, double? NotchErrDeg, bool OnHold, string? InspectedAt, string? FinishedAt,
-    List<MesDie>? Dies, List<MesMark>? Marks, string? RunId = null, bool? SlotAngleOk = null, bool BinEstimated = false);
+    List<MesDie>? Dies, List<MesMark>? Marks, string? RunId = null, bool? SlotAngleOk = null, bool BinEstimated = false,
+    string? CycleId = null);
 
 public sealed record MesDie(string Die, string? Status, string? Type, double? XMm, double? YMm, double? AreaMm2);
 
@@ -24,7 +25,11 @@ public sealed record MesDiscDetail(
 
 public sealed record MesTimeline(string? Ts, string? Name, string? Label, string? Equip, JsonElement? Payload);
 
-public sealed record MesPass(long Id, string? RunId, int Pass, string? Result, string? State, string? StateLabel, string? InspectedAt);
+/// <summary>
+/// 같은 번호의 처리 건 하나 (상세 history). cycle_id = 처리 건 하나 (MES v2) — 한 운전(runId)에서 같은 번호를 두 번 넣어도 다름.
+/// </summary>
+public sealed record MesPass(long Id, string? RunId, int Pass, string? Result, string? State, string? StateLabel, string? InspectedAt,
+    string? CycleId = null);
 
 /// <summary>GET /api/alarms 한 줄 (MES AlarmDto).</summary>
 public sealed record MesAlarm(

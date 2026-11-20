@@ -74,14 +74,21 @@ public static class MesMapper
             _ => "-",
         };
         var steps = detail?.Timeline?.Select(Step).ToList() ?? [];
-        var passes = detail?.History?.Select(h => new DiscPass(h.RunId ?? h.Id.ToString(), h.Pass, Result(h.Result), h.StateLabel ?? h.State ?? "-", Time(h.InspectedAt))).ToList();
+        var passes = detail?.History?.Select(h => new DiscPass(Key(h.CycleId, h.RunId, h.Id), h.Pass, Result(h.Result), h.StateLabel ?? h.State ?? "-", Time(h.InspectedAt))).ToList();
         return new DiscRecord(
             No: d.Disc ?? 0,   // TODO(R6): 번호 못 읽은 원판(disc null)을 화면에서 어떻게 부를지 — 지금은 00
             Time: Time(d.InspectedAt), Result: result, DefectText: defect, Location: Location(d),
             OnLine: d.FinishedAt is null, Inspection: inspection, Steps: steps,
             Lot: detail?.Lot ?? lot?.LotNo ?? (d.LotId?.ToString() ?? "-"), Recipe: lot?.Recipe ?? "-",
-            Key: d.RunId ?? $"id-{d.Id}", Pass: d.Pass, Story: detail?.Story, Passes: passes);
+            Key: Key(d.CycleId, d.RunId, d.Id), Pass: d.Pass, Story: detail?.Story, Passes: passes);
     }
+
+    /// <summary>
+    /// 처리 건 하나를 가리키는 키: cycle_id (MES v2, 같은 운전에서 같은 번호 재투입도 구분) → 없으면 run_id (예전 기록) → 없으면 "id-{DB id}".
+    /// HttpMesClient가 이 키로 상세를 연다 (?cycleId= / ?pass_id=).
+    /// </summary>
+    public static string Key(string? cycleId, string? runId, long id)
+        => !string.IsNullOrWhiteSpace(cycleId) ? cycleId : !string.IsNullOrWhiteSpace(runId) ? runId : $"id-{id}";
 
     private static string Location(MesDisc d)
     {

@@ -66,13 +66,29 @@ public sealed class HttpMesClient : IMesClient, IDisposable
 
     public async Task<DiscRecord?> GetDiscAsync(int no, string? key = null)
     {
-        var url = $"api/discs/{no}" + (key is { Length: > 0 } && !key.StartsWith("id-") ? $"?runId={Uri.EscapeDataString(key)}" : "");
+        var url = $"api/discs/{no}" + DetailQuery(key);
         var detail = await GetAsync<MesDiscDetail>(url, allowNotFound: true);
         if (detail is not { Ok: true, Disc: { } d }) return null;
+        // MES는 없는 pass_id면 404 대신 최신 건을 돌려줌 (Api.cs 129행) → 다른 건을 보여 주지 않게 id가 다르면 못 찾음으로
+        if (PassId(key) is long want && d.Id != want) return null;
         await EnsureLotsAsync([d.LotId]);
         lock (_gate)
             return MesMapper.Disc(d, d.LotId is long id && _lots.TryGetValue(id, out var l) ? l : null, detail);
     }
+
+    /// <summary>
+    /// 상세 조회 질의: 키 없음 = 최신 처리 건, "id-{n}" = ?pass_id=n (cycle·run id가 없는 옛 기록),
+    /// 그 밖 = ?cycleId= (MES는 cycleId 값이 예전 run_id와 같아도 찾아 줌). 값은 URL 인코딩.
+    /// </summary>
+    public static string DetailQuery(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return "";
+        if (PassId(key) is long passId) return $"?pass_id={passId}";   // MES Api.cs /api/discs/{no}?pass_id= (예전 방식, 지원함)
+        return $"?cycleId={Uri.EscapeDataString(key)}";
+    }
+
+    private static long? PassId(string? key)
+        => key is not null && key.StartsWith("id-", StringComparison.Ordinal) && long.TryParse(key[3..], out var id) ? id : null;
 
     /// <summary>로트 번호·레시피는 원판 목록에 없음 → /api/lots로 채워 둠 (모르는 로트가 나올 때만 다시 읽음).</summary>
     private async Task EnsureLotsAsync(IEnumerable<long?> ids)

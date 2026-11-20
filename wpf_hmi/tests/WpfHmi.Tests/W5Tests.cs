@@ -278,7 +278,7 @@ public class RecipeViewModelTests
     [Fact]
     public void 설비_연결_표는_라인이_보낸_목록을_따른다()
     {
-        var rig = new Rig();
+        var rig = new Rig(r1Online: false);
         rig.Source.Push(new LinksMessage([
             new LinkStatus("아두이노", "R2", "가짜 장치", false, null, null),
             new LinkStatus("MES 서버", "R6", "가짜 MES", true, 12, DateTime.Now)]));
