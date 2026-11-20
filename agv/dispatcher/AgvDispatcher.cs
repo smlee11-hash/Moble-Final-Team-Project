@@ -538,10 +538,10 @@ public sealed partial class AgvDispatcher
 
     private void SendAgv(Tx t, AgvTask task, DateTime now)
     {
-        Later(Topics.AgvCmd, new
+        Later(Topics.AgvCmd, new JsonObject   // JsonObject: 칸 이름을 그대로 (익명 객체는 jobId가 job_id로 바뀜)
         {
-            id = task.CmdId, cmd = task.Cmd, jobId = JobOf(task), dock = task.Dock, pallet = task.FullPallet, @out = O.Line.OutDock,
-            spare = task.SparePallet, spare_dock = task.SpareDock, ts = Fmt.IsoMs(now),
+            ["id"] = task.CmdId, ["cmd"] = task.Cmd, ["jobId"] = JobOf(task), ["dock"] = task.Dock, ["pallet"] = task.FullPallet, ["out"] = O.Line.OutDock,
+            ["spare"] = task.SparePallet, ["spare_dock"] = task.SpareDock, ["ts"] = Fmt.IsoMs(now),
         });
         t.Exec("UPDATE agv_tasks SET status='SENT', sent_at=@now, spare_pallet=@SparePallet, spare_dock=@SpareDock, retries=@Retries WHERE id=@Id",
             new { now, task.SparePallet, task.SpareDock, task.Retries, task.Id });
