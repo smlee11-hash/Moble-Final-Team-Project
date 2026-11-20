@@ -23,6 +23,9 @@ internal sealed class StubMes : HttpMessageHandler
     public bool Down { get; set; }
     public TimeSpan Slow { get; set; }
 
+    /// <summary>주소 하나만 늦게 답하기 (늦은 응답 시험).</summary>
+    public Dictionary<string, TimeSpan> Delays { get; } = [];
+
     public static string Sample(string file)
         => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MesSamples", file), Encoding.UTF8);
 
@@ -38,6 +41,7 @@ internal sealed class StubMes : HttpMessageHandler
         Asked.Add(key);
         if (Down) throw new HttpRequestException("대상 컴퓨터에서 연결을 거부했으므로 연결하지 못했습니다.");
         if (Slow > TimeSpan.Zero) await Task.Delay(Slow, ct);
+        if (Delays.TryGetValue(key, out var d)) await Task.Delay(d, ct);
         if (!Routes.TryGetValue(key, out var r)) return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
         return new HttpResponseMessage(r.Code) { Content = new StringContent(r.Body, Encoding.UTF8, "application/json") };
     }

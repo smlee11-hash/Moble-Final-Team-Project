@@ -69,10 +69,45 @@ public class RunBeltTests
 
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
         Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
+        Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
+    }
+
+    [Fact]
+    public void R1만_끊겨도_주_벨트는_상태_미확인_다시_받기_전까지_유지()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Running);
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
+        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+
+        rig.Source.R1Link(false);                                                        // R1만 끊김 (LWT), WPF의 MQTT는 연결
+        Assert.Equal(ConnectionState.Connected, rig.Store.Connection);
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
+
+        rig.Source.R1Link(true);                                                         // R1 다시 붙음
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // mainbelt를 다시 받기 전까지
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
+        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+
+        rig.Source.R1Link(null);                                                         // R1 줄이 "알 수 없음"이 됨
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
+    }
+
+    [Fact]
+    public void MQTT_재접속_뒤에도_주_벨트를_다시_받기_전까지_상태_미확인()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Running);
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
+        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+
         rig.Source.SetConnection(ConnectionState.Disconnected);
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // 끊김이 먼저
         rig.Source.SetConnection(ConnectionState.Connected);
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // 다시 붙어도 아직
+        rig.Source.R1Link(true);                                                         // 유지 발행된 line/link 먼저 옴
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // mainbelt는 아직
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
         Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
     }

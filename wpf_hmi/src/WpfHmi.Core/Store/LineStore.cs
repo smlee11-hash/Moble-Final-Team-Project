@@ -19,7 +19,10 @@ public sealed partial class EquipItem(string key) : ObservableObject
     /// <summary>한 줄 상태. 데이터 없으면 "-".</summary>
     [ObservableProperty] private string _status = "-";
 
-    /// <summary>line/equip/{설비}를 한 번이라도 받음 (아직이면 화면은 "상태 미확인").</summary>
+    /// <summary>
+    /// line/equip/{설비}를 받음 (아직이면 화면은 "상태 미확인"). WPF의 MQTT가 끊기거나 R1이 끊김·모름이 되면 false →
+    /// 다시 받을 때까지 상태 미확인.
+    /// </summary>
     [ObservableProperty] private bool _received;
 
     public Tone Tone => State switch
@@ -51,6 +54,8 @@ public sealed partial class LineStore : ObservableObject
         source.MessageReceived += m => _ui.Post(() => Apply(m));
         source.ConnectionChanged += c => _ui.Post(() =>
         {
+            // 끊기면 설비 상태는 "다시 받기 전까지 모름" (재접속 뒤 line/equip/{설비}를 다시 받아야 받음으로)
+            if (c != ConnectionState.Connected) ForgetEquipReceived();
             Connection = c;
             // WPF 쪽 연결이 끊기면 R1 생존은 알 수 없음 → 다시 붙으면 유지 발행된 line/link로 다시 채움
             if (c != ConnectionState.Connected) LineControllerOnline = null;
@@ -89,6 +94,14 @@ public sealed partial class LineStore : ObservableObject
     /// lastSeen으로 오래됨을 판단하는 것은 R1 답을 받은 뒤 정한다 (지금은 구현 안 함).
     /// </summary>
     [ObservableProperty] private bool? _lineControllerOnline;
+
+    // R1이 끊기거나 모름이 되면 설비 상태도 다시 받기 전까지 모름 (R1이 다시 붙어 line/equip을 다시 보내야 받음으로)
+    partial void OnLineControllerOnlineChanging(bool? value) { if (value != true) ForgetEquipReceived(); }
+
+    private void ForgetEquipReceived()
+    {
+        foreach (var e in _equip.Values) e.Received = false;
+    }
 
     private readonly Dictionary<string, EquipItem> _equip = [];
     public IReadOnlyDictionary<string, EquipItem> Equip => _equip;

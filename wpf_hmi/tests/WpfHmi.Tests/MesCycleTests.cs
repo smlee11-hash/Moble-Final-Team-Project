@@ -157,6 +157,49 @@ public class MesCycleTests
     }
 
     [Fact]
+    public async Task 지난_투입_이력_조회_중_다른_원판을_고르면_늦은_404가_새_상세를_지우지_않는다()
+    {
+        var mes = Cycle()
+            .On("/api/discs?limit=200", "discs_cycle_more.json")
+            .On("/api/discs/7?cycleId=c-007-1", "disc_7.json");
+        mes.Delays["/api/discs/5?cycleId=c-999"] = TimeSpan.FromMilliseconds(400);   // 이전 요청의 404가 늦게 옴
+        var vm = Wafer(Client(mes));
+        await vm.ReloadAsync();
+        vm.Selected = vm.Rows.Single(r => r.Id == C2);
+        await Until(() => vm.Story.StartsWith("5번 원판 (2번째 처리)"));
+
+        var late = vm.ShowPassCommand.ExecuteAsync(new PassRow("c-999", "없는 건", false));   // 아직 답 없음
+        vm.Selected = vm.Rows.Single(r => r.No == 7);                                         // 그사이 다른 원판
+        await Until(() => vm.Story.StartsWith("7번 원판"));
+        await late;                                                                           // 늦은 404 도착
+        await Task.Delay(50);
+        Assert.StartsWith("7번 원판", vm.Story);                                              // 새 상세 그대로
+        Assert.Equal("OK", vm.DetailResult);
+        Assert.False(vm.HasDetailNote);                                                       // "찾을 수 없음"이 뜨지 않음
+        Assert.Equal("원판 #07", vm.DetailTitle);
+    }
+
+    [Fact]
+    public async Task 지난_투입_이력의_늦은_정상_응답도_다른_원판_상세를_덮지_않는다()
+    {
+        var mes = Cycle()
+            .On("/api/discs?limit=200", "discs_cycle_more.json")
+            .On("/api/discs/7?cycleId=c-007-1", "disc_7.json");
+        mes.Delays[$"/api/discs/5?cycleId={C1}"] = TimeSpan.FromMilliseconds(400);
+        var vm = Wafer(Client(mes));
+        await vm.ReloadAsync();
+        vm.Selected = vm.Rows.Single(r => r.Id == C2);
+        await Until(() => vm.Story.StartsWith("5번 원판 (2번째 처리)"));
+
+        var late = vm.ShowPassCommand.ExecuteAsync(vm.Passes.Single(p => p.Key == C1));
+        vm.Selected = vm.Rows.Single(r => r.No == 7);
+        await Until(() => vm.Story.StartsWith("7번 원판"));
+        await late;
+        Assert.StartsWith("7번 원판", vm.Story);                                              // 5번 1번째 건으로 덮이지 않음
+        Assert.Equal(["검사", "팔레트 적재"], vm.Steps.Select(s => s.Stage));
+    }
+
+    [Fact]
     public async Task 예전_기록_pass_id는_MES가_그_건을_줄_때만_연다()
     {
         // MES Api.cs: ?pass_id= 지원. 단 없는 id면 404 대신 최신 건을 돌려줌 → WPF는 id가 다르면 못 찾음으로

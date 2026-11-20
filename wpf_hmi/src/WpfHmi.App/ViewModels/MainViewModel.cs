@@ -218,6 +218,7 @@ public sealed partial class MainViewModel : PageViewModel
         {
             case nameof(LineStore.State): UpdateState(); break;
             case nameof(LineStore.LineControllerOnline):
+                UpdateBelt();
                 StartRunCommand.NotifyCanExecuteChanged();   // R1 끊김·미확인·다시 붙음 → 바로 다시 판정
                 break;
             case nameof(LineStore.Connection):
@@ -251,11 +252,14 @@ public sealed partial class MainViewModel : PageViewModel
         StartLotCommand.NotifyCanExecuteChanged();
     }
 
-    /// <summary>주 벨트 문구 = line/equip/mainbelt (라인 상태 RUN과 따로 — 실제 출력 상태). 연결 끊김·아직 못 받음은 "상태 미확인".</summary>
+    /// <summary>
+    /// 주 벨트 문구 = line/equip/mainbelt (라인 상태 RUN과 따로 — 실제 출력 상태).
+    /// WPF MQTT 끊김·R1 끊김(○)·R1 모름(?)·아직(다시) 못 받음은 "상태 미확인".
+    /// </summary>
     private void UpdateBelt()
     {
         var b = _store.Equip.TryGetValue("mainbelt", out var item) ? item : null;
-        BeltText = DisplayText.BeltText(Online, b?.Received == true, b?.State ?? EquipState.Idle, b?.Status);
+        BeltText = DisplayText.BeltText(Online && LineControllerOnline, b?.Received == true, b?.State ?? EquipState.Idle, b?.Status);
     }
 
     public static string FormatUptime(double sec)
