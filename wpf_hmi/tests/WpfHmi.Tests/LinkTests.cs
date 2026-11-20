@@ -127,7 +127,7 @@ public class LinkTests
     [Fact]
     public void 위쪽_띠는_받기_전_물음표_R1에_따라_동그라미()
     {
-        var rig = new Rig();
+        var rig = new Rig(r1Online: false);
         var shell = rig.Shell("mqtt");
         Assert.Equal("?", shell.LineControllerDot);                             // line/link 전
         Assert.False(shell.LineControllerConnected);
@@ -162,7 +162,7 @@ public class LinkTests
     [Fact]
     public void 가짜_모드도_같은_규칙()
     {
-        var rig = new Rig();
+        var rig = new Rig(r1Online: false);
         var shell = rig.Shell();
         Assert.Equal("?", shell.LineControllerDot);
         rig.Source.Push(new LinksMessage(FullList()));

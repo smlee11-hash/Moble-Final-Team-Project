@@ -30,6 +30,27 @@ public static class DisplayText
         _ => Of(s),
     };
 
+    // ---------- 주 벨트 (line/equip/mainbelt, PR 점검 11-20) ----------
+    public const string UnknownStateText = "상태 미확인";
+
+    /// <summary>
+    /// 운전 화면의 주 벨트 문구. 연결이 끊겼거나 아직 못 받았으면 "상태 미확인"이 먼저.
+    /// RUN = 출력 켜짐, IDLE = 출력 꺼짐, WARN = ▲ 경고 + sub, DOWN = sub (비면 상태 미확인).
+    /// </summary>
+    public static string BeltText(bool connected, bool received, EquipState state, string? sub)
+    {
+        var s = string.IsNullOrWhiteSpace(sub) || sub == "-" ? null : sub.Trim();
+        var text = !connected || !received ? UnknownStateText : state switch
+        {
+            EquipState.Run => "출력 켜짐",
+            EquipState.Idle => "출력 꺼짐",
+            EquipState.Warn => s is null ? "▲ 경고" : $"▲ 경고 · {s}",
+            EquipState.Down => s ?? UnknownStateText,
+            _ => UnknownStateText,
+        };
+        return $"주 벨트 · {text}";
+    }
+
     // ---------- 로트 (11-19) ----------
     public const string NoLotText = "로트 없음";
 

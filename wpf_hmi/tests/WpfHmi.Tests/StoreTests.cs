@@ -31,6 +31,10 @@ internal sealed class StubSource : ILineSource
     public event Action<LineMessage>? MessageReceived;
     public event Action<Exception>? Error { add { } remove { } }
     public void Push(LineMessage m) => MessageReceived?.Invoke(m);
+
+    /// <summary>R1 line/link (owner R1 줄). 운전 시작 버튼은 R1이 연결(●)일 때만 켜짐.</summary>
+    public void R1Link(bool? connected = true)
+        => Push(new LinksMessage([new LinkStatus("라인 컨트롤러 (C#)", "R1", "-", connected, null, DateTime.Now)]));
     public void MessageReceivedHook(Action<LineMessage> handler) => MessageReceived += handler;
     public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
     public Task StopAsync() => Task.CompletedTask;

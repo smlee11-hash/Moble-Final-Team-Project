@@ -35,6 +35,7 @@ public class StartLotTests
         src ??= new StubSource();
         var ui = new ImmediateDispatcher();
         var store = new LineStore(src, ui);
+        src.R1Link();
         var opts = Options.Create(new LineOptions
         {
             AckTimeoutSec = ackSec, StartLotDoneAfterAckSec = doneAfterAckSec,
@@ -329,6 +330,7 @@ public class StartLotTests
         var src = new StubSource();
         var ui = new ImmediateDispatcher();
         var store = new LineStore(src, ui);
+        src.R1Link();
         var opts = Options.Create(new LineOptions { Mode = mode, StartLotEnabled = enabled, Operator = "테스트" });
         var cmds = new CommandService(src, store, ui, opts);
         var lot = new StartLotService(src, store, cmds, ui, opts);

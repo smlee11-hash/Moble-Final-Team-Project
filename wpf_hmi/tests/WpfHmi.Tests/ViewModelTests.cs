@@ -31,10 +31,11 @@ internal sealed class Rig
     public RecipeViewModel Recipe { get; }
     public StatsViewModel Stats { get; }
 
-    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null)
+    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true)
     {
         var ui = new ImmediateDispatcher();
         Store = new LineStore(Source, ui);
+        if (r1Online) Source.R1Link();   // 라인 컨트롤러 ● (운전 시작 조건)
         Mes = new FakeMesClient(Source, recipes);
         Commands = new CommandService(Source, Store, ui, Options.Create(new LineOptions
         {

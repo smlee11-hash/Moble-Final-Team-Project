@@ -19,6 +19,9 @@ public sealed partial class EquipItem(string key) : ObservableObject
     /// <summary>한 줄 상태. 데이터 없으면 "-".</summary>
     [ObservableProperty] private string _status = "-";
 
+    /// <summary>line/equip/{설비}를 한 번이라도 받음 (아직이면 화면은 "상태 미확인").</summary>
+    [ObservableProperty] private bool _received;
+
     public Tone Tone => State switch
     {
         EquipState.Down => Tone.Alarm,
@@ -130,6 +133,7 @@ public sealed partial class LineStore : ObservableObject
                     _equip[m.Equip.Key] = item = new EquipItem(m.Equip.Key);
                 item.State = m.Equip.State;
                 item.Status = m.Equip.Sub;
+                item.Received = true;
                 break;
             case EventMessage m:
                 if (m.Event.Inspection is { } insp)
