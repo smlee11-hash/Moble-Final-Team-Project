@@ -3,14 +3,12 @@ using System.Data.Common;
 using System.Text;
 using Dapper;
 using Microsoft.Data.Sqlite;
-using MySqlConnector;
 
 namespace WaferMes.Data;
 
-/// <summary>DB 연결 + 표 만들기 + 처음 데이터. MySQL(MariaDB)과 SQLite 둘 다 같은 SQL로 동작하게 차이만 여기서 처리.</summary>
+/// <summary>DB 연결 + 표 만들기 + 처음 데이터. SQLite 파일 하나 (MES와 AGV 배차 프로그램이 같은 파일 사용).</summary>
 public sealed class Db
 {
-    public bool IsMySql { get; }
     private readonly string _cs;
 
     static Db()
@@ -22,18 +20,16 @@ public sealed class Db
 
     public Db(DatabaseOptions o)
     {
-        IsMySql = o.Provider.Equals("mysql", StringComparison.OrdinalIgnoreCase);
-        _cs = IsMySql ? o.MySql : new SqliteConnectionStringBuilder { DataSource = o.SqliteFile, DefaultTimeout = 10 }.ToString();
+        _cs = new SqliteConnectionStringBuilder { DataSource = o.SqliteFile, DefaultTimeout = 10 }.ToString();
     }
 
-    public string Describe => IsMySql ? "MySQL " + new MySqlConnectionStringBuilder(_cs).Server + "/" + new MySqlConnectionStringBuilder(_cs).Database
-                                      : "SQLite " + new SqliteConnectionStringBuilder(_cs).DataSource;
+    public string Describe => "SQLite " + Path.GetFullPath(new SqliteConnectionStringBuilder(_cs).DataSource);
 
     public DbConnection Open()
     {
-        DbConnection c = IsMySql ? new MySqlConnection(_cs) : new SqliteConnection(_cs);
+        var c = new SqliteConnection(_cs);
         c.Open();
-        if (!IsMySql) c.Execute("PRAGMA busy_timeout=5000;");
+        c.Execute("PRAGMA busy_timeout=5000;");
         return c;
     }
 
@@ -47,11 +43,7 @@ public sealed class Db
 
     private IEnumerable<Table> Tables()
     {
-        string pk = IsMySql ? "BIGINT AUTO_INCREMENT PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT";
-        string id = IsMySql ? "BIGINT" : "INTEGER";
-        string dt = IsMySql ? "DATETIME(3)" : "TEXT";
-        string json = IsMySql ? "JSON" : "TEXT";
-        string b = IsMySql ? "TINYINT(1)" : "INTEGER";
+        const string pk = "INTEGER PRIMARY KEY AUTOINCREMENT", id = "INTEGER", dt = "TEXT", json = "TEXT", b = "INTEGER";
         string fk(string col, string table) => $",\n  FOREIGN KEY ({col}) REFERENCES {table}(id)";
 
         yield return new("recipes", $"""
@@ -76,7 +68,7 @@ public sealed class Db
           defect_type VARCHAR(20), x_mm DOUBLE, y_mm DOUBLE, area_mm2 DOUBLE{fk("disc_id", "discs")}
         """, ["ix_die_disc(disc_id)"], []);
         yield return new("marks", $"""
-          id {pk}, disc_id {id} NOT NULL, die VARCHAR(4) NOT NULL, x_mm DOUBLE, y_mm DOUBLE, inside {b},
+          id {pk}, disc_id {id} NOT NULL, die VARCHAR(4) NOT NULL, x_mm DOUBLE, y_mm DOUBLE, inside {b}, result VARCHAR(12),
           err_mm DOUBLE, skipped {b} NOT NULL DEFAULT 0, marked_at {dt} NOT NULL, verified_at {dt}{fk("disc_id", "discs")}
         """, ["ix_mark_disc(disc_id)"], []);
         yield return new("events", $"""
@@ -114,29 +106,20 @@ public sealed class Db
         """, ["ix_hold_open(released_at)"], []);
     }
 
-    /// <summary>CREATE TABLE 문 전체 (sql/schema_mysql.sql 만들 때도 사용)</summary>
+    /// <summary>CREATE TABLE 문 전체 (sql/schema_sqlite.sql 만들 때도 사용)</summary>
     public string SchemaSql()
     {
         var sb = new StringBuilder();
         foreach (var t in Tables())
         {
             var cols = string.Join("\n", t.Columns.Trim().Split('\n').Select(l => "  " + l.Trim()));
-            if (IsMySql)
-            {
-                var extra = t.Indexes.Select(i => $",\n  INDEX {Ix(i)}").Concat(t.Uniques.Select(u => $",\n  UNIQUE KEY {Ix(u)}"));
-                sb.Append($"CREATE TABLE IF NOT EXISTS {t.Name} (\n{cols}{string.Concat(extra)}\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n\n");
-            }
-            else
-            {
-                sb.Append($"CREATE TABLE IF NOT EXISTS {t.Name} (\n{cols}\n);\n");
-                foreach (var i in t.Indexes) sb.Append($"CREATE INDEX IF NOT EXISTS {IxName(i)} ON {t.Name} {IxCols(i)};\n");
-                foreach (var u in t.Uniques) sb.Append($"CREATE UNIQUE INDEX IF NOT EXISTS {IxName(u)} ON {t.Name} {IxCols(u)};\n");
-                sb.Append('\n');
-            }
+            sb.Append($"CREATE TABLE IF NOT EXISTS {t.Name} (\n{cols}\n);\n");
+            foreach (var i in t.Indexes) sb.Append($"CREATE INDEX IF NOT EXISTS {IxName(i)} ON {t.Name} {IxCols(i)};\n");
+            foreach (var u in t.Uniques) sb.Append($"CREATE UNIQUE INDEX IF NOT EXISTS {IxName(u)} ON {t.Name} {IxCols(u)};\n");
+            sb.Append('\n');
         }
         return sb.ToString();
 
-        static string Ix(string s) => IxName(s) + " " + IxCols(s);
         static string IxName(string s) => s[..s.IndexOf('(')];
         static string IxCols(string s) => s[s.IndexOf('(')..];
     }
@@ -145,7 +128,7 @@ public sealed class Db
     public void Init(MesOptions o, Func<DateTime> now)
     {
         using var c = Open();
-        if (!IsMySql) c.Execute("PRAGMA journal_mode=WAL;");   // 읽는 중에도 쓸 수 있게 (한 번만 설정하면 파일에 유지)
+        c.Execute("PRAGMA journal_mode=WAL;");   // 읽는 중에도 쓸 수 있게 (한 번만 설정하면 파일에 유지)
         foreach (var stmt in SchemaSql().Split(";\n", StringSplitOptions.RemoveEmptyEntries))
             if (!string.IsNullOrWhiteSpace(stmt)) c.Execute(stmt);
         Migrate(c);
@@ -158,6 +141,10 @@ public sealed class Db
             c.Execute(sql, new { n = "SLOW", b = 30.0, c = 16.0, t = now(),
                 p = """{"inspect":{"min_defect_mm2":0.12,"open_px":7},"marking":"DOT","spc_n":3}""", note = "시연·조명 조정용 저속" });
         }
+        // 첫 실물 착수용 시험 레시피 32 mm/s (R1 통합 확인 협의 2026-11-20). 이미 있는 DB에도 없으면 한 번 넣음
+        if (c.ExecuteScalar<long>("SELECT COUNT(*) FROM recipes WHERE name='TEST32'") == 0)
+            c.Execute("INSERT INTO recipes(name,version,belt_speed_mm_s,ideal_cycle_s,params,note,created_at) VALUES('TEST32',1,32.0,16.0,@p,@note,@t)",
+                new { t = now(), p = """{"inspect":{"min_defect_mm2":0.12,"open_px":7},"marking":"DOT","spc_n":3}""", note = "첫 실물 착수 시험 (벨트 32 mm/s)" });
         var dockOf = o.Line.InitialPallets.ToDictionary(kv => kv.Value, kv => kv.Key);
         foreach (var code in o.Line.Pallets)
         {
@@ -171,7 +158,7 @@ public sealed class Db
     /// <summary>예전 DB 파일에 새 칸 추가 (이미 있으면 건너뜀) — R1↔R6 운전 설계 반영분</summary>
     private void Migrate(DbConnection c)
     {
-        string dt = IsMySql ? "DATETIME(3)" : "TEXT", b = IsMySql ? "TINYINT(1)" : "INTEGER";
+        const string dt = "TEXT", b = "INTEGER";
         (string Table, string Col, string Type)[] add =
         [
             ("discs", "run_id", "VARCHAR(40)"), ("discs", "slot_angle_ok", b), ("discs", "bin_estimated", $"{b} NOT NULL DEFAULT 0"),
@@ -184,6 +171,8 @@ public sealed class Db
             ("holds", "separation", "VARCHAR(20)"), ("holds", "location", "VARCHAR(40)"), ("holds", "recovered_at", dt), ("holds", "recovered_by", "VARCHAR(30)"),
             // R1 도크 허가 협의안 (2026-11-19): 진입 전 R1 도크 사용 허가
             ("agv_tasks", "permit", "VARCHAR(12)"), ("agv_tasks", "permit_req", "VARCHAR(40)"), ("agv_tasks", "permit_at", dt),
+            // R1 통합 확인 협의 (2026-11-20): 마킹 결과 구분(OK·MISSING·OUTSIDE·UNKNOWN), AGV 빈 팔레트 배치 뒤 이탈 지연
+            ("marks", "result", "VARCHAR(12)"), ("agv_tasks", "empty_placed_at", dt), ("agv_tasks", "exit_late", $"{b} NOT NULL DEFAULT 0"),
         ];
         foreach (var (t, col, type) in add)
         {
@@ -196,7 +185,7 @@ public sealed class Db
             try { c.Execute(ix); } catch { /* 이미 있음 */ }
     }
 
-    public string LastIdSql => IsMySql ? "SELECT LAST_INSERT_ID()" : "SELECT last_insert_rowid()";
+    public string LastIdSql => "SELECT last_insert_rowid()";
 }
 
 /// <summary>한 번의 처리 = 연결 1개 + 트랜잭션 1개. 끝에서 Commit, 예외면 자동 Rollback.</summary>
@@ -211,7 +200,7 @@ public sealed class Tx : IDisposable
     {
         _db = db;
         Conn = db.Open();
-        Tran = Conn is SqliteConnection sc ? sc.BeginTransaction(deferred: !write) : Conn.BeginTransaction();
+        Tran = ((SqliteConnection)Conn).BeginTransaction(deferred: !write);
     }
 
     public List<T> Q<T>(string sql, object? p = null) => Conn.Query<T>(sql, p, Tran).ToList();

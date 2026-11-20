@@ -8,10 +8,10 @@ using WaferMes.Services;
 var builder = WebApplication.CreateBuilder(args);
 var opt = builder.Configuration.GetSection("Mes").Get<MesOptions>() ?? new MesOptions();
 
-// sql/schema_mysql.sql 만들기: dotnet run --project src/WaferMes -- --print-schema mysql
-if (args.Length >= 2 && args[0] == "--print-schema")
+// sql/schema_sqlite.sql 만들기: dotnet run --project src/WaferMes -- --print-schema > sql/schema_sqlite.sql
+if (args.Length >= 1 && args[0] == "--print-schema")
 {
-    Console.Write(new Db(new DatabaseOptions { Provider = args[1] }).SchemaSql());
+    Console.Write(new Db(new DatabaseOptions()).SchemaSql());
     return;
 }
 
@@ -25,9 +25,7 @@ catch (Exception ex)
     Console.ForegroundColor = ConsoleColor.Red;
     Console.WriteLine($"\n  DB 연결 실패 ({db.Describe}): {ex.Message}");
     Console.ResetColor();
-    Console.WriteLine(db.IsMySql
-        ? "  → MySQL이 켜져 있는지, sql/create_db.sql 로 mes 계정을 만들었는지 확인하세요.\n  → 연습만 하려면 appsettings.json 의 \"Provider\": \"sqlite\" 로 바꾸세요.\n"
-        : "  → mes_dev.db 파일을 다른 프로그램이 쓰고 있지 않은지 확인하세요.\n");
+    Console.WriteLine("  → mes_dev.db 파일을 다른 프로그램이 쓰고 있지 않은지, 폴더에 쓰기 권한이 있는지 확인하세요.\n");
     return;
 }
 

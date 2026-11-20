@@ -1,18 +1,18 @@
 # Wafer Line MES (C#) — 2팀 최종 프로젝트 R6 (MES 서버 · DB · 웹)
 
-> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-19
+> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-20
 
-최근 진행: 2026-11-18 → [docs/진행기록.md](docs/진행기록.md)
+최근 진행: 2026-11-20 → [docs/진행기록.md](docs/진행기록.md)
 
 라인에서 오는 모든 보고(MQTT)를 받아 **기록하고, 판단하고, 보여 주는** 공장 서버입니다.
-**C# · ASP.NET Core (.NET 10) · Dapper + MySQL/SQLite · MQTTnet · ClosedXML**
+**C# · ASP.NET Core (.NET 10) · Dapper + SQLite · MQTTnet · ClosedXML**
 
 ```
  ① 설비      아두이노 · 카메라 · myCobot · 플로터 · AGV
  ② 설비 제어  C# 라인 컨트롤러(R1) + 검사·로봇·마킹 서비스
                  │  line/+/event · line/+/state · line/alarm          ▲ mes/line/cmd (HOLD_DISC 등)
                  ▼                                                     │
- ③ MES ─────  [MqttWorker] → [MesService: 원판 추적 · 로트 · 알람 · SPC 경고] → MySQL ◀─ 같은 DB
+ ③ MES ─────  [MqttWorker] → [MesService: 원판 추적 · 로트 · 알람 · SPC 경고] → SQLite ◀─ 같은 DB
                  │  mes/kpi · mes/disc/{번호} · mes/pallets (유지)     ▲ agv/dispatch/*        │
                  ▼                                                     ▼                       │
     AGV 배차 ─  [agv/dispatcher: 따로 실행 · 대기열 · 재전송 · R1 SWAP 응답] ─ agv/cmd SWAP ─▶ AGV
@@ -67,14 +67,13 @@ mosquitto.org/download → Windows 64-bit 설치 → 「서비스」에서 **Mos
 다른 PC(라인 컨트롤러·AGV·WPF)가 접속하려면 `deploy/mosquitto.conf` 두 줄을 설치 폴더의 `mosquitto.conf`에 추가 → 서비스 재시작.
 방화벽 창이 뜨면 **개인·공용 둘 다 체크 → 액세스 허용** (1883 MQTT, 5000 웹).
 
-## DB 바꾸기: SQLite(연습) ↔ MySQL(발표·실사용)
+## DB: SQLite 파일 하나
 
-`src/WaferMes/appsettings.json` (실행판은 `WaferMes/appsettings.json`)에서 **한 단어만** 바꿉니다.
-```json
-"Provider": "sqlite"     →     "Provider": "mysql"
-```
-MySQL을 쓰려면 먼저 `mes` 계정을 만드세요: MySQL Workbench에서 `sql/create_db.sql` 열고 ⚡ 실행
-(또는 `mysql -u root -p < sql\create_db.sql`). 표 12개는 MES가 처음 켜질 때 자동으로 만듭니다.
+설치·계정 없이 `mes_dev.db` 파일 하나에 저장합니다. 표 12개는 MES가 처음 켜질 때 자동으로 만듭니다.
+- 위치: `src/WaferMes/appsettings.json`의 `"SqliteFile"` (기본 `mes_dev.db`, 실행 폴더 기준). AGV 배차 프로그램(`../agv/dispatcher/dispatcher.json`)도 **같은 파일**을 가리켜야 합니다.
+- 처음부터 다시: MES·배차 프로그램을 끄고 `mes_dev.db`, `mes_dev.db-wal`, `mes_dev.db-shm` 세 파일을 지우면 됩니다.
+- 내용 보기: [DB Browser for SQLite](https://sqlitebrowser.org)로 `mes_dev.db`를 열면 됩니다 (MES가 켜져 있어도 읽기는 가능).
+- MySQL 지원은 2026-11-20에 뺐습니다. 표 정의는 [`sql/schema_sqlite.sql`](sql/schema_sqlite.sql), 설명은 [docs/DB_설계.md](docs/DB_설계.md).
 
 ## 가짜 라인 (`tools/WaferMes.FakeLine`)
 
@@ -108,7 +107,7 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   Program.cs                     시작: 설정 읽기 → DB 준비 → 서비스 등록 → 웹 실행
   MesOptions.cs                  appsettings.json "Mes" 설정 클래스
   Contracts.cs                   MQTT 토픽 · 원판 상태 · 알람 코드 · E10 약속
-  Data/Db.cs                     DB 연결, CREATE TABLE(12개, MySQL·SQLite 공용), 트랜잭션(Tx)
+  Data/Db.cs                     SQLite 연결, CREATE TABLE(12개), 트랜잭션(Tx)
   Data/Rows.cs                   표 한 줄 = C# 클래스 (Dapper가 snake_case ↔ PascalCase 연결)
   Services/MesService.cs         ★ 핵심 판단: 원판 추적 · 로트 예약·활성화 · 알람 · SPC 경고(선택 자동 보류) · 실물 재검. AGV는 배차 프로그램에 요청만
   Services/KpiCalc.cs            수율 · UPH · 파레토 · OEE(E10) 계산
@@ -119,9 +118,9 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   wwwroot/                       웹 화면 (HTML · JS · Chart.js · three.js r128, 인터넷 없이 동작)
   wwwroot/static/line3d.js       공정 3D: SSE 이벤트 → 3D 동작 (장치마다 대기열)
 tools/WaferMes.FakeLine/         가짜 라인 + 가짜 AGV (MQTTnet)
-tests/WaferMes.Tests/            자동 시험 (xUnit, 브로커·MySQL 없이, MES + 배차 프로그램) → run_tests.bat
+tests/WaferMes.Tests/            자동 시험 (xUnit, 브로커 없이, MES + 배차 프로그램) → run_tests.bat
 ../agv/dispatcher/               AGV 배차 프로그램 (따로 실행, 같은 DB, 솔루션에 포함)
-sql/  docs/  deploy/             DB 계정 · 표 정의 / 통신 계약 · DB 설계 · REST API / Mosquitto 설정
+sql/  docs/  deploy/             표 정의(SQLite) / 통신 계약 · DB 설계 · REST API / Mosquitto 설정
 ```
 
 **동시성 설계**: MQTT 메시지와 웹 명령(알람 확인·보류 해제·배차)이 동시에 와도 `MesService`의 `SemaphoreSlim`으로 한 번에 하나씩 처리 → DB 경합·이중 배차 없음. 화면 조회는 읽기 트랜잭션이라 기록을 막지 않음.

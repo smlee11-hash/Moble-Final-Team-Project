@@ -111,7 +111,7 @@ public static class Names
         ["STATION_ARRIVED"] = "받침 도착", ["PICK_OK"] = "로봇 OK 이송", ["PICK_NG"] = "로봇 NG 이송", ["GRIPPED"] = "집음",
         ["LIFTED"] = "들어 올림", ["CLEAR_STATION"] = "받침 벗어남", ["RELEASED"] = "놓음", ["SLOT_VERIFIED"] = "칸 적재 확인",
         ["CLEAR_AUX"] = "보조 벨트 벗어남", ["AUX_AT_MARK"] = "마킹 구역 도착", ["MARK_MEASURED"] = "마킹 위치 측정",
-        ["MARK_DOT"] = "점 찍음", ["MARK_VERIFIED"] = "마킹 확인", ["MARK_SKIPPED"] = "마킹 생략", ["AUX_EMPTY"] = "수거함 배출",
+        ["MARK_DOT"] = "점 찍음", ["MARK_VERIFIED"] = "마킹 확인", ["MARK_SKIPPED"] = "마킹 생략", ["AUX_EMPTY"] = "보조 벨트 비움", ["AUX_DISCHARGED"] = "수거함 통과",
         ["DISC_REMOVED"] = "작업자 제거", ["DISC_LOST"] = "유실", ["ID_MISMATCH"] = "번호 불일치", ["EXIT_IR"] = "투입",
         ["PALLET_FULL"] = "팔레트 만재", ["PALLET_PRESENT"] = "팔레트 확인", ["PALLET_RETURNED"] = "빈 팔레트 반납",
         ["DRAIN_DONE"] = "비우기 완료", ["LOT_END"] = "로트 종료",

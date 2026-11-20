@@ -461,16 +461,17 @@ public sealed partial class MesService
                 if (d != null)
                 {
                     var die = p.Str("die") ?? "?";
-                    var inside = (p.Str("result") ?? "OK").ToUpperInvariant() == "OK";
+                    var result = MarkResultOf(p.Str("result"));
+                    bool? inside = result switch { "OK" => true, "UNKNOWN" => null, _ => false };   // 확인 불가는 다이 안 비율 계산에서 뺌
                     var err = p.Dbl("err_mm");
                     var id = t.Scalar<long?>("SELECT id FROM marks WHERE disc_id=@d AND die=@die AND skipped=0 ORDER BY id DESC LIMIT 1", new { d = d.Id, die });
                     if (id == null)
-                        t.Exec("INSERT INTO marks(disc_id,die,x_mm,y_mm,inside,err_mm,skipped,marked_at,verified_at) VALUES(@d,@die,@x,@y,@inside,@err,0,@now,@now)",
-                            new { d = d.Id, die, x = p.Dbl("x_mm"), y = p.Dbl("y_mm"), inside, err, now });
+                        t.Exec("INSERT INTO marks(disc_id,die,x_mm,y_mm,inside,result,err_mm,skipped,marked_at,verified_at) VALUES(@d,@die,@x,@y,@inside,@result,@err,0,@now,@now)",
+                            new { d = d.Id, die, x = p.Dbl("x_mm"), y = p.Dbl("y_mm"), inside, result, err, now });
                     else
-                        t.Exec("UPDATE marks SET inside=@inside, err_mm=COALESCE(@err,err_mm), verified_at=@now WHERE id=@id", new { inside, err, now, id });
-                    MarkOutStreak = inside ? 0 : MarkOutStreak + 1;
-                    text = $"마킹 확인 {die} {(inside ? "OK" : "다이 밖")}";
+                        t.Exec("UPDATE marks SET inside=@inside, result=@result, err_mm=COALESCE(@err,err_mm), verified_at=@now WHERE id=@id", new { inside, result, err, now, id });
+                    if (result != "UNKNOWN") MarkOutStreak = result == "OK" ? 0 : MarkOutStreak + 1;   // 확인 불가는 연속 불량 수를 바꾸지 않음
+                    text = $"마킹 확인 {die} {MarkKo(result)}";
                     Touch(t, d, text);
                 }
                 break;
@@ -496,18 +497,21 @@ public sealed partial class MesService
                 break;
             }
 
+            case "AUX_DISCHARGED":
+            {   // R1 통합 확인 협의 (2026-11-20): 수거 IR이 원판 한 장의 통과를 확인 → 그 처리 건(cycleId)만 수거됨, 수거 수 +1 (한 번만)
+                var d = DiscOf(t, p);
+                if (d == null) { text = "수거함 통과 (처리 건 모름 — 수거 수 안 올림)"; break; }
+                text = Discharge(t, d, p, now);
+                break;
+            }
+
             case "AUX_EMPTY":
-            {
-                // 번호 없이 오면 보조 벨트의 가장 오래된 원판
-                var d = DiscOf(t, p) ?? t.One<Disc>("SELECT * FROM discs WHERE state IN ('AUX','MARKING') ORDER BY id LIMIT 1");
-                if (d != null)
-                {
-                    d.State = DiscState.InBin; d.FinishedAt = now;
-                    d.BinEstimated = p.Bool("estimated") ?? false;   // 수거함이 카메라 시야 밖이면 R1이 추정으로 보냄
-                    BinCount++;
-                    text = $"수거함 ({BinCount}/{O.Line.BinMax})" + (d.BinEstimated ? " · 추정" : "");
-                    Touch(t, d, text);
-                }
+            {   // 보조 벨트 전체가 비었다는 라인 신호. 이미 수거로 센 원판은 다시 세지 않음.
+                // 원판을 지정해서 오고 그 원판이 아직 수거 전이면(AUX_DISCHARGED를 안 쓰는 예전 흐름) 그 원판만 수거로 한 번 셈
+                var d = DiscOf(t, p);
+                if (d != null) { text = Discharge(t, d, p, now); break; }
+                var left = t.Scalar<long?>("SELECT COUNT(*) FROM discs WHERE state IN ('AUX','MARKING')") ?? 0;
+                text = left == 0 ? "보조 벨트 비움" : $"보조 벨트 비움 (MES 기록에는 아직 수거 전 원판 {left}장)";
                 break;
             }
 
@@ -650,6 +654,25 @@ public sealed partial class MesService
 
     private List<string> NgDies(Tx t, long discId) =>
         t.Q<string>("SELECT die FROM die_results WHERE disc_id=@discId AND status='NG' ORDER BY die", new { discId });
+
+    /// <summary>원판 한 장 수거 기록: 이미 수거로 센 원판이면 수거 수를 다시 올리지 않음</summary>
+    private string Discharge(Tx t, Disc d, JsonObject p, DateTime now)
+    {
+        if (d.State == DiscState.InBin) return $"수거함 (이미 기록됨 · {BinCount}/{O.Line.BinMax})";
+        d.State = DiscState.InBin; d.FinishedAt = now;
+        d.BinEstimated = p.Bool("estimated") ?? false;   // 수거함이 카메라 시야 밖이면 R1이 추정으로 보냄
+        BinCount++;
+        var text = $"수거함 ({BinCount}/{O.Line.BinMax})" + (d.BinEstimated ? " · 추정" : "");
+        Touch(t, d, text);
+        return text;
+    }
+
+    /// <summary>R1 MARK_RESULT 결과 값: OK · MISSING(점 누락) · OUTSIDE(다이 밖) · UNKNOWN(확인 불가). 모르는 값은 UNKNOWN</summary>
+    private static string MarkResultOf(string? s) => (s ?? "OK").ToUpperInvariant() switch
+    {
+        "OK" or "INSIDE" => "OK", "MISSING" => "MISSING", "OUTSIDE" or "OUT" => "OUTSIDE", _ => "UNKNOWN",   // OUT·INSIDE: 예전 가짜 장치 값
+    };
+    private static string MarkKo(string result) => result switch { "OK" => "OK", "MISSING" => "점 누락", "OUTSIDE" => "다이 밖", _ => "확인 불가" };
 
     private void MarkVerified(Tx t, Disc d, JsonObject p, DateTime now)
     {

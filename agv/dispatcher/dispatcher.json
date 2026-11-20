@@ -1,9 +1,7 @@
 {
   "Mes": {
     "Database": {
-      "Provider": "sqlite",
-      "SqliteFile": "../../mes/src/WaferMes/mes_dev.db",
-      "MySql": "Server=127.0.0.1;Port=3306;Database=wafer_mes;User ID=mes;Password=mes1234;CharSet=utf8mb4"
+      "SqliteFile": "../../mes/src/WaferMes/mes_dev.db"
     },
     "Mqtt": {
       "Host": "127.0.0.1",
@@ -19,7 +17,8 @@
       "Enabled": true,
       "StateStaleS": 30.0,
       "DockPermitRequired": true,
-      "DockRetryS": 5.0
+      "DockRetryS": 5.0,
+      "ExitTimeoutS": 20.0
     },
     "Compat": {
       "LegacyTopics": false,

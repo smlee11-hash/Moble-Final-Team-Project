@@ -38,10 +38,8 @@ public sealed class MqttOptions
 
 public sealed class DatabaseOptions
 {
-    /// <summary>"sqlite" (설치 없이 연습) 또는 "mysql" (MySQL 8 / MariaDB)</summary>
-    public string Provider { get; set; } = "sqlite";
+    /// <summary>SQLite DB 파일 경로 (설치 필요 없음). 상대 경로면 실행 폴더 기준</summary>
     public string SqliteFile { get; set; } = "mes_dev.db";
-    public string MySql { get; set; } = "Server=127.0.0.1;Port=3306;Database=wafer_mes;User ID=mes;Password=mes1234;CharSet=utf8mb4";
 }
 
 public sealed class LineOptions
@@ -92,4 +90,8 @@ public sealed class AgvOptions
     public bool DockPermitRequired { get; set; } = true;
     /// <summary>도크 허가 응답이 없거나 거절되면 이 시간(s) 뒤 새 요청 ID로 다시 요청</summary>
     public double DockRetryS { get; set; } = 5.0;
+    /// <summary>빈 팔레트를 도크에 내려놓은(DROPPED) 뒤 이 시간(s) 안에 DONE(이탈선 도착)이 없으면 R1에 DELAYED(AGV_EXIT_TIMEOUT). 시험 뒤 조정</summary>
+    public double ExitTimeoutS { get; set; } = 20.0;
+    /// <summary>작업 중 재개: agv/state가 이 시간(s) 안에 받은 것이어야 차량 jobId·lastStep 대조를 믿음</summary>
+    public double ResumeStateMaxAgeS { get; set; } = 30.0;
 }
