@@ -191,8 +191,30 @@ try
     await DockAccess(jobId, "dock-initial", "A", granted: false);
     await DockAccess(jobId, "dock-unknown", "A", granted: false, position: "UNKNOWN");
     await DockAccess(jobId, "dock-resume", "A", granted: true, position: "INSIDE");
+    string resumedDockState = File.ReadAllText(persistedDock);
+    await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId = "older-swap", dock = "A", stage = "DELAYED" });
+    await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId, dock = "B", stage = "DELAYED" });
+    await Checkpoint("unrelated-swap-delay");
+    Assert(LogOccurrenceCount(logDir, "\"kind\":\"swap-delayed\"") == 0,
+        "Delay reports for the wrong job or dock must be ignored");
+
+    await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId, dock = "A", stage = "DELAYED", agvStep = "DROPPED" });
+    await Wait("line/equip/agv", j => Str(j, "state") == "WARN" && Str(j, "sub") == "▲ A 도크 교체 지연");
+    await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId, dock = "A", stage = "DELAYED", agvStep = "DROPPED" });
+    await Checkpoint("duplicate-swap-delay");
+    Assert(LogOccurrenceCount(logDir, "\"kind\":\"swap-delayed\"") == 1 &&
+        File.ReadAllText(persistedDock) == resumedDockState &&
+        !seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "AGV_SWAP"),
+        "Delay must log once and preserve the current swap and dock grant");
+    await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId, dock = "A", stage = "DELAYED", reason = "최종 이탈 대기" });
+    await Wait("line/equip/agv", j => Str(j, "state") == "WARN" && Str(j, "sub") == "▲ A 도크 교체 지연 · 최종 이탈 대기");
+    var swapWarning = await ReadRetained("line/equip/agv");
+    Assert(Str(swapWarning["line/equip/agv"], "sub") == "▲ A 도크 교체 지연 · 최종 이탈 대기",
+        "A reconnecting WPF must receive the current delay and its reported reason");
+
     await Send("mes/line/reply", new { type = "SWAP_DONE", dock = "A", jobId, fullRemoved = true, emptyPlaced = true });
     await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == "A");
+    await Wait("line/equip/agv", j => Str(j, "state") == "IDLE" && Str(j, "sub") == "운반 대기");
     Assert(Directory.GetFiles(pendingDir, "dock-reservation.state", SearchOption.AllDirectories).Length == 0,
         "A verified swap must release the persisted reservation");
 
@@ -251,6 +273,15 @@ try
     await Send("line/cmd/result/get", new { cmdId = "W2" });
     await Wait("line/cmd/result", j => Str(j, "status") == "DONE");
     Assert(seen.Count(x => x.Topic == "line/mes/event" && Str(x.Body, "event") == "DISC_COMPLETED") == 5, "MES records");
+    var exitRecords = seen.Where(x => x.Topic == "line/mes/event" && Str(x.Body, "event") == "EXIT_IR").Select(x => x.Body).ToArray();
+    Assert(exitRecords.Length == 5 && exitRecords.Select(x => Str(x, "eventId")).Distinct().Count() == 5 &&
+        exitRecords.All(x => Str(x, "equip") == "feeder" && x.GetProperty("value").GetInt32() == 1 &&
+            Str(x, "discNo") is null && Str(x, "cycleId") is { Length: > 0 }),
+        "MES needs one EXIT_IR per confirmed feed, with the original cycle and without guessing the disc number");
+    var slots = seen.Where(x => x.Topic == "line/mes/event" && Str(x.Body, "event") == "SLOT_VERIFIED").Select(x => x.Body).ToArray();
+    Assert(slots.Length == 4 && slots.All(x => Str(x, "equip") == "robot" && Str(x, "dock") == "A" &&
+        x.GetProperty("occupied").GetBoolean() && Str(x, "slot") == $"A{x.GetProperty("discNo").GetInt32()}"),
+        "MES needs a confirmed SLOT_VERIFIED with a dock and slot for every OK wafer");
     Assert(seen.Where(x => x.Topic == "line/mes/event").All(x =>
         Str(x.Body, "lotNo") == "LOT-A" && x.Body.GetProperty("recipeVersion").GetInt32() == 1),
         "Every result from the first run must keep the feed lot and recipe, including NG results produced during a change");
@@ -327,6 +358,7 @@ try
     await VerifyConcurrentMarking();
     await VerifyConcurrentNgQueue();
     await VerifyLotStartRestart();
+    await VerifyRepeatedDiscHold();
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: RUN dedup, 4 OK, AGV swap, NG mark, 5 MES completions, DRAIN/result");
@@ -340,9 +372,11 @@ try
     Console.WriteLine("PASS integrated MQTT: reserved lot display, no RUN on reservation alone, current lot retained through cancellation");
     Console.WriteLine("PASS integrated MQTT: START_LOT waits for matched device and MES results, does not start the belt, blocks RUN after failure");
     Console.WriteLine("PASS integrated MQTT: dock permission correlates job and request IDs, blocks unknown resume and restores reservation on restart");
+    Console.WriteLine("PASS integrated MQTT: matching AGV delay warns WPF without releasing the dock and clears after completion");
     Console.WriteLine("PASS integrated MQTT: independent two-wafer mode, healthy busy R3/R5, and drain waits for both wafers");
     Console.WriteLine("PASS integrated MQTT: two NG wafers share the marking section one at a time");
     Console.WriteLine("PASS integrated MQTT: rejected lot start blocks belt after R1 restart until matching recipe and active lot are confirmed");
+    Console.WriteLine("PASS integrated MQTT: confirmed feed and placement use MES event names, repeated disc numbers are held by cycle ID");
     passed = true;
 }
 finally
@@ -597,6 +631,41 @@ Task VerifyConcurrentNgQueue() => WithFreshLine("two-ng-wafers", async dir =>
     }
 }, concurrent: true);
 
+Task VerifyRepeatedDiscHold() => WithFreshLine("same-number-hold", async dir =>
+{
+    await Fed(1, dir);
+    await Inspect(1, false);
+    var firstPick = await Wait("line/r4/cmd", body => Str(body, "cmd") == "PICK_OK");
+    string? firstPickId = Str(firstPick, "cmdId");
+    await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId = firstPickId, slot = Str(firstPick, "slot"), state = "OCCUPIED", angleResult = "OK" });
+    await Send("line/r4/reply", new { cmdId = firstPickId, status = "DONE" });
+    var first = await Wait("line/mes/event", body => Str(body, "event") == "DISC_COMPLETED");
+    string runId = Str(first, "runId")!;
+    string firstCycle = Str(first, "cycleId")!;
+
+    await Fed(2, dir);
+    // 픽업을 기다리는 동안 같은 번호의 두 처리 건에 대한 MES 보류를 비교한다.
+    robotReady = false;
+    await WaitRobotPoll("same-number-hold-before-pick");
+    await Arrive(1, sequence: 2);
+    await Inspect(1, false, sendArrival: false, sequence: 2);
+    var second = await Wait("line/mes/event", body => Str(body, "event") == "INSPECTION_RESULT" && Str(body, "cycleId") != firstCycle);
+    string secondCycle = Str(second, "cycleId")!;
+    Assert(Str(second, "runId") == runId && second.GetProperty("discNo").GetInt32() == 1,
+        "Both passes must share a run and a disc number but have distinct cycle IDs");
+
+    await Send("mes/line/cmd", new { cmdId = "same-number-first", cmd = "HOLD_DISC", runId, cycleId = firstCycle, discNo = 1 });
+    await WaitMes("same-number-first", "ALREADY_FINISHED");
+    await Send("mes/line/cmd", new { cmdId = "same-number-legacy", cmd = "HOLD_DISC", runId, discNo = 1 });
+    await WaitMes("same-number-legacy", "ERR");
+    await Send("mes/line/cmd", new { cmdId = "same-number-second", cmd = "HOLD_DISC", runId, cycleId = secondCycle, discNo = 1 });
+    await WaitMes("same-number-second", "HOLD_APPLIED");
+    await Send("mes/line/cmd", new { cmdId = "same-number-wrong-release", cmd = "RELEASE_DISC", holdId = "same-number-second", cycleId = firstCycle, discNo = 1 });
+    await WaitMes("same-number-wrong-release", "ERR");
+    await Send("mes/line/cmd", new { cmdId = "same-number-release", cmd = "RELEASE_DISC", holdId = "same-number-second", discNo = 1 });
+    await WaitMes("same-number-release", "DONE");
+});
+
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true)
 {
     allowFeed = true;
@@ -725,16 +794,16 @@ async Task VerifyMesRestart()
     }
 }
 
-async Task Inspect(int disc, bool ng, bool sendArrival = true, string[]? failedDies = null)
+async Task Inspect(int disc, bool ng, bool sendArrival = true, string[]? failedDies = null, int? sequence = null)
 {
-    pass = disc;
+    pass = sequence ?? disc;
     string[] defects = ng ? failedDies ?? ["D2"] : [];
     await Send("line/r3/event", new
     {
         type = "INSPECTED",
-        inspectionId = $"inspection-{disc}",
+        inspectionId = $"inspection-{pass}",
         sessionId = cursor,
-        passSeq = disc,
+        passSeq = pass,
         discNo = disc,
         verdict = ng ? "NG" : "OK",
         dies = new[] { "D1", "D2", "D3", "D4" }.ToDictionary(die => die, die => defects.Contains(die) ? "NG" : "OK"),
@@ -742,10 +811,10 @@ async Task Inspect(int disc, bool ng, bool sendArrival = true, string[]? failedD
         defects = defects.Select(die => new { die, type = "OPEN",
             markMm = new { x = die == "D1" ? -5.25 : 5.25, y = 5.25 } }).ToArray()
     });
-    if (sendArrival) await Arrive(disc);
+    if (sendArrival) await Arrive(disc, pass);
 }
 
-Task Arrive(int disc) => Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = $"main-arrival-{disc}", discNo = disc });
+Task Arrive(int disc, int? sequence = null) => Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = $"main-arrival-{sequence ?? disc}", discNo = disc });
 async Task Fed(int count, string? dir = null)
 {
     while (R2CommandCount(dir ?? logDir, "FEED") < count)
@@ -810,7 +879,7 @@ async Task React((string Topic, JsonElement Body) msg)
     if (topic == "line/mes/event")
     {
         var eventId = Str(body, "eventId");
-        if (Str(body, "event") == "LOAD_RESULT" && body.GetProperty("discNo").GetInt32() == 4)
+        if (Str(body, "event") == "SLOT_VERIFIED" && body.GetProperty("discNo").GetInt32() == 4)
         {
             conflictEventId = eventId;
             await Send("mes/line/event/result", new { type = "EVENT_CONFLICT", eventId, reason = "fixture-conflicting-body" });

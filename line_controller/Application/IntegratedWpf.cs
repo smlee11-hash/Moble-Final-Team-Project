@@ -106,6 +106,8 @@ internal sealed partial class IntegratedLine
     {
         if (!Ready("mes"))
             return DeviceStatus("mes", false, "", "상태 미확인");
+        if (_swapDelayDetail is { } delay)
+            return new(EquipmentState.Warn, delay);
         if (_swapJobs.Count > _swapStarted.Count)
             return new(EquipmentState.Warn, "▲ 교체 미확인");
         if (_swapJobs.Count > 0 || _agvStatus == "BUSY")

@@ -10,6 +10,7 @@ internal sealed partial class IntegratedLine
     private DockReservation? _dockReservation;
     private bool _dockPaused;
     private bool _queryRestoredSwap;
+    private string? _swapDelayDetail;
 
     private sealed record DockReservation(string JobId, string Dock, string? GrantedRequestId);
 
@@ -72,6 +73,7 @@ internal sealed partial class IntegratedLine
         _dockReservation = null;
         _dockPaused = false;
         _queryRestoredSwap = false;
+        _swapDelayDetail = null;
         _swapJobs.Remove(dock);
         _swapStarted.Remove(dock);
         _blockedDocks.Remove(dock);

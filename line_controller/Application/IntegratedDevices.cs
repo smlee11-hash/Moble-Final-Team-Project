@@ -418,21 +418,41 @@ internal sealed partial class IntegratedLine
         if (body.Str("dock") is not { } dock || !_swapJobs.TryGetValue(dock, out string? id) || id != body.Str("jobId"))
             return;
 
-        if (body.Str("type") == "SWAP_PROGRESS" && body.Str("stage") == "PAUSED")
+        string? type = body.Str("type");
+        if (type == "SWAP_PROGRESS")
         {
-            _dockPaused = true;
+            switch (body.Str("stage"))
+            {
+                case "PAUSED":
+                    _dockPaused = true;
+                    break;
+                case "DELAYED":
+                    // R6 배차가 같은 교체 작업의 지연을 보고했다. 차량 이탈을 확인할 때까지 기존 도크 예약과 허가를 유지한다.
+                    string? reason = body.Str("reason")?.Trim();
+                    string detail = string.IsNullOrEmpty(reason)
+                        ? $"▲ {dock} 도크 교체 지연"
+                        : $"▲ {dock} 도크 교체 지연 · {reason}";
+                    if (_swapDelayDetail != detail)
+                    {
+                        _swapDelayDetail = detail;
+                        log.Write("swap-delayed", new { dock, jobId = id, reason, agvStep = body.Str("agvStep") });
+                    }
+                    break;
+            }
             return;
         }
-        if (body.Str("type") == "SWAP_DONE" && HasDockGrant(id, dock) &&
+        if (type == "SWAP_DONE" && HasDockGrant(id, dock) &&
             body.IsTrue("fullRemoved") && body.IsTrue("emptyPlaced"))
         {
             // R6의 SWAP_DONE은 빈 팔레트를 내려놓고 차량이 공유 구역을 벗어난 뒤에만 발행한다.
             ConfirmSwap(dock);
         }
-        else if (body.Str("type") is "SWAP_ERR" or "SWAP_DONE")
+        else if (type is "SWAP_ERR" or "SWAP_DONE")
         {
             _swapStarted.Remove(dock);
-            if (body.Str("type") == "SWAP_ERR" || HasDockGrant(id, dock))
+            if (type == "SWAP_ERR")
+                _swapDelayDetail = null;
+            if (type == "SWAP_ERR" || HasDockGrant(id, dock))
                 _dockPaused = true;
             log.Write("swap-unconfirmed", new { dock, jobId = id });
         }

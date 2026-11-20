@@ -331,8 +331,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         if (completed.Pickup is { } pick && completed.LoadingCompleted)
         {
             var angle = _slots[pick.Slot].Angle;
-            RecordMes("LOAD_RESULT", completed, new { dock = pick.Slot[..1], slot = pick.Slot,
-                angleResult = angle.ToString().ToUpperInvariant() });
+            // R4 복귀와 CAM3의 실제 점유 확인이 모두 끝난 칸을 MES 팔레트 이력에 반영한다.
+            RecordMes("SLOT_VERIFIED", completed, new { equip = "robot", dock = pick.Slot[..1], slot = pick.Slot,
+                occupied = true, angleResult = angle.ToString().ToUpperInvariant() });
             _lastLoadAngle = angle;
             string detail = angle switch
             {
@@ -388,6 +389,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         {
             next.ReportFeedExit(next.FeedCmdId);
             log.Write("exit-ir", new { next.CycleId, next.FeedCmdId });
+            // R2 출구 IR 통과 시점에는 원판 번호를 모른다. 투입 수를 먼저 기록하고 검사 결과를 같은 cycleId로 연결한다.
+            RecordMes("EXIT_IR", next, new { equip = "feeder", value = 1 });
         }
         var returned = result.ReturnState switch
         {
