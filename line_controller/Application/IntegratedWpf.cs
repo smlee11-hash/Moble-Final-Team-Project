@@ -78,20 +78,20 @@ internal sealed partial class IntegratedLine
             _ => new EquipmentStatus(EquipmentState.Idle, "준비 미확인"),
         };
         var wafer = Wafer;
-        bool robotWorking = wafer is { Completed: false } && (wafer.Pickup is not null ||
-            (wafer.Reject is { } reject && !reject.RobotHandoffComplete));
-        bool marking = wafer?.Reject?.IsMarking == true;
+        bool marking = MarkingWafer?.Reject?.IsMarking == true;
+        var robotFault = RobotFault();
 
         SetEquipment("feeder", feeder);
         SetEquipment("mainbelt", BeltStatus(r2State?.MainPulseOutput));
         SetEquipment("auxbelt", BeltStatus(r2State?.AuxPulseOutput));
         SetEquipment("gate", new(EquipmentState.Idle, "상태 미연동"));
-        SetEquipment("cam1", DeviceStatus("r3", Ready("r3") && !_cam1ZoneEmpty, "검사 구역 점유", "검사 대기"));
-        SetEquipment("cam3", DeviceStatus("r4", false, "", "관측 대기"));
-        SetEquipment("station", DeviceStatus("r4", wafer is { Completed: false, Arrival: not null, Pickup: null, Reject: null },
+        SetEquipment("cam1", DeviceStatus("r3", Operational("r3") && !_cam1ZoneEmpty, "검사 구역 점유", "검사 대기"));
+        SetEquipment("cam3", RobotEquipment(robotFault, false, "", "관측 대기"));
+        SetEquipment("station", RobotEquipment(robotFault, wafer is { Completed: false, Arrival: not null, Pickup: null, Reject: null },
             "원판 도착 확인", "관측 대기"));
-        SetEquipment("robot", DeviceStatus("r4", robotWorking, "이송 작업 중", "이송 대기"));
-        SetEquipment("pallets", !Ready("r4") ? DeviceStatus("r4", false, "", "관측 대기")
+        SetEquipment("robot", RobotEquipment(robotFault, _activeRobotCommand is not null, "이송 작업 중",
+            CanRequestRobotPickup ? "이송 대기" : "새 이송 준비 대기"));
+        SetEquipment("pallets", robotFault is not null ? RobotEquipment(robotFault, false, "", "관측 대기")
             : _blockedDocks.Count > 0 ? new(EquipmentState.Run, "교체 처리 중")
             : _lastLoadAngle == SlotAngle.Ng ? new(EquipmentState.Warn, "▲ 방향 이상")
             : new(EquipmentState.Idle, _camEmptySlots.Keys.Any(IsCamSlotEmpty) ? "빈 칸 확인" : "빈 칸 미확인"));
@@ -115,8 +115,16 @@ internal sealed partial class IntegratedLine
 
     private EquipmentStatus DeviceStatus(string device, bool working, string activity, string waiting)
     {
-        if (!Ready(device))
+        if (!Operational(device))
             return _devicesReported.Contains(device) ? new(EquipmentState.Down, "■ 준비 미확인") : new(EquipmentState.Idle, "상태 미확인");
+        return working ? new(EquipmentState.Run, activity) : new(EquipmentState.Idle, waiting);
+    }
+
+    private EquipmentStatus RobotEquipment((string Code, string Reason)? fault, bool working, string activity, string waiting)
+    {
+        if (fault is { } problem)
+            return _devicesReported.Contains("r4") ? new(EquipmentState.Down, $"■ {problem.Reason}")
+                : new(EquipmentState.Idle, "상태 미확인");
         return working ? new(EquipmentState.Run, activity) : new(EquipmentState.Idle, waiting);
     }
 

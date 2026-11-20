@@ -50,6 +50,29 @@ internal sealed class MesPendingStore : IDisposable
     public int ConflictCount => _pending.Count - Count;
     public IEnumerable<Entry> InOrder() => _pending.Values.Where(entry => !entry.HasConflict).OrderBy(entry => entry.Number);
 
+    public JsonElement? ReadLineState(string name)
+    {
+        string path = Path.Combine(_directory, name + ".state");
+        if (!File.Exists(path))
+            return null;
+        using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+        return document.RootElement.Clone();
+    }
+
+    public void SaveLineState(string name, JsonElement body)
+    {
+        string path = Path.Combine(_directory, name + ".state");
+        string temporary = path + ".tmp";
+        using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(stream, body, LineMessageJson.Options);
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    public void ClearLineState(string name) => File.Delete(Path.Combine(_directory, name + ".state"));
+
     public Entry Save(string eventId, JsonElement body)
     {
         if (_pending.ContainsKey(eventId))

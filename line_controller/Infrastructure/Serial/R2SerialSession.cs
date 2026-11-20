@@ -34,6 +34,11 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
     public R2Reply Execute(string cmdId, string command, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, command), cancellationToken);
 
+    public R2Reply ApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
+        CancellationToken cancellationToken) =>
+        Exchange(new(NewCommandId(), "APPLY_RECIPE", LotNo: lotNo, RecipeId: recipeId, RecipeVersion: recipeVersion,
+            Params: new(beltSpeedMmPerSecond)), cancellationToken);
+
     private R2Reply Exchange(R2Request request, CancellationToken cancellationToken, TimeSpan? responseTimeout = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -111,5 +116,7 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
         reply.MainPulseOutput.HasValue && reply.AuxPulseOutput.HasValue &&
         reply.ReturnState is "CONFIRMED" or "ESTIMATED" or "UNKNOWN";
 
-    private sealed record R2Request(string CmdId, string Cmd, string? TargetCmdId = null);
+    private sealed record R2Request(string CmdId, string Cmd, string? TargetCmdId = null,
+        string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null, RecipeParameters? Params = null);
+    private sealed record RecipeParameters([property: JsonPropertyName("belt_speed_mm_s")] double BeltSpeedMmPerSecond);
 }

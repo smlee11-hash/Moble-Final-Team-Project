@@ -54,7 +54,7 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     public string? TryStartTransfer(bool penClear)
     {
         // R4는 놓기 절차 완료와 로봇 이탈을 각각 보고한다. 원판 도착은 CAM2가 확인한다.
-        if (_phase != Phase.Handoff || !_released || !_robotClear || !penClear)
+        if (_phase != Phase.Handoff || !RobotHandoffComplete || !penClear)
             return null;
 
         return RequestBelt("transfer", Phase.Transfer);

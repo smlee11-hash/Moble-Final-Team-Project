@@ -1,0 +1,82 @@
+using System.Text.Json;
+using Moble.LineContracts;
+
+namespace LineController;
+
+internal sealed partial class IntegratedLine
+{
+    private const string DockAccessRequestTopic = "agv/line/dock/request";
+    private const string DockAccessReplyTopic = "line/agv/dock/reply";
+    private DockReservation? _dockReservation;
+    private bool _dockPaused;
+    private bool _queryRestoredSwap;
+
+    private sealed record DockReservation(string JobId, string Dock, string? GrantedRequestId);
+
+    public void RestoreDockReservation()
+    {
+        if (pendingMes.ReadLineState("dock-reservation") is not { } saved)
+            return;
+        if (saved.Deserialize<DockReservation>(LineMessageJson.Options) is not
+            { JobId.Length: > 0, Dock: "A" or "B" } reservation)
+            throw new InvalidDataException("저장된 AGV 도크 예약을 확인할 수 없습니다.");
+
+        _dockReservation = reservation;
+        _blockedDocks.Add(reservation.Dock);
+        _swapJobs[reservation.Dock] = reservation.JobId;
+        _dockPaused = true;
+        _queryRestoredSwap = true;
+    }
+
+    private void SaveDockReservation(DockReservation reservation)
+    {
+        pendingMes.SaveLineState("dock-reservation", JsonSerializer.SerializeToElement(reservation, LineMessageJson.Options));
+        _dockReservation = reservation;
+    }
+
+    private void ReportDockAccess(JsonElement body)
+    {
+        if (body.Str("type") != "DOCK_ACCESS_REQUEST" || body.Str("jobId") is not { Length: > 0 } jobId ||
+            body.Str("requestId") is not { Length: > 0 } requestId || body.Str("dock") is not { } dock ||
+            dock is not ("A" or "B"))
+            return;
+
+        bool resume = body.IsTrue("resume");
+        string? reason = null;
+        if (_dockReservation is not { } current || current.JobId != jobId || current.Dock != dock ||
+            !_blockedDocks.Contains(dock) || _state is RunState.Alarm or RunState.EStop ||
+            (_dockPaused && (!resume || current.GrantedRequestId == requestId)) ||
+            (resume && body.Str("dockPosition") is not ("OUTSIDE" or "INSIDE")) ||
+            (body.Str("dockPosition") == "INSIDE" && current.GrantedRequestId is null))
+            reason = "DOCK_STATE_UNCONFIRMED";
+        else if (!RobotAtStandby)
+            reason = "ROBOT_IN_DOCK_ZONE";
+        else
+        {
+            // R6가 이 허가를 받아 움직일 수 있으므로, 응답을 발행하기 전에 예약과 허가를 디스크에 남긴다.
+            SaveDockReservation(current with { GrantedRequestId = requestId });
+            _dockPaused = false;
+        }
+
+        Send(DockAccessReplyTopic, new { type = "DOCK_ACCESS_RESULT", requestId, jobId, dock,
+            granted = reason is null, reason });
+    }
+
+    private bool HasDockGrant(string jobId, string dock) =>
+        _dockReservation is { GrantedRequestId: not null } reservation &&
+        reservation.JobId == jobId && reservation.Dock == dock;
+
+    private void ConfirmSwap(string dock)
+    {
+        pendingMes.ClearLineState("dock-reservation");
+        _dockReservation = null;
+        _dockPaused = false;
+        _queryRestoredSwap = false;
+        _swapJobs.Remove(dock);
+        _swapStarted.Remove(dock);
+        _blockedDocks.Remove(dock);
+        foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)).ToArray())
+            _slots[slot] = new LoadingSlot(slot);
+        EmitEvent("AGV_SWAP", detail: "빈 팔레트 배치·차량 이탈 완료", to: dock);
+    }
+}

@@ -6,9 +6,11 @@ namespace LineController;
 
 internal sealed record LineOutput(string Topic, object Body, bool Retain = false);
 
-internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, string r2Address, MesPendingStore pendingMes)
+internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, string r2Address, MesPendingStore pendingMes,
+    bool allowConcurrentMarking = false)
 {
     private static readonly TimeSpan DeviceReplyLifetime = TimeSpan.FromSeconds(7);
+    private static readonly TimeSpan WaferProgressTimeout = TimeSpan.FromSeconds(45);
     private readonly Stopwatch _uptime = new();
     private readonly Dictionary<string, CommandAck> _replies = new(StringComparer.Ordinal);
     private readonly Queue<LineCommand> _operatorRequests = new();
@@ -17,6 +19,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private readonly Dictionary<string, DateTimeOffset> _camEmptySlots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Id, long Sent)> _polls = new();
     private readonly Dictionary<string, DateTimeOffset> _readyUntil = new();
+    private readonly Dictionary<string, DateTimeOffset> _operationalUntil = new();
+    private readonly HashSet<string> _acceptedMarkArrivals = new(StringComparer.Ordinal);
     private readonly List<LineOutput> _output = [];
     private readonly Dictionary<string, string> _swapJobs = new();
     private readonly Dictionary<string, DateTimeOffset> _swapStarted = new();
@@ -42,6 +46,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private string? _activeRecorded;
     private string? _inspectionRecorded;
     private string? _markRecorded;
+    private long _markRequestedAt;
     private bool _drainPaused;
     private RunState _state = RunState.Idle;
 
@@ -49,13 +54,19 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     [
         LineTopics.Command, LineTopics.CommandResultRequest,
         "line/r3/reply", "line/r3/event", "line/r4/reply", "line/r4/event",
-        "line/r5/reply", "line/r5/event", "mes/line/reply", "mes/line/event/result",
+        "line/r5/reply", "line/r5/event", "mes/line/reply", "mes/line/event/result", MesDiscCommandTopic, MesLotTopic,
+        DockAccessRequestTopic, MesLotActivateResultTopic,
     ];
 
-    public LineStateInfo State => new(_state, ControlMode.Auto, "기본", 1, "LOT-01", _uptime.Elapsed.TotalSeconds);
+    public LineStateInfo State => new(_state, ControlMode.Auto, _appliedLot?.RecipeName ?? "",
+        _appliedLot?.RecipeVersion ?? 0, _appliedLot?.Number ?? "", _uptime.Elapsed.TotalSeconds, _nextLotNumber);
     public ActiveAlarm[] ActiveAlarms => _activeAlarm is { } alarm ? [alarm] : [];
     public bool HasPendingOperator => _operatorRequests.Count > 0;
     private SingleWaferCycle? Wafer => _sequence?.ActiveCycle;
+    private SingleWaferCycle? _auxiliaryWafer;
+    private DateTimeOffset _auxiliaryProgress;
+    private bool HasActiveWafer => Wafer is { Completed: false } || _auxiliaryWafer is { Completed: false };
+    private SingleWaferCycle? MarkingWafer => _auxiliaryWafer ?? Wafer;
 
     public IReadOnlyList<LineOutput> Receive(string topic, byte[] payload, CancellationToken token) => Process(() =>
     {
@@ -66,6 +77,12 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         log.Write("receive", new { topic, body });
         if (topic == LineTopics.Command)
             HandleOperator(body, token);
+        else if (topic == MesDiscCommandTopic)
+            HandleMesDiscCommand(body);
+        else if (topic == MesLotTopic)
+            ReceiveMesLot(body);
+        else if (topic == DockAccessRequestTopic)
+            ReportDockAccess(body);
         else if (topic == LineTopics.CommandResultRequest)
         {
             if (body.Str("cmdId") is { } id)
@@ -92,6 +109,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         try
         {
             operation();
+            InvalidateRobotSlots();
             if (advance && !HasPendingOperator)
                 Advance(token);
         }
@@ -138,6 +156,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                 case "RUN":
                     Start(id, token);
                     break;
+                case "START_LOT":
+                    StartLot(id, command.Args?.GetValueOrDefault("lotNo"), token);
+                    break;
                 case "DRAIN" when _state == RunState.Running:
                     _sequence!.TryBeginDrain();
                     SetState(RunState.Draining);
@@ -169,8 +190,24 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void Start(string id, CancellationToken token)
     {
+        if (_lotRecipeUnconfirmed)
+        {
+            Reply(id, AckStatus.Err, "새 로트의 장비 적용과 MES 활성화가 확인될 때까지 운전을 보류합니다.");
+            return;
+        }
+        if (_appliedLot is null)
+        {
+            Reply(id, AckStatus.Err, "로트 없음 — MES에서 로트를 만드세요");
+            return;
+        }
+        if (LotChangePending)
+        {
+            Reply(id, AckStatus.Err, "로트가 변경됐습니다. 라인을 비우고 정지한 뒤 다시 시작하세요.");
+            return;
+        }
         if (_state is not (RunState.Idle or RunState.Paused or RunState.Draining) || _drainPaused ||
-            !Ready("r3") || !Ready("r4") || !Ready("r5"))
+            !Ready("r3") || !Ready("r5") ||
+            (_state == RunState.Draining ? RobotFault() is not null : !CanRequestRobotPickup))
         {
             Reply(id, AckStatus.Err, "운전 상태와 CAM1·로봇·CAM3·CAM2·플로터의 최신 준비 응답을 확인하세요.");
             return;
@@ -193,8 +230,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         else
         {
             Belt("MAIN", true, NewId(), token);
-            if (_state != RunState.Paused)
-                _runId = NewId();
+            _runId = _state == RunState.Paused && _runId is not null ? _runId : NewId();
             _sequence = new SequentialWaferController(NewId());
             _uptime.Restart();
         }
@@ -207,59 +243,54 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     {
         if (_state is not (RunState.Running or RunState.Draining))
             return;
-        if (!Ready("r3") || !Ready("r4") || !Ready("r5"))
+        if (!Operational("r3") || !Operational("r5"))
         {
-            Alarm("필수 장비의 준비 상태를 확인할 수 없어 작업을 보류했습니다.", token, !Ready("r3") ? "CAM1_STALE" : "COMM_LOST");
+            Alarm("필수 장비의 정상 상태를 확인할 수 없어 작업을 보류했습니다.", token,
+                !Operational("r3") ? "CAM1_STALE" : "COMM_LOST");
             return;
         }
 
-        if (Wafer is { Completed: false } wafer)
+        if (RobotFault() is { } robotFault)
         {
-            if (DateTimeOffset.UtcNow - _cycleProgress > TimeSpan.FromSeconds(45))
-            {
-                Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token);
+            Alarm(robotFault.Reason, token, robotFault.Code);
+            return;
+        }
+
+        if (_auxiliaryWafer is { } auxiliary)
+        {
+            if (_discHold?.CycleId != auxiliary.CycleId && !AdvanceTrackedWafer(auxiliary, _auxiliaryProgress, token))
                 return;
+            if (auxiliary.Completed)
+            {
+                RecordWaferCompletion(auxiliary);
+                _auxiliaryWafer = null;
             }
-            AdvanceWafer(wafer, token);
+        }
+        if (Wafer is { Completed: false } wafer && _discHold?.CycleId != wafer.CycleId)
+        {
+            if (!AdvanceTrackedWafer(wafer, _cycleProgress, token))
+                return;
         }
 
         if (Wafer is { Completed: true } completed && _activeRecorded != completed.CycleId)
         {
             _activeRecorded = completed.CycleId;
-            var outcome = completed.LoadingCompleted ? "LOADED" : completed.Reject?.Outcome.ToString().ToUpperInvariant() ?? "REMOVED";
-            int? disc = completed.Inspection?.DiscNo ?? completed.Arrival?.DiscNo;
-            if (completed.Pickup is { } pick && completed.LoadingCompleted)
-            {
-                var angle = _slots[pick.Slot].Angle;
-                RecordMes("LOAD_RESULT", completed, new { dock = pick.Slot[..1], slot = pick.Slot,
-                    angleResult = angle.ToString().ToUpperInvariant() });
-                _lastLoadAngle = angle;
-                string detail = angle switch
-                {
-                    SlotAngle.Ok => "방향 정상",
-                    SlotAngle.Ng => "방향 이상",
-                    _ => "방향 미확인",
-                };
-                EmitEvent("PLACED", disc, detail, to: $"팔레트 {pick.Slot[..1]}-{pick.Slot[1..]}");
-            }
-            if (completed.Reject is { Completed: true } reject)
-            {
-                _binConfirmed = true;
-                string detail = reject.Outcome switch
-                {
-                    MarkOutcome.Ok => "마킹 성공",
-                    MarkOutcome.Failed => "마킹 실패",
-                    _ => "마킹 생략",
-                };
-                EmitEvent("BINNED", disc, detail);
-            }
-            RecordMes("DISC_COMPLETED", completed, new { outcome });
+            RecordWaferCompletion(completed);
+        }
+
+        // 동시 운전에서는 R4가 이송을 끝내고 대기 자세로 돌아온 뒤 마킹 중인 원판을 보조 구간으로 넘긴다.
+        if (allowConcurrentMarking && _auxiliaryWafer is null && _state == RunState.Running && CanRequestRobotPickup &&
+            _sequence?.DetachMarkingCycle() is { } detached)
+        {
+            _auxiliaryWafer = detached;
+            _auxiliaryProgress = _cycleProgress;
+            log.Write("overlap-marking", new { detached.CycleId });
         }
 
         RequestSwaps();
         if (_state == RunState.Draining)
         {
-            if (_sequence!.TryRequestDrainStop(!_auxOn) is { } id)
+            if (_auxiliaryWafer is null && _activeRobotCommand is null && _sequence!.TryRequestDrainStop(!_auxOn) is { } id)
             {
                 Belt("MAIN", false, id, token);
                 if (_sequence.ReportDrainStop(id, false) == DrainStopResult.Drained)
@@ -277,13 +308,67 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         }
 
-        if (Wafer is not { Completed: false })
+        if (CanRequestRobotPickup && Wafer is not { Completed: false })
             TryFeed(token);
+    }
+
+    private bool AdvanceTrackedWafer(SingleWaferCycle wafer, DateTimeOffset progress, CancellationToken token)
+    {
+        if (!wafer.Completed && DateTimeOffset.UtcNow - progress > WaferProgressTimeout)
+        {
+            Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token);
+            return false;
+        }
+        if (!wafer.Completed)
+            AdvanceWafer(wafer, token);
+        return true;
+    }
+
+    private void RecordWaferCompletion(SingleWaferCycle completed)
+    {
+        var outcome = completed.LoadingCompleted ? "LOADED" : completed.Reject?.Outcome.ToString().ToUpperInvariant() ?? "REMOVED";
+        int? disc = completed.Inspection?.DiscNo ?? completed.Arrival?.DiscNo;
+        if (completed.Pickup is { } pick && completed.LoadingCompleted)
+        {
+            var angle = _slots[pick.Slot].Angle;
+            RecordMes("LOAD_RESULT", completed, new { dock = pick.Slot[..1], slot = pick.Slot,
+                angleResult = angle.ToString().ToUpperInvariant() });
+            _lastLoadAngle = angle;
+            string detail = angle switch
+            {
+                SlotAngle.Ok => "방향 정상",
+                SlotAngle.Ng => "방향 이상",
+                _ => "방향 미확인",
+            };
+            EmitEvent("PLACED", disc, detail, to: $"팔레트 {pick.Slot[..1]}-{pick.Slot[1..]}");
+        }
+        if (completed.Reject is { Completed: true } reject)
+        {
+            _binConfirmed = true;
+            string detail = reject.Outcome switch
+            {
+                MarkOutcome.Ok => "마킹 성공",
+                MarkOutcome.Failed => "마킹 실패",
+                _ => "마킹 생략",
+            };
+            EmitEvent("BINNED", disc, detail);
+        }
+        RecordMes("DISC_COMPLETED", completed, new { outcome });
+        CompleteMesDiscCommands(completed);
+    }
+
+    private void RecordWaferProgress(SingleWaferCycle wafer)
+    {
+        if (wafer == _auxiliaryWafer)
+            _auxiliaryProgress = DateTimeOffset.UtcNow;
+        else
+            _cycleProgress = DateTimeOffset.UtcNow;
     }
 
     private void TryFeed(CancellationToken token)
     {
-        if (!_cam1ZoneEmpty || _cam1Session is null || _lastPassSeq < 0)
+        if (_appliedLot is not { } lot || LotChangePending || !Ready("r3") || !_cam1ZoneEmpty ||
+            _cam1Session is null || _lastPassSeq < 0)
             return;
 
         var slot = _slots.Values.FirstOrDefault(candidate => candidate.State == LoadingSlotState.Empty &&
@@ -291,8 +376,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         if (slot is null)
             return;
         var r2State = ObserveR2(token);
+        // R2에 FEED를 보내기 전에 이 원판의 로트와 레시피를 고정한다. MES가 이후 바뀌어도 같은 원판에는 기존 값을 쓴다.
         if (_sequence!.TryRequestNextFeed(r2State.MainPulseOutput == true, r2State.FeederReady,
-                _cam1Session, _lastPassSeq, slot) is not { } next)
+                _cam1Session, _lastPassSeq, slot, new WaferLot(lot.Number, lot.RecipeVersion)) is not { } next)
             return;
 
         _cam1ZoneEmpty = false;
@@ -316,10 +402,16 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void Poll(CancellationToken token)
     {
+        CheckLotStartTimeout();
         var now = DateTimeOffset.UtcNow;
         if (now < _nextPoll)
             return;
         _nextPoll = now.AddSeconds(2);
+        if (_queryRestoredSwap && _dockReservation is { } restored)
+        {
+            _queryRestoredSwap = false;
+            Send("line/mes/cmd", new { cmd = "SWAP_STATUS?", jobId = restored.JobId, dock = restored.Dock });
+        }
         PollR2Equipment(token);
         foreach (string device in new[] { "r3", "r4", "r5", "mes" })
         {
@@ -348,6 +440,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private bool Ready(string device) =>
         _readyUntil.TryGetValue(device, out var until) && until > DateTimeOffset.UtcNow;
+
+    private bool Operational(string device) =>
+        _operationalUntil.TryGetValue(device, out var until) && until > DateTimeOffset.UtcNow;
 
     private bool IsCamSlotEmpty(string slot) =>
         _camEmptySlots.TryGetValue(slot, out var until) && until > DateTimeOffset.UtcNow;
@@ -415,6 +510,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private void SetState(RunState state)
     {
         _state = state;
+        ApplyMesLotIfStopped();
         Send(LineTopics.State, State, true);
     }
 

@@ -11,13 +11,15 @@ internal sealed record WaferInspection(
     string? MarkFrame = null, IReadOnlyList<MarkTarget>? MarkTargets = null);
 internal sealed record WaferArrival(string Id, int? DiscNo);
 internal sealed record PickupRequest(string CmdId, string ArrivalId, string Slot, double TargetAngleDeg);
+internal sealed record WaferLot(string Number, int RecipeVersion);
 
 internal sealed class SingleWaferCycle(
     string cycleId, string inspectionSessionId, int lastPassSeq, LoadingSlot slot,
-    IReadOnlySet<string>? completedArrivalIds = null)
+    IReadOnlySet<string>? completedArrivalIds = null, WaferLot? lot = null)
 {
     public string FeedCmdId { get; } = $"{cycleId}-feed";
     public string CycleId { get; } = cycleId;
+    public WaferLot? Lot { get; } = lot;
     public bool ExitPassed { get; private set; }
     public bool FeedCompleted { get; private set; }
     public PusherReturn ReturnState { get; private set; }
