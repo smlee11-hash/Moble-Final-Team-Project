@@ -8,7 +8,7 @@ internal sealed partial class IntegratedLine
     private const string MesDiscResultTopic = "line/mes/cmd/result";
     private readonly Dictionary<string, MesDiscReply> _mesDiscReplies = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _holdsWaitingForCompletion = new(StringComparer.Ordinal);
-    private readonly HashSet<(string RunId, int DiscNo)> _finishedDiscs = [];
+    private readonly Dictionary<string, (string RunId, int DiscNo)> _finishedDiscs = new(StringComparer.Ordinal);
     private DiscHold? _discHold;
 
     private sealed record DiscHold(string CmdId, string CycleId, int DiscNo);
@@ -34,30 +34,43 @@ internal sealed partial class IntegratedLine
             return;
         }
 
+        string? cycleId = body.Str("cycleId");
+        if (body.TryGetProperty("cycleId", out var suppliedCycle) && suppliedCycle.ValueKind != JsonValueKind.Null &&
+            string.IsNullOrWhiteSpace(cycleId))
+        {
+            ReplyMesDisc(id, "ERR", "원판 처리 건 번호를 확인하세요.");
+            return;
+        }
+
         if (command == "HOLD_DISC")
-            HoldMesDisc(id, body.Str("runId"), disc);
+            HoldMesDisc(id, cycleId, body.Str("runId"), disc);
         else
-            ReleaseMesDisc(id, body.Str("holdId"), disc);
+            ReleaseMesDisc(id, body.Str("holdId"), cycleId, disc);
     }
 
-    private void HoldMesDisc(string id, string? runId, int disc)
+    private void HoldMesDisc(string id, string? cycleId, string? runId, int disc)
     {
-        bool finished = runId is not null && _finishedDiscs.Contains((runId, disc));
-        var wafer = Wafer;
-        if (wafer is not { Completed: false } || (wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo) != disc)
-            wafer = _auxiliaryWafer;
-        bool current = runId is not null && runId == _runId && wafer is { Completed: false } &&
-            (wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo) == disc;
-        if (finished && !current)
+        // MES의 cycleId로 한 번의 투입을 식별한다. 이전 형식은 같은 번호의 과거 작업과 현재 작업을 구분할 수 있을 때만 적용한다.
+        var candidates = new[] { Wafer, _auxiliaryWafer }.OfType<SingleWaferCycle>()
+            .Where(wafer => !wafer.Completed &&
+                (wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo) == disc &&
+                (cycleId is null ? runId is not null && runId == _runId
+                    : wafer.CycleId == cycleId && (runId is null || runId == _runId)))
+            .ToArray();
+        bool finished = cycleId is null
+            ? runId is not null && _finishedDiscs.Values.Contains((runId, disc))
+            : _finishedDiscs.TryGetValue(cycleId, out var recorded) &&
+                recorded.DiscNo == disc && (runId is null || recorded.RunId == runId);
+        if (finished && candidates.Length == 0)
         {
             ReplyMesDisc(id, "ALREADY_FINISHED");
             return;
         }
 
-        if (!current || finished || wafer is null ||
+        if (finished || candidates is not [var wafer] ||
             (wafer.Inspection?.DiscNo is int inspected && inspected != disc))
         {
-            ReplyMesDisc(id, "ERR", "요청한 운전과 원판을 현재 작업에 연결할 수 없습니다.");
+            ReplyMesDisc(id, "ERR", "요청한 원판 처리 건을 확인할 수 없습니다. 처리 건 번호와 원판 번호를 확인하세요.");
             return;
         }
 
@@ -79,10 +92,11 @@ internal sealed partial class IntegratedLine
         ReplyMesDisc(id, "HOLD_APPLIED");
     }
 
-    private void ReleaseMesDisc(string id, string? holdId, int disc)
+    private void ReleaseMesDisc(string id, string? holdId, string? cycleId, int disc)
     {
         // R6는 해제에 운전 ID 대신 원래 HOLD_DISC의 명령 ID를 담는다.
         if (_discHold is not { } hold || hold.CmdId != holdId || hold.DiscNo != disc ||
+            (cycleId is not null && cycleId != hold.CycleId) ||
             Wafer is not { Completed: false } wafer || wafer.CycleId != hold.CycleId)
         {
             ReplyMesDisc(id, "ERR", "현재 적용된 원판 보류와 해제 요청이 일치하지 않습니다.");
@@ -98,7 +112,7 @@ internal sealed partial class IntegratedLine
     private void CompleteMesDiscCommands(SingleWaferCycle completed)
     {
         if (_runId is { } runId && (completed.Arrival?.DiscNo ?? completed.Inspection?.DiscNo) is int disc)
-            _finishedDiscs.Add((runId, disc));
+            _finishedDiscs[completed.CycleId] = (runId, disc);
 
         foreach (string id in _holdsWaitingForCompletion
                      .Where(hold => hold.Value == completed.CycleId).Select(hold => hold.Key).ToArray())
