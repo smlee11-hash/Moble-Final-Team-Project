@@ -17,7 +17,8 @@ public sealed record DiscPass(string Key, int Pass, InspectResult? Result, strin
 /// <summary>
 /// 원판 한 번 통과의 기록 (목록 한 줄 / 상세).
 /// Time = 목록 시각 (가짜 MES: 투입 시각, 진짜 MES: 검사 시각 — <see cref="IMesClient.DiscTimeLabel"/>).
-/// Key = 통과 하나를 가리키는 값 (진짜 MES: runId, 없으면 번호). 같은 번호를 다시 넣으면 Key가 다름.
+/// Key = 처리 건 하나를 가리키는 값 (진짜 MES: cycle_id → 없으면 run_id → "id-{n}", 가짜: 번호).
+/// 같은 번호를 다시 넣으면 Key가 다름 — 한 운전(runId) 안에서 두 번 넣어도 cycle_id로 구분.
 /// Story·Passes는 상세 조회에서만 (진짜 MES).
 /// </summary>
 public sealed record DiscRecord(
@@ -51,7 +52,10 @@ public interface IMesClient
     /// <summary>원판 목록 (최근이 위).</summary>
     Task<IReadOnlyList<DiscRecord>> GetDiscsAsync(DiscQuery query);
 
-    /// <summary>원판 하나의 상세. key = 통과 하나 (없으면 가장 최근 통과). 기록이 없으면 null.</summary>
+    /// <summary>
+    /// 원판 하나의 상세. key = 처리 건 하나 (진짜 MES: cycle_id, 예전 기록은 run_id·"id-{n}". 없으면 가장 최근 처리 건).
+    /// 기록이 없거나 그 처리 건을 못 찾으면 null.
+    /// </summary>
     Task<DiscRecord?> GetDiscAsync(int no, string? key = null);
 
     /// <summary>알람 이력 (최근이 위).</summary>

@@ -159,9 +159,10 @@ public class MesHttpTests
     }
 
     [Fact]
-    public async Task 지난_통과는_runId로_묻는다()
+    public async Task 예전_기록은_run_id를_cycleId로_묻는다()
     {
-        var mes = StubMes.Standard().On("/api/discs/18?runId=run-1118114244-015", "disc_18_pass1.json");
+        // cycle_id가 없는 예전 기록(11-18 MES)은 run_id가 키 → MES는 cycleId 값이 run_id와 같아도 찾아 줌
+        var mes = StubMes.Standard().On("/api/discs/18?cycleId=run-1118114244-015", "disc_18_pass1.json");
         var (client, _, _) = Make(mes);
         var d = (await client.GetDiscAsync(18, "run-1118114244-015"))!;
         Assert.Equal(1, d.Pass);
@@ -296,8 +297,8 @@ public class MesHttpTests
 
         vm.Selected = vm.Rows.First(r => r.No == 18);
         await Task.Delay(50);
-        Assert.Contains("/api/discs/18?runId=run-1118114244-029", mes.Asked);
-        mes.On("/api/discs/18?runId=run-1118114244-029", "disc_18.json");
+        Assert.Contains("/api/discs/18?cycleId=run-1118114244-029", mes.Asked);
+        mes.On("/api/discs/18?cycleId=run-1118114244-029", "disc_18.json");
         vm.Selected = vm.Rows.First(r => r.No == 28);
         vm.Selected = vm.Rows.First(r => r.No == 18);
         await Task.Delay(50);

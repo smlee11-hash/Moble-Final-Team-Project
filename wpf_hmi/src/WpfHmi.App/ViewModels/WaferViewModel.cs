@@ -193,9 +193,18 @@ public sealed partial class WaferViewModel : PageViewModel
 
     private string? _detailId;
 
+    /// <summary>상세를 열 수 없을 때 한 줄 (고른 처리 건을 MES가 못 찾음 — 이때 상세 내용은 비움). 비면 숨김.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDetailNote))]
+    private string _detailNote = "";
+    public bool HasDetailNote => DetailNote.Length > 0;
+
+    public const string PassNotFoundText = "해당 처리 이력을 찾을 수 없음";
+
     private void ShowDetail(DiscRecord? r)
     {
         _detailId = r?.Id;
+        DetailNote = "";
         if (r is null)
         {
             DetailTitle = "원판을 고르세요"; DetailResult = ""; DetailSub = ""; InspectInfo = ""; Story = ""; Passes = [];
@@ -215,20 +224,36 @@ public sealed partial class WaferViewModel : PageViewModel
         Steps = r.Steps.Select(s => new StepRow(s.Ts is { } t ? $"{t:HH:mm:ss}" : "-", s.Stage, s.Text, s.Ts is null)).ToList();
     }
 
-    /// <summary>상세 조회 (진짜 MES는 목록에 이력·한 문장 답이 없어 따로 조회). 그새 다른 원판을 골랐으면 버림.</summary>
+    /// <summary>
+    /// 상세 조회 — 고른 줄의 처리 건(진짜 MES: cycle_id)으로 연다 (진짜 MES는 목록에 이력·한 문장 답이 없어 따로 조회).
+    /// 그새 다른 원판을 골랐으면 버림. MES가 그 처리 건을 못 찾으면(404) 목록 값은 그대로 두고 "해당 처리 이력을 찾을 수 없음".
+    /// </summary>
     private Task LoadDetailAsync(int no, string id) => TryMesAsync(async () =>
     {
         var detail = await _mes.GetDiscAsync(no, id);
-        if (detail is not null && _detailId == id) ShowDetail(detail);
+        if (_detailId != id) return;
+        if (detail is not null) ShowDetail(detail);
+        else ShowNotFound();
     });
 
-    /// <summary>지난 통과 보기 (목록 선택은 그대로).</summary>
+    /// <summary>고른 처리 건을 MES가 못 찾음 → 다른 건으로 오해하지 않게 상세를 비우고 안내만 (통과 목록은 남겨 다른 건을 고를 수 있게).</summary>
+    private void ShowNotFound()
+    {
+        var passes = Passes;
+        ShowDetail(null);
+        DetailTitle = Selected is { } s ? $"원판 #{s.No:00}" : "원판";
+        Passes = passes.Select(p => p with { IsCurrent = false }).ToList();
+        DetailNote = PassNotFoundText;
+    }
+
+    /// <summary>지난 투입 이력에서 처리 건 하나 보기 (그 건의 cycle_id로 조회, 목록 선택은 그대로).</summary>
     [RelayCommand]
     private Task ShowPass(PassRow pass) => TryMesAsync(async () =>
     {
         if (Selected is null) return;
         var detail = await _mes.GetDiscAsync(Selected.No, pass.Key);
         if (detail is not null) ShowDetail(detail);
+        else ShowNotFound();
     });
 
     // ---------- 버튼 ----------
