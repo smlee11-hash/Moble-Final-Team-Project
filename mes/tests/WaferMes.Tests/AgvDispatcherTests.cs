@@ -15,11 +15,13 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         public List<(string Topic, JsonObject P, bool Retain)> Sent { get; } = [];
         public Queue<(string Topic, string Raw)> Pending { get; } = new();
         public List<(string Topic, string Raw)> Raw { get; } = [];   // 배열 메시지(알람 목록)도 그대로
-        public void Publish(string topic, object payload, bool retain = false)
+        public List<(string Topic, string Raw, Func<bool> IsCurrent)> Guarded { get; } = [];
+        public void Publish(string topic, object payload, bool retain = false, Func<bool>? isCurrent = null)
         {
             var raw = payload as string ?? Json.Ser(payload);
             Sent.Add((topic, JsonNode.Parse(raw) as JsonObject ?? [], retain));
             Raw.Add((topic, raw));
+            if (isCurrent != null) Guarded.Add((topic, raw, isCurrent));
             Pending.Enqueue((topic, raw));
         }
         public List<JsonObject> On(string topic, string? type = null) =>
@@ -521,6 +523,89 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         var r = Assert.Single(_bus.On("agv/cmd"), c => c.Str("cmd") == "RESUME");
         Assert.Equal((id, "swap-009", "A"), (r.Str("id"), r.Str("jobId"), r.Str("dock")));
         Assert.Single(AgvCmds());                                      // SWAP을 다시 보내지 않음
+    }
+
+    [Fact]
+    public async Task Queued_resume_is_invalidated_by_pause_and_disconnect()
+    {
+        const string jobId = "swap-queue";
+        const string dock = "A";
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId, dock });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        await Agv(id, "ACK");
+        await Agv(id, "AT_DOCK");
+        var published = 0;
+
+        async Task<bool> Publish((string Topic, string Raw, Func<bool> IsCurrent) message) =>
+            await _disp.PublishIfAllowedAsync(message.Topic, message.Raw, message.IsCurrent, () =>
+            {
+                published++;
+                return Task.CompletedTask;
+            });
+
+        async Task Resume(string cmdId)
+        {
+            await Send("agv/state", new { state = "PAUSED", id, jobId, dock, lastStep = "AT_DOCK" });
+            await Send("agv/dispatch/cmd", new { cmdId, cmd = "RESUME", dockPosition = "INSIDE" });
+            Assert.False(_disp.Paused);
+        }
+
+        await Send("agv/dispatch/cmd", new { cmdId = "pause-1", cmd = "PAUSE" });
+        await Resume("resume-1");
+        var first = Assert.Single(_bus.Guarded);
+        await Send("agv/dispatch/cmd", new { cmdId = "pause-2", cmd = "PAUSE" });
+        Assert.False(await Publish(first));
+
+        await Resume("resume-2");
+        Assert.False(await Publish(first));
+        var second = _bus.Guarded[^1];
+        _disp.MqttConnected = false;
+        await _disp.OnConnectedAsync();
+        await Send("agv/dispatch/cmd", new { cmdId = "resume-stale", cmd = "RESUME", dockPosition = "INSIDE" });
+        Assert.True(_disp.Paused);
+        Assert.False(await Publish(second));
+
+        await Resume("resume-3");
+        Assert.False(await Publish(second));
+        var third = _bus.Guarded[^1];
+        await Tick(31);
+        Assert.False(await Publish(third));
+        Assert.True(_disp.Paused);
+        await Pump();
+        Assert.Equal("DOCK_STATE_UNCONFIRMED", Last("SWAP_PROGRESS").Str("reason"));
+
+        await Resume("resume-4");
+        Assert.True(await Publish(_bus.Guarded[^1]));
+        Assert.Equal(1, published);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_vehicle_state_blocks_retry_or_grant(bool retryFirst)
+    {
+        const string jobId = "swap-stale";
+        const string dock = "A";
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId, dock });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        await Agv(id, "ACK");
+        await Agv(id, "AT_DOCK");
+        _autoGrant = false;
+        await Send("agv/dispatch/cmd", new { cmdId = "pause", cmd = "PAUSE" });
+        await Send("agv/state", new { state = "PAUSED", id, jobId, dock, lastStep = "AT_DOCK" });
+        await Send("agv/dispatch/cmd", new { cmdId = "resume", cmd = "RESUME", dockPosition = "INSIDE" });
+        var requestId = DockReqs()[^1].Str("requestId");
+        var requestCount = DockReqs().Count;
+        if (retryFirst)
+        {
+            await Tick(31);
+            Assert.Equal(requestCount, DockReqs().Count);
+        }
+        else _t = _t.AddSeconds(31);
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId, jobId, dock, granted = true });
+        Assert.True(_disp.Paused);
+        Assert.Empty(_bus.Guarded);
+        Assert.Equal("DOCK_STATE_UNCONFIRMED", Last("SWAP_PROGRESS").Str("reason"));
     }
 
     [Fact]

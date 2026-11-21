@@ -78,7 +78,7 @@ public sealed class Db
         yield return new("alarms", $"""
           id {pk}, code VARCHAR(30) NOT NULL, level VARCHAR(8) NOT NULL, source VARCHAR(10) NOT NULL,
           equip VARCHAR(20), disc_no INT, lot_id {id}, message VARCHAR(200), raised_at {dt} NOT NULL,
-          acked_at {dt}, acked_by VARCHAR(30), cleared_at {dt}
+          acked_at {dt}, acked_by VARCHAR(30), cleared_at {dt}, line_alarm_id TEXT
         """, ["ix_alarm_open(cleared_at)", "ix_alarm_raised(raised_at)"], []);
         yield return new("equipment_states", $"""
           id {pk}, equip VARCHAR(20) NOT NULL, state VARCHAR(20) NOT NULL, e10 VARCHAR(20) NOT NULL,
@@ -173,6 +173,7 @@ public sealed class Db
             ("agv_tasks", "permit", "VARCHAR(12)"), ("agv_tasks", "permit_req", "VARCHAR(40)"), ("agv_tasks", "permit_at", dt),
             // R1 통합 확인 협의 (2026-11-20): 마킹 결과 구분(OK·MISSING·OUTSIDE·UNKNOWN), AGV 빈 팔레트 배치 뒤 이탈 지연
             ("marks", "result", "VARCHAR(12)"), ("agv_tasks", "empty_placed_at", dt), ("agv_tasks", "exit_late", $"{b} NOT NULL DEFAULT 0"),
+            ("alarms", "line_alarm_id", "TEXT"),
         ];
         foreach (var (t, col, type) in add)
         {

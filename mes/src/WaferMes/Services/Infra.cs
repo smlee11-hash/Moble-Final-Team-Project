@@ -63,16 +63,16 @@ public static class Json
 /// <summary>MES → MQTT 보낼 메시지. 서비스는 여기에 넣기만 하고, MqttWorker가 꺼내 보낸다.</summary>
 public interface IMqttOut
 {
-    void Publish(string topic, object payload, bool retain = false);
+    void Publish(string topic, object payload, bool retain = false, Func<bool>? isCurrent = null);
 }
 
 public sealed class MqttOutbox : IMqttOut
 {
-    public Channel<(string Topic, string Payload, bool Retain)> Queue { get; } =
-        Channel.CreateBounded<(string, string, bool)>(new BoundedChannelOptions(5000) { FullMode = BoundedChannelFullMode.DropOldest });
+    public Channel<(string Topic, string Payload, bool Retain, Func<bool>? IsCurrent)> Queue { get; } =
+        Channel.CreateBounded<(string, string, bool, Func<bool>?)>(new BoundedChannelOptions(5000) { FullMode = BoundedChannelFullMode.DropOldest });
 
-    public void Publish(string topic, object payload, bool retain = false) =>
-        Queue.Writer.TryWrite((topic, payload as string ?? Json.Ser(payload), retain));
+    public void Publish(string topic, object payload, bool retain = false, Func<bool>? isCurrent = null) =>
+        Queue.Writer.TryWrite((topic, payload as string ?? Json.Ser(payload), retain, isCurrent));
 }
 
 /// <summary>웹 화면 실시간 갱신(SSE)용 방송. 화면 하나당 채널 하나.</summary>

@@ -118,9 +118,10 @@ public sealed class MqttWorker(MesService mes, MqttOutbox outbox, MesOptions o, 
 
     private async Task SendLoopAsync(CancellationToken ct)
     {
-        await foreach (var (topic, payload, retain) in outbox.Queue.Reader.ReadAllAsync(ct))
+        await foreach (var (topic, payload, retain, isCurrent) in outbox.Queue.Reader.ReadAllAsync(ct))
         {
             while (!_client!.IsConnected && !ct.IsCancellationRequested) await Task.Delay(300, ct);
+            if (isCurrent?.Invoke() == false) continue;
             try { await _client.PublishAsync(Msg(topic, payload, retain), ct); }
             catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogWarning("발행 실패 {Topic}: {Msg}", topic, ex.Message); }
         }

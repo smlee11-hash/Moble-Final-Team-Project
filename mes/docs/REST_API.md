@@ -10,7 +10,7 @@
 | GET | `/api/kpi?lot={id}` | KPI 전체 (lot 생략 = 진행 중 로트). 아래 예시 |
 | GET | `/api/discs?lot=&result=NG&limit=100` | 원판 목록 (최신순) |
 | GET | `/api/discs/{번호}` | **"7번 원판 어떻게 됐어?"** → `story`(한 문장), `disc`, `timeline`, `history`, `alarms` |
-| GET | `/api/discs/{번호}?pass_id={id}` | 같은 번호의 지난 통과 보기 |
+| GET | `/api/discs/{번호}?pass_id={id}` | 같은 번호의 지난 통과 보기. 해당 처리 건이 없으면 HTTP 404 |
 | GET | `/api/discs/{번호}?cycleId=c-18` | 처리 건(cycleId)으로 보기. `?runId=` 는 예전 형식 기록용. `history`에 `cycle_id`·`recipe_version`·`lot_check` |
 | GET | `/api/discs/unassigned` | '귀속 확인 필요' 원판 (로트 번호가 MES에 없거나 서로 다름) |
 | GET | `/api/lots` | 로트 목록. `status`: PENDING(적용 대기) · RUN · DONE · CANCELED. 마감 수량 `fed`(투입) · `inspected` · `ok`(양품, 귀속 확인 필요 원판 제외) |

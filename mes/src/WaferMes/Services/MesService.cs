@@ -129,6 +129,12 @@ public sealed partial class MesService
         try
         {
             var trimmed = raw.Trim();
+            if (topic == Topics.LineAlarm && trimmed.StartsWith('['))
+            {
+                await HandleAlarmSnapshotAsync(JsonNode.Parse(trimmed)!.AsArray());
+                return;
+            }
+            if (topic == Topics.LineAlarm && !trimmed.StartsWith('{')) return;
             p = trimmed.StartsWith('{') ? (JsonNode.Parse(trimmed) as JsonObject ?? []) : new JsonObject { ["name"] = trimmed };
         }
         catch (System.Text.Json.JsonException) { return; }
@@ -185,6 +191,13 @@ public sealed partial class MesService
                 LastSeen[equip] = Now;
                 var name = (p.Str("name") ?? "").ToUpperInvariant().Replace("E,", "");
                 if (Record(t, topic, equip, name, p, now)) OnLineEvent(t, equip, name, p, now);
+            }
+            else if (topic == Topics.LineRunState)
+            {
+                LastSeen["line"] = Now;
+                var run = p.Str("run")?.ToUpperInvariant();
+                if (run is "RUNNING" or "DRAINING" or "PAUSED" or "IDLE" or "BOOTING" or "ALARM" or "ESTOP")
+                    OnState(t, "line", run, now);
             }
             else if (parts is ["line", var eq, "state"])
             {
@@ -922,7 +935,7 @@ public sealed partial class MesService
         state = state?.ToUpperInvariant();
         if (string.IsNullOrEmpty(state)) return;
         var cur = t.One<EquipState>("SELECT * FROM equipment_states WHERE equip=@equip AND ended_at IS NULL ORDER BY id DESC LIMIT 1", new { equip });
-        if (cur?.State == state) return;
+        if (cur != null && (cur.State == state || now < cur.StartedAt)) return;
         if (cur != null) t.Exec("UPDATE equipment_states SET ended_at=@now WHERE id=@Id", new { now, cur.Id });
         t.Exec("INSERT INTO equipment_states(equip,state,e10,started_at) VALUES(@equip,@state,@e10,@now)",
             new { equip, state, e10 = Names.E10.GetValueOrDefault(state, "STANDBY"), now });
@@ -931,6 +944,39 @@ public sealed partial class MesService
     }
 
     // ───────────────────────── 알람 ─────────────────────────
+    private async Task HandleAlarmSnapshotAsync(JsonArray snapshot)
+    {
+        var active = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var item in snapshot)
+        {
+            if (item is not JsonObject alarm
+                || alarm["alarmId"] is not JsonValue id || !id.TryGetValue<string>(out var alarmId) || string.IsNullOrWhiteSpace(alarmId)
+                || alarm["code"] is not JsonValue code || !code.TryGetValue<string>(out var alarmCode) || string.IsNullOrWhiteSpace(alarmCode))
+                return;
+            active[alarmId] = alarm;
+        }
+
+        await Locked(() =>
+        {
+            using var t = Db.BeginWrite();
+            var now = Now;
+            LastSeen["line"] = now;
+            foreach (var a in t.Q<Alarm>("SELECT * FROM alarms WHERE source='LINE' AND cleared_at IS NULL"))
+            {
+                if (a.LineAlarmId != null && active.ContainsKey(a.LineAlarmId)) continue;
+                t.Exec("UPDATE alarms SET cleared_at=@now WHERE id=@Id", new { now, a.Id });
+                Dirty("alarms", "kpi");
+                Notify("alarm", ("code", a.Code), ("state", "CLEARED"), ("id", a.Id));
+            }
+            foreach (var (alarmId, p) in active)
+                RaiseAlarm(t, p.Str("code")!.ToUpperInvariant(), (p.Str("level") ?? "ALARM").ToUpperInvariant(),
+                    "LINE", p.Str("equip"), p.Int("disc"), p.Str("detail") ?? p.Str("title"), TsOf(p), lineAlarmId: alarmId);
+            t.Commit();
+            return 0;
+        });
+        await FlushAsync();
+    }
+
     private void OnAlarm(Tx t, JsonObject p, DateTime now)
     {
         var code = (p.Str("code") ?? "UNKNOWN").ToUpperInvariant();
@@ -942,7 +988,7 @@ public sealed partial class MesService
             return;
         }
         var by = p.Str("by") ?? "operator";
-        var where = "code=@code AND cleared_at IS NULL" + (equip != null ? " AND equip=@equip" : "");
+        var where = "source='LINE' AND code=@code AND cleared_at IS NULL" + (equip != null ? " AND equip=@equip" : "");
         t.Exec($"UPDATE alarms SET acked_at=COALESCE(acked_at,@now), acked_by=COALESCE(acked_by,@by) WHERE {where}", new { now, by, code, equip });
         if (st == "CLEARED") t.Exec($"UPDATE alarms SET cleared_at=@now WHERE {where}", new { now, code, equip });
         Dirty("alarms", "kpi");
@@ -950,22 +996,24 @@ public sealed partial class MesService
     }
 
     private Alarm RaiseAlarm(Tx t, string code, string level, string source, string? equip, int? disc, string? message,
-        DateTime? at = null, bool autoClear = false)
+        DateTime? at = null, bool autoClear = false, string? lineAlarmId = null)
     {
         var when = at ?? Now;
-        var same = t.One<Alarm>("SELECT * FROM alarms WHERE code=@code AND cleared_at IS NULL AND "
-                                + (equip != null ? "equip=@equip" : "equip IS NULL") + " LIMIT 1", new { code, equip });
+        var same = lineAlarmId != null
+            ? t.One<Alarm>("SELECT * FROM alarms WHERE source='LINE' AND line_alarm_id=@lineAlarmId AND cleared_at IS NULL LIMIT 1", new { lineAlarmId })
+            : t.One<Alarm>("SELECT * FROM alarms WHERE source=@source AND code=@code AND cleared_at IS NULL AND "
+                + (equip != null ? "equip=@equip" : "equip IS NULL") + " LIMIT 1", new { source, code, equip });
         if (same != null && !autoClear) return same;   // 같은 알람이 열려 있으면 새로 만들지 않음
         var lot = CurrentLot(t, false);
         var a = new Alarm
         {
-            Code = code, Level = level, Source = source, Equip = equip, DiscNo = disc, LotId = lot?.Id,
+            Code = code, Level = level, Source = source, LineAlarmId = lineAlarmId, Equip = equip, DiscNo = disc, LotId = lot?.Id,
             Message = Trunc(message ?? Names.AlarmName(code), 200), RaisedAt = when,
             ClearedAt = autoClear ? when : null,   // 경고성(기록만): 바로 해제된 것으로 저장
         };
         a.Id = t.Insert("""
-            INSERT INTO alarms(code,level,source,equip,disc_no,lot_id,message,raised_at,cleared_at)
-            VALUES(@Code,@Level,@Source,@Equip,@DiscNo,@LotId,@Message,@RaisedAt,@ClearedAt)
+            INSERT INTO alarms(code,level,source,line_alarm_id,equip,disc_no,lot_id,message,raised_at,cleared_at)
+            VALUES(@Code,@Level,@Source,@LineAlarmId,@Equip,@DiscNo,@LotId,@Message,@RaisedAt,@ClearedAt)
             """, a);
         Dirty("alarms", "kpi");
         Notify("alarm", ("code", code), ("level", level), ("state", "RAISED"), ("id", a.Id),

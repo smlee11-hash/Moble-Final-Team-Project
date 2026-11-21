@@ -123,10 +123,11 @@ public static class Api
             var passes = t.Q<Disc>("SELECT * FROM discs WHERE disc_no=@no ORDER BY id DESC", new { no });
             if (passes.Count == 0) return Results.Json(new { ok = false, msg = $"{no}번 원판 기록 없음" }, Json.Opts, statusCode: 404);
             var want = cycleId ?? runId;
-            if (want != null && passes.All(x => x.CycleId != want && x.RunId != want))
-                return Results.Json(new { ok = false, msg = $"{no}번 원판에 처리 건 {want} 없음" }, Json.Opts, statusCode: 404);
-            var d = passes.FirstOrDefault(x => want != null && x.CycleId == want) ?? passes.FirstOrDefault(x => want != null && x.RunId == want)
-                    ?? passes.FirstOrDefault(x => x.Id == pass_id) ?? passes[0];
+            var d = want != null
+                ? passes.FirstOrDefault(x => x.CycleId == want) ?? passes.FirstOrDefault(x => x.RunId == want)
+                : pass_id.HasValue ? passes.FirstOrDefault(x => x.Id == pass_id.Value) : passes[0];
+            if (d == null)
+                return Results.Json(new { ok = false, msg = $"{no}번 원판에 처리 건 {want ?? pass_id?.ToString()} 없음" }, Json.Opts, statusCode: 404);
             var s = mes.DiscSummary(t, d);
             var lot = d.LotId.HasValue ? t.One<Lot>("SELECT * FROM lots WHERE id=@LotId", d) : null;
             var tl = t.Q<EventRow>("SELECT * FROM events WHERE disc_id=@Id ORDER BY ts, id", d).Select(e => new

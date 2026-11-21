@@ -99,14 +99,17 @@ var sender = Task.Run(async () =>
 {
     try
     {
-        await foreach (var (topic, payload, retain) in outbox.Queue.Reader.ReadAllAsync(ct))
+        await foreach (var (topic, payload, retain, isCurrent) in outbox.Queue.Reader.ReadAllAsync(ct))
         {
             // 다시 붙은 뒤 일시정지 판단(OnConnectedAsync)이 끝나야 보냄
             while ((!client.IsConnected || !disp.MqttConnected) && !ct.IsCancellationRequested) await Task.Delay(300, ct);
-            if (!disp.AllowOut(topic, payload)) { Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] 일시정지 중이라 AGV SWAP 보내지 않음 (재개하면 다시 보냄): {payload}"); continue; }
-            try { await client.PublishAsync(Msg(topic, payload, retain), ct); }
+            try
+            {
+                var sent = await disp.PublishIfAllowedAsync(topic, payload, isCurrent, () => client.PublishAsync(Msg(topic, payload, retain), ct));
+                if (topic is Topics.AgvCmd)
+                    Console.WriteLine(sent ? $"[{DateTime.Now:HH:mm:ss}] → agv/cmd {payload}" : $"[{DateTime.Now:HH:mm:ss}] 무효화된 AGV 명령 건너뜀: {payload}");
+            }
             catch (Exception ex) when (!ct.IsCancellationRequested) { Console.WriteLine($"발행 실패 {topic}: {ex.Message}"); }
-            if (topic is Topics.AgvCmd) Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] → agv/cmd {payload}");
         }
     }
     catch (OperationCanceledException) { /* 종료 */ }

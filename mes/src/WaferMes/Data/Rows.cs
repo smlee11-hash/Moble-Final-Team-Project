@@ -105,6 +105,7 @@ public sealed class Alarm
     public string Code { get; set; } = "";
     public string Level { get; set; } = "";      // ALARM(■ 멈춤) / WARN(▲ 계속)
     public string Source { get; set; } = "LINE"; // LINE / MES / AGV
+    public string? LineAlarmId { get; set; }
     public string? Equip { get; set; }
     public int? DiscNo { get; set; }
     public long? LotId { get; set; }
