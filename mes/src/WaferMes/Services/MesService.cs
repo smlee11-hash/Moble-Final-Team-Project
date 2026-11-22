@@ -34,6 +34,7 @@ public sealed partial class MesService
     private Rec _rec;                                        // 방금 Record 결과 (새것 / 같은 내용 재전송 / 충돌)
     private JsonObject? _curP;                               // 지금 처리 중인 메시지 (원판 로트 귀속 확인용)
     private string? _lotNoReply, _lotStatus;                 // EVENT_SAVED에 붙일 로트 번호·귀속 결과 (ASSIGNED / UNASSIGNED)
+    private bool _mqttWasConnected;                          // MES 자신이 브로커에서 끊긴 순간을 잡음 (R6-13)
     private bool _reconcile = true;                          // 다음 Tick에 반출된 팔레트의 원판 상태를 맞춤 (시작·재연결 때)
     private readonly List<(string Topic, object Body)> _after = [];   // 커밋이 끝난 뒤 보낼 응답·명령
 
@@ -129,6 +130,17 @@ public sealed partial class MesService
         try
         {
             var trimmed = raw.Trim();
+            if (topic == Topics.LineAlarm && trimmed.StartsWith('['))
+            {
+                await HandleAlarmSnapshotAsync(JsonNode.Parse(trimmed)!.AsArray());
+                return;
+            }
+            if (topic == Topics.LineLink)
+            {   // R6-13: R1 연결이 끊기면(Last Will connected:false) 가동 구간을 거기서 끊음
+                if (trimmed.StartsWith('[')) await HandleLinkAsync(JsonNode.Parse(trimmed)!.AsArray());
+                return;
+            }
+            if (topic == Topics.LineAlarm && !trimmed.StartsWith('{')) return;
             p = trimmed.StartsWith('{') ? (JsonNode.Parse(trimmed) as JsonObject ?? []) : new JsonObject { ["name"] = trimmed };
         }
         catch (System.Text.Json.JsonException) { return; }
@@ -185,6 +197,13 @@ public sealed partial class MesService
                 LastSeen[equip] = Now;
                 var name = (p.Str("name") ?? "").ToUpperInvariant().Replace("E,", "");
                 if (Record(t, topic, equip, name, p, now)) OnLineEvent(t, equip, name, p, now);
+            }
+            else if (topic == Topics.LineRunState)
+            {
+                LastSeen["line"] = Now;
+                var run = p.Str("run")?.ToUpperInvariant();
+                if (run is "RUNNING" or "DRAINING" or "PAUSED" or "IDLE" or "BOOTING" or "ALARM" or "ESTOP")
+                    OnState(t, "line", run, now);
             }
             else if (parts is ["line", var eq, "state"])
             {
@@ -922,7 +941,7 @@ public sealed partial class MesService
         state = state?.ToUpperInvariant();
         if (string.IsNullOrEmpty(state)) return;
         var cur = t.One<EquipState>("SELECT * FROM equipment_states WHERE equip=@equip AND ended_at IS NULL ORDER BY id DESC LIMIT 1", new { equip });
-        if (cur?.State == state) return;
+        if (cur != null && (cur.State == state || now < cur.StartedAt)) return;
         if (cur != null) t.Exec("UPDATE equipment_states SET ended_at=@now WHERE id=@Id", new { now, cur.Id });
         t.Exec("INSERT INTO equipment_states(equip,state,e10,started_at) VALUES(@equip,@state,@e10,@now)",
             new { equip, state, e10 = Names.E10.GetValueOrDefault(state, "STANDBY"), now });
@@ -931,6 +950,61 @@ public sealed partial class MesService
     }
 
     // ───────────────────────── 알람 ─────────────────────────
+    private async Task HandleLinkAsync(JsonArray links)
+    {
+        var r1 = links.OfType<JsonObject>().FirstOrDefault(x => string.Equals(x.Str("owner"), "R1", StringComparison.OrdinalIgnoreCase));
+        if (r1 == null || r1.Bool("connected") != false) return;   // 연결됨: R1이 다시 보내는 line/state로 구간 시작
+        await Locked(() =>
+        {
+            using var t = Db.BeginWrite();
+            LineCommLost(t, Now);
+            t.Commit();
+            return 0;
+        });
+        await FlushAsync();
+    }
+
+    /// <summary>R1 운전 상태를 더 알 수 없음 → 열린 line 구간을 닫고 COMM_LOST(가동 아님). 마지막 RUNNING으로 시간을 계속 세지 않게 (R6-13)</summary>
+    private void LineCommLost(Tx t, DateTime now)
+    {
+        var cur = t.One<EquipState>("SELECT * FROM equipment_states WHERE equip='line' AND ended_at IS NULL ORDER BY id DESC LIMIT 1");
+        if (cur == null || cur.State == "COMM_LOST") return;
+        OnState(t, "line", "COMM_LOST", now);
+    }
+
+    private async Task HandleAlarmSnapshotAsync(JsonArray snapshot)
+    {
+        var active = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var item in snapshot)
+        {
+            if (item is not JsonObject alarm
+                || alarm["alarmId"] is not JsonValue id || !id.TryGetValue<string>(out var alarmId) || string.IsNullOrWhiteSpace(alarmId)
+                || alarm["code"] is not JsonValue code || !code.TryGetValue<string>(out var alarmCode) || string.IsNullOrWhiteSpace(alarmCode))
+                return;
+            active[alarmId] = alarm;
+        }
+
+        await Locked(() =>
+        {
+            using var t = Db.BeginWrite();
+            var now = Now;
+            LastSeen["line"] = now;
+            foreach (var a in t.Q<Alarm>("SELECT * FROM alarms WHERE source='LINE' AND cleared_at IS NULL"))
+            {
+                if (a.LineAlarmId != null && active.ContainsKey(a.LineAlarmId)) continue;
+                t.Exec("UPDATE alarms SET cleared_at=@now WHERE id=@Id", new { now, a.Id });
+                Dirty("alarms", "kpi");
+                Notify("alarm", ("code", a.Code), ("state", "CLEARED"), ("id", a.Id));
+            }
+            foreach (var (alarmId, p) in active)
+                RaiseAlarm(t, p.Str("code")!.ToUpperInvariant(), (p.Str("level") ?? "ALARM").ToUpperInvariant(),
+                    "LINE", p.Str("equip"), p.Int("disc"), p.Str("detail") ?? p.Str("title"), TsOf(p), lineAlarmId: alarmId);
+            t.Commit();
+            return 0;
+        });
+        await FlushAsync();
+    }
+
     private void OnAlarm(Tx t, JsonObject p, DateTime now)
     {
         var code = (p.Str("code") ?? "UNKNOWN").ToUpperInvariant();
@@ -942,7 +1016,7 @@ public sealed partial class MesService
             return;
         }
         var by = p.Str("by") ?? "operator";
-        var where = "code=@code AND cleared_at IS NULL" + (equip != null ? " AND equip=@equip" : "");
+        var where = "source='LINE' AND code=@code AND cleared_at IS NULL" + (equip != null ? " AND equip=@equip" : "");
         t.Exec($"UPDATE alarms SET acked_at=COALESCE(acked_at,@now), acked_by=COALESCE(acked_by,@by) WHERE {where}", new { now, by, code, equip });
         if (st == "CLEARED") t.Exec($"UPDATE alarms SET cleared_at=@now WHERE {where}", new { now, code, equip });
         Dirty("alarms", "kpi");
@@ -950,22 +1024,24 @@ public sealed partial class MesService
     }
 
     private Alarm RaiseAlarm(Tx t, string code, string level, string source, string? equip, int? disc, string? message,
-        DateTime? at = null, bool autoClear = false)
+        DateTime? at = null, bool autoClear = false, string? lineAlarmId = null)
     {
         var when = at ?? Now;
-        var same = t.One<Alarm>("SELECT * FROM alarms WHERE code=@code AND cleared_at IS NULL AND "
-                                + (equip != null ? "equip=@equip" : "equip IS NULL") + " LIMIT 1", new { code, equip });
+        var same = lineAlarmId != null
+            ? t.One<Alarm>("SELECT * FROM alarms WHERE source='LINE' AND line_alarm_id=@lineAlarmId AND cleared_at IS NULL LIMIT 1", new { lineAlarmId })
+            : t.One<Alarm>("SELECT * FROM alarms WHERE source=@source AND code=@code AND cleared_at IS NULL AND "
+                + (equip != null ? "equip=@equip" : "equip IS NULL") + " LIMIT 1", new { source, code, equip });
         if (same != null && !autoClear) return same;   // 같은 알람이 열려 있으면 새로 만들지 않음
         var lot = CurrentLot(t, false);
         var a = new Alarm
         {
-            Code = code, Level = level, Source = source, Equip = equip, DiscNo = disc, LotId = lot?.Id,
+            Code = code, Level = level, Source = source, LineAlarmId = lineAlarmId, Equip = equip, DiscNo = disc, LotId = lot?.Id,
             Message = Trunc(message ?? Names.AlarmName(code), 200), RaisedAt = when,
             ClearedAt = autoClear ? when : null,   // 경고성(기록만): 바로 해제된 것으로 저장
         };
         a.Id = t.Insert("""
-            INSERT INTO alarms(code,level,source,equip,disc_no,lot_id,message,raised_at,cleared_at)
-            VALUES(@Code,@Level,@Source,@Equip,@DiscNo,@LotId,@Message,@RaisedAt,@ClearedAt)
+            INSERT INTO alarms(code,level,source,line_alarm_id,equip,disc_no,lot_id,message,raised_at,cleared_at)
+            VALUES(@Code,@Level,@Source,@LineAlarmId,@Equip,@DiscNo,@LotId,@Message,@RaisedAt,@ClearedAt)
             """, a);
         Dirty("alarms", "kpi");
         Notify("alarm", ("code", code), ("level", level), ("state", "RAISED"), ("id", a.Id),
@@ -1415,6 +1491,18 @@ public sealed partial class MesService
     /// <summary>0.5 s마다: (시작·재연결 뒤 한 번) 반출된 팔레트의 원판 상태 맞춤, KPI 발행. AGV 재전송·시간 초과는 배차 프로그램</summary>
     public async Task TickAsync()
     {
+        var connected = MqttConnected;
+        if (_mqttWasConnected && !connected)
+        {   // MES가 브로커에서 끊김 → R1 상태를 못 받으므로 가동 구간을 여기서 끊음. 다시 붙으면 유지된 line/state로 새 구간
+            await Locked(() =>
+            {
+                using var t = Db.BeginWrite();
+                LineCommLost(t, Now);
+                t.Commit();
+                return 0;
+            });
+        }
+        _mqttWasConnected = connected;
         if (_reconcile)
         {
             await Locked(() =>

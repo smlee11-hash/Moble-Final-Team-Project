@@ -55,7 +55,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_event_key ON events (msg_key);
 CREATE TABLE IF NOT EXISTS alarms (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(30) NOT NULL, level VARCHAR(8) NOT NULL, source VARCHAR(10) NOT NULL,
   equip VARCHAR(20), disc_no INT, lot_id INTEGER, message VARCHAR(200), raised_at TEXT NOT NULL,
-  acked_at TEXT, acked_by VARCHAR(30), cleared_at TEXT
+  acked_at TEXT, acked_by VARCHAR(30), cleared_at TEXT, line_alarm_id TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_alarm_open ON alarms (cleared_at);
 CREATE INDEX IF NOT EXISTS ix_alarm_raised ON alarms (raised_at);

@@ -1,5 +1,8 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using WaferMes.Data;
 using WaferMes.Services;
 
@@ -11,7 +14,7 @@ public sealed class MesServiceTests : IDisposable
     private sealed class Capture : IMqttOut
     {
         public List<(string Topic, JsonObject P, bool Retain)> Sent { get; } = [];
-        public void Publish(string topic, object payload, bool retain = false) =>
+        public void Publish(string topic, object payload, bool retain = false, Func<bool>? isCurrent = null) =>
             Sent.Add((topic, JsonNode.Parse(payload as string ?? Json.Ser(payload)) as JsonObject ?? [], retain));
         public List<JsonObject> Cmds(string topic) => Sent.Where(s => s.Topic == topic).Select(s => s.P).ToList();
     }
@@ -159,6 +162,120 @@ public sealed class MesServiceTests : IDisposable
         var passes = t.Q<Disc>("SELECT * FROM discs WHERE disc_no=5 ORDER BY id");
         Assert.Equal([1, 2], passes.Select(p => p.PassNo));
         Assert.Equal(["NG", "OK"], passes.Select(p => p.Result));
+    }
+
+    [Fact]
+    public async Task Disc_detail_only_falls_back_to_latest_without_a_selector()
+    {
+        await NgDisc(5);
+        await OkDisc(5);
+        List<Disc> passes;
+        using (var t = T()) passes = t.Q<Disc>("SELECT * FROM discs WHERE disc_no=5 ORDER BY id");
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Services.AddSingleton(_mes);
+        builder.Services.AddSingleton<LiveHub>();
+        await using var app = builder.Build();
+        app.Urls.Add("http://127.0.0.1:0");
+        Api.Map(app);
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        foreach (var pass in passes)
+        {
+            using var response = await http.GetAsync($"/api/discs/5?pass_id={pass.Id}");
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.IsSuccessStatusCode, $"HTTP {response.StatusCode}: {body}");
+            var detail = JsonNode.Parse(body);
+            Assert.Equal(pass.Id, detail!["disc"]!["id"]!.GetValue<long>());
+        }
+        var latest = JsonNode.Parse(await http.GetStringAsync("/api/discs/5"));
+        Assert.Equal(passes[^1].Id, latest!["disc"]!["id"]!.GetValue<long>());
+        using var missing = await http.GetAsync("/api/discs/5?pass_id=999999");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public async Task Line_alarm_snapshot_reconciles_only_line_alarms_and_keeps_distinct_ids()
+    {
+        _o.Rules.SpcAutoHold = false;
+        for (var i = 1; i <= 3; i++) await NgDisc(i, "D1", "OPEN");
+        Assert.Contains(_mes.ActiveAlarms(), a => a.Code == "SPC_WARN");
+
+        const string a = """{"alarmId":"r1-1","code":"FEED_JAM","level":"ALARM","detail":"출구 IR 없음"}""";
+        const string b = """{"alarmId":"r1-2","code":"FEED_JAM","level":"ALARM"}""";
+        await _mes.HandleAsync("line/alarm", $"[{a},{b}]");
+        await _mes.HandleAsync("line/alarm", $"[{a},{b}]");
+        using (var t = T()) Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE source='LINE' AND cleared_at IS NULL"));
+        await _mes.HandleAsync("line/alarm", """[{}]""");
+        using (var t = T()) Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE source='LINE' AND cleared_at IS NULL"));
+        Adv(5);
+        await _mes.HandleAsync("line/alarm", $"[{b}]");
+        using (var t = T()) Assert.Equal("r1-2", t.One<Alarm>("SELECT * FROM alarms WHERE source='LINE' AND cleared_at IS NULL")!.LineAlarmId);
+        Adv(5);
+        await _mes.HandleAsync("line/alarm", "[]");
+        using (var t = T())
+        {
+            Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE source='LINE' AND cleared_at IS NOT NULL"));
+            Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE code='UNKNOWN'"));
+        }
+        Assert.Contains(_mes.ActiveAlarms(), alarm => alarm.Code == "SPC_WARN");
+    }
+
+    [Fact]
+    public async Task R1_line_run_states_measure_actual_productive_time()
+    {
+        await OkDisc(1);
+        var started = _t;
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        Adv(6);
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        Adv(4);
+        await _mes.HandleAsync("line/state", """{"run":"PAUSED","mode":"AUTO"}""");
+        Adv(5);
+        await _mes.HandleAsync("line/state", """{"run":"IDLE","mode":"AUTO"}""");
+        Adv(5);
+
+        using var t = T();
+        var spans = t.Q<EquipState>("SELECT * FROM equipment_states WHERE equip='line' ORDER BY id");
+        Assert.Equal(["RUNNING", "PAUSED", "IDLE"], spans.Select(s => s.State));
+        Assert.Equal([started, started.AddSeconds(10), started.AddSeconds(15)], spans.Select(s => s.StartedAt));
+        Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+    }
+
+    [Fact]
+    public async Task R1_disconnect_stops_productive_time()   // R6-13
+    {
+        await OkDisc(1);
+        var started = _t;
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        Adv(10);
+        await _mes.HandleAsync("line/link", """[{"device":"R1","owner":"R1","connected":false}]""");   // R1 Last Will
+        Adv(20);
+        Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+        using (var t = T())
+        {
+            var spans = t.Q<EquipState>("SELECT * FROM equipment_states WHERE equip='line' ORDER BY id");
+            Assert.Equal(["RUNNING", "COMM_LOST"], spans.Select(s => s.State));
+            Assert.Equal(started.AddSeconds(10), spans[1].StartedAt);
+        }
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");   // R1 복귀
+        Adv(5);
+        Assert.Equal(15.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+    }
+
+    [Fact]
+    public async Task Mes_broker_disconnect_stops_productive_time()   // R6-13
+    {
+        await OkDisc(1);
+        _mes.MqttConnected = true;
+        await _mes.TickAsync();
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        Adv(10);
+        _mes.MqttConnected = false;                                        // MES 자신이 브로커에서 끊김
+        await _mes.TickAsync();
+        Adv(20);
+        Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
     }
 
     [Fact]

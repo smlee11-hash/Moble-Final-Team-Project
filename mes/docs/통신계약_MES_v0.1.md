@@ -1,6 +1,6 @@
 # MES 통신 계약 v0.1 (MQTT)
 
-> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-20) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
+> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-22) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
 > 기준: 시스템구조 제안 v0.2 3-1절(토픽 초안), 신호표 v0.3(이벤트 이름), 상태기계 v0.1(도크·설비 상태)
 > 모든 메시지는 **JSON 한 줄, UTF-8**. `ts`(ISO 8601, 밀리초)는 되도록 넣어 주세요 → 재전송 중복을 MES가 걸러 냅니다.
 
@@ -10,7 +10,9 @@
 |---|---|---|---|
 | `line/{설비}/event` | 라인 컨트롤러 → MES·WPF | | 신호표 이벤트 (`name` = 신호 이름) |
 | `line/{설비}/state` | 라인 컨트롤러 → MES·WPF | ✓ | 설비 상태 `RUN/IDLE/ALARM/PM/ESTOP/OFF` |
-| `line/alarm` | 라인 컨트롤러 → MES·WPF | | 알람 발생·확인·해제 |
+| `line/state` | 라인 컨트롤러 → MES·WPF | ✓ | `run`은 현재 운전 상태. MES는 전환 시각과 OEE 집계에 사용 |
+| `line/link` | 라인 컨트롤러 → MES·WPF | ✓ | 연결 상태 배열. MES는 `owner:"R1"`의 `connected:false`(R1 종료 Last Will)를 받으면 가동 구간을 닫고 `COMM_LOST`로 기록 (R6-13) |
+| `line/alarm` | 라인 컨트롤러 → MES·WPF | ✓ | R1 활성 알람 목록. 알람이 없으면 `[]` |
 | `line/cmd` | MES·WPF → 라인 컨트롤러 | | 큰 명령 (공급 보류·재개, 알람 확인 요청) |
 | `line/cmd/ack` | 라인 컨트롤러 → MES | | 위 명령의 응답 |
 | `agv/cmd` | 배차 프로그램 → AGV | | 팔레트 교환 `SWAP` (2026-11-18부터 MES 대신 배차 프로그램이 보냄) |
@@ -79,6 +81,10 @@ MES가 **원판 추적**에 쓰는 것만 적었습니다. 그 밖의 이름도 
 - `center_mm`: **스티커 중심 = (0,0), 오른쪽 +x, 노치 쪽(위) +y** 로 가정. → R3 코드의 기준점과 같은지 **확인 필요**.
 
 ## 3. 알람 (`line/alarm`)
+
+R1은 [공용 메시지 규격](../../contracts/messages/README.md)에 따라 활성 알람 전체를 배열로 보낸다. MES는 `alarmId`로 중복을 확인하고, 새 목록에서 빠진 R1 알람의 해제 시각을 기록한다. MES 자체 알람은 해당 알람의 해제 절차를 따른다.
+
+가짜 라인과 이전 연동에서 쓰는 단일 객체도 처리한다.
 
 ```json
 {"code":"FEED_JAM","level":"ALARM","state":"RAISED","equip":"feeder","disc":null,"msg":"출구 IR 없음","ts":"..."}
