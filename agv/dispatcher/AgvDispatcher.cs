@@ -96,7 +96,8 @@ public sealed partial class AgvDispatcher
     }
 
     // ───────────────────────── 입구 ─────────────────────────
-    public async Task HandleAsync(string topic, string raw)
+    /// <param name="retained">브로커가 보관했다가 (재)구독 때 다시 보내 준 메시지</param>
+    public async Task HandleAsync(string topic, string raw, bool retained = false)
     {
         JsonObject p;
         try
@@ -131,9 +132,12 @@ public sealed partial class AgvDispatcher
         }
         else if (topic == Topics.AgvState)
         {
-            _agvSeen = now;
-            _agvStateAt = now;
             AgvState = p;
+            if (!retained)
+            {   // R6-12: 브로커가 다시 보내 준 옛 상태(유지 메시지)는 '방금 받은 최신 상태'로 치지 않음 → 차량이 새로 보내야 재개 대조
+                _agvSeen = now;
+                _agvStateAt = now;
+            }
         }
         else if (topic == Topics.AgvDispatchCmd) OnCmd(p, now);
         else if (topic == Topics.LineAgvDockReply) OnDockReply(p, now);

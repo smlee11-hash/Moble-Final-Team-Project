@@ -30,7 +30,7 @@ catch (Exception ex)
 
 var outbox = new MqttOutbox();
 var disp = new AgvDispatcher(opt, db, outbox);
-var inbox = Channel.CreateUnbounded<(string Topic, string Payload)>();
+var inbox = Channel.CreateUnbounded<(string Topic, string Payload, bool Retained)>();
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 var ct = cts.Token;
@@ -51,7 +51,7 @@ var options = builder.Build();
 
 client.ApplicationMessageReceivedAsync += e =>
 {
-    inbox.Writer.TryWrite((e.ApplicationMessage.Topic, e.ApplicationMessage.ConvertPayloadToString() ?? ""));
+    inbox.Writer.TryWrite((e.ApplicationMessage.Topic, e.ApplicationMessage.ConvertPayloadToString() ?? "", e.ApplicationMessage.Retain));
     return Task.CompletedTask;
 };
 client.DisconnectedAsync += _ =>
@@ -124,8 +124,8 @@ while (!ct.IsCancellationRequested)
         wait.CancelAfter(200);
         try
         {
-            var (topic, payload) = await inbox.Reader.ReadAsync(wait.Token);
-            await disp.HandleAsync(topic, payload);
+            var (topic, payload, retained) = await inbox.Reader.ReadAsync(wait.Token);
+            await disp.HandleAsync(topic, payload, retained);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* 0.2 s 동안 메시지 없음 */ }
 

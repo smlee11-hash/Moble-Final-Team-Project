@@ -1,6 +1,6 @@
 # MES 통신 계약 v0.1 (MQTT)
 
-> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-20) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
+> 2팀 최종 프로젝트 · 2026-11-12 (최종 수정 2026-11-22) · 작성: R6 조민경 · 상태: **[제안]** — R1(라인 컨트롤러)·R3·R4·R5·R7과 맞춘 뒤 확정 · 구현: C# (`src/WaferMes/Contracts.cs`)
 > 기준: 시스템구조 제안 v0.2 3-1절(토픽 초안), 신호표 v0.3(이벤트 이름), 상태기계 v0.1(도크·설비 상태)
 > 모든 메시지는 **JSON 한 줄, UTF-8**. `ts`(ISO 8601, 밀리초)는 되도록 넣어 주세요 → 재전송 중복을 MES가 걸러 냅니다.
 
@@ -11,6 +11,7 @@
 | `line/{설비}/event` | 라인 컨트롤러 → MES·WPF | | 신호표 이벤트 (`name` = 신호 이름) |
 | `line/{설비}/state` | 라인 컨트롤러 → MES·WPF | ✓ | 설비 상태 `RUN/IDLE/ALARM/PM/ESTOP/OFF` |
 | `line/state` | 라인 컨트롤러 → MES·WPF | ✓ | `run`은 현재 운전 상태. MES는 전환 시각과 OEE 집계에 사용 |
+| `line/link` | 라인 컨트롤러 → MES·WPF | ✓ | 연결 상태 배열. MES는 `owner:"R1"`의 `connected:false`(R1 종료 Last Will)를 받으면 가동 구간을 닫고 `COMM_LOST`로 기록 (R6-13) |
 | `line/alarm` | 라인 컨트롤러 → MES·WPF | ✓ | R1 활성 알람 목록. 알람이 없으면 `[]` |
 | `line/cmd` | MES·WPF → 라인 컨트롤러 | | 큰 명령 (공급 보류·재개, 알람 확인 요청) |
 | `line/cmd/ack` | 라인 컨트롤러 → MES | | 위 명령의 응답 |

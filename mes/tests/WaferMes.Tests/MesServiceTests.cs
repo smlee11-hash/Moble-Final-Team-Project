@@ -244,6 +244,41 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task R1_disconnect_stops_productive_time()   // R6-13
+    {
+        await OkDisc(1);
+        var started = _t;
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        Adv(10);
+        await _mes.HandleAsync("line/link", """[{"device":"R1","owner":"R1","connected":false}]""");   // R1 Last Will
+        Adv(20);
+        Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+        using (var t = T())
+        {
+            var spans = t.Q<EquipState>("SELECT * FROM equipment_states WHERE equip='line' ORDER BY id");
+            Assert.Equal(["RUNNING", "COMM_LOST"], spans.Select(s => s.State));
+            Assert.Equal(started.AddSeconds(10), spans[1].StartedAt);
+        }
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");   // R1 복귀
+        Adv(5);
+        Assert.Equal(15.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+    }
+
+    [Fact]
+    public async Task Mes_broker_disconnect_stops_productive_time()   // R6-13
+    {
+        await OkDisc(1);
+        _mes.MqttConnected = true;
+        await _mes.TickAsync();
+        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        Adv(10);
+        _mes.MqttConnected = false;                                        // MES 자신이 브로커에서 끊김
+        await _mes.TickAsync();
+        Adv(20);
+        Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+    }
+
+    [Fact]
     public async Task Alarm_lifecycle_and_ack_request()
     {
         var raise = JsonSerializer.Serialize(new { code = "FEED_JAM", level = "ALARM", state = "RAISED", equip = "feeder" });

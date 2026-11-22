@@ -34,6 +34,7 @@ public sealed partial class MesService
     private Rec _rec;                                        // 방금 Record 결과 (새것 / 같은 내용 재전송 / 충돌)
     private JsonObject? _curP;                               // 지금 처리 중인 메시지 (원판 로트 귀속 확인용)
     private string? _lotNoReply, _lotStatus;                 // EVENT_SAVED에 붙일 로트 번호·귀속 결과 (ASSIGNED / UNASSIGNED)
+    private bool _mqttWasConnected;                          // MES 자신이 브로커에서 끊긴 순간을 잡음 (R6-13)
     private bool _reconcile = true;                          // 다음 Tick에 반출된 팔레트의 원판 상태를 맞춤 (시작·재연결 때)
     private readonly List<(string Topic, object Body)> _after = [];   // 커밋이 끝난 뒤 보낼 응답·명령
 
@@ -132,6 +133,11 @@ public sealed partial class MesService
             if (topic == Topics.LineAlarm && trimmed.StartsWith('['))
             {
                 await HandleAlarmSnapshotAsync(JsonNode.Parse(trimmed)!.AsArray());
+                return;
+            }
+            if (topic == Topics.LineLink)
+            {   // R6-13: R1 연결이 끊기면(Last Will connected:false) 가동 구간을 거기서 끊음
+                if (trimmed.StartsWith('[')) await HandleLinkAsync(JsonNode.Parse(trimmed)!.AsArray());
                 return;
             }
             if (topic == Topics.LineAlarm && !trimmed.StartsWith('{')) return;
@@ -944,6 +950,28 @@ public sealed partial class MesService
     }
 
     // ───────────────────────── 알람 ─────────────────────────
+    private async Task HandleLinkAsync(JsonArray links)
+    {
+        var r1 = links.OfType<JsonObject>().FirstOrDefault(x => string.Equals(x.Str("owner"), "R1", StringComparison.OrdinalIgnoreCase));
+        if (r1 == null || r1.Bool("connected") != false) return;   // 연결됨: R1이 다시 보내는 line/state로 구간 시작
+        await Locked(() =>
+        {
+            using var t = Db.BeginWrite();
+            LineCommLost(t, Now);
+            t.Commit();
+            return 0;
+        });
+        await FlushAsync();
+    }
+
+    /// <summary>R1 운전 상태를 더 알 수 없음 → 열린 line 구간을 닫고 COMM_LOST(가동 아님). 마지막 RUNNING으로 시간을 계속 세지 않게 (R6-13)</summary>
+    private void LineCommLost(Tx t, DateTime now)
+    {
+        var cur = t.One<EquipState>("SELECT * FROM equipment_states WHERE equip='line' AND ended_at IS NULL ORDER BY id DESC LIMIT 1");
+        if (cur == null || cur.State == "COMM_LOST") return;
+        OnState(t, "line", "COMM_LOST", now);
+    }
+
     private async Task HandleAlarmSnapshotAsync(JsonArray snapshot)
     {
         var active = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
@@ -1463,6 +1491,18 @@ public sealed partial class MesService
     /// <summary>0.5 s마다: (시작·재연결 뒤 한 번) 반출된 팔레트의 원판 상태 맞춤, KPI 발행. AGV 재전송·시간 초과는 배차 프로그램</summary>
     public async Task TickAsync()
     {
+        var connected = MqttConnected;
+        if (_mqttWasConnected && !connected)
+        {   // MES가 브로커에서 끊김 → R1 상태를 못 받으므로 가동 구간을 여기서 끊음. 다시 붙으면 유지된 line/state로 새 구간
+            await Locked(() =>
+            {
+                using var t = Db.BeginWrite();
+                LineCommLost(t, Now);
+                t.Commit();
+                return 0;
+            });
+        }
+        _mqttWasConnected = connected;
         if (_reconcile)
         {
             await Locked(() =>

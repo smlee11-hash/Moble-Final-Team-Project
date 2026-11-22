@@ -609,6 +609,38 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Retained_vehicle_state_after_reconnect_is_not_fresh()   // R6-12
+    {
+        const string jobId = "swap-ret";
+        const string dock = "A";
+        await Send("line/agv/cmd", new { cmd = "SWAP_REQUEST", jobId, dock });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        await Agv(id, "ACK");
+        await Agv(id, "AT_DOCK");
+        _autoGrant = false;
+        await Send("agv/dispatch/cmd", new { cmdId = "pause", cmd = "PAUSE" });
+        var state = JsonSerializer.Serialize(new { state = "PAUSED", id, jobId, dock, lastStep = "AT_DOCK" });
+        await Send("agv/state", state);                                   // 1분 전 차량 보고
+        await Tick(60);
+
+        _disp.MqttConnected = false;                                       // 배차 재접속 → 브로커가 보관하던 그 상태를 다시 보냄
+        await _disp.OnConnectedAsync();
+        await _disp.HandleAsync("agv/state", state, retained: true);
+        await Pump();
+        var before = DockReqs().Count;
+        await Send("agv/dispatch/cmd", new { cmdId = "resume-old", cmd = "RESUME", dockPosition = "INSIDE" });
+        Assert.Equal("DOCK_STATE_UNCONFIRMED", DispReply().Str("reason"));
+        Assert.Equal(before, DockReqs().Count);                           // 재개 허가 요청 안 함
+        Assert.True(_disp.Paused);
+        Assert.Empty(_bus.Guarded);                                        // RESUME 0건
+
+        await Send("agv/state", state);                                   // 차량이 새로 보고
+        await Send("agv/dispatch/cmd", new { cmdId = "resume-new", cmd = "RESUME", dockPosition = "INSIDE" });
+        Assert.True(DispReply().Bool("ok"));
+        Assert.Equal(before + 1, DockReqs().Count);
+    }
+
+    [Fact]
     public async Task Exit_delay_after_empty_placed_is_reported_once()
     {
         Assert.Equal(20.0, new AgvOptions().ExitTimeoutS);

@@ -7,6 +7,7 @@ public static class Topics
     public const string LineEvent = "line/+/event";   // {"name":"INSPECTED","disc":7,...}
     public const string LineState = "line/+/state";   // {"equip":"robot","state":"RUN"} (유지)
     public const string LineRunState = "line/state"; // R1 운전 상태 {"run":"RUNNING"} (유지)
+    public const string LineLink = "line/link";       // R1 연결 상태 배열 [{"owner":"R1","connected":false,...}] (유지 · R1 종료 시 Last Will)
     public const string LineAlarm = "line/alarm";     // R1 활성 알람 배열. 예전 단일 알람 객체도 수신.
     public const string LineCmdAck = "line/cmd/ack";
     public const string AgvEvent = "agv/event";       // {"id":"M5","name":"AT_DOCK"}
@@ -33,7 +34,7 @@ public static class Topics
     public const string MesLineLotActivateResult = "mes/line/lot/activate/result"; // MES → R1: {"cmdId":"W-LOT-002","status":"DONE"|"ERR",...}
 
     /// <summary>MES가 구독. AGV 배차는 배차 프로그램이 맡으므로 agv/event는 구독하지 않음 (agv/state는 설비 상태 기록·3D 화면용)</summary>
-    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineRunState, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, LineMesLotActivate, AgvState, AgvDispatchEvent, AgvDispatchState];
+    public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineRunState, LineLink, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, LineMesLotActivate, AgvState, AgvDispatchEvent, AgvDispatchState];
     /// <summary>배차 프로그램이 구독 (R1 교체 요청·도크 허가 · AGV 보고 · 배차 요청).
     /// R1 회신(2026-11-19 실물 재검·도크 허가): 교체는 기존 line/mes/cmd(요청) · mes/line/reply(응답)를 계속 씀. line/agv/cmd 도 받음</summary>
     public static readonly string[] DispatcherSubscriptions = [LineAgvCmd, LineAgvDockReply, LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
