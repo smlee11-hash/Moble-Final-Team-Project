@@ -106,10 +106,10 @@ public sealed partial class AgvDispatcher
             p = s.StartsWith('{') ? (JsonNode.Parse(s) as JsonObject ?? []) : new JsonObject { ["name"] = s };
         }
         catch (System.Text.Json.JsonException) { return; }
-        await Locked(() => { Process(topic, p); return 0; });
+        await Locked(() => { Process(topic, p, retained); return 0; });
     }
 
-    private void Process(string topic, JsonObject p)
+    private void Process(string topic, JsonObject p, bool retained = false)
     {
         var now = Now;
         if (topic is Topics.LineAgvCmd or Topics.LineReq or Topics.LineMesCmd)
