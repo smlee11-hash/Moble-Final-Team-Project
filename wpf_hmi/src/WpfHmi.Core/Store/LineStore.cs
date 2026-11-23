@@ -142,6 +142,16 @@ public sealed partial class LineStore : ObservableObject
             case PalletsMessage m: Pallets = m.Pallets; break;
             case DiscsMessage m: Discs = m.Discs; break;
             case EquipMessage m:
+                // R7-04: R1 끊김(false) 중 받은 설비 상태는 무시 (State·Status·Received 모두 그대로).
+                // 예전 값이 "받음"이 되면 R1 복귀 뒤 새 값 없이 표시되고, 예전 Down이면 흐름 띠에 빨간 칸이 생김.
+                // R1 모름(null: 시작·WPF 재접속 직후)은 반영 — 유지 발행된 equip이 line/link보다 먼저 오기 때문.
+                // TODO(R1 확인): R1이 복귀할 때 line/link(true)를 line/equip보다 먼저 보내는지, 복귀 뒤 설비 상태를 전부 다시 발행하는지.
+                // equip을 먼저 보내면 그 새 값도 무시돼 다음 변화까지 "상태 미확인"으로 남는다 (안전한 쪽이라 이대로 둠).
+                if (LineControllerOnline == false)
+                {
+                    _log.LogDebug("R1 끊김 중 받은 설비 상태 무시 {Equip} {State}", m.Equip.Key, m.Equip.State);
+                    break;
+                }
                 if (!_equip.TryGetValue(m.Equip.Key, out var item))
                     _equip[m.Equip.Key] = item = new EquipItem(m.Equip.Key);
                 item.State = m.Equip.State;

@@ -111,4 +111,54 @@ public class RunBeltTests
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
         Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
     }
+
+    [Fact]
+    public void R7_04_R1_끊긴_동안_받은_예전_벨트_값은_복귀_뒤에도_표시하지_않음()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Running);
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
+        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+
+        rig.Source.R1Link(false);                                                        // R1 끊김 (LWT)
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));   // 예전 값 도착
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
+
+        rig.Source.R1Link(true);                                                         // R1 복귀, 새 equip은 아직
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
+        Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
+    }
+
+    [Fact]
+    public void R1_끊긴_동안_받은_설비_Down은_흐름_띠_색을_바꾸지_않음()
+    {
+        var rig = new Rig();
+        rig.Source.Push(new EquipMessage(new EquipStatus("gate", EquipState.Idle, "대기")));
+        var gate = rig.Store.Equip["gate"];
+        Assert.True(gate.Received);
+
+        rig.Source.R1Link(false);
+        rig.Source.Push(new EquipMessage(new EquipStatus("gate", EquipState.Down, "서보 오류")));
+        Assert.Equal(EquipState.Idle, gate.State);                                       // 빨간 칸 안 생김
+        Assert.Equal(Tone.Neutral, gate.Tone);
+        Assert.Equal("대기", gate.Status);
+        Assert.False(gate.Received);
+    }
+
+    [Fact]
+    public void R1_모름일_때_받은_벨트_값은_반영_뒤에_끊김이_오면_지움()
+    {
+        var rig = new Rig(r1Online: false);                                              // line/link 아직 없음 (null)
+        rig.State(RunState.Running);
+        Assert.Null(rig.Store.LineControllerOnline);
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));   // 유지 발행 equip이 link보다 먼저
+        Assert.True(rig.Store.Equip["mainbelt"].Received);
+
+        rig.Source.R1Link(true);
+        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+
+        rig.Source.R1Link(false);
+        Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
+    }
 }
