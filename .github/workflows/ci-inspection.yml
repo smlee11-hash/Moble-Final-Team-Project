@@ -3,19 +3,18 @@
 name: CI 검사
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'inspection/**'
-      - 'pytest.ini'
-      - '.github/workflows/ci-inspection.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
+    inputs:
+      run_cpp:
+        description: Windows에서 CAM1 C++ DLL을 빌드하고 브리지를 시험합니다.
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - 'inspection/**'
       - 'pytest.ini'
+      - 'tests/merge_readiness/test_cam1_readiness.py'
       - '.github/workflows/ci-inspection.yml'
       - '!**/*.md'
       - '!**/docs/**'
@@ -25,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-inspection-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -54,4 +53,36 @@ jobs:
 
       # inspection/README.md "자동 시험 전체"와 같은 명령 (저장소 루트, pytest.ini 사용)
       - name: 테스트
-        run: python -m pytest inspection/tests
+        run: python -m pytest inspection/tests tests/merge_readiness/test_cam1_readiness.py
+
+  inspection-cpp:
+    if: ${{ inputs.run_cpp }}
+    name: CAM1 C++ 브리지 시험
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: inspection/requirements.txt
+
+      - name: 패키지 설치
+        run: python -m pip install -r inspection/requirements.txt
+
+      - name: CAM1 DLL 빌드 및 C++ 시험
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $developerShell = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\Tools\Launch-VsDevShell.ps1' | Select-Object -First 1
+          if (-not $developerShell) { throw 'Visual Studio의 x64 C++ 도구를 찾을 수 없습니다.' }
+          & $developerShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & .\inspection\cpp_pass_lab\build.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath 'inspection/cpp_pass_lab/build/cam1_pass.dll' -PathType Leaf)) {
+            throw 'CAM1 C++ DLL이 생성되지 않았습니다.'
+          }
+
+      - name: Python 브리지와 MQTT 시험
+        run: python -m pytest inspection/tests/test_r3_cpp_pass.py inspection/tests/test_r3_mqtt.py tests/merge_readiness/test_cam1_readiness.py
