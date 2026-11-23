@@ -1,0 +1,72 @@
+"""Store station coordinates independently of a live controller session."""
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+def vector(values, size):
+    if (not isinstance(values, list) or len(values) != size or
+            any(type(value) not in (float, int) or not math.isfinite(value) for value in values)):
+        raise ValueError('저장한 설정의 좌표 형식이 올바르지 않습니다.')
+    return values
+
+
+@dataclass
+class AlignmentProfile:
+    camera: dict
+    camera_settings: dict
+    port: str
+    pose: list
+    work: dict
+    wco: list
+    up: float
+    down: float
+    park: list
+    feed: int
+
+    @classmethod
+    def load(cls, path: Path, point_names):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or data.pop('schema', None) != 'cam2-alignment-v1':
+                raise ValueError('지원하지 않는 설정 파일 형식입니다.')
+            profile = cls(**data)
+            if (not isinstance(profile.camera, dict) or not isinstance(profile.camera_settings, dict) or
+                    not isinstance(profile.port, str) or not isinstance(profile.work, dict) or
+                    profile.work.keys() - set(point_names)):
+                raise ValueError('저장한 장치 정보 또는 보정점이 올바르지 않습니다.')
+            if not isinstance(profile.pose, list) or len(profile.pose) != 3:
+                raise ValueError('저장한 카메라 기준점 형식이 올바르지 않습니다.')
+            for row in profile.pose:
+                vector(row, 3)
+            if profile.pose[2] != [0, 0, 1]:
+                raise ValueError('저장한 카메라 기준점 형식이 올바르지 않습니다.')
+            for point in profile.work.values():
+                vector(point, 2)
+            vector(profile.park, 2)
+            vector(profile.wco, 3)
+            vector([profile.up, profile.down], 2)
+            if abs(profile.up - profile.down) < .05 or type(profile.feed) is not int or not 30 <= profile.feed <= 300:
+                raise ValueError('저장한 Z 높이 또는 이동 속도가 올바르지 않습니다.')
+            return profile
+        except FileNotFoundError:
+            raise ValueError('이 모드에서 저장한 마킹 설정이 없습니다.') from None
+        except (OSError, TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f'마킹 설정을 읽을 수 없습니다. {error}') from error
+
+    def save(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        content = json.dumps({'schema': 'cam2-alignment-v1', **asdict(self)}, ensure_ascii=False,
+                             indent=2, allow_nan=False)
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, suffix='.tmp',
+                                    delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(content + '\n')
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)

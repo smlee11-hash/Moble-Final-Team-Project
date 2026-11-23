@@ -11,6 +11,7 @@ import numpy as np
 from .geometry import Calibration,targets_for
 from .vision import detect,pose_drift_mm,verify_marks
 from .plotter import MotionError,Cancelled
+from .defects import Inspection,inspect_wafer
 
 
 def write_image(path,image):
@@ -19,13 +20,13 @@ def write_image(path,image):
     Path(path).write_bytes(data.tobytes())
 
 
-def stable_capture(camera,timeout=3.,reference=None,stop=None):
+def stable_capture(camera,timeout=3.,reference=None,stop=None,newer_than=0.):
     deadline=time.monotonic()+timeout;poses=[];last_stamp=0.
     while time.monotonic()<deadline:
         if stop and stop.is_set():raise Cancelled('중지됨')
         frame,stamp=camera.snapshot()
         if frame is None or time.monotonic()-stamp>.65:raise MotionError('카메라 최신 영상이 없습니다.')
-        if stamp==last_stamp:time.sleep(.02);continue
+        if stamp<=newer_than or stamp==last_stamp:time.sleep(.02);continue
         last_stamp=stamp;d=detect(frame)
         if d is None:poses=[];time.sleep(.02);continue
         if reference is not None and pose_drift_mm(reference,d.pose)>.35:raise MotionError('원판이 이동했습니다. 새 위치를 측정한 뒤 다시 시작하세요.')
@@ -35,11 +36,31 @@ def stable_capture(camera,timeout=3.,reference=None,stop=None):
     raise MotionError('원판 기준점/정지 상태를 안정적으로 확인하지 못했습니다.')
 
 
+def stable_inspection(camera, frame, stamp, detection, stop):
+    reference=detection.pose
+    first=inspect_wafer(frame,reference)
+    if first.state=='REVIEW_REQUIRED':
+        return first,frame,detection
+    points={die:[point] for die,point in first.targets.items()}
+    expected=[(item['id'],item['state']) for item in first.rows]
+    for _ in range(2):
+        frame,stamp,detection=stable_capture(camera,reference=reference,stop=stop,newer_than=stamp)
+        result=inspect_wafer(frame,detection.pose)
+        observed=[(item['id'],item['state']) for item in result.rows]
+        if (result.state!=first.state or observed!=expected or result.targets.keys()!=points.keys() or
+                any(np.linalg.norm(np.asarray(point)-points[die][0])>.4 for die,point in result.targets.items())):
+            return Inspection('REVIEW_REQUIRED',result.rows,{},'프레임 간 불량 유형 또는 위치가 달라 마킹을 보류했습니다.'),frame,detection
+        for die,point in result.targets.items():points[die].append(point)
+    targets={die:np.median(values,axis=0).tolist() for die,values in points.items()}
+    return Inspection(first.state,result.rows,targets),frame,detection
+
+
 class Runner:
     def __init__(self,camera,plotter,profile,calibration,folder,log=lambda _:None):
         self.camera=camera;self.plotter=plotter;self.profile=profile;self.calibration=calibration;self.folder=Path(folder);self.log=log
 
-    def run(self,dies,custom=None,diameter=1,permit=False,session_confirmed=False,tracking_id=''):
+    def run(self,dies,custom=None,diameter=1,permit=False,session_confirmed=False,tracking_id='',reference_pose=None,
+            automatic=False):
         p=self.plotter;pr=self.profile
         pr.validate()
         if not permit:raise MotionError('벨트 정지·로봇 이탈을 확인하세요. 이 확인은 벤치 시험용이며 R1 자동 인터록을 대신하지 않습니다.')
@@ -47,22 +68,38 @@ class Runner:
         if not p.simulated and self.camera.source!='usb':raise MotionError('실제 마킹은 실시간 USB 카메라에서만 가능합니다.')
         if p.simulated != (self.camera.source=='simulated'):raise MotionError('가상/실제 장치를 혼합해서 마킹할 수 없습니다.')
         status=p.ready();pr.bounds(status['xy']);binding=self.camera.binding()
+        if automatic and '|Pn:' in status.get('raw',''):
+            raise MotionError('리미트 스위치를 해제한 뒤 자동 마킹을 준비하세요.')
         if not self.calibration.usable(binding,status['wco']):raise MotionError('카메라·보정·WCO 조건이 바뀌었거나 별도 보정점 검증 전입니다.')
         epoch=p.epoch
         if hasattr(p,'expected_epoch'):p.expected_epoch=epoch
-        before,stamp,d=stable_capture(self.camera,stop=p.cancel)
-        targets=targets_for(d.pose,dies,custom,diameter)
-        pixels=[t['pixel'] for t in targets];work=self.calibration.project(pixels)
-        for t,xy in zip(targets,work):pr.bounds(xy);t['work_mm']=xy.tolist()
+        before,stamp,d=stable_capture(self.camera,reference=reference_pose,stop=p.cancel)
+        inspection=None
+        if automatic:
+            inspection,before,d=stable_inspection(self.camera,before,stamp,d,p.cancel)
+            dies=list(inspection.targets)
+            custom=inspection.targets
+        targets=[]
+        if not automatic or dies:
+            targets=targets_for(d.pose,dies,custom,diameter)
+            work=self.calibration.project([t['pixel'] for t in targets])
+            for t,xy in zip(targets,work):pr.bounds(xy);t['work_mm']=xy.tolist()
         job_id=uuid.uuid4().hex
         job=self.folder/(time.strftime('%Y%m%d_%H%M%S')+'_'+job_id[:8]);job.mkdir(parents=True,exist_ok=False)
         record={'schema':'r5-station/job-v1','job_id':job_id,'tracking_id':tracking_id,'simulated':p.simulated,
                 'state':'RUNNING','targets':targets,'commanded_dies':[],'verified_marks':[],'release_ready':False,
                 'physical_pen_up_sensor':False,'calibration':asdict(self.calibration),'profile':asdict(pr)}
+        if inspection:
+            record['inspection']=asdict(inspection)
         write_image(job/'before.png',before)
         def save():
             temp=job/'result.tmp';temp.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8');temp.replace(job/'result.json')
         save()
+        if inspection and not targets:
+            record['state']=inspection.state
+            save()
+            return record,job
+        if inspection:self.log('CAM2 자동 검사 완료 → '+', '.join(dies))
         watch_done=threading.Event()
         def watch_camera():
             while not watch_done.wait(.1):
@@ -79,8 +116,16 @@ class Runner:
                 stable_capture(self.camera,reference=d.pose,stop=p.cancel)
                 latest=p.query()
                 if not np.allclose(latest.get('wco',[])[:2],status['wco'][:2],atol=.02):raise MotionError('작업 오프셋이 바뀌었습니다.')
+                if automatic and latest.get('pins'):
+                    raise MotionError('리미트 또는 정지 입력이 감지되었습니다.')
                 self.log(f"{t['die']} 이동: 작업좌표 {t['work_mm']}")
-                p.move(t['work_mm'],pr);p.pen(False,pr);p.pause(pr.dwell);p.pen(True,pr)
+                p.move(t['work_mm'],pr)
+                if automatic:
+                    stable_capture(self.camera,reference=d.pose,stop=p.cancel)
+                    latest=p.query()
+                    if latest.get('pins') or not np.allclose(latest.get('wco',[])[:2],status['wco'][:2],atol=.02):
+                        raise MotionError('이동 후 리미트 입력 또는 작업 오프셋 변화를 감지했습니다.')
+                p.pen(False,pr);p.pause(pr.dwell);p.pen(True,pr)
                 record['commanded_dies'].append(t['die']);save()
                 if p.simulated:self.camera.add_ink(t['sticker_mm'])
             p.pen(True,pr);p.move([pr.park_x,pr.park_y],pr);p.idle()

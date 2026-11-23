@@ -4,5 +4,7 @@ __pycache__/
 data/
 output/
 tmp/
+build/
+dist/
 *.exe
 *.zip

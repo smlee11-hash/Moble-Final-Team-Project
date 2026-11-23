@@ -125,12 +125,14 @@ def pose_drift_mm(a,b):
     return float(np.max(np.linalg.norm(pixels_a-pixels_b,axis=1))/scale)
 
 
-def synthetic_frame(ink=(), angle=14, shift=(0,0)):
+def synthetic_frame(ink=(), angle=14, shift=(0,0), specimen=None, wafer_present=True):
     image=np.full((800,1000,3),(233,239,236),np.uint8)
     center=np.array([500+shift[0],400+shift[1]],float);scale=17.
     theta=math.radians(angle)
     pose=np.array([[scale*math.cos(theta),scale*math.sin(theta),center[0]],
                    [scale*math.sin(theta),-scale*math.cos(theta),center[1]],[0,0,1.]])
+    if not wafer_present:
+        return image,pose
     def p(xy):return tuple(np.rint(transform(pose,[xy])[0]).astype(int))
     cv2.circle(image,tuple(center.astype(int)),340,(248,249,243),-1,cv2.LINE_AA)
     cv2.fillConvexPoly(image,transform(pose,[[-12.5,12.5],[12.5,12.5],[12.5,-12.5],[-12.5,-12.5]]).astype(int),(255,255,252))
@@ -152,11 +154,41 @@ def synthetic_frame(ink=(), angle=14, shift=(0,0)):
             for dx,dy in (path[0],path[-1]):
                 pad=[(x+dx+px,y+dy+py) for px,py in [(-.6,.55),(.6,.55),(.6,-.55),(-.6,-.55)]]
                 cv2.fillConvexPoly(image,transform(pose,pad).round().astype(np.int32),wire_color,cv2.LINE_AA)
+    if specimen is not None:
+        sticker,sticker_pose=specimen
+        panel=cv2.warpPerspective(sticker,pose@np.linalg.inv(sticker_pose),(image.shape[1],image.shape[0]))
+        mask=np.zeros(image.shape[:2],np.uint8)
+        corners=[[-9.8,9.8],[9.8,9.8],[9.8,-9.8],[-9.8,-9.8]]
+        cv2.fillConvexPoly(mask,transform(pose,corners).round().astype(np.int32),255)
+        cv2.copyTo(panel,mask,image)
     for i,f in enumerate(FIDS):
         cv2.circle(image,p(f),11,(15,20,18),-1,cv2.LINE_AA)
         if i==0:cv2.circle(image,p(f),6,(255,255,252),-1,cv2.LINE_AA)
-    for xy in ink:cv2.circle(image,p(xy),10,(15,20,18),-1,cv2.LINE_AA)
+    ink_color=(20,20,190) if specimen is not None else (15,20,18)
+    for xy in ink:cv2.circle(image,p(xy),10,ink_color,-1,cv2.LINE_AA)
     return image,pose
+
+
+class EmptyStationView:
+    """Compare the calibrated part of the current image with the empty station."""
+
+    def __init__(self, frame, pixel_points):
+        height,width=frame.shape[:2]
+        self.size=(min(width,320),min(height,max(1,round(height*320/width))))
+        scaled=np.rint(np.asarray(pixel_points)*np.asarray(self.size)/[width,height]).astype(np.int32)
+        mask=np.zeros((self.size[1],self.size[0]),dtype=np.uint8)
+        cv2.fillConvexPoly(mask,cv2.convexHull(scaled),1)
+        self.mask=mask.astype(bool)
+        if np.count_nonzero(self.mask)<64:
+            raise ValueError('연속 시험에는 영상에서 충분히 넓은 보정 영역이 필요합니다.')
+        self.reference=self._pixels(frame)
+
+    def _pixels(self, frame):
+        return cv2.resize(frame,self.size,interpolation=cv2.INTER_AREA)[self.mask].astype(np.int16)
+
+    def matches(self, frame):
+        delta=np.max(np.abs(self._pixels(frame)-self.reference),axis=1)
+        return bool(delta.mean()<=5 and np.mean(delta>18)<=.003)
 
 
 def rectify(frame,pose):
@@ -166,10 +198,15 @@ def rectify(frame,pose):
     return cv2.warpPerspective(frame,h,(600,600))
 
 
-def verify_marks(before,before_pose,after,after_pose,targets,tolerance=1.):
+def verify_marks(before,before_pose,after,after_pose,targets,tolerance=1.,*,within_die=False):
     a=rectify(before,before_pose);b=rectify(after,after_pose)
     ga=cv2.cvtColor(a,cv2.COLOR_BGR2GRAY);gb=cv2.cvtColor(b,cv2.COLOR_BGR2GRAY)
-    diff=(ga.astype(np.int16)-gb.astype(np.int16)>32).astype(np.uint8)*255
+    hue_a=np.ptp(a,axis=2).astype(np.int16);hue_b=np.ptp(b,axis=2).astype(np.int16)
+    darkened=ga.astype(np.int16)-gb.astype(np.int16)>32
+    colored=(hue_b-hue_a>35)&(np.max(np.abs(a.astype(np.int16)-b.astype(np.int16)),axis=2)>45)
+    diff=(darkened|colored).astype(np.uint8)*255
+    if within_die:
+        return verify_die_marks(diff, targets)
     # Ignore outside the requested dies; no arbitrary forced 'success'.
     results=[]
     for t in targets:
@@ -191,3 +228,43 @@ def verify_marks(before,before_pose,after,after_pose,targets,tolerance=1.):
             results.append({'die':t['die'],'verified':ok,'error_mm':err,'observed_sticker_mm':xy.tolist(),'reason':'NEW_INK_FOUND' if ok else 'OFFSET_EXCEEDED'})
         else:results.append({'die':t['die'],'verified':False,'error_mm':None,'reason':'NO_DISTINGUISHABLE_NEW_INK'})
     return results
+
+
+def verify_die_marks(diff, targets):
+    count, _, stats, centres = cv2.connectedComponentsWithStats(diff)
+    target_dies = {target['die'] for target in targets}
+    checks = []
+    for target in targets:
+        die = target['die']
+        box_centre = np.asarray(DIES[die])
+        point = np.asarray(target['sticker_mm'])
+        inside = []
+        outside = []
+        ambiguous = False
+        for index in range(1, count):
+            px, py = centres[index]
+            xy = np.array([(px - 300) / 20, (300 - py) / 20])
+            distance = float(np.linalg.norm(xy - point))
+            in_box = np.max(np.abs(xy - box_centre)) <= 4.25
+            if not in_box and (distance > 2 or any(
+                    other != die and np.max(np.abs(xy - DIES[other])) <= 4.25
+                    for other in target_dies)):
+                continue
+            area = int(stats[index, cv2.CC_STAT_AREA])
+            if 12 <= area <= 2000:
+                (inside if in_box else outside).append(xy.tolist())
+            elif area > 2000:
+                ambiguous = True
+        if ambiguous or (inside and outside):
+            result, observed = 'UNKNOWN', None
+        elif inside:
+            result, observed = 'OK', inside[0]
+        elif len(outside) == 1:
+            result, observed = 'OUTSIDE', outside[0]
+        elif outside:
+            result, observed = 'UNKNOWN', None
+        else:
+            result, observed = 'MISSING', None
+        checks.append({'die': die, 'verified': result == 'OK', 'result': result,
+                       'observed_sticker_mm': observed})
+    return checks

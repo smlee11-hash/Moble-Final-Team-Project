@@ -19,14 +19,16 @@ class Camera:
         self.lock=threading.Lock();self.frame=None;self.timestamp=0.;self.source='none';self.error=''
         self.stop_event=threading.Event();self.thread=None;self.index=None;self.ink=[]
         self.requests=queue.Queue();self.metadata={};self.revision=0;self.frame_times=deque(maxlen=61)
+        self.virtual_wafer_present=True
 
     def start(self, simulated=True, index=0, width=1920, height=1080,
-              backend='DSHOW', pixel_format='MJPG', autofocus=True, fps=30):
+              backend='DSHOW', pixel_format='MJPG', autofocus=True, fps=30, specimen=None):
         if backend not in ('MSMF','DSHOW','AUTO') or pixel_format not in ('AUTO','MJPG','YUY2'):
             raise ValueError('지원하지 않는 카메라 연결 설정입니다.')
         self.close();self.stop_event.clear();self.source='simulated' if simulated else 'usb';self.index=index;self.error=''
         self.requests=queue.Queue();self.metadata={};self.revision=0;self.frame_times.clear()
-        self.thread=threading.Thread(target=self._loop,args=(simulated,index,width,height,backend,pixel_format,autofocus,fps),daemon=True)
+        self.virtual_wafer_present=True
+        self.thread=threading.Thread(target=self._loop,args=(simulated,index,width,height,backend,pixel_format,autofocus,fps,specimen),daemon=True)
         self.thread.start()
 
     def _set(self, cap, prop, value):
@@ -69,7 +71,7 @@ class Camera:
                 failures.append(f'{api}: {error}');cap.release()
         raise RuntimeError('카메라 연결 실패: '+'; '.join(failures)+' · 다른 카메라 앱을 종료하거나 연결 방식을 바꿔보세요.')
 
-    def _loop(self,simulated,index,width,height,backend,pixel_format,autofocus,fps):
+    def _loop(self,simulated,index,width,height,backend,pixel_format,autofocus,fps,specimen):
         cap=None
         try:
             if not simulated:
@@ -77,8 +79,8 @@ class Camera:
                 with self.lock:self.metadata=metadata;self.frame=frame;self.timestamp=time.monotonic()
             while not self.stop_event.is_set():
                 if simulated:
-                    with self.lock:ink=list(self.ink)
-                    frame,_=synthetic_frame(ink)
+                    with self.lock:ink=list(self.ink);present=self.virtual_wafer_present
+                    frame,_=synthetic_frame(ink,specimen=specimen,wafer_present=present)
                     if self.stop_event.wait(.04):break
                 else:
                     # VideoCapture operations stay on the capture thread.
@@ -133,6 +135,12 @@ class Camera:
 
     def clear_ink(self):
         with self.lock:self.ink.clear()
+
+    def toggle_virtual_wafer(self):
+        with self.lock:
+            self.virtual_wafer_present=not self.virtual_wafer_present
+            self.ink.clear()
+            return self.virtual_wafer_present
 
     def close(self):
         self.stop_event.set()
