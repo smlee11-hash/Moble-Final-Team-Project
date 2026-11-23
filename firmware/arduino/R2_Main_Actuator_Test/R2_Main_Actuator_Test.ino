@@ -1,6 +1,5 @@
 #include <Arduino.h>
 #include <avr/interrupt.h>
-#include <stdlib.h>
 #include <string.h>
 
 // Arduino UNO 전용
@@ -13,14 +12,20 @@ const byte ACT_IN2 = 11;
 const byte NG_IA_PIN = 5;
 const byte NG_IB_PIN = 6;
 
-// 이전 186us의 절반 속도. 방향은 유지.
-const unsigned int MAIN_HALF_PERIOD_US = 372;
+// 현재 시험 속도: 펄스 반주기 248 µs
+const unsigned int MAIN_HALF_PERIOD_US = 248;
 const byte MAIN_DIRECTION = LOW;
 bool mainRunning = false;
 
-unsigned long actuatorDurationMs = 2000;
+const unsigned long ACTUATOR_DURATION_MS = 2000;
+const unsigned long FEED_WAIT_MS = 300;
+
+enum ActuatorPhase : byte {
+  IDLE, MANUAL, FEED_EXTEND, FEED_WAIT, FEED_RETRACT
+};
+
+ActuatorPhase actuatorPhase = IDLE;
 unsigned long actuatorStartedMs = 0;
-bool actuatorMoving = false;
 
 char line[16];
 byte lineLength = 0;
@@ -61,30 +66,56 @@ void stopMain() {
   mainRunning = false;
 }
 
-void stopActuator() {
+void clearActuatorOutputs() {
   digitalWrite(ACT_IN1, LOW);
   digitalWrite(ACT_IN2, LOW);
-  actuatorMoving = false;
 }
 
-void startActuator(bool extend) {
-  if (actuatorMoving) {
-    Serial.println(F("액추에이터 동작 중. 멈춘 뒤 다시 입력하세요."));
-    return;
-  }
-  stopActuator();
+void stopActuator() {
+  clearActuatorOutputs();
+  actuatorPhase = IDLE;
+}
+
+void driveActuator(bool extend) {
+  clearActuatorOutputs();
   digitalWrite(extend ? ACT_IN2 : ACT_IN1, HIGH);
   actuatorStartedMs = millis();
-  actuatorMoving = true;
-  Serial.print(extend ? F("내밀기: ") : F("당기기: "));
-  Serial.print(actuatorDurationMs);
-  Serial.println(F(" ms"));
+}
+
+void startActuator(bool extend, bool automatic) {
+  if (actuatorPhase != IDLE) {
+    Serial.println(F("액추에이터 동작 중"));
+    return;
+  }
+  if (automatic && !mainRunning) {
+    Serial.println(F("j로 벨트를 먼저 시작하세요."));
+    return;
+  }
+  actuatorPhase = automatic ? FEED_EXTEND : MANUAL;
+  driveActuator(extend);
+  Serial.println(extend ? F("내밀기 시작") : F("당기기 시작"));
 }
 
 void checkActuator() {
-  if (actuatorMoving && millis() - actuatorStartedMs >= actuatorDurationMs) {
+  if (actuatorPhase == IDLE) return;
+
+  const unsigned long duration =
+    actuatorPhase == FEED_WAIT ? FEED_WAIT_MS : ACTUATOR_DURATION_MS;
+  if (millis() - actuatorStartedMs < duration) return;
+
+  if (actuatorPhase == FEED_EXTEND) {
+    clearActuatorOutputs();
+    actuatorStartedMs = millis();
+    actuatorPhase = FEED_WAIT;
+    Serial.println(F("밀기 종료 / 대기"));
+  } else if (actuatorPhase == FEED_WAIT) {
+    driveActuator(false);
+    actuatorPhase = FEED_RETRACT;
+    Serial.println(F("당기기 시작"));
+  } else {
+    const bool wasAutomatic = actuatorPhase == FEED_RETRACT;
     stopActuator();
-    Serial.println(F("액추에이터 설정 시간 종료 -> 정지"));
+    Serial.println(wasAutomatic ? F("자동 왕복 종료") : F("액추에이터 정지"));
   }
 }
 
@@ -92,32 +123,18 @@ void handleCommand() {
   if (strcmp(line, "j") == 0) startMain();
   else if (strcmp(line, "k") == 0) {
     stopMain();
-    Serial.println(F("주 컨베이어만 정지"));
+    if (actuatorPhase != IDLE && actuatorPhase != MANUAL) {
+      stopActuator();
+      Serial.println(F("벨트 정지 / 자동 왕복 취소"));
+    } else {
+      Serial.println(F("주 컨베이어만 정지"));
+    }
   }
-  else if (strcmp(line, "e") == 0) startActuator(true);
-  else if (strcmp(line, "r") == 0) startActuator(false);
-  else if (line[0] == 't') {
-    if (actuatorMoving) {
-      Serial.println(F("액추에이터 정지 후 시간을 변경하세요."));
-      return;
-    }
-    bool valid = line[1] != '\0';
-    for (byte i = 1; line[i]; ++i) {
-      if (line[i] < '0' || line[i] > '9') valid = false;
-    }
-    const unsigned long value = strtoul(line + 1, nullptr, 10);
-    if (!valid || value < 1 || value > 30000) {
-      Serial.println(F("시간은 1~30000 ms. 예: t2000"));
-      return;
-    }
-    actuatorDurationMs = value;
-    Serial.print(F("내밀기/당기기 시간 설정: "));
-    Serial.print(actuatorDurationMs);
-    Serial.println(F(" ms"));
-  }
+  else if (strcmp(line, "f") == 0) startActuator(true, true);
+  else if (strcmp(line, "e") == 0) startActuator(true, false);
+  else if (strcmp(line, "r") == 0) startActuator(false, false);
   else {
-    Serial.println(F("j: 벨트 시작 / k: 벨트만 정지 / e: 내밀기 / r: 당기기"));
-    Serial.println(F("s: 모두 정지 / t2000: 액추에이터 시간 2초"));
+    Serial.println(F("j 시작 / k 벨트 정지 / f 자동 왕복 / e 내밀기 / r 당기기 / s 모두 정지"));
   }
 }
 
@@ -143,13 +160,11 @@ void setup() {
   Serial.begin(115200);
   Serial.println(F("주 컨베이어 + 액추에이터 준비 완료 (모두 정지)"));
   Serial.println(F("115200 baud / New Line"));
-  Serial.println(F("j: 벨트 시작 / k: 벨트만 정지"));
-  Serial.println(F("e: 2초 내밀기 / r: 2초 당기기 / s: 모두 정지"));
-  Serial.println(F("t2000: 내밀기/당기기 시간 설정 (ms)"));
+  Serial.println(F("j: 벨트 시작 / k: 벨트 정지 / s: 모두 정지"));
+  Serial.println(F("f: 자동 왕복 / e: 수동 내밀기 / r: 수동 당기기"));
 }
 
 void loop() {
-  checkActuator();
   while (Serial.available() > 0) {
     const char ch = Serial.read();
     // 줄바꿈을 기다리지 않고 s 수신 즉시 두 장치 정지
@@ -176,6 +191,6 @@ void loop() {
       if (lineLength < sizeof(line) - 1) line[lineLength++] = ch;
       else overflowed = true;
     }
-    checkActuator();
   }
+  checkActuator();
 }
