@@ -37,7 +37,11 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
         inspection.Verdict == InspectionVerdict.Ng ? MarkOutcome.Pending : MarkOutcome.Skipped;
     public bool Completed => _phase == Phase.Complete;
     public bool IsMarking => _phase == Phase.Marking;
+    public bool AtAuxEntry => _phase == Phase.Handoff;
+    public bool IsDischarging => _phase is Phase.Discharging or Phase.StoppingAfterDischarge or Phase.Complete;
+    public bool MarkParked => _phase == Phase.ReadyToDischarge && _penClear;
     public bool RobotHandoffComplete => _released && _robotClear;
+    public bool EntryWasClear { get; set; }
     public string? MarkArrivalId => _markArrivalId;
     public string? ActiveMarkId => _markRequest?.CmdId;
     public IReadOnlyDictionary<string, (MarkObservation Result, string CmdId)> VerifiedDies => _verifiedDies;
@@ -141,14 +145,16 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     public string? TryStartDischarge() =>
         _phase == Phase.ReadyToDischarge && _penClear ? RequestBelt("discharge", Phase.Discharging) : null;
 
-    public void ReportDischarge(string arrivalId, bool binConfirmed = false, bool beltEmpty = false)
+    public bool ReportDischarge(string arrivalId, bool binConfirmed = false, bool beltEmpty = false)
     {
         // 마킹 구역 이탈만으로는 수거 처리하지 않는다. 이 시험은 수거 위치 통과와 벨트 비움을 기다린다.
         if (_phase != Phase.Discharging || _markArrivalId != arrivalId)
-            return;
+            return false;
 
+        bool newDischarge = binConfirmed && !_binConfirmed;
         _binConfirmed |= binConfirmed;
         _beltEmpty |= beltEmpty;
+        return newDischarge;
     }
 
     public string? TryStopAfterDischarge() =>

@@ -9,6 +9,8 @@ public static class LineTopics
     public const string CommandResultRequest = "line/cmd/result/get";
     public const string CommandResult = "line/cmd/result";
     public const string State = "line/state";
+    public const string Discs = "line/discs";
+    public const string Pallets = "line/pallets";
     public const string Event = "line/event";
     public const string Alarms = "line/alarm";
     public const string Links = "line/link";
@@ -31,7 +33,28 @@ public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status =
 public sealed record LineStateInfo(
     RunState Run, ControlMode Mode, string Recipe, int RecipeVersion, string? Lot, double UptimeSec,
     // 예약을 취소하면 WPF가 이전 표시를 지울 수 있도록 nextLot을 null로도 보낸다.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NextLot = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NextLot = null,
+    // 필드가 없는 이전 R1 메시지는 null로 읽는다. R1의 새 메시지는 보류 여부를 항상 보낸다.
+    bool? RunHold = null, string? RunHoldReason = null, MesStorageStatus? MesStorage = null,
+    // R1이 비우기 뒤 정지를 확인한 상태다. 필드가 없는 이전 메시지는 false로 읽는다.
+    bool DrainCompleted = false, RestartRecoveryStatus? RestartRecovery = null);
+
+// 재시작 전에 완료를 확인하지 못한 작업에만 표시한다. Id는 현재 R1이 표시한 복구 요청에만 쓴다.
+public sealed record RestartRecoveryStatus(string Id, int UnfinishedCount);
+
+// R1이 로컬에 보관한 MES 기록과 신규 투입 보류를 화면에 표시한다.
+public sealed record MesStorageStatus(int PendingCount, int ConflictCount, bool Delayed,
+    bool CapacityWarning, bool FeedHold, string? FeedHoldReason = null);
+
+// WPF 상태도의 원판 한 장이다. Pos는 구간 내 화면 표시 비율이고 Result는 검사·대조 전에는 생략된다.
+public sealed record DiscPosition(int Disc, DiscLocation Location, double Pos, DiscResult? Result = null);
+public enum DiscLocation { MainBelt, Gate, InFlight, Station, Robot, AuxBelt }
+public enum DiscResult { Ok, Ng, Unknown }
+
+// R1의 A/B 팔레트 칸과 MES가 확인한 교체용 빈 팔레트 수다. 재고 미확인 시 Spare는 생략한다.
+public sealed record LinePallets(IReadOnlyList<LineDockPallet> Pallets, int? Spare = null);
+public sealed record LineDockPallet(string Dock, IReadOnlyList<int?> Slots, LineDockPalletState State);
+public enum LineDockPalletState { Loading, Full, Swapping }
 
 // 설비 키는 MQTT 토픽의 마지막 부분에서 읽고, 본문은 화면 상태와 짧은 설명을 담는다.
 public sealed record EquipmentStatus(EquipmentState State, string Sub);
@@ -43,12 +66,13 @@ public sealed record LineLinkStatus(
 
 public sealed record LineEvent(
     long Id, DateTimeOffset Ts, string Type, int? Disc = null, string? To = null,
-    string? Detail = null, AlarmLevel? Level = null, string? AlarmId = null, string? User = null);
+    string? Detail = null, AlarmLevel? Level = null, string? AlarmId = null, string? User = null, string? CycleId = null);
 
 // line/alarm의 본문은 활성 항목 목록이다. 명령의 alarmId와 동일한 문자열을 사용한다.
 public sealed record ActiveAlarm(
     string AlarmId, string Code, AlarmLevel Level, DateTimeOffset Ts, string Title,
-    string Detail, int? Disc = null, string? Fix = null);
+    string Detail, int? Disc = null, string? Fix = null, bool Acknowledged = false,
+    string? CycleId = null, string? Location = null);
 
 public enum AckStatus { Ack, Done, Err }
 public enum RunState { Booting, Running, Paused, Draining, Idle, Alarm, EStop }

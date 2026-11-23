@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Moble.LineContracts;
 
 namespace LineController;
@@ -6,19 +5,19 @@ namespace LineController;
 internal sealed class RunController(IMainBelt mainBelt)
 {
     private readonly Dictionary<string, CommandAck> _results = new(StringComparer.Ordinal);
-    private readonly Stopwatch _uptime = new();
+    private bool _running;
     private string? _pendingStart;
 
+    // 기본 RUN 시험의 상태다. 프로그램 경과 시간은 MQTT 발행 때 공통 시계에서 채운다.
     public LineStateInfo State => new(
-        _uptime.IsRunning ? RunState.Running : RunState.Idle, ControlMode.Auto, "기본", 1, "LOT-01",
-        _uptime.Elapsed.TotalSeconds);
+        _running ? RunState.Running : RunState.Idle, ControlMode.Auto, "기본", 1, "LOT-01", 0, RunHold: false);
 
     public CommandAck? PreviousReply(string cmdId) =>
         _pendingStart == cmdId ? new(cmdId, AckStatus.Ack) : _results.GetValueOrDefault(cmdId);
 
     public CommandAck? BeginStart(string cmdId)
     {
-        if (_uptime.IsRunning)
+        if (_running)
             return Remember(new(cmdId, AckStatus.Err, "이미 운전 중입니다."));
 
         if (_pendingStart is not null)
@@ -43,7 +42,7 @@ internal sealed class RunController(IMainBelt mainBelt)
         if (!pulseOutput)
             return Remember(new(cmdId, AckStatus.Err, "R2에서 메인 벨트 펄스 출력이 켜졌는지 확인하지 못했습니다."));
 
-        _uptime.Start();
+        _running = true;
         return Remember(new(cmdId, AckStatus.Done));
     }
 

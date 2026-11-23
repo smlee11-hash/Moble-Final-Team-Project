@@ -26,6 +26,8 @@ internal sealed class SingleWaferCycle(
     public WaferInspection? Inspection { get; private set; }
     public WaferArrival? Arrival { get; private set; }
     public PickupRequest? Pickup { get; private set; }
+    public bool RobotTransferObserved { get; private set; }
+    public bool IdentityAmbiguous => _ambiguousIdentity;
     public bool LoadingCompleted { get; private set; }
     public RejectWaferCycle? Reject { get; private set; }
     public bool Removed { get; private set; }
@@ -121,7 +123,7 @@ internal sealed class SingleWaferCycle(
 
         // R4가 적재함과 빈 칸을 확인한 뒤에만 R1이 그 칸을 예약하고 PICK_OK를 보낸다.
         string cmdId = $"{CycleId}-pick";
-        if (!_slotAvailable || !slot.TryReserve(cmdId))
+        if (!_slotAvailable || !slot.TryReserve(cmdId, inspection.DiscNo))
             return PickupDecision.SlotUnavailable;
 
         Pickup = new PickupRequest(cmdId, arrival.Id, slot.SlotId, targetAngleDeg);
@@ -147,6 +149,13 @@ internal sealed class SingleWaferCycle(
 
         Reject = new RejectWaferCycle(CycleId, inspection, arrival);
         return Reject;
+    }
+
+    public void ReportRobotTransfer(string cmdId)
+    {
+        // R4가 같은 이송 명령을 수행 중이라고 보고하면 화면에서 이송 구간을 표시한다.
+        if (!Completed && (Pickup?.CmdId == cmdId || Reject?.Pickup.CmdId == cmdId))
+            RobotTransferObserved = true;
     }
 
     public void ReportRobotReturned(string cmdId)
@@ -210,6 +219,24 @@ internal sealed class SingleWaferCycle(
         // R4의 로봇 복귀와 별개로 복구 시점의 안전 위치, 빈 그리퍼, 원판 제거를 확인한다.
         if (Pickup?.CmdId != cmdId || Completed || !robotClear || !gripperEmpty || !waferRemoved ||
             !slot.TryReleaseFailedPickup(cmdId))
+            return false;
+
+        Removed = true;
+        return true;
+    }
+
+    public bool TryConfirmRemovalBeforeTransfer()
+    {
+        // R1이 정지 및 현장 제거를 확인한 뒤, 다른 장비가 이송을 시작하기 전의 건만 닫는다.
+        if (!_feedRequested || Completed || Pickup is not null || Reject is not null)
+            return false;
+        Removed = true;
+        return true;
+    }
+
+    public bool TryConfirmRemovalAtAuxEntry()
+    {
+        if (Completed || Reject is not { AtAuxEntry: true, RobotHandoffComplete: true })
             return false;
 
         Removed = true;

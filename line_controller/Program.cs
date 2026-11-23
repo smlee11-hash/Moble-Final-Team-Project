@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text;
 using LineController;
 
+var processUptime = Stopwatch.StartNew();
 Console.OutputEncoding = Encoding.UTF8;
 
 if (args is ["--r2-demo"])
@@ -21,10 +23,10 @@ if (args is ["--multi-wafer-demo"])
     return MultiWaferDemo.Run();
 
 if (args is ["--line-multi"])
-    return await IntegratedLineEntry.RunAsync(null, allowConcurrentMarking: true);
+    return await IntegratedLineEntry.RunAsync(null, processUptime, allowConcurrentMarking: true);
 
 if (args is ["--line"] or ["--line", _])
-    return await IntegratedLineEntry.RunAsync(args.Length == 2 ? args[1] : null);
+    return await IntegratedLineEntry.RunAsync(args.Length == 2 ? args[1] : null, processUptime);
 
 if (args is ["--slot-demo"])
 {
@@ -63,7 +65,7 @@ if (!args.SequenceEqual(new[] { "--feed-demo" }))
     {
         var settings = RunSettings.Load();
         var belt = new SimulatedMainBelt(settings.R2Ready, settings.R2StartSucceeds);
-        var session = new MqttRunSession(settings, new RunController(belt));
+        var session = new MqttRunSession(settings, new RunController(belt), processUptime);
         Console.WriteLine("R1 2단계 · MQTT 운전 시작 시험 (모의 R2, 종료 Ctrl+C)");
         await session.RunAsync(stop.Token);
     }

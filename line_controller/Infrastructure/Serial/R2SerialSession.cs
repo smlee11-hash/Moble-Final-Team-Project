@@ -35,9 +35,10 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
         Exchange(new(cmdId, command), cancellationToken);
 
     public R2Reply ApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken, TimeSpan? responseTimeout = null) =>
         Exchange(new(NewCommandId(), "APPLY_RECIPE", LotNo: lotNo, RecipeId: recipeId, RecipeVersion: recipeVersion,
-            Params: new(beltSpeedMmPerSecond)), cancellationToken);
+            Params: new(beltSpeedMmPerSecond)), cancellationToken,
+            responseTimeout is { } remaining && remaining < timeout ? remaining : timeout);
 
     private R2Reply Exchange(R2Request request, CancellationToken cancellationToken, TimeSpan? responseTimeout = null)
     {
@@ -102,6 +103,9 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
             var reply = root.Deserialize<R2Reply>(JsonOptions);
             if (reply?.Type == "STATE" && (!root.TryGetProperty("activeCmdId", out _) || !root.TryGetProperty("fault", out _)))
                 return null;
+            if (reply?.Type == "STATE")
+                return reply with { RecipeStatusReported = root.TryGetProperty("lotNo", out _) &&
+                    root.TryGetProperty("recipeId", out _) && root.TryGetProperty("recipeVersion", out _) };
             return reply;
         }
         catch (JsonException)
