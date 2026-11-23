@@ -1,15 +1,19 @@
 import json
+import os
 from types import SimpleNamespace
 import time
 
 import numpy as np
+import pytest
 
 from inspection.core.tracker import DiscTracker
+from inspection.r3.cpp_pass import _DLL
 from inspection.r3.mqtt_service import COMMAND_TOPIC, EVENT_TOPIC, REPLY_TOPIC, R3Mqtt
 from inspection.settings import CONFIG_DIR, load_config, with_overrides
 from inspection.sim.samples import load_samples
 from inspection.sim.scene import Conditions, render_frame
 from inspection.sources.base import Frame
+from inspection.sources.camera import CameraSource
 
 
 class FakeClient:
@@ -27,18 +31,159 @@ class FakeClient:
         return 0, 1
 
 
-def _service(tmp_path):
+def _service(tmp_path, *, cpp_pass=False):
     cfg = with_overrides(
         load_config(CONFIG_DIR / "inspection.example.yaml"),
         tracker={"lost_frames": 3},
         output={"results_dir": str(tmp_path)},
     )
     client = FakeClient()
-    return R3Mqtt(client, cfg), client
+    return R3Mqtt(client, cfg, cpp_pass=cpp_pass), client
+
+
+@pytest.mark.skipif(os.name != "nt" or not _DLL.is_file(), reason="build the optional CAM1 C++ DLL first")
+def test_cpp_service_uses_conveyor_path_and_publishes_once(tmp_path, monkeypatch):
+    service, client = _service(tmp_path, cpp_pass=True)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    recipe = _recipe(params={"inspect": {"min_defect_mm2": 0.30, "open_px": 3}})
+    _send_recipe(service, client, recipe)
+    assert client.sent[-1][1]["status"] == "DONE"
+
+    full, _ = render_frame(14, {3: "패드누락"}, Conditions())
+    empty = np.zeros_like(full)
+    inspector = service.camera.inspector
+    original_inspect = inspector.inspect
+    rois = []
+
+    def inspect(img, **kwargs):
+        rois.append(kwargs.get("roi"))
+        return original_inspect(img, **kwargs)
+
+    monkeypatch.setattr(inspector, "inspect", inspect)
+    start = time.monotonic()
+    for index, image in enumerate([full] * 9 + [empty] * 3 + [full] * 7):
+        source._store(Frame(image, start + index / 30, index))
+        service.step(source)
+
+    records = [entry for topic, entry in client.sent if topic == EVENT_TOPIC]
+    assert len(rois) == 19 and all(roi is None for roi in rois)
+    assert [(entry["discNo"], entry["passSeq"]) for entry in records] == [(14, 1), (14, 2)]
+    for entry in records:
+        assert [(defect["die"], defect["type"]) for defect in entry["defects"]] == [("D3", "MISSING_PAD")]
+    audit = service.coordinator.aggregator.last_audit
+    assert audit["passEngine"] == "cpp"
+    assert audit["recipe"]["inspect"] == recipe["params"]["inspect"]
 
 
 def _message(topic, payload, *, retain=False):
     return SimpleNamespace(topic=topic, payload=json.dumps(payload).encode(), retain=retain)
+
+
+def _recipe(cmd_id="recipe-r3-002", **overrides):
+    return {
+        "cmdId": cmd_id, "cmd": "APPLY_RECIPE", "lotNo": "L-002", "recipeId": 1, "recipeVersion": 3,
+        "params": {"inspect": {"min_defect_mm2": 0.30, "open_px": 7}}, **overrides,
+    }
+
+
+def _send_recipe(service, client, payload, *, retain=False):
+    client.on_message(client, None, _message(COMMAND_TOPIC, payload, retain=retain))
+    service.drain()
+
+
+def test_apply_recipe_used_on_first_disc_and_old_retry_does_not_override_new_lot(tmp_path, monkeypatch):
+    service, client = _service(tmp_path)
+    original = service.camera.inspector
+    first = _recipe()
+    done = {"cmdId": first["cmdId"], "status": "DONE", "lotNo": "L-002", "recipeId": 1, "recipeVersion": 3}
+
+    _send_recipe(service, client, first, retain=True)
+    assert client.sent == []
+    assert service.camera.inspector is original
+
+    _send_recipe(service, client, first)
+    assert client.sent == [(REPLY_TOPIC, {"cmdId": first["cmdId"], "status": "ACK"}), (REPLY_TOPIC, done)]
+    applied = service.camera.inspector
+    assert applied is not original and original.cfg["judge"]["open_px"] == 3
+    _send_recipe(service, client, first)
+    assert client.sent[-1] == (REPLY_TOPIC, done)
+    assert service.camera.inspector is applied
+    _send_recipe(service, client, {**first, "recipeVersion": 4})
+    assert client.sent[-1] == (REPLY_TOPIC, {"cmdId": first["cmdId"], "status": "ERR", "reason": "CMD_ID_CONFLICT"})
+    assert service.camera.inspector is applied
+
+    image, _ = render_frame(4, dict(load_samples())[4], Conditions())
+    seen_settings = []
+    original_inspect = applied.inspect
+
+    def inspect(*args, **kwargs):
+        judge = applied.cfg["judge"]
+        seen_settings.append((judge["min_defect_area_mm2"], judge["open_px"]))
+        return original_inspect(*args, **kwargs)
+
+    monkeypatch.setattr(applied, "inspect", inspect)
+    for i in range(7):
+        event = service.camera.on_frame(Frame(image, 10 + i * 0.03, i))
+    assert seen_settings == [(0.30, 7)] * 7
+    assert event["discNo"] == 4 and event["passSeq"] == 1
+    audit_path, = tmp_path.glob("r3_pass_audit_*.jsonl")
+    assert json.loads(audit_path.read_text(encoding="utf-8"))["recipe"] == {
+        "cmdId": first["cmdId"], "lotNo": "L-002", "recipeId": 1, "recipeVersion": 3,
+        "inspect": {"min_defect_mm2": 0.30, "open_px": 7},
+    }
+
+    empty = np.zeros_like(image)
+    for i in range(7, 10):
+        service.camera.on_frame(Frame(empty, 10 + i * 0.03, i))
+    second = _recipe("next-lot", lotNo="L-003", recipeVersion=4, params={"inspect": {"open_px": 5}})
+    _send_recipe(service, client, second)
+    new = service.camera.inspector
+    assert new.cfg["judge"]["min_defect_area_mm2"] == original.cfg["judge"]["min_defect_area_mm2"]
+    assert new.cfg["judge"]["open_px"] == 5
+    _send_recipe(service, client, first)
+    assert client.sent[-1] == (REPLY_TOPIC, done)
+    assert service.camera.inspector is new
+
+
+@pytest.mark.parametrize("overrides,reason", [
+    ({"lotNo": " "}, "INVALID_RECIPE_METADATA"),
+    ({"recipeVersion": True}, "INVALID_RECIPE_METADATA"),
+    ({"params": {"inspect": []}}, "INVALID_INSPECT_PARAMS"),
+    ({"params": {"inspect": {"unknown": 1}}}, "INVALID_INSPECT_PARAMS"),
+    ({"params": {"inspect": {"open_px": 7.0}}}, "INVALID_INSPECT_PARAMS"),
+    ({"params": {"inspect": {"open_px": 16}}}, "INVALID_INSPECT_PARAMS"),
+    ({"params": {"inspect": {"min_defect_mm2": True}}}, "INVALID_INSPECT_PARAMS"),
+    ({"params": {"inspect": {"min_defect_mm2": 0.01}}}, "INVALID_INSPECT_PARAMS"),
+])
+def test_invalid_recipe_does_not_change_inspection(tmp_path, overrides, reason):
+    service, client = _service(tmp_path)
+    original = service.camera.inspector
+    payload = _recipe(**overrides)
+    _send_recipe(service, client, payload)
+    assert client.sent == [(REPLY_TOPIC, {"cmdId": payload["cmdId"], "status": "ERR", "reason": reason})]
+    assert service.camera.inspector is original
+    assert service.coordinator.active_recipe is None
+
+
+def test_recipe_busy_and_failed_apply_keep_previous_inspector(tmp_path, monkeypatch):
+    service, client = _service(tmp_path)
+    original = service.camera.inspector
+    service.coordinator.zone_occupied = True
+    _send_recipe(service, client, _recipe("busy"))
+    assert client.sent[-1] == (REPLY_TOPIC, {"cmdId": "busy", "status": "ERR", "reason": "ZONE_BUSY"})
+    service.coordinator.zone_occupied = False
+
+    def missing_reference(cfg):
+        raise FileNotFoundError("reference")
+
+    monkeypatch.setattr("inspection.r3.camera_run.Inspector", missing_reference)
+    _send_recipe(service, client, _recipe("build-error"))
+    assert client.sent[-2:] == [
+        (REPLY_TOPIC, {"cmdId": "build-error", "status": "ACK"}),
+        (REPLY_TOPIC, {"cmdId": "build-error", "status": "ERR", "reason": "RECIPE_APPLY_FAILED"}),
+    ]
+    assert service.camera.inspector is original
+    assert service.coordinator.active_recipe is None
 
 
 def test_camera_waits_for_full_disc_collects_seven_and_latches_until_exit(tmp_path, monkeypatch):
@@ -119,3 +264,41 @@ def test_camera_stall_and_short_pass_publish_failure_only_once(tmp_path):
     assert released["reason"] == "CAPTURE_TIMEOUT"
     assert service.camera.expire(now=13) is None
     assert [p["passSeq"] for topic, p in client.sent if topic == EVENT_TOPIC] == [1, 2]
+
+
+def test_camera_step_uses_captured_frames_when_judging_lags(tmp_path):
+    service, client = _service(tmp_path)
+    src = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    full, _ = render_frame(4, dict(load_samples())[4], Conditions(motion_px=8))
+    empty = np.zeros_like(full)
+    start = time.monotonic() - 1
+    src._store(Frame(full, start, 50))
+    service.step(src)
+    # 최신 영상만 읽으면 여기서 빈 벨트를 보게 된다.
+    for i in range(1, 21):
+        src._store(Frame(full if i < 7 else empty, start + i / 30, 50 + i))
+    for _ in range(6):
+        service.step(src)
+    event, = [e for topic, e in client.sent if topic == EVENT_TOPIC]
+    assert event["discNo"] == 4 and event["defects"][0]["type"] == "OPEN"
+    audit = service.coordinator.aggregator.last_audit
+    assert [f["cameraFrame"] for f in audit["frames"]] == list(range(50, 57))
+    assert audit["frames"][-1]["captureOffsetMs"] == 200
+    for _ in range(service.camera.max_frames - 6):
+        assert not src.read(ordered=True).sequence_gap
+    assert src.read(ordered=True).sequence_gap
+
+
+def test_buffer_overrun_cannot_mix_two_discs_in_one_pass(tmp_path):
+    service, client = _service(tmp_path)
+    full, _ = render_frame(2, {}, Conditions())
+    result = service.camera.inspector.inspect(full)
+    empty = np.zeros_like(full)
+    service.camera.on_frame(Frame(full, 10, 0), inspected=result)
+    for i in range(5, 12):
+        service.camera.on_frame(Frame(full, 10 + i / 30, i, sequence_gap=(i == 5)), inspected=result)
+    for i in range(12, 15):
+        service.camera.on_frame(Frame(empty, 10 + i / 30, i))
+    event, = [e for topic, e in client.sent if topic == EVENT_TOPIC]
+    assert event["reason"] == "CAPTURE_TIMEOUT"
+    assert service.coordinator.aggregator.last_audit["frameSummary"]["received"] == 1

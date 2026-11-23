@@ -4,8 +4,11 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import csv
+import json
 import shutil
+import time
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog
@@ -13,6 +16,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from inspection.output.writer import imwrite
 from inspection.settings import CONFIG_DIR, load_config, with_overrides
 from inspection.sim.scene import Conditions, render_frame
+from inspection.sources.base import Frame
+from inspection.sources.camera import CameraSource
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +64,10 @@ def test_test_app_image(app, tmp_path, monkeypatch):
 
         # 수동 시작(T)으로 최종 이벤트를 한 건 만들고 중복 검사하지 않는다.
         w.simulate_entry()
-        assert _wait_until(lambda: "최종 이벤트 확정" in w.lbl_r3.text())
+        assert _wait_until(lambda: "최종 판정 · 6번 · 불량" in w.lbl_r3.text())
+        assert w.lbl_r3.isVisible()
+        assert "검사 완료 · 1회차" in w.lbl_r3.text() and "7/7장 수집" in w.lbl_r3.text()
+        assert "D3 패드누락" in w.lbl_r3.text()
         assert list((tmp_path / "r").glob("r3_pass_events_*.jsonl"))
         assert list((tmp_path / "r").glob("r3_pass_audit_*.jsonl"))
         w.chk_entry_auto.setChecked(True)
@@ -73,7 +81,7 @@ def test_test_app_image(app, tmp_path, monkeypatch):
             assert not any("정답" in column for column in reader.fieldnames)
         assert rows[-1]["원판"] == "6" and rows[-1]["판정"] == "NG"
         assert [rows[-1][f"D{k}"] for k in defects] == list(defects.values())
-        assert w.lbl_record_count.text() == "기록 1장 · OK 0 · NG 1"
+        assert w.lbl_record_count.text() == "번호별 기록 1장 · OK 0 · NG 1"
         assert list((tmp_path / "c").rglob("*_debug.png"))
 
         w.measure_scale()
@@ -89,3 +97,52 @@ def test_test_app_image(app, tmp_path, monkeypatch):
         assert _wait_until(lambda: w.cells[1].text() == "D1 정상")
     finally:
         w.close()
+
+
+def test_camera_keeps_short_pass_and_saves_unread_code(app, tmp_path, monkeypatch):
+    from inspection.r3.cpp_pass import _DLL
+    from inspection.ui.test_app import TestWindow
+
+    cfg = with_overrides(load_config(), output={"results_dir": str(tmp_path / "r"),
+                                                "captures_dir": str(tmp_path / "c")})
+    # 번호 칸이 모두 빈 원판. 판정 스레드가 첫 장을 처리하는 사이 30 fps로 지나간다.
+    images = [render_frame(0, {4: "패드누락"}, Conditions(center_px=(700 + 30 * i, 600), motion_px=8))[0]
+              for i in range(7)]
+    start = time.monotonic() - 1
+    monkeypatch.setattr(CameraSource, "open", lambda src: src._store(Frame(images[0], start, 100)))
+    read = CameraSource.read
+
+    def read_pass(src, **kwargs):
+        frame = read(src, **kwargs)
+        if frame is not None and frame.index == 100:
+            for i, img in enumerate(images[1:], 1):
+                src._store(Frame(img, start + i / 30, 100 + i))
+            empty = np.zeros_like(images[0])
+            for i in range(7, 12):
+                src._store(Frame(empty, start + i / 30, 100 + i))
+        return frame
+
+    monkeypatch.setattr(CameraSource, "read", read_pass)
+    window = TestWindow(cfg, cpp_pass=os.name == "nt" and _DLL.is_file())
+    try:
+        window.show()
+        window.start()
+        assert _wait_until(lambda: "수집 중" in window.lbl_pass.text())
+        assert _wait_until(lambda: bool(window.r3.aggregator.last_audit))
+        audit = window.r3.aggregator.last_audit
+        assert audit["finalEvent"]["reason"] == "NO_DISC_ID"
+        assert [f["cameraFrame"] for f in audit["frames"]] == list(range(100, 107))
+        assert audit["frames"][-1]["captureOffsetMs"] == 200
+        assert window.lbl_r3.isVisible()
+        message = window.lbl_r3.text()
+        assert "7/7장 수집" in message and "판정 보류 · 원판 번호 미인식" in message
+        assert "프레임 관찰 · D4 패드누락 7/7장" in message
+        assert window.pass_table.rowCount() == 1
+        assert window.pass_table.item(0, 2).text() == "보류"
+        assert _wait_until(lambda: window.last_p["frame"].index == 111)
+        assert window.lbl_r3.text() == message
+        assert len(list((tmp_path / "c").rglob("*_debug.png"))) == 1
+        event_file, = (tmp_path / "r").glob("r3_pass_events_*.jsonl")
+        assert json.loads(event_file.read_text(encoding="utf-8")) == audit["finalEvent"]
+    finally:
+        window.close()

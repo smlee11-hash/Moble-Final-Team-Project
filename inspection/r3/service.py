@@ -31,6 +31,8 @@ class R3Coordinator:
             session_id=session_id,
         )
         self.zone_occupied = False
+        self.pass_engine = "python"
+        self.active_recipe: dict | None = None
         self.stale_timeout_s = float(cfg["health"].get("stale_timeout_s", 0.5))
         self.last_frame_at: str | None = None
         self._last_frame_monotonic: float | None = None
@@ -54,11 +56,13 @@ class R3Coordinator:
     def start_pass(self, *, source: str) -> dict:
         return self.aggregator.begin(trigger_source=source)
 
-    def on_inspection_frame(self, result: InspectionResult, *, now: float | None = None) -> dict | None:
+    def on_inspection_frame(self, result: InspectionResult, *, now: float | None = None,
+                            complete: bool | None = None, retry: bool = False,
+                            capture_index: int | None = None) -> dict | None:
         """CAM1 한 프레임의 검사 결과를 반영하고, 끝났다면 최종 이벤트를 반환한다."""
         mono = time.monotonic() if now is None else float(now)
         self.observe_frame(now=mono)
-        event = self.aggregator.add(result)
+        event = self.aggregator.add(result, complete=complete, retry=retry, capture_index=capture_index, capture_time=mono)
         return self._publish_final(event) if event is not None else None
 
     def observe_frame(self, *, now: float) -> None:
@@ -68,12 +72,16 @@ class R3Coordinator:
             self._last_frame_monotonic = now
             self.last_frame_at = captured_at.isoformat(timespec="milliseconds")
 
-    def fail_active_pass(self, reason: str) -> dict:
+    def finalize_pass(self, reason: str | None = None) -> dict:
         return self._publish_final(self.aggregator.finalize(failure_reason=reason))
 
     def _publish_final(self, event: dict) -> dict:
         append_final_event(self.results_dir, event)
-        append_pass_audit(self.results_dir, self.aggregator.last_audit or {})
+        audit = self.aggregator.last_audit or {}
+        audit["passEngine"] = self.pass_engine
+        if self.active_recipe is not None:
+            audit["recipe"] = self.active_recipe
+        append_pass_audit(self.results_dir, audit)
         if self.on_final_event:
             self.on_final_event(event)
         return event

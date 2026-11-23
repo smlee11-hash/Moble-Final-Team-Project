@@ -1,10 +1,12 @@
 """실물 카메라 (USB UVC, OpenCV).
 
-별도 스레드가 계속 받아 '가장 최신 프레임'만 남긴다 → 판정이 느려도 오래된 영상이 쌓이지 않음.
+별도 스레드가 최신 영상을 갱신한다. R3에서는 판정 중 도착한 다음 프레임도 한 검사 분량 보관한다.
 해상도·fps·MJPG·노출·게인은 설정에서. 실물 값은 A-4(카메라 설정 도구)에서 정한다.
 """
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import replace
 import math
 import threading
 import time
@@ -19,12 +21,15 @@ _BACKENDS = {"dshow": cv2.CAP_DSHOW, "msmf": cv2.CAP_MSMF, "any": cv2.CAP_ANY}
 class CameraSource(FrameSource):
     kind = "camera"
 
-    def __init__(self, cfg: dict, index: int | None = None):
+    def __init__(self, cfg: dict, index: int | None = None, *, pass_buffer: bool = False):
         self.c = cfg["camera"]
         self.index = int(self.c.get("index", 0) if index is None else index)
         self.cap = None
         self._lock = threading.Lock()
         self._latest: Frame | None = None
+        self._pending: deque[Frame] = deque()
+        r3 = cfg.get("r3", {})
+        self._capacity = int(r3.get("frames_per_pass", 7)) + max(0, int(r3.get("retry_frames", 0))) if pass_buffer else 0
         self._returned = -1
         self._stop = threading.Event()
         self._thread = None
@@ -75,18 +80,35 @@ class CameraSource(FrameSource):
             if not ok or img is None:
                 time.sleep(0.01)  # 영상이 끊김 → 새 프레임이 안 생김 → 위에서 CAM1_STALE 판단
                 continue
-            with self._lock:
-                self._latest = Frame(img, time.monotonic(), self._count)
-                self._count += 1
+            self._store(Frame(img, time.monotonic(), self._count))
+            self._count += 1
 
-    def read(self) -> Frame | None:
+    def _store(self, frame: Frame) -> None:
+        with self._lock:
+            self._latest = frame
+            # 오래 걸리는 판정이 끝날 때까지 먼저 도착한 영상을 덮어쓰지 않는다.
+            if len(self._pending) < self._capacity:
+                self._pending.append(frame)
+
+    @property
+    def latest_time(self) -> float | None:
+        with self._lock:
+            return self._latest.t if self._latest is not None else None
+
+    def read(self, *, ordered: bool = False) -> Frame | None:
         end = time.monotonic() + 0.1
         while time.monotonic() < end:
             with self._lock:
-                f = self._latest
-            if f is not None and f.index != self._returned:
-                self._returned = f.index
-                return f
+                if ordered and self._pending:
+                    f = self._pending.popleft()
+                else:
+                    f = self._latest
+                    self._pending.clear()
+                if f is not None and f.index != self._returned:
+                    if ordered and self._returned >= 0 and f.index != self._returned + 1:
+                        f = replace(f, sequence_gap=True)
+                    self._returned = f.index
+                    return f
             time.sleep(0.003)
         return None
 

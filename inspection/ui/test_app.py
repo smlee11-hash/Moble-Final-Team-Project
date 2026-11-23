@@ -15,7 +15,7 @@ import json
 import os
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QPlainTextEdit, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core.align import overlay_shapes
+from ..core.geometry import STATE_LABELS
 from ..core.pipeline import Inspector, debug_image
 from ..output.writer import imwrite
 from ..r3.camera_run import CameraInspection
@@ -40,6 +41,16 @@ from .app import _np_to_qimage
 GREEN, RED, ORANGE = QColor("#1e8e3e"), QColor("#d93025"), QColor("#e37400")
 VERDICT_LABELS = {"OK": "정상", "NG": "불량", "UNKNOWN": "검토 필요"}
 VERDICT_COLORS = {"OK": GREEN, "NG": RED, "UNKNOWN": ORANGE}
+PASS_REASONS = {
+    "NO_DISC_ID": "원판 번호 미인식",
+    "UNSTABLE_DISC_ID": "원판 번호 판독 불일치",
+    "NO_FIDUCIAL": "기준 마크 미검출",
+    "LOW_FRAME_QUALITY": "판정 가능한 프레임 부족",
+    "UNSTABLE_RESULT": "다이 판정 불일치",
+    "OTHER_REVIEW_REQUIRED": "기타 불량 검토 필요",
+    "CAPTURE_TIMEOUT": "목표 장수 수집 전 이탈 또는 시간 초과",
+    "CAM1_STALE": "카메라 영상 수신 중단",
+}
 STABLE_N = 3
 
 
@@ -50,7 +61,7 @@ def _frame_verdict(res):
 # ------------------------------------------------------------------ 입력
 
 class Provider:
-    """입력 하나 (카메라 / 사진). read() → BGR 영상 또는 None"""
+    """입력 하나 (카메라 / 사진). read() → 촬영 시각과 순번이 있는 Frame 또는 None"""
     name = ""
 
     def open(self): ...
@@ -63,7 +74,8 @@ class Provider:
 class CameraProvider(Provider):
     def __init__(self, cfg, index):
         from ..sources.camera import CameraSource
-        self.src = CameraSource(cfg, index=index)
+        self.src = CameraSource(cfg, index=index, pass_buffer=True)
+        self.ordered = False
         self.name = f"카메라 {index}번"
 
     def open(self):
@@ -79,8 +91,7 @@ class CameraProvider(Provider):
             self.name += f" · 노출 적용 미확인 (요청 {a['exposure_requested']:g}, 읽은 값 {a['exposure_reported']:g})"
 
     def read(self):
-        f = self.src.read()
-        return None if f is None else f.image
+        return self.src.read(ordered=self.ordered)
 
     def close(self):
         self.src.close()
@@ -91,6 +102,7 @@ class ImageProvider(Provider):
         self.path = Path(path)
         self.name = f"사진 {self.path.name}"
         self.img = None
+        self.index = 0
 
     def open(self):
         self.img = cv2.imdecode(np.fromfile(str(self.path), np.uint8), cv2.IMREAD_COLOR)
@@ -99,7 +111,9 @@ class ImageProvider(Provider):
 
     def read(self):
         time.sleep(0.05)
-        return self.img
+        frame = Frame(self.img, time.monotonic(), self.index)
+        self.index += 1
+        return frame
 
 
 # ------------------------------------------------------------------ 판정 스레드
@@ -107,6 +121,7 @@ class ImageProvider(Provider):
 class JudgeWorker(QThread):
     result = Signal(object)
     failed = Signal(str)
+    no_frame = Signal(object, float)
 
     def __init__(self, cfg, view_width=1100):
         super().__init__()
@@ -117,6 +132,7 @@ class JudgeWorker(QThread):
         self.paused = False
         self.judge = True
         self._stop = False
+        self.result_observed = threading.Event()
         self.view_width = view_width
         self.last_frame = None
         self.last_res = None
@@ -134,10 +150,10 @@ class JudgeWorker(QThread):
 
     def stop(self):
         self._stop = True
+        self.result_observed.set()
 
     def run(self):
         times = deque(maxlen=10)
-        index = 0
         while not self._stop:
             with self._lock:
                 p, ins, cfg = self.provider, self.inspector, self.cfg
@@ -145,21 +161,23 @@ class JudgeWorker(QThread):
                 self.msleep(30)
                 continue
             try:
-                img = p.read()
+                frame = p.read()
             except Exception as e:  # noqa: BLE001
                 self.failed.emit(f"영상 읽기 오류: {e}")
+                self.no_frame.emit(p, time.monotonic())
                 self.msleep(500)
                 continue
-            if img is None:
+            if frame is None:
+                self.no_frame.emit(p, time.monotonic())
                 self.msleep(20)
                 continue
-            frame = Frame(img, time.monotonic(), index)
-            index += 1
+            img = frame.image
             res = ins.inspect(img, keep_debug=True) if self.judge else None
             times.append(time.monotonic())
             s = min(1.0, self.view_width / img.shape[1])
             small = cv2.resize(img, (int(img.shape[1] * s), int(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
             self.last_frame, self.last_res = img, res
+            self.result_observed.clear()
             self.result.emit({
                 "image": small, "scale": s, "full_shape": img.shape, "res": res,
                 "frame": frame, "provider": p,
@@ -168,6 +186,9 @@ class JudgeWorker(QThread):
                 "fps": (len(times) - 1) / max(times[-1] - times[0], 1e-3) if len(times) > 1 else 0.0,
                 "mpp": cfg["camera"]["mm_per_px"],
             })
+            # 다음 read()의 순서는 방금 촬영한 프레임의 진입·이탈 판정으로 정한다.
+            if not self._stop:
+                self.result_observed.wait()
         with self._lock:
             if self.provider:
                 self.provider.close()
@@ -253,17 +274,19 @@ class TestWindow(QMainWindow):
         ("diff_threshold", "잉크 차이 기준 (0~1)", 0.15, 0.80, 0.05, 2, "밝기 차이가 이보다 커야 차이로 봄. 흐리거나 반사가 심하면 올림"),
     ]
 
-    def __init__(self, cfg: dict, save_path: Path | None = None):
+    def __init__(self, cfg: dict, save_path: Path | None = None, *, cpp_pass: bool = False):
         super().__init__()
         self.cfg = cfg
         self.save_path = Path(save_path) if save_path else CONFIG_DIR / "inspection.yaml"
-        self.setWindowTitle("다이 검사 — 카메라 시험 프로그램")
+        engine_label = "C++" if cpp_pass else "Python"
+        self.setWindowTitle(f"다이 검사 — 카메라 시험 프로그램 · 검사 순서 {engine_label}")
         self.resize(1700, 980)
         self.history = deque(maxlen=STABLE_N)
         self.r3 = R3Coordinator(cfg, on_final_event=self._show_pass_event)
-        self.camera_inspection = CameraInspection(cfg, self.r3)
+        self.camera_inspection = CameraInspection(cfg, self.r3, cpp_pass=cpp_pass)
         self.records: dict = {}          # 원판 번호 → 마지막 기록
         self.last_p = None
+        self._diagnostic_frames = {}
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -281,23 +304,33 @@ class TestWindow(QMainWindow):
         top.addWidget(self.btn_start)
         self.chk_judge = QCheckBox("실시간 판정")
         self.chk_judge.setChecked(True)
-        self.chk_judge.toggled.connect(lambda v: setattr(self.worker, "judge", v))
+        self.chk_judge.toggled.connect(self._toggle_judge)
         top.addWidget(self.chk_judge)
         self.btn_pause = QPushButton("일시정지 (Space)")
         self.btn_pause.clicked.connect(self.toggle_pause)
         top.addWidget(self.btn_pause)
         self.chk_entry_auto = QCheckBox("자동 시작")
         self.chk_entry_auto.setChecked(True)
+        self.chk_entry_auto.toggled.connect(self._update_pass_status)
         top.addWidget(self.chk_entry_auto)
         self.btn_entry = QPushButton("원판 들어옴 (T)")
         self.btn_entry.clicked.connect(self.simulate_entry)
         top.addWidget(self.btn_entry)
-        self.lbl_pass = QLabel("원판 진입 대기")
-        top.addWidget(self.lbl_pass)
         top.addStretch(1)
         self.lbl_src = QLabel("")
         top.addWidget(self.lbl_src)
         root.addLayout(top)
+
+        pass_row = QHBoxLayout()
+        self.lbl_pass = QLabel("원판 진입 대기")
+        self.lbl_pass.setFont(QFont("Malgun Gothic", 13, QFont.Weight.Bold))
+        self.lbl_pass.setStyleSheet("background:#e8f0fe;color:#174ea6;border-radius:5px;padding:8px;")
+        pass_row.addWidget(self.lbl_pass)
+        self.lbl_r3 = QLabel("첫 검사 결과 대기")
+        self.lbl_r3.setWordWrap(True)
+        self.lbl_r3.setFont(QFont("Malgun Gothic", 13, QFont.Weight.Bold))
+        pass_row.addWidget(self.lbl_r3, 1)
+        root.addLayout(pass_row)
 
         body = QHBoxLayout()
         root.addLayout(body, 1)
@@ -309,7 +342,7 @@ class TestWindow(QMainWindow):
         side_w = 470
 
         # ---- 판정 결과 ----
-        g1 = QGroupBox("지금 판정")
+        g1 = QGroupBox("현재 프레임 판정")
         g1.setFixedWidth(side_w)
         l1 = QVBoxLayout(g1)
         self.lbl_big = QLabel("–")
@@ -352,7 +385,7 @@ class TestWindow(QMainWindow):
         b_rec.clicked.connect(self.record)
         row.addWidget(b_rec)
         lr.addLayout(row)
-        self.lbl_record_count = QLabel("기록 0장")
+        self.lbl_record_count = QLabel("번호별 기록 0장")
         self.lbl_record_count.setFont(QFont("Malgun Gothic", 11, QFont.Weight.Bold))
         lr.addWidget(self.lbl_record_count)
         self.table = QTableWidget(0, 4)
@@ -370,7 +403,7 @@ class TestWindow(QMainWindow):
         row2.addWidget(b_clear)
         row2.addWidget(b_open)
         lr.addLayout(row2)
-        tabs.addTab(t_rec, "검출 기록")
+        tabs.addTab(t_rec, "번호별 기록")
 
         # ---- 탭: 화소 크기 ----
         t_sc = QWidget()
@@ -441,17 +474,21 @@ class TestWindow(QMainWindow):
         # ---- 탭: R3 자동·수동 검사 ----
         t_r3 = QWidget()
         lr3 = QVBoxLayout(t_r3)
-        lr3.addWidget(QLabel("원판 전체가 보이면 자동으로 프레임을 모읍니다.\n"
-                             "수동 시험은 [자동 시작]을 끄고 T를 누르세요.\n"
-                             "결과를 확정한 원판이 화면을 벗어나면 다음 검사를 기다립니다."))
-        self.lbl_r3 = QLabel("아직 검사 결과가 없습니다.")
-        self.lbl_r3.setWordWrap(True)
-        lr3.addWidget(self.lbl_r3)
+        self.pass_table = QTableWidget(0, 5)
+        self.pass_table.setHorizontalHeaderLabels(["회차", "번호", "판정", "유효/수집", "검출·보류 사유"])
+        self.pass_table.verticalHeader().setVisible(False)
+        self.pass_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        header = self.pass_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        lr3.addWidget(self.pass_table)
+        tabs.addTab(t_r3, "R3 검사 결과")
+        tabs.setCurrentWidget(t_r3)
+
         self.txt_r3 = QPlainTextEdit()
         self.txt_r3.setReadOnly(True)
         self.txt_r3.setPlaceholderText("최종 MQTT 전송 예정 JSON이 여기에 표시됩니다.")
-        lr3.addWidget(self.txt_r3, 1)
-        tabs.addTab(t_r3, "R3 검사 결과")
+        tabs.addTab(self.txt_r3, "이벤트 원문")
 
         self.setCentralWidget(central)
         tb = self.addToolBar("조작")
@@ -476,6 +513,7 @@ class TestWindow(QMainWindow):
 
         self.worker = JudgeWorker(cfg)
         self.worker.result.connect(self.on_result)
+        self.worker.no_frame.connect(self._check_pass_timeout)
         self.worker.failed.connect(lambda m: self.statusBar().showMessage(m, 5000))
         self.worker.start()
 
@@ -496,16 +534,22 @@ class TestWindow(QMainWindow):
             return
         self.history.clear()
         self.camera_inspection.reset_source()
+        self._diagnostic_frames.clear()
         self.worker.set_provider(p)
         self.lbl_src.setText(p.name)
         self.btn_start.setText("다시 시작")
-        self.lbl_pass.setText("원판 진입 대기")
+        self._update_pass_status()
+
+    def _toggle_judge(self, enabled):
+        self.worker.judge = enabled
+        self._update_pass_status()
 
     def toggle_pause(self):
         self.worker.paused = not self.worker.paused
         self.view.banner = "일시정지 — Space 재개" if self.worker.paused else ""
         self.btn_pause.setText("재개 (Space)" if self.worker.paused else "일시정지 (Space)")
         self.view.update()
+        self._update_pass_status()
 
     def simulate_entry(self):
         """T로 현재 또는 다음 원판의 검사 건을 연다."""
@@ -515,33 +559,135 @@ class TestWindow(QMainWindow):
         if not self.camera_inspection.request_manual():
             self.statusBar().showMessage("현재 원판은 검사 중이거나 이탈을 기다리고 있습니다", 3000)
             return
-        self.lbl_pass.setText("수동 검사 · 원판 전체가 보일 때까지 대기")
+        self._update_pass_status()
 
     def _show_pass_event(self, event):
-        text = json.dumps(event, ensure_ascii=False, indent=2)
-        self.txt_r3.setPlainText(text)
-        summary = (self.r3.aggregator.last_audit or {}).get("frameSummary", {})
-        status = "기타 불량 검토 필요" if event.get("reason") == "OTHER_REVIEW_REQUIRED" else event["verdict"]
-        self.lbl_r3.setText(f"최종 이벤트 확정: {event['type']} · {event.get('discNo', '?')}번 · {status}"
-                            f" · {summary.get('selected', 0)}/{summary.get('received', 0)} 프레임 선별")
+        self.txt_r3.setPlainText(json.dumps(event, ensure_ascii=False, indent=2))
+        agg = self.r3.aggregator
+        audit = agg.last_audit
+        summary = audit["frameSummary"]
+        verdict = event["verdict"]
+        reason = event.get("reason")
+        if verdict == "UNKNOWN":
+            parts = ["판정 보류", PASS_REASONS.get(reason, reason or "검토 필요")]
+            if event.get("discNo") is not None:
+                parts.insert(0, f"{event['discNo']}번")
+            if reason in {"NO_DISC_ID", "UNSTABLE_DISC_ID", "LOW_FRAME_QUALITY"}:
+                frames = [f for f in audit["frames"] if f["dies"]]
+                counts = Counter((die, state) for f in frames for die, state in f["dies"].items() if state != "OK")
+                if counts:
+                    observations = ", ".join(f"{die} {STATE_LABELS[state]} {count}/{len(frames)}장"
+                                             for (die, state), count in counts.most_common(4))
+                    if len(counts) > 4:
+                        observations += " 등"
+                    parts.append(f"프레임 관찰 · {observations}")
+                elif frames:
+                    parts.append(f"프레임 관찰 · {len(frames)}장 모두 불량 미검출")
+        else:
+            parts = ["최종 판정", f"{event['discNo']}번", VERDICT_LABELS[verdict]]
+            parts.extend(f"{d['die']} {STATE_LABELS[d['type']]}" for d in event.get("defects", []))
+        received = summary["received"]
+        if received > agg.frames_per_pass:
+            capture = f"{received}장 수집 (추가 {received - agg.frames_per_pass}장)"
+        else:
+            capture = f"{received}/{agg.frames_per_pass}장 수집"
+        title = (f"검사 완료 · {event['passSeq']}회차 · {datetime.now():%H:%M:%S} · "
+                 f"{capture} · {summary['fiducialOk']}장 마크 인식 · {summary['selected']}장 선별")
+        self.lbl_r3.setText(title + "\n" + " · ".join(parts))
+        self.lbl_r3.setStyleSheet(f"background:#f6f8fa;color:#202124;border-left:6px solid "
+                                  f"{VERDICT_COLORS[verdict].name()};padding:6px;")
+        details = parts[1:] if verdict == "UNKNOWN" else parts[3:]
+        if verdict == "UNKNOWN" and event["discNo"] is not None:
+            details = parts[2:]
+        self.pass_table.insertRow(0)
+        row = (str(event["passSeq"]), str(event["discNo"] or "—"),
+               "보류" if verdict == "UNKNOWN" else VERDICT_LABELS[verdict],
+               f"{summary['qualityAccepted']}/{received}", " · ".join(details))
+        for column, value in enumerate(row):
+            item = QTableWidgetItem(value)
+            item.setToolTip(value)
+            if column == 2:
+                item.setForeground(VERDICT_COLORS[verdict])
+            self.pass_table.setItem(0, column, item)
+        limit = max(1, int(self.cfg["ui"].get("recent_rows", 50)))
+        if self.pass_table.rowCount() > limit:
+            self.pass_table.removeRow(limit)
         self.statusBar().showMessage(f"R3 결과 저장: {self.r3.results_dir}", 5000)
 
     def _observe_pass(self, p):
+        agg = self.r3.aggregator
+        seen, _ = agg.progress
+        if not agg.active:
+            self._diagnostic_frames.clear()
+        event = self.camera_inspection.on_frame(p["frame"], auto=self.chk_entry_auto.isChecked(), inspected=p["res"],
+                                                mm_per_px=p["mpp"])
+        completed_frames = agg.last_audit["frames"] if event is not None else ()
+        if agg.progress[0] > seen or (completed_frames and completed_frames[-1]["cameraFrame"] == p["frame"].index):
+            self._diagnostic_frames["last"] = p
+            if not p["res"].ok:
+                self._diagnostic_frames["fiducial"] = p
+            elif p["res"].disc_no is None:
+                self._diagnostic_frames["number"] = p
+        if event is not None:
+            self._save_pass_image(event)
+        self._update_pass_status()
+
+    def _save_pass_image(self, event):
+        reason = event.get("reason")
+        if reason is None or not self._diagnostic_frames:
+            return
+        preferred = {
+            "NO_FIDUCIAL": "fiducial", "LOW_FRAME_QUALITY": "fiducial",
+            "NO_DISC_ID": "number", "UNSTABLE_DISC_ID": "number",
+        }.get(reason, "last")
+        sample = self._diagnostic_frames.get(preferred, self._diagnostic_frames["last"])
+        folder = self._dir("captures_dir") / "카메라검출" / f"{datetime.now():%Y-%m-%d}"
+        stem = f"{event['inspectionId']}_frame{sample['frame'].index}"
+        imwrite(folder / f"{stem}.png", sample["frame"].image)
+        if sample["debug"] is not None:
+            imwrite(folder / f"{stem}_debug.png", sample["debug"])
+
+    def _check_pass_timeout(self, provider, now):
+        if provider is not self.worker.provider or self.worker.paused or not self.chk_judge.isChecked():
+            return
+        event = self.camera_inspection.expire(now=now)
+        if event is not None:
+            self._save_pass_image(event)
+            self._update_pass_status()
+
+    def _update_pass_status(self):
         camera = self.camera_inspection
-        camera.on_frame(p["frame"], auto=self.chk_entry_auto.isChecked(), inspected=p["res"], mm_per_px=p["mpp"])
         aggregator = self.r3.aggregator
-        if aggregator.active:
+        if not self.chk_judge.isChecked():
+            self.lbl_pass.setText("실시간 판정 꺼짐")
+        elif self.worker.paused:
+            self.lbl_pass.setText("일시정지")
+        elif aggregator.active:
             seen, total = aggregator.progress
-            self.lbl_pass.setText(f"검사 중 {aggregator.inspection_id} · {seen}/{total} 프레임")
+            if seen >= total:
+                self.lbl_pass.setText(f"{aggregator.last_pass_seq}회차 추가 검사 중 · {seen}/{camera.max_frames}장")
+            else:
+                self.lbl_pass.setText(f"{aggregator.last_pass_seq}회차 수집 중 · {seen}/{total}장")
         elif camera.handled:
-            self.lbl_pass.setText("결과 확정 · 원판 이탈 대기")
+            self.lbl_pass.setText("원판 이탈 대기")
         elif camera.manual_pending:
             self.lbl_pass.setText("수동 검사 · 원판 전체가 보일 때까지 대기")
+        elif not self.chk_entry_auto.isChecked():
+            self.lbl_pass.setText("수동 시작(T) 대기")
         else:
             self.lbl_pass.setText("원판 진입 대기")
 
     # ---------- 결과 ----------
     def on_result(self, p):
+        try:
+            self._display_result(p)
+            provider = p["provider"]
+            if isinstance(provider, CameraProvider):
+                provider.ordered = self.r3.aggregator.active or self.camera_inspection.handled
+        finally:
+            self.worker.result_observed.set()
+
+    def _display_result(self, p):
         if p["provider"] is not self.worker.provider:
             return
         self.last_p = p
@@ -594,8 +740,7 @@ class TestWindow(QMainWindow):
         stamp = datetime.now()
         img_dir = self._dir("captures_dir") / "카메라검출" / f"{stamp:%Y-%m-%d}"
         name = f"{stamp:%H%M%S}_{res.disc_no if res.disc_no is not None else 'xx'}"
-        if self.worker.last_frame is not None:
-            imwrite(img_dir / f"{name}.png", self.worker.last_frame)
+        imwrite(img_dir / f"{name}.png", p["frame"].image)
         if p.get("debug") is not None:
             imwrite(img_dir / f"{name}_debug.png", p["debug"])
         j = self.cfg["judge"]
@@ -643,7 +788,7 @@ class TestWindow(QMainWindow):
         n = len(self.records)
         ok_count = sum(1 for r in self.records.values() if r["row"]["판정"] == "OK")
         review_count = sum(1 for r in self.records.values() if r["row"]["판정"] == "UNKNOWN")
-        summary = f"기록 {n}장 · OK {ok_count} · NG {n - ok_count - review_count}"
+        summary = f"번호별 기록 {n}장 · OK {ok_count} · NG {n - ok_count - review_count}"
         self.lbl_record_count.setText(summary + (f" · 검토 {review_count}" if review_count else ""))
 
     def clear_records(self):
@@ -729,11 +874,18 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m inspection.ui.test_app", description="카메라 시험 프로그램")
     ap.add_argument("--config")
     ap.add_argument("--camera", type=int, help="켜자마자 이 카메라로 시작")
+    ap.add_argument("--cpp-pass", action="store_true", help="검사 시작·수집·이탈에 C++ 모듈 사용")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setFont(QFont("Malgun Gothic", 10))
-    w = TestWindow(cfg, Path(a.config) if a.config else None)
+    try:
+        w = TestWindow(cfg, Path(a.config) if a.config else None, cpp_pass=a.cpp_pass)
+    except (OSError, ValueError) as exc:
+        if not a.cpp_pass:
+            raise
+        print(str(exc), file=sys.stderr)
+        return 2
     w.show()
     if a.camera is not None:
         w.cmb_src.setCurrentIndex(a.camera)

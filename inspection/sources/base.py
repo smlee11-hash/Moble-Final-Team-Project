@@ -17,6 +17,7 @@ class Frame:
     index: int               # 입력이 매긴 프레임 번호
     truth: dict | None = None  # sim 만: 화면에 있는 원판의 정답. 판정 코드는 쓰지 않음(시험 전용)
     name: str = ""           # folder: 파일 이름
+    sequence_gap: bool = False  # 순서대로 읽던 중 버퍼가 가득 차 중간 영상을 건너뜀
 
 
 class FrameSource(ABC):
