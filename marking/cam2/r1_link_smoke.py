@@ -1,0 +1,131 @@
+"""Run the packaged R1 control tab against a loopback MQTT broker and virtual devices."""
+import json
+import queue
+import socket
+import subprocess
+import time
+import uuid
+
+from paho.mqtt import client as mqtt
+
+from align_test import AlignmentWindow, POINTS
+from r1_link import COMMAND, EVENT, REPLY
+
+
+def run(app, folder, broker):
+    folder = folder.resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    process = subprocess.Popen([str(broker.resolve()), str(port)], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    window = AlignmentWindow(folder / 'camera_settings.json')
+    window.show()
+    incoming = queue.Queue()
+    peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='r1-smoke-' + uuid.uuid4().hex[:12])
+    peer.on_connect = lambda client, *_: client.subscribe([(REPLY, 1), (EVENT, 1)])
+    peer.on_message = lambda _client, _userdata, msg: incoming.put(json.loads(msg.payload))
+    received = []
+
+    def wait(condition, reason):
+        deadline = time.monotonic() + 14
+        while time.monotonic() < deadline:
+            app.processEvents()
+            while not incoming.empty():
+                received.append(incoming.get_nowait())
+            if condition():
+                return
+            time.sleep(.02)
+        raise AssertionError(f'{reason}\n{window.r1_log.toPlainText()}\n{received[-12:]}')
+
+    prefix = uuid.uuid4().hex
+
+    def send(command, name, **fields):
+        command_id = f'{prefix}-{name}'
+        peer.publish(COMMAND, json.dumps(dict(cmd=command, cmdId=command_id, **fields)), qos=1)
+        return command_id
+
+    def find(command_id, **fields):
+        return next((item for item in reversed(received) if item.get('cmdId') == command_id
+                     and all(item.get(key) == value for key, value in fields.items())), None)
+
+    def expect(command_id, **fields):
+        wait(lambda: find(command_id, **fields), f'{command_id} {fields}')
+        return find(command_id, **fields)
+
+    try:
+        peer.connect_async('127.0.0.1', port)
+        peer.loop_start()
+        window.camera_button.click()
+        wait(lambda: window.camera and window.camera.binding()['width'] > 0, 'CAM2 connected')
+        window.plotter_button.click()
+        wait(lambda: window.plotter is not None, 'Plotter connected')
+        window.measure.click()
+        wait(lambda: window.reference is not None and not window.busy, 'Reference measured')
+        window.origin = (window.plotter.epoch, [0., 0., 0.])
+        window.work = {row: (25. + x, 83. + y) for row, (x, y) in enumerate(POINTS.values())}
+        window.park = tuple(window.plotter.xy)
+        window.heights = {'up': 0., 'down': -.4}
+        window.height_origin = window.park_origin = window.origin
+        window.mqtt_port.setValue(port)
+        window.mqtt_button.click()
+        wait(lambda: window.r1.online, 'MQTT subscribed')
+        window.r1_button.click()
+        wait(lambda: any(item.get('type') == 'AUX_AT_MARK' for item in received), 'Arrival observed')
+        arrival = next(item['arrivalId'] for item in received if item.get('type') == 'AUX_AT_MARK')
+        command = dict(arrivalId=arrival, discNo=5, markFrame='sticker-v0.2',
+                       targets=[{'die': 'D2', 'markMm': {'x': 5.25, 'y': 5.25}}])
+        expect(send('MARK', 'before-stop', **command), status='ERR')
+        expect(send('CHECK_DISC_STOP', 'wrong-arrival', arrivalId='another-one'), stopped=False)
+        assert not window.plotter.commands
+        expect(send('CHECK_DISC_STOP', 'stop', arrivalId=arrival), stopped=True)
+        wrong_die = [{'die': 'D2', 'markMm': {'x': -5.25, 'y': 5.25}}]
+        expect(send('MARK', 'bad-coordinates', **{**command, 'targets': wrong_die}), status='ERR')
+
+        command_id = send('MARK', 'mark', **command)
+        expect(command_id, status='ACK')
+        expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False)
+        expect(command_id, status='DONE')
+        expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D2', 'result': 'OK'}])
+        expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
+        motion = window.plotter.commands[:]
+        assert motion[-3:-1] == ['G53 G1 Z-0.400 F60', 'G53 G1 Z0.000 F60'], motion
+        assert window.plotter.z == 0 and tuple(window.plotter.xy) == window.park
+
+        counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
+        send('MARK', 'mark', **command)
+        wait(lambda: sum(item.get('cmdId') == command_id and item.get('status') == 'DONE'
+                         for item in received) > counts, 'Stored result replayed')
+        expect(send('MARK', 'new-id', **command), status='ERR')
+        assert window.plotter.commands == motion
+
+        window.virtual_wafer.click()
+        wait(lambda: window.r1.arrival is None, 'Removed wafer invalidated arrival')
+        expect(send('MARK', 'removed-wafer', **command), status='ERR')
+        window.r1_button.click()
+        wait(lambda: not window.r1.armed, 'Disarmed')
+        window.mqtt_button.click()
+        window.mqtt_button.click()
+        wait(lambda: window.r1.online, 'Reconnected')
+        counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
+        send('MARK', 'mark', **command)
+        wait(lambda: sum(item.get('cmdId') == command_id and item.get('status') == 'DONE'
+                         for item in received) > counts, 'Persistent result replayed')
+        assert window.plotter.commands == motion
+        (folder / 'r1-exchange.json').write_text(json.dumps(received, ensure_ascii=False, indent=2), 'utf-8')
+        assert window.grab().save(str(folder / 'r1-mqtt.png'))
+        return 0
+    finally:
+        if window.r1.armed:
+            window.r1.disarm('시험 종료')
+            wait(lambda: not window.r1.armed, 'Stopped worker')
+        window.close()
+        peer.disconnect()
+        peer.loop_stop()
+        process.stdin.close()
+        try:
+            process.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=4)

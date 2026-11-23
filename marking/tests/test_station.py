@@ -4,11 +4,13 @@ import threading
 import time
 import queue
 import unittest
+from unittest.mock import patch
 import numpy as np
 import cv2
 from r5.geometry import Calibration,DIES,FIDS,pose_from_fids,transform,targets_for,validate_target
 from r5.vision import detect,synthetic_frame,verify_marks
 from r5.camera import Camera
+from r5.defects import Inspection
 from r5.plotter import Profile,FakePlotter,SerialPlotter,MotionError,parse_status
 from r5.workflow import Runner,stable_capture
 
@@ -82,14 +84,46 @@ class VisionTests(unittest.TestCase):
 class Emulator:
     """No physical serial port is opened."""
     def __init__(self,**kwargs):self.rx=queue.Queue();self.writes=[];self.xy=[0.,0.];self.wco=[0.,0.,0.];self.port=None;self.dtr=None;self.rts=None;self.closed=False;self.error_command=None;self.run_status=False
+    grbl_units='$13=0'
+    fluidnc_units=None
+    wco_delay=0
+    z=0.0
+    pin_state=''
+    pin_on_jog=''
+    z_config={}
+    state='Idle'
+    y_config=None
+    home_wrong_pin=False
+    home_alarm=None
+
     def open(self):pass
     def write(self,data):
         self.writes.append(data)
-        if data==b'?':self.rx.put(f"<{'Run' if self.run_status else 'Idle'}|MPos:{self.xy[0]},{self.xy[1]},0|WCO:0,0,0>\n".encode())
+        if data==b'?':
+            wco='|WCO:0,0,0' if self.writes.count(b'?')>self.wco_delay else ''
+            self.rx.put(f"<{'Run' if self.run_status else self.state}|MPos:{self.xy[0]},{self.xy[1]},{self.z}{wco}{self.pin_state}>\n".encode())
         elif data==b'!':pass
         else:
             cmd=data.decode().strip()
-            if cmd=='$$':self.rx.put(b'$13=0\n')
+            if cmd=='$$' and self.grbl_units:self.rx.put((self.grbl_units+'\n').encode())
+            if cmd=='$/report_inches' and self.fluidnc_units is not None:
+                self.rx.put((f'$/report_inches={self.fluidnc_units}\n').encode())
+            if cmd in self.z_config:self.rx.put(f'{cmd}={self.z_config[cmd]}\n'.encode())
+            if self.y_config is not None:
+                if cmd==SerialPlotter.Y_TRAVEL+'=50':self.y_config[SerialPlotter.Y_TRAVEL]='50.000'
+                if cmd in self.y_config:self.rx.put(f'{cmd}={self.y_config[cmd]}\n'.encode())
+                if cmd=='$HY':
+                    if self.home_wrong_pin:
+                        self.state='Home';self.pin_state='|Pn:X'
+                    elif self.home_alarm:
+                        self.state='Alarm'
+                        self.rx.put(f'{self.home_alarm}\n'.encode())
+                    else:self.rx.put(b'[MSG:Homed:Y]\n')
+            if cmd.startswith('G53 G1 Z'):self.z=float(cmd.split()[2][1:])
+            if cmd.startswith('$J=G91 G21 '):
+                for coordinate in cmd.split()[2:-1]:
+                    self.xy['XY'.index(coordinate[0])]+=float(coordinate[1:])
+                self.pin_state=self.pin_on_jog
             if cmd=='$G':self.rx.put(b'[GC:G0 G54 G17 G21 G90]\n')
             if cmd.startswith('G1 X'):
                 parts=cmd.split();self.xy=[float(parts[1][1:]),float(parts[2][1:])]
@@ -103,6 +137,123 @@ class Emulator:
 
 class PlotterTests(unittest.TestCase):
     def test_status_work_offset(self):self.assertEqual(parse_status('<Idle|MPos:13,24,0|WCO:10,20,0>')['xy'],[3,4])
+    def test_usb_read_failure_blocks_further_serial_commands(self):
+        class LostPort(Emulator):
+            def readline(self):
+                while not self.writes and not self.closed:time.sleep(.01)
+                raise PermissionError('ClearCommError failed')
+
+        serial=LostPort()
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaisesRegex(MotionError,'USB 읽기 실패'):
+                plotter.read_status()
+            self.assertTrue(plotter.cancel.is_set())
+            with self.assertRaisesRegex(MotionError,'USB 읽기 실패'):
+                plotter.send('G1 X1')
+            self.assertEqual(serial.writes,[b'?'])
+        finally:
+            plotter.close()
+    def test_status_query_retries_after_corrupted_reply(self):
+        class CorruptFirstReply(Emulator):
+            def write(self,data):
+                if data==b'?' and not self.writes:
+                    self.writes.append(data)
+                    self.rx.put(b'\xff'*60+b':0,0>\r\n')
+                    return len(data)
+                return super().write(data)
+
+        serial=CorruptFirstReply()
+        serial.state='Alarm'
+        logs=[]
+        plotter=SerialPlotter('EMULATOR',log=logs.append,serial_factory=lambda **_:serial)
+        try:
+            self.assertEqual(plotter.read_status(timeout=.9)['state'],'Alarm')
+            self.assertEqual(serial.writes,[b'?',b'?'])
+            self.assertTrue(any('손상된 응답' in line for line in logs))
+            self.assertFalse(any('\ufffd' in line for line in logs))
+        finally:
+            plotter.close()
+    def test_status_reader_keeps_partial_line_until_newline(self):
+        class SplitReply(Emulator):
+            def write(self,data):
+                if data==b'?':
+                    self.writes.append(data)
+                    self.rx.put(b'<partial|MPos:0,0,0>\r\n')
+                    self.rx.put(b'<Alarm|MPos:0,')
+                    self.rx.put(b'0,0|Pn:Y>\r\n')
+                    return len(data)
+                return super().write(data)
+
+        serial=SplitReply()
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            self.assertEqual(plotter.read_status()['pins'],'Y')
+            self.assertEqual(plotter.corrupt_replies,1)
+            self.assertEqual(serial.writes,[b'?'])
+        finally:
+            plotter.close()
+    def test_alarm_allows_read_only_diagnostics_and_blocks_motion(self):
+        serial=Emulator()
+        serial.state='Alarm'
+        serial.wco_delay=2
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            self.assertEqual(plotter.read_status()['state'],'Alarm')
+            serial.pin_state='|Pn:X'
+            self.assertIn('|Pn:X',plotter.read_status()['raw'])
+            with self.assertRaisesRegex(MotionError,'Alarm'):
+                plotter.ready()
+            with self.assertRaisesRegex(MotionError,'Alarm'):
+                plotter.send('G1 X1')
+            self.assertEqual(serial.writes,[b'?',b'?'])
+        finally:
+            plotter.close()
+    def test_y_trial_applies_only_requested_temporary_setting_then_homes_y(self):
+        serial=Emulator();serial.state='Alarm'
+        serial.y_config={SerialPlotter.Y_TRAVEL:'1000.000',SerialPlotter.Y_SEEK_SCALER:'1.100',
+                         SerialPlotter.Y_SINGLE_AXIS:'true'}
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaisesRegex(MotionError,'50 mm'):
+                plotter.home_y_trial()
+            self.assertNotIn(b'$HY\n',serial.writes)
+            self.assertEqual(plotter.apply_y_trial()[1:],(50,1.1))
+            self.assertNotIn(b'$HY\n',serial.writes)
+            self.assertEqual(plotter.home_y_trial()['state'],'Alarm')
+            movement=[line for line in serial.writes if line.startswith(b'$H')]
+            self.assertEqual(movement,[b'$HY\n'])
+            self.assertNotIn(b'\x18',serial.writes)
+        finally:
+            plotter.close()
+    def test_y_trial_resets_when_wrong_switch_activates(self):
+        serial=Emulator();serial.state='Alarm';serial.home_wrong_pin=True
+        serial.y_config={SerialPlotter.Y_TRAVEL:'50.000',SerialPlotter.Y_SEEK_SCALER:'1.1',
+                         SerialPlotter.Y_SINGLE_AXIS:'true'}
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaisesRegex(MotionError,'다른 축'):
+                plotter.home_y_trial()
+            self.assertEqual(serial.writes[-1],b'\x18')
+        finally:
+            plotter.close()
+    def test_y_trial_failure_keeps_diagnostics_available(self):
+        serial=Emulator();serial.state='Alarm';serial.home_alarm='ALARM:9'
+        serial.y_config={SerialPlotter.Y_TRAVEL:'50.000',SerialPlotter.Y_SEEK_SCALER:'1.1',
+                         SerialPlotter.Y_SINGLE_AXIS:'true'}
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaisesRegex(MotionError,'ALARM:9.*Y 스위치'):
+                plotter.home_y_trial()
+            self.assertTrue(plotter.cancel.is_set())
+            self.assertEqual(plotter.read_y_trial()[1:],(50,1.1))
+            before=list(serial.writes)
+            for operation in (plotter.apply_y_trial,plotter.home_y_trial):
+                with self.assertRaisesRegex(MotionError,'중지됨'):
+                    operation()
+            self.assertEqual(serial.writes,before)
+        finally:
+            plotter.close()
     def test_profile_no_guessed_commands(self):
         with self.assertRaises(MotionError):Profile().validate()
         p=fake_profile();p.pen_down='G1 X200'
@@ -116,6 +267,97 @@ class PlotterTests(unittest.TestCase):
             status=p.ready();self.assertEqual(status['xy'],[0,0]);self.assertFalse(any(x.startswith(b'M') or b'$H' in x or b'$X' in x for x in serial.writes))
             p.send('G21 G90');p.move([3,4],fake_profile());self.assertEqual(p.query()['xy'],[3,4])
         finally:p.close()
+    def test_fluidnc_mm_and_periodic_work_offset(self):
+        serial=Emulator();serial.grbl_units=None;serial.fluidnc_units='false';serial.wco_delay=2
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            self.assertEqual(plotter.ready()['xy'],[0,0])
+            self.assertEqual(serial.writes,[b'$$\n',b'$/report_inches\n',b'$G\n',b'?',b'?',b'?'])
+        finally:plotter.close()
+    def test_fluidnc_rejects_inches_or_missing_units(self):
+        for units in ('true',None):
+            with self.subTest(units=units):
+                serial=Emulator();serial.grbl_units=None;serial.fluidnc_units=units
+                plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+                try:
+                    with self.assertRaisesRegex(MotionError,'mm'):plotter.ready()
+                finally:plotter.close()
+    def test_fluidnc_pen_trial_only_moves_z_and_rejects_active_switch(self):
+        serial=Emulator();serial.grbl_units=None;serial.fluidnc_units='false'
+        serial.z_config={
+            '$/axes/z/max_travel_mm':'5.0',
+            '$/axes/z/homing/mpos_mm':'0.0',
+            '$/axes/z/homing/positive_direction':'true',
+            '$/axes/z/motor0/rc_servo/output_pin':'gpio.27',
+        }
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            self.assertEqual(plotter.test_pen_z(-1)['MPos'],[0,0,-1])
+            with self.assertRaisesRegex(MotionError,'1 mm'):plotter.test_pen_z(-3)
+            self.assertEqual(plotter.test_pen_z(-1.5)['MPos'],[0,0,-1.5])
+            serial.pin_state='|Pn:X'
+            with self.assertRaisesRegex(MotionError,'스위치'):plotter.test_pen_z(-1)
+            serial.pin_state=''
+            self.assertEqual(plotter.test_pen_z(-1)['MPos'],[0,0,-1])
+            self.assertEqual(plotter.test_pen_z(0)['MPos'],[0,0,0])
+            gcode=[line for line in serial.writes if line.startswith(b'G')]
+            self.assertEqual(gcode,[code for z in ('-1','-1.5','-1','0')
+                                   for code in (b'G21 G90 G94\n',f'G53 G1 Z{z} F60\n'.encode())])
+        finally:plotter.close()
+    def test_manual_xy_jog_is_relative_and_stops_on_switch(self):
+        serial=Emulator();serial.xy=[2.0,2.0]
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaisesRegex(MotionError,'±50 mm'):plotter.jog_xy(50.01,0,60)
+            self.assertEqual(plotter.jog_xy(1,-.5,60)['MPos'],[3,1.5,0])
+            with patch.object(plotter,'idle',wraps=plotter.idle) as idle:
+                self.assertEqual(plotter.jog_xy(50,-50,30)['MPos'],[53,-48.5,0])
+                self.assertGreater(idle.call_args.kwargs['timeout'],60*np.hypot(50,50)/30)
+            serial.pin_on_jog='|Pn:X'
+            with self.assertRaisesRegex(MotionError,'이동을 중지'):plotter.jog_xy(-1,0,60)
+            self.assertEqual([line for line in serial.writes if line.startswith(b'$J=')],
+                             [b'$J=G91 G21 X1.000 Y-0.500 F60.00\n',
+                              b'$J=G91 G21 X50.000 Y-50.000 F30.00\n',
+                              b'$J=G91 G21 X-1.000 Y0.000 F60.00\n'])
+            self.assertIn(b'!',serial.writes)
+        finally:plotter.close()
+    def test_limit_release_performs_one_step_after_software_stop(self):
+        serial=Emulator()
+        serial.fluidnc_units='false'
+        serial.y_config={
+            '$/axes/x/motor0/hard_limits':'false',
+            '$/axes/x/motor0/limit_all_pin':'NO_PIN',
+            '$/axes/x/motor0/limit_neg_pin':'gpio.5:low:pu',
+            '$/axes/x/motor0/limit_pos_pin':'NO_PIN',
+        }
+        serial.pin_on_jog='|Pn:X'
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaises(MotionError):
+                plotter.jog_xy(-1,0,60)
+            with self.assertRaisesRegex(MotionError,'리미트 쪽'):
+                plotter.release_limit('X',-1,plotter.epoch)
+            serial.pin_on_jog=''
+            result=plotter.release_limit('X',1,plotter.epoch)
+            self.assertEqual(result['MPos'],[-.5,0,0])
+            self.assertNotIn('pins',result)
+            self.assertFalse(plotter.cancel.is_set())
+            self.assertEqual([value for value in serial.writes if value.startswith(b'$J=')],
+                             [b'$J=G91 G21 X-1.000 Y0.000 F60.00\n',b'$J=G91 G21 X0.500 F30\n'])
+        finally:plotter.close()
+    def test_limit_release_refuses_hard_limit_and_operator_stop(self):
+        serial=Emulator()
+        serial.pin_state='|Pn:X'
+        serial.y_config={'$/axes/x/motor0/hard_limits':'true'}
+        plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
+        try:
+            with self.assertRaisesRegex(MotionError,'하드 리미트'):
+                plotter.release_limit('X',1,plotter.epoch)
+            plotter.stop()
+            with self.assertRaisesRegex(MotionError,'중지 상태'):
+                plotter.release_limit('X',1,plotter.epoch)
+            self.assertFalse(any(value.startswith(b'$J=') for value in serial.writes))
+        finally:plotter.close()
     def test_error_and_hold(self):
         serial=Emulator();p=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
         try:
@@ -155,6 +397,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.p.commands,[])
     def test_unverified_session_rejected(self):
         with self.assertRaises(MotionError):self.runner.run(['D2'],permit=True,session_confirmed=False)
+        self.assertEqual(self.p.commands,[])
+    def test_auto_reference_blocks_changed_wafer_before_motion(self):
+        _,reference=synthetic_frame(shift=(20,0))
+        with self.assertRaisesRegex(MotionError,'원판이 이동'):
+            self.runner.run(['D2'],permit=True,session_confirmed=True,reference_pose=reference)
+        self.assertEqual(self.p.commands,[])
+    def test_auto_normal_wafer_does_not_move_plotter(self):
+        inspection=Inspection('NO_DEFECT',[],{})
+        with patch('r5.workflow.inspect_wafer',return_value=inspection):
+            record,folder=self.runner.run([],permit=True,session_confirmed=True,automatic=True)
+        self.assertEqual(record['state'],'NO_DEFECT')
+        self.assertFalse(record['release_ready'])
+        self.assertEqual(self.p.commands,[])
+        self.assertTrue((folder/'result.json').is_file())
+    def test_auto_disagreement_does_not_move_plotter(self):
+        first=Inspection('NG',[{'id':'D1','state':'OPEN'}],{'D1':[-5.25,5.25]})
+        second=Inspection('NG',[{'id':'D1','state':'OPEN'}],{'D1':[-4.5,5.25]})
+        with patch('r5.workflow.inspect_wafer',side_effect=[first,second]):
+            record,_=self.runner.run([],permit=True,session_confirmed=True,automatic=True)
+        self.assertEqual(record['state'],'REVIEW_REQUIRED')
+        self.assertEqual(record['targets'],[])
+        self.assertFalse(record['release_ready'])
         self.assertEqual(self.p.commands,[])
     def test_calibration_changed_rejected(self):
         self.runner.calibration.binding['width']=5

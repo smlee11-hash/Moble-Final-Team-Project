@@ -5,12 +5,12 @@ if not exist ".venv\Scripts\python.exe" (
   py -3.12 -m venv .venv
   if errorlevel 1 goto fail
 )
-".venv\Scripts\python.exe" -c "import PySide6, cv2, serial, numpy" >nul 2>&1
+".venv\Scripts\python.exe" -c "import PySide6, cv2, serial, numpy, paho.mqtt.client" >nul 2>&1
 if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt
   if errorlevel 1 goto fail
 )
-".venv\Scripts\python.exe" main.py
+".venv\Scripts\python.exe" cam2\align_test.py
 if errorlevel 1 goto fail
 exit /b 0
 :fail

@@ -1,8 +1,8 @@
 # R5 NG 마킹·CAM2
 
-> 상태: 기준 · 담당: R5 조영준 · 최종 수정: 2026-11-18
+> 상태: 기준 · 담당: R5 조영준 · 최종 수정: 2026-11-23
 
-CAM2에서 원판의 기준 마크 3개로 위치와 방향을 측정한다. 불량 다이의 스티커 기준 좌표를 플로터 작업 좌표로 변환하고, 마킹 전후 영상을 비교해 새 점을 확인한다.
+CAM2에서 원판의 기준 마크 3개로 위치와 방향을 측정한다. R1이 보낸 불량 다이의 스티커 좌표를 플로터 G54 X/Y로 변환해 점을 찍는다. 펜을 올려 대기 위치로 이동한 뒤 CAM2 영상에서 새 점을 확인한다.
 
 ## 실행 방법
 
@@ -11,35 +11,35 @@ Windows, Python 3.12 기준이다. 저장소의 `marking` 폴더에서 `설치_�
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe cam2\align_test.py
 ```
 
-- 카메라만 시험할 때는 **실제 CAM2 + USB 플로터** 모드에서 카메라만 연결한다. 권장 연결 버튼과 **기준 마크 검출 켜기**를 사용한다.
-- 장비 없이 마킹할 때는 **가상 장치로 시험**에서 가상 카메라와 가상 플로터를 연결한다. 다이를 선택하고 화면의 단독 시험 안내에 따라 가상 마킹을 실행한다.
-- 배치와 좌표 변환을 설명하는 3D 시뮬레이터는 [simulator/index.html](simulator/index.html)에서 열린다.
+1. **실제 장치** 모드에서 CAM2를 연결하고 해당 PC의 플로터 포트를 입력한다.
+2. 바깥 모서리 4점과 중앙 확인점에 G54 X/Y를 기록한다. 펜 올림·접촉 높이와 대기 XY를 기록하고 **마킹 설정 저장**을 누른다.
+3. 다시 실행한 뒤 같은 장치와 원점 기준을 확인하고 **저장한 설정 불러오기**를 누른다. 실물 설정 파일은 `%LOCALAPPDATA%\CAM2 Auto Marker\alignment.json`에 저장된다.
+4. 펜이 떠 있고 이동 경로가 비었는지 확인한 뒤 **R1 · MQTT** 탭에서 팀 브로커에 연결하고 **R1 자동 운전 켜기**를 누른다. 같은 원판의 정지를 CAM2가 확인한 뒤 R1의 마킹 요청을 처리한다. [좌표 설정과 R1 운전 안내](docs/CAM2_자동마킹_사용법.md)
 
-## R1 명령을 받는 가상 시험
+### Windows 실행 파일 빌드
 
-아래는 .NET 8 SDK 이상이 필요하다. 시험 화면은 이 PC의 로컬 브로커에 연결한다. **새 가상 원판에 D2 MARK 보내기**로 자체 시험을 시작하고, **같은 명령 다시 보내기**로 완료 수가 1건에 머무르는지 확인한다.
+`marking`에서 다음 명령을 실행하면 `dist\CAM2_XY_Alignment\CAM2_XY_Alignment.exe`가 만들어진다. 배포할 때는 같은 폴더의 실행 파일과 라이브러리를 함께 전달한다.
 
 ```powershell
-dotnet publish tools/LocalBroker/LocalBroker.csproj -c Release -o build/local-broker
-.\.venv\Scripts\python.exe mqtt_virtual.py
+.\.venv\Scripts\python.exe -m pip install -r build_requirements.txt
+.\.venv\Scripts\python.exe build_windows.py
 ```
 
-이미 로컬 시험용 브로커가 실행 중이면 `mqtt_virtual.py --external-broker --port <포트>`로 연결할 수 있다. MQTT 시험과 일반 CAM2 화면은 각각 실행한다. [메시지와 시험 범위](docs/R1_가상연동.md)
+### 가상 시험과 기존 도구
 
-## 지금 되는 것
-
-- 실제 CAM2 영상 수신, 기준 마크 검출, 원판 자세·다이·마킹 예정 위치 표시
-- 가상 플로터의 점 찍기, 전후 이미지에서 새 점 확인 및 결과 저장
-- 로컬 MQTT에서 R1의 `MARK` 수신, 가상 마킹 후 동일한 명령 ID로 결과 회신, 같은 ID의 중복 실행 방지
-- Python 단위·가상 시험은 아래 명령으로 실행한다.
+`marking`에서 단위 시험과 새 CAM2 프로그램의 가상 시험을 실행한다. 로컬 MQTT 시험에는 .NET 8 SDK가 필요하다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
+dotnet publish tools/LocalBroker/LocalBroker.csproj -c Release -o build/local-broker
+.\.venv\Scripts\python.exe cam2\align_test.py --r1-self-test tmp/cam2-r1-test build/local-broker/LocalBroker.exe
 ```
+
+기존 R5 Station 화면은 `python main.py`로 실행하고, 기존 가상 MQTT 데모는 `python mqtt_virtual.py`로 실행한다. 3D 배치 시뮬레이터는 [simulator/index.html](simulator/index.html)에서 연다. [이전 R1 가상연동 시험](docs/R1_가상연동.md)
 
 ## 남은 일
 
-실물 플로터 명령·원점·카메라 좌표 보정과 정확도를 확인해야 한다. 자동 라인 운전은 R1·R2와 실제 정지, 펜 이탈, 투입 자리와 배출 신호를 맞춘 뒤 검증한다. R1 상태 응답과 MES 로트 레시피의 수신·적용 규칙도 협의 중이다. [진행기록](docs/진행기록.md)
+실물 R1과 플로터를 함께 연결해 정지 판단과 점 위치의 정확도를 검증해야 한다. 전체 라인 운전에는 투입 위치 비움, 수거 통과, 벨트 전체 비움 확인과 로트 레시피 수신·적용 연동이 남아 있다. [진행기록](docs/진행기록.md)

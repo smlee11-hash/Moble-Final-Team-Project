@@ -1,0 +1,495 @@
+"""Receive R1 commands without tying up the GUI or the MQTT network loop."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import queue
+import sqlite3
+import threading
+import time
+import uuid
+
+from aligned_mark import mark_detected
+from engine import check_status, ready_session, work_xyz
+from r5.geometry import DIES, transform, validate_target
+from r5.plotter import MotionError
+from r5.preview import PreviewDetector
+from r5.vision import pose_drift_mm
+from r5.workflow import stable_capture
+
+
+COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
+POSITION_INTERVAL = .5
+STOP_LEASE = 12.
+
+
+def valid_id(value):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= 192
+
+
+def mark_points(body):
+    targets = body.get('targets')
+    if body.get('markFrame') != 'sticker-v0.2' or not isinstance(targets, list) or not 1 <= len(targets) <= 4:
+        raise ValueError('sticker-v0.2와 대상 다이 1~4개가 필요합니다.')
+    disc = body.get('discNo')
+    if disc is not None and (type(disc) is not int or disc < 0):
+        raise ValueError('discNo는 정수 또는 null이어야 합니다.')
+    points = {}
+    for target in targets:
+        if not isinstance(target, dict):
+            raise ValueError('대상에 die와 markMm이 필요합니다.')
+        die, mm = target.get('die'), target.get('markMm')
+        if not isinstance(die, str) or die not in DIES or die in points or not isinstance(mm, dict):
+            raise ValueError('다이 번호와 중복 여부, markMm을 확인하세요.')
+        point = [mm.get('x'), mm.get('y')]
+        if any(type(value) not in (int, float) or not -20 <= value <= 20 for value in point):
+            raise ValueError('markMm.x/y는 스티커 좌표의 유한한 숫자여야 합니다.')
+        validate_target(die, point)
+        points[die] = point
+    return points
+
+
+@dataclass
+class MarkSetup:
+    camera: object
+    plotter: object
+    calibration: object
+    origin: tuple
+    park: tuple
+    up: float
+    down: float
+    feed: float
+
+    def parked(self, status):
+        check_status(status, self.origin[1])
+        xyz = work_xyz(status)
+        return xyz is not None and math.dist(xyz[:2], self.park) <= .15 and abs(xyz[2] - self.up) <= .03
+
+
+@dataclass
+class Arrival:
+    id: str
+    last_sent: float = 0.
+    stop_pose: object = None
+    stop_until: float = 0.
+    stop_id: str | None = None
+    attempts: int = 0
+    requested: dict | None = None
+    missing: dict | None = None
+    disc: int | None = None
+
+
+class R1Link:
+    def __init__(self, folder, log, show_state, position, progress):
+        self.folder = folder
+        self.log, self.show_state, self.position, self.progress = log, show_state, position, progress
+        self.client = self.db = self.setup = self.detector = None
+        self.online = False
+        self.connected = threading.Event()
+        self.permit = threading.Event()
+        self.incoming = queue.Queue(maxsize=256)
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R1-mark')
+        self.task = self.arrival = self.last_position = None
+        self.last_poll = self.last_submit = self.last_detection = self.last_false = 0.
+
+    @property
+    def armed(self):
+        return self.setup is not None or self.task is not None
+
+    def connect(self, host, port, simulated):
+        from paho.mqtt import client as mqtt
+
+        if simulated and host not in ('127.0.0.1', 'localhost', '::1'):
+            raise ValueError('가상 장치는 로컬 MQTT 브로커에 연결하세요.')
+        self.folder.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha256(f'{host.lower()}:{port}:{simulated}'.encode()).hexdigest()[:16]
+        db = sqlite3.connect(self.folder / f'r1-mark-{key}.sqlite3')
+        try:
+            db.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, request TEXT, result TEXT)')
+            client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='cam2-r5-' + uuid.uuid4().hex[:12])
+            client.on_connect = self.on_connect
+            client.on_subscribe = self.on_subscribe
+            client.on_disconnect = self.on_disconnect
+            client.on_message = self.on_message
+            client.reconnect_delay_set(min_delay=1, max_delay=8)
+            client.connect_async(host, port, keepalive=10)
+            self.db, self.client, self.mqtt = db, client, mqtt
+            client.loop_start()
+        except Exception:
+            self.db = self.client = None
+            db.close()
+            raise
+        self.show_state(f'MQTT 연결 중 · {host}:{port}')
+
+    def on_connect(self, client, _userdata, _flags, reason, _properties):
+        if not reason.is_failure:
+            client.subscribe(COMMAND, qos=1)
+
+    def on_subscribe(self, _client, _userdata, _mid, reasons, _properties):
+        if reasons and all(not reason.is_failure for reason in reasons):
+            self.connected.set()
+            self.enqueue('online', None)
+
+    def on_disconnect(self, _client, _userdata, _flags, reason, _properties):
+        self.connected.clear()
+        self.permit.clear()
+        self.enqueue('offline', str(reason))
+
+    def on_message(self, _client, _userdata, message):
+        if message.retain or message.topic != COMMAND or len(message.payload) > 16384:
+            return
+        try:
+            body = json.loads(message.payload)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return
+        if isinstance(body, dict):
+            self.enqueue(COMMAND, body)
+
+    def enqueue(self, kind, body):
+        try:
+            self.incoming.put_nowait((kind, body))
+        except queue.Full:
+            self.permit.clear()
+
+    def publish(self, topic, body):
+        if not self.connected.is_set() or self.client is None:
+            return False
+        return self.client.publish(topic, json.dumps(body, ensure_ascii=False), qos=1).rc == self.mqtt.MQTT_ERR_SUCCESS
+
+    def arm(self, setup):
+        if not self.online or not self.connected.is_set() or self.task:
+            raise MotionError('MQTT 연결과 기존 작업 상태를 확인하세요.')
+        self.setup = setup
+        self.arrival = self.last_position = None
+        self.last_submit = self.last_detection = self.last_false = 0.
+        self.detector = PreviewDetector()
+        self.permit.set()
+        self.show_state('플로터 대기 좌표와 CAM2 확인 중')
+        self.launch('poll', {}, self.read_position, setup)
+
+    def disarm(self, message, *, stop=True):
+        self.permit.clear()
+        if stop and self.setup and self.task and self.task[0] == 'mark':
+            plotter = self.setup.plotter
+            if not plotter.cancel.is_set():
+                threading.Thread(target=plotter.stop, daemon=True).start()
+        self.setup = self.arrival = self.last_position = None
+        if self.detector:
+            self.detector.close()
+            self.detector = None
+        self.show_state(message)
+
+    def disconnect(self):
+        self.disarm('MQTT 연결 해제')
+        self.online = False
+        if self.client:
+            self.client.disconnect()
+            self.client.loop_stop()
+            self.client = None
+        self.connected.clear()
+        self.incoming = queue.Queue(maxsize=256)
+        if self.db:
+            self.db.close()
+            self.db = None
+
+    def close(self):
+        self.disconnect()
+        self.worker.shutdown(wait=False)
+
+    def guard(self):
+        if not self.permit.is_set() or not self.connected.is_set():
+            raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
+
+    def launch(self, action, body, function, *args):
+        self.task = (action, body, self.worker.submit(function, *args))
+
+    def read_position(self, setup, verify_configuration=True):
+        if not verify_configuration:
+            status = setup.plotter.query(timeout=1)
+            if not setup.parked(status):
+                raise MotionError('대기 XY 또는 펜 올림 상태가 바뀌었습니다.')
+            return status
+        with ready_session(setup.plotter, setup.origin) as (status, _):
+            if not setup.parked(status):
+                raise MotionError('기록한 대기 XY와 펜 올림 Z에 맞춘 후 R1 자동 운전을 켜세요.')
+            limits = setup.plotter.servo_z_range()
+            if not all(limits[0] <= z + setup.origin[1][2] <= limits[1] for z in (setup.up, setup.down)):
+                raise MotionError('기록한 Z가 서보 범위를 벗어났습니다.')
+            return status
+
+    def camera_frame(self):
+        if not self.setup:
+            return None, 0.
+        camera = self.setup.camera
+        frame, stamp = camera.snapshot(False)
+        if camera.error or time.monotonic() - stamp > .65:
+            return None, stamp
+        return frame, stamp
+
+    def healthy(self):
+        setup = self.setup
+        return bool(setup and self.permit.is_set() and self.connected.is_set()
+                    and not setup.plotter.fault and not setup.plotter.cancel.is_set()
+                    and setup.plotter.epoch == setup.origin[0]
+                    and self.camera_frame()[0] is not None)
+
+    def tick(self):
+        for _ in range(40):
+            try:
+                kind, body = self.incoming.get_nowait()
+            except queue.Empty:
+                break
+            if kind == 'online':
+                self.online = True
+                self.show_state('MQTT 수신 중 · R1 자동 운전 대기')
+            elif kind == 'offline':
+                self.online = False
+                self.disarm('MQTT 끊김 · 재연결 후 R1 자동 운전을 다시 켜세요.')
+            elif self.online and self.connected.is_set():
+                self.handle(body)
+        if self.setup and not self.permit.is_set():
+            self.disarm('R1 명령 수신이 중단됐습니다. 상태를 확인하세요.')
+        if self.task and self.task[2].done():
+            self.finish()
+        if not self.setup:
+            return
+        if not self.healthy():
+            self.disarm('CAM2 또는 플로터 상태가 바뀌었습니다. R1 자동 운전 해제')
+            return
+        if self.task and self.task[0] in ('check', 'mark'):
+            return
+        self.observe()
+        if self.task is None and time.monotonic() - self.last_poll >= POSITION_INTERVAL:
+            self.launch('poll', {}, self.read_position, self.setup, False)
+
+    def observe(self):
+        frame, stamp = self.camera_frame()
+        if frame is None:
+            return
+        if stamp - self.last_submit >= .08:
+            self.last_submit = stamp
+            self.detector.submit(frame, stamp)
+        latest = self.detector.latest()
+        if not latest or latest[0] <= self.last_detection or time.monotonic() - latest[0] > .65:
+            return
+        self.last_detection, found, _, error, _ = latest
+        if error:
+            if self.arrival:
+                self.arrival.stop_pose = None
+            return
+        now = time.monotonic()
+        if found is None:
+            if not self.last_false:
+                self.last_false = now
+            if now - self.last_false >= .7 and self.arrival:
+                self.arrival = None
+            return
+        self.last_false = 0.
+        if self.arrival:
+            if self.arrival.stop_pose is not None and pose_drift_mm(self.arrival.stop_pose, found.pose) > .35:
+                self.arrival.stop_pose = None
+        else:
+            try:
+                self.setup.calibration.project(transform(found.pose, [(0, 0)]))
+            except ValueError:
+                return
+            self.arrival = Arrival('cam2-' + uuid.uuid4().hex)
+        if self.last_position and not self.arrival.attempts and now - self.arrival.last_sent >= 1:
+            if self.publish(EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': self.arrival.id, 'discNo': None}):
+                if not self.arrival.last_sent:
+                    self.log(f'CAM2 원판 도착 · {self.arrival.id}')
+                self.arrival.last_sent = now
+
+    def handle(self, body):
+        cmd_id, action = body.get('cmdId'), body.get('cmd')
+        if not valid_id(cmd_id):
+            return
+        active = self.task and self.task[0] == 'mark'
+        if action == 'STATE?':
+            healthy = self.healthy()
+            idle_parked = bool(healthy and not active and self.last_position
+                               and time.monotonic() - self.last_poll <= 2.5)
+            self.publish(REPLY, {'cmdId': cmd_id, 'healthy': healthy, 'ready': idle_parked,
+                                 'acceptsMark': idle_parked and not (self.task and self.task[0] == 'check') and
+                                 bool(self.arrival and self.arrival.stop_pose is not None
+                                                                    and time.monotonic() <= self.arrival.stop_until),
+                                 'activeCmdId': self.task[1]['cmdId'] if active else None, 'penClear': idle_parked,
+                                 'loadPositionClear': bool(idle_parked and self.setup.plotter.simulated
+                                                           and not self.arrival and self.last_false
+                                                           and time.monotonic() - self.last_false >= .7)})
+        elif action == 'CHECK_DISC_STOP':
+            self.check_stop(body)
+        elif action == 'MARK':
+            self.accept_mark(body)
+
+    def check_stop(self, body):
+        arrival = self.arrival
+        if not arrival or not arrival.last_sent or body.get('arrivalId') != arrival.id:
+            self.stop_reply(body, False, '카메라 도착 ID 또는 준비 상태를 확인하세요.')
+            return
+        if self.task and self.task[0] == 'check' and self.task[1]['cmdId'] == body['cmdId']:
+            return
+        if (self.healthy() and arrival.stop_id == body['cmdId'] and arrival.stop_pose is not None
+                and time.monotonic() <= arrival.stop_until):
+            self.stop_reply(body, True)
+            return
+        if not self.available():
+            self.stop_reply(body, False, '플로터 대기 상태를 확인하세요.')
+            return
+        arrival.stop_pose = None
+        self.log(f"수신 · CHECK_DISC_STOP · {arrival.id}")
+        self.launch('check', body, self.check_position_and_stop, self.setup, time.monotonic())
+
+    def check_position_and_stop(self, setup, request_time):
+        self.guard()
+        self.read_position(setup)
+        return stable_capture(setup.camera, timeout=3, stop=setup.plotter.cancel, newer_than=request_time)
+
+    def stop_reply(self, body, stopped, reason=''):
+        arrival_id = body.get('arrivalId')
+        self.publish(REPLY, {'cmdId': body['cmdId'], 'type': 'AUX_DISC_STOPPED',
+                             'arrivalId': arrival_id if valid_id(arrival_id) else None,
+                             'stopped': stopped, 'reason': reason})
+        self.log('CAM2 원판 정지 확인' if stopped else f'CAM2 정지 미확인 · {reason}')
+
+    def available(self):
+        return (self.healthy() and self.last_position and time.monotonic() - self.last_poll <= 2.5
+                and (self.task is None or self.task[0] == 'poll'))
+
+    def accept_mark(self, body):
+        cmd_id = body['cmdId']
+        arrival = self.arrival
+        try:
+            points = mark_points(body)
+            if not valid_id(body.get('arrivalId')):
+                raise ValueError('arrivalId가 필요합니다.')
+            signature = json.dumps([body['arrivalId'], body.get('discNo'), points],
+                                   sort_keys=True, allow_nan=False)
+            row = self.db.execute('SELECT request, result FROM jobs WHERE id = ?', (cmd_id,)).fetchone()
+            if row:
+                self.replay(cmd_id, signature, row)
+                return
+            if (not self.available() or not arrival or body['arrivalId'] != arrival.id
+                    or arrival.stop_pose is None or time.monotonic() > arrival.stop_until):
+                raise MotionError('같은 원판의 도착과 CAM2 정지 확인이 필요합니다.')
+            if arrival.attempts and (arrival.attempts != 1 or arrival.missing != points or
+                                     arrival.disc != body.get('discNo')):
+                raise MotionError('새 작업 ID 재요청은 같은 원판의 MISSING 다이에 한 번만 가능합니다.')
+            with self.db:
+                self.db.execute('INSERT INTO jobs VALUES (?, ?, NULL)', (cmd_id, signature))
+        except (ValueError, MotionError, sqlite3.Error) as error:
+            self.error(body, str(error))
+            return
+        if not self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ACK'}):
+            self.complete(body, self.error_messages(body, 'MQTT 접수 응답을 보내지 못했습니다.'))
+            return
+        arrival.attempts += 1
+        arrival.requested = points
+        arrival.disc = body.get('discNo')
+        targets = ', '.join(f'{die} ({x:.3f}, {y:.3f})' for die, (x, y) in points.items())
+        self.log(f'수신 · MARK · 원판 {arrival.disc} · {targets} mm · {cmd_id}')
+        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points)
+
+    def replay(self, cmd_id, signature, row):
+        if signature != row[0]:
+            self.error({'cmdId': cmd_id}, '같은 cmdId의 작업 내용이 바뀌었습니다.')
+            return
+        if row[1]:
+            for topic, message in json.loads(row[1]):
+                self.publish(topic, message)
+        elif self.task and self.task[0] == 'mark' and self.task[1]['cmdId'] == cmd_id:
+            self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ACK'})
+        else:
+            self.error({'cmdId': cmd_id}, '이전 실행 결과를 확인할 수 없습니다. 원판과 펜을 확인하세요.')
+        self.log(f'중복 MARK · 이전 응답 사용 · {cmd_id}')
+
+    def run_mark(self, setup, stop_pose, points):
+        self.guard()
+        self.read_position(setup)
+        frame, _, detection = stable_capture(setup.camera, reference=stop_pose, stop=setup.plotter.cancel,
+                                              newer_than=time.monotonic())
+        self.guard()
+        return mark_detected(setup.camera, setup.plotter, setup.calibration, setup.park, setup.up, setup.down,
+                             setup.origin, setup.feed, self.progress, frame, detection, points, interlock=self.guard)
+
+    def finish(self):
+        action, body, future = self.task
+        self.task = None
+        try:
+            result = future.result()
+        except Exception as error:
+            if action == 'check':
+                self.stop_reply(body, False, str(error))
+            elif action == 'mark':
+                self.complete(body, self.error_messages(body, str(error)))
+                self.disarm('R1 마킹 중단 · 펜과 원판 상태를 확인하세요.')
+            elif self.setup:
+                self.disarm(str(error))
+            return
+        if action == 'poll':
+            if self.setup:
+                first = self.last_position is None
+                self.last_position, self.last_poll = result, time.monotonic()
+                self.position(result)
+                if first:
+                    self.show_state('R1 자동 운전 중 · 원판 도착 대기')
+        elif action == 'check':
+            _, stamp, detection = result
+            if self.healthy() and self.arrival and body.get('arrivalId') == self.arrival.id:
+                self.arrival.stop_pose = detection.pose
+                self.arrival.stop_until = stamp + STOP_LEASE
+                self.arrival.stop_id = body['cmdId']
+                self.last_detection = max(self.last_detection, stamp)
+                self.stop_reply(body, True)
+            else:
+                self.stop_reply(body, False, '연결 또는 도착 정보가 바뀌었습니다.')
+        else:
+            self.finish_mark(body, result)
+
+    def finish_mark(self, body, result):
+        cmd_id = body['cmdId']
+        try:
+            parked = self.healthy() and self.setup.parked(result.status)
+        except MotionError:
+            parked = False
+        if not parked:
+            self.complete(body, self.error_messages(body, '복귀 시 장치 상태를 확인할 수 없습니다.'))
+            self.disarm('R1 마킹 확인 중단 · 펜과 대기 위치를 확인하세요.')
+            return
+        self.last_position, self.last_poll = result.status, time.monotonic()
+        self.position(result.status)
+        checks = {row['die']: row['result'] for row in (result.checks or [])}
+        results = [{'die': die, 'result': checks.get(die, 'UNKNOWN')} for die in result.dies]
+        self.arrival.missing = {die: self.arrival.requested[die] for die in result.dies
+                                if checks.get(die) == 'MISSING'}
+        if self.arrival.stop_pose is not None and result.checks:
+            self.arrival.stop_until = time.monotonic() + STOP_LEASE
+        self.complete(body, [
+            (REPLY, {'cmdId': cmd_id, 'status': 'DONE'}),
+            (EVENT, {'cmdId': cmd_id, 'type': 'MARK_VERIFIED', 'results': results}),
+            (EVENT, {'cmdId': cmd_id, 'type': 'PEN_CLEAR', 'basis': 'VERIFIED_SEQUENCE'}),
+        ])
+        self.show_state('대기 위치 복귀 · ' + ', '.join(f"{row['die']} {row['result']}" for row in results))
+
+    def error_messages(self, body, reason):
+        return [(REPLY, {'cmdId': body['cmdId'], 'status': 'ERR', 'reason': reason, 'penClear': False})]
+
+    def error(self, body, reason):
+        for topic, message in self.error_messages(body, reason):
+            self.publish(topic, message)
+        self.log(f"ERR · {body['cmdId']} · {reason}")
+
+    def complete(self, body, messages):
+        try:
+            with self.db:
+                self.db.execute('UPDATE jobs SET result = ? WHERE id = ?',
+                                (json.dumps(messages, ensure_ascii=False), body['cmdId']))
+        except sqlite3.Error as error:
+            self.error(body, f'마킹 결과를 저장하지 못했습니다 · {error}')
+            self.disarm('마킹 결과 기록 실패 · 원판과 펜을 확인하세요.')
+            return
+        for topic, message in messages:
+            self.publish(topic, message)
+            self.log('응답 · ' + message.get('type', message.get('status', '')) +
+                     f" · {body['cmdId']}" + (f" · {message['reason']}" if 'reason' in message else ''))
