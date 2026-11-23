@@ -13,24 +13,36 @@ public sealed partial class EquipItem(string key) : ObservableObject
     public string Key { get; } = key;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Tone))]
+    [NotifyPropertyChangedFor(nameof(Tone), nameof(DisplayTone), nameof(DisplayStatus))]
     private EquipState _state = EquipState.Idle;
 
-    /// <summary>한 줄 상태. 데이터 없으면 "-".</summary>
-    [ObservableProperty] private string _status = "-";
+    /// <summary>한 줄 상태 (받은 원래 값). 데이터 없으면 "-". 화면에는 DisplayStatus를 쓴다.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayTone), nameof(DisplayStatus))]
+    private string _status = "-";
 
     /// <summary>
     /// line/equip/{설비}를 받음 (아직이면 화면은 "상태 미확인"). WPF의 MQTT가 끊기거나 R1이 끊김·모름이 되면 false →
     /// 다시 받을 때까지 상태 미확인.
     /// </summary>
-    [ObservableProperty] private bool _received;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayTone), nameof(DisplayStatus))]
+    private bool _received;
 
+    /// <summary>받은 State 그대로의 색 (원래 값). 화면에는 DisplayTone을 쓴다.</summary>
     public Tone Tone => State switch
     {
         EquipState.Down => Tone.Alarm,
         EquipState.Warn => Tone.Warn,
         _ => Tone.Neutral,
     };
+
+    // R7-05: 화면 표시는 여기 한 곳에서 판정. 못 받았으면(처음·R1 끊김·MQTT 끊김) 끊기기 전 값 대신 "상태 미확인"·회색.
+    /// <summary>화면용 한 줄 상태: 받았으면 Status, 아니면 "상태 미확인".</summary>
+    public string DisplayStatus => Received ? Status : DisplayText.UnknownStateText;
+
+    /// <summary>화면용 색: 받았으면 Tone, 아니면 회색 (예전 Down 빨강·Warn 노랑이 남지 않게).</summary>
+    public Tone DisplayTone => Received ? Tone : Tone.Neutral;
 }
 
 /// <summary>
@@ -142,6 +154,16 @@ public sealed partial class LineStore : ObservableObject
             case PalletsMessage m: Pallets = m.Pallets; break;
             case DiscsMessage m: Discs = m.Discs; break;
             case EquipMessage m:
+                // R7-04: R1 끊김(false) 중 받은 설비 상태는 무시 (State·Status·Received 모두 그대로).
+                // 예전 값이 "받음"이 되면 R1 복귀 뒤 새 값 없이 표시되고, 예전 Down이면 흐름 띠에 빨간 칸이 생김.
+                // R1 모름(null: 시작·WPF 재접속 직후)은 반영 — 유지 발행된 equip이 line/link보다 먼저 오기 때문.
+                // TODO(R1 확인): R1이 복귀할 때 line/link(true)를 line/equip보다 먼저 보내는지, 복귀 뒤 설비 상태를 전부 다시 발행하는지.
+                // equip을 먼저 보내면 그 새 값도 무시돼 다음 변화까지 "상태 미확인"으로 남는다 (안전한 쪽이라 이대로 둠).
+                if (LineControllerOnline == false)
+                {
+                    _log.LogDebug("R1 끊김 중 받은 설비 상태 무시 {Equip} {State}", m.Equip.Key, m.Equip.State);
+                    break;
+                }
                 if (!_equip.TryGetValue(m.Equip.Key, out var item))
                     _equip[m.Equip.Key] = item = new EquipItem(m.Equip.Key);
                 item.State = m.Equip.State;

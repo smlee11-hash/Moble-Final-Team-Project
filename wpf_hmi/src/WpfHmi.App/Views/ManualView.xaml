@@ -98,8 +98,8 @@
                         <Button Content="적용" Style="{StaticResource Btn}" MinWidth="64" Command="{Binding ApplySpeedCommand}"
                                 ToolTip="허용 범위는 R2와 정할 것 — TODO(R2)" ToolTipService.ShowOnDisabled="True" />
                     </StackPanel>
-                    <TextBlock Style="{StaticResource State}"><Run Text="공급:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[feeder].Status, Mode=OneWay}" /></TextBlock>
-                    <TextBlock Style="{StaticResource State}"><Run Text="주 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[mainbelt].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="공급:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[feeder].DisplayStatus, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="주 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[mainbelt].DisplayStatus, Mode=OneWay}" /></TextBlock>
                     <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[feeder]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>
             </Border>
@@ -116,9 +116,9 @@
                         <Button Content="보조 벨트 → 마킹 위치" Style="{StaticResource Act}" CommandParameter="auxbelt:toMark" />
                         <Button Content="보조 벨트 → 수거함" Style="{StaticResource Act}" CommandParameter="auxbelt:toBin" />
                     </UniformGrid>
-                    <TextBlock Style="{StaticResource State}"><Run Text="게이트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[gate].Status, Mode=OneWay}" /></TextBlock>
-                    <TextBlock Style="{StaticResource State}"><Run Text="보조 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[auxbelt].Status, Mode=OneWay}" /></TextBlock>
-                    <TextBlock Style="{StaticResource State}"><Run Text="받침:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[station].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="게이트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[gate].DisplayStatus, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="보조 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[auxbelt].DisplayStatus, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="받침:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[station].DisplayStatus, Mode=OneWay}" /></TextBlock>
                     <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[gate]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>
             </Border>
@@ -139,7 +139,7 @@
                                   VerticalContentAlignment="Center" IsEnabled="{Binding IsManual}" ToolTip="{Binding PoseTodo}" />
                         <Button Content="이동" Style="{StaticResource Btn}" MinWidth="64" Margin="8,0,0,0" Command="{Binding MovePoseCommand}" />
                     </StackPanel>
-                    <TextBlock Style="{StaticResource State}"><Run Text="로봇:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[robot].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="로봇:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[robot].DisplayStatus, Mode=OneWay}" /></TextBlock>
                     <TextBlock Text="관절 각도·세부 티칭·조그는 로봇 시험 프로그램(R4, dev/robot_teach)에서" Style="{StaticResource T.Sub}" TextWrapping="Wrap" Margin="0,4,0,0" />
                     <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[robot]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>
@@ -157,7 +157,7 @@
                         <Button Content="펜 올림/내림" Style="{StaticResource Act}" CommandParameter="plotter:pen" />
                         <Button Content="시험 점 찍기" Style="{StaticResource Act}" CommandParameter="plotter:testDot" />
                     </UniformGrid>
-                    <TextBlock Style="{StaticResource State}" FontFamily="{StaticResource F.Num}" Text="{Binding Store.Equip[plotter].Status}" />
+                    <TextBlock Style="{StaticResource State}" FontFamily="{StaticResource F.Num}" Text="{Binding Store.Equip[plotter].DisplayStatus, Mode=OneWay}" />
                     <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[plotter]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>
             </Border>
@@ -171,17 +171,17 @@
                     <UniformGrid Columns="3" Height="74" Margin="0,0,0,8">
                         <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="0,0,6,0" ToolTip="{Binding CameraTodo}">
                             <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
-                                <Run Text="CAM1" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam1].Status, Mode=OneWay}" />
+                                <Run Text="CAM1" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam1].DisplayStatus, Mode=OneWay}" />
                             </TextBlock>
                         </Border>
                         <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="3,0,3,0" ToolTip="{Binding CameraTodo}">
                             <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
-                                <Run Text="CAM2" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam2].Status, Mode=OneWay}" />
+                                <Run Text="CAM2" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam2].DisplayStatus, Mode=OneWay}" />
                             </TextBlock>
                         </Border>
                         <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="6,0,0,0" ToolTip="{Binding CameraTodo}">
                             <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
-                                <Run Text="CAM3" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam3].Status, Mode=OneWay}" />
+                                <Run Text="CAM3" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam3].DisplayStatus, Mode=OneWay}" />
                             </TextBlock>
                         </Border>
                     </UniformGrid>
@@ -200,8 +200,8 @@
                         <Button Content="도크 A 교환" Style="{StaticResource Act}" CommandParameter="agv:swapA" />
                         <Button Content="도크 B 교환" Style="{StaticResource Act}" CommandParameter="agv:swapB" />
                     </UniformGrid>
-                    <TextBlock Style="{StaticResource State}"><Run Text="AGV:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[agv].Status, Mode=OneWay}" /></TextBlock>
-                    <TextBlock Style="{StaticResource State}"><Run Text="팔레트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[pallets].Status, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="AGV:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[agv].DisplayStatus, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}"><Run Text="팔레트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[pallets].DisplayStatus, Mode=OneWay}" /></TextBlock>
                     <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[agv]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>
             </Border>

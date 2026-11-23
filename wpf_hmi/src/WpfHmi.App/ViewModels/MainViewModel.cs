@@ -42,6 +42,8 @@ public sealed partial class MainViewModel : PageViewModel
         WaferCells = DieCell.From(null);
         if (_store.Equip.TryGetValue("mainbelt", out var belt)) belt.PropertyChanged += (_, _) => UpdateBelt();
         UpdateBelt();
+        if (_store.Equip.TryGetValue("feeder", out var feeder)) feeder.PropertyChanged += (_, _) => UpdateMagazine();
+        UpdateMagazine();
         EventsView = new ListCollectionView(_store.Events) { Filter = o => !OnlyAlarms || o is EventRow { Tone: not Tone.Neutral } };
     }
 
@@ -66,7 +68,7 @@ public sealed partial class MainViewModel : PageViewModel
     [ObservableProperty] private string _palletAText = "팔레트 A";
     [ObservableProperty] private string _palletBText = "팔레트 B";
     [ObservableProperty] private string _binText = "-";
-    [ObservableProperty] private string _magazineText = "-";
+    [ObservableProperty] private string _magazineText = DisplayText.UnknownStateText;
     [ObservableProperty] private string _beltText = "주 벨트";
 
     // ---------- 최근 검사 ----------
@@ -241,7 +243,7 @@ public sealed partial class MainViewModel : PageViewModel
         var s = _store.State;
         if (s is null) return;
         _uptime.Value = FormatUptime(s.UptimeSec);
-        MagazineText = _store.Equip.TryGetValue("feeder", out var f) ? f.Status : "-";
+        UpdateMagazine();
         StartRunCommand.NotifyCanExecuteChanged();
         PauseCommand.NotifyCanExecuteChanged();
         DrainCommand.NotifyCanExecuteChanged();
@@ -251,6 +253,10 @@ public sealed partial class MainViewModel : PageViewModel
         OnPropertyChanged(nameof(StartLotButtonText));
         StartLotCommand.NotifyCanExecuteChanged();
     }
+
+    /// <summary>탄창 표시 = line/equip/feeder. 못 받았으면(R1 끊김 포함) 예전 값 대신 "상태 미확인" (R7-05, EquipItem.DisplayStatus).</summary>
+    private void UpdateMagazine()
+        => MagazineText = _store.Equip.TryGetValue("feeder", out var f) ? f.DisplayStatus : DisplayText.UnknownStateText;
 
     /// <summary>
     /// 주 벨트 문구 = line/equip/mainbelt (라인 상태 RUN과 따로 — 실제 출력 상태).
