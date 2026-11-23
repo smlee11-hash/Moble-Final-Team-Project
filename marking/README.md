@@ -19,6 +19,8 @@ py -3.12 -m venv .venv
 3. 다시 실행한 뒤 같은 장치와 원점 기준을 확인하고 **저장한 설정 불러오기**를 누른다. 실물 설정 파일은 `%LOCALAPPDATA%\CAM2 Auto Marker\alignment.json`에 저장된다.
 4. 펜이 떠 있고 이동 경로가 비었는지 확인한 뒤 **R1 · MQTT** 탭에서 팀 브로커에 연결하고 **R1 자동 운전 켜기**를 누른다. 같은 원판의 정지를 CAM2가 확인한 뒤 R1의 마킹 요청을 처리한다. [좌표 설정과 R1 운전 안내](docs/CAM2_자동마킹_사용법.md)
 
+플로터의 COM 포트가 보이지 않으면 [Windows USB 드라이버 설치](docs/플로터_USB_드라이버.md)를 확인한다.
+
 ### Windows 실행 파일 빌드
 
 `marking`에서 다음 명령을 실행하면 `dist\CAM2_XY_Alignment\CAM2_XY_Alignment.exe`가 만들어진다. 배포할 때는 같은 폴더의 실행 파일과 라이브러리를 함께 전달한다.
