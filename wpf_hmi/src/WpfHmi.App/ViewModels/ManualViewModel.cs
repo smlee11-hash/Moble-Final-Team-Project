@@ -37,6 +37,8 @@ public sealed partial class ManualViewModel : PageViewModel
         SelectedPose = Poses.FirstOrDefault();
         foreach (var card in CardOf.Values.Distinct()) Logs[card] = [];
         _store.PropertyChanged += OnStoreChanged;
+        if (_store.Equip.TryGetValue("mainbelt", out var belt))
+            belt.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EquipItem.Received)) BeltToggleCommand.NotifyCanExecuteChanged(); };
         UpdateMode();
     }
 
@@ -139,8 +141,13 @@ public sealed partial class ManualViewModel : PageViewModel
         while (log.Count > 3) log.RemoveAt(log.Count - 1);
     }
 
-    /// <summary>주 벨트 운전/정지 한 버튼: 지금 돌면 정지, 서 있으면 운전.</summary>
-    [RelayCommand(CanExecute = nameof(IsManual))]
+    /// <summary>
+    /// 주 벨트 운전/정지 한 버튼: 지금 돌면 정지, 서 있으면 운전.
+    /// R7-05: mainbelt 상태를 못 받았으면(R1 끊김·처음) 켤지 끌지 정할 수 없으므로 막는다.
+    /// </summary>
+    private bool CanBeltToggle() => IsManual && _store.Equip.TryGetValue("mainbelt", out var b) && b.Received;
+
+    [RelayCommand(CanExecute = nameof(CanBeltToggle))]
     private void BeltToggle()
         => Send("mainbelt", _store.Equip.TryGetValue("mainbelt", out var b) && b.State == EquipState.Run ? "stop" : "run", null);
 

@@ -161,4 +161,81 @@ public class RunBeltTests
         rig.Source.R1Link(false);
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
     }
+
+    // ---------- R7-05: R1 끊김 때 설비 표시는 "상태 미확인" ----------
+
+    [Fact]
+    public void R7_05_받은_설비는_원래_값_R1_끊기면_미확인_회색_복귀_뒤_새_값까지_유지()
+    {
+        var rig = new Rig();
+        rig.Source.Push(new EquipMessage(new EquipStatus("gate", EquipState.Down, "서보 오류")));
+        var gate = rig.Store.Equip["gate"];
+        Assert.Equal(Tone.Alarm, gate.DisplayTone);
+        Assert.Equal("서보 오류", gate.DisplayStatus);
+
+        rig.Source.R1Link(false);
+        Assert.Equal(Tone.Neutral, gate.DisplayTone);                                    // 예전 빨강이 남지 않음
+        Assert.Equal("상태 미확인", gate.DisplayStatus);
+        Assert.Equal(Tone.Alarm, gate.Tone);                                             // 원래 값은 그대로
+        Assert.Equal("서보 오류", gate.Status);
+
+        rig.Source.R1Link(true);
+        Assert.Equal("상태 미확인", gate.DisplayStatus);                                 // 새 값 받기 전까지
+        Assert.Equal(Tone.Neutral, gate.DisplayTone);
+        rig.Source.Push(new EquipMessage(new EquipStatus("gate", EquipState.Idle, "닫힘")));
+        Assert.Equal("닫힘", gate.DisplayStatus);
+        Assert.Equal(Tone.Neutral, gate.DisplayTone);
+    }
+
+    [Fact]
+    public void R7_05_메인_공급과_마킹_표시는_R1_끊기면_상태_미확인()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Running);
+        rig.Source.Push(new EquipMessage(new EquipStatus("feeder", EquipState.Run, "탄창 5/10")));
+        rig.Source.Push(new EquipMessage(new EquipStatus("marking", EquipState.Run, "마킹 중")));
+        Assert.Equal("탄창 5/10", rig.Main.MagazineText);
+        Assert.Equal("마킹 중", rig.Store.Equip["marking"].DisplayStatus);
+
+        rig.Source.R1Link(false);
+        Assert.Equal("상태 미확인", rig.Main.MagazineText);
+        Assert.Equal("상태 미확인", rig.Store.Equip["marking"].DisplayStatus);
+    }
+
+    [Fact]
+    public void R7_05_수동_주_벨트_버튼은_벨트_상태를_못_받으면_막힘()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Paused, ControlMode.Manual);
+        Assert.False(rig.Manual.BeltToggleCommand.CanExecute(null));                     // 아직 mainbelt 없음
+
+        var changed = 0;
+        rig.Manual.BeltToggleCommand.CanExecuteChanged += (_, _) => changed++;
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
+        Assert.True(rig.Manual.BeltToggleCommand.CanExecute(null));
+        Assert.True(changed > 0);                                                        // 버튼이 바로 다시 판정됨
+
+        rig.Source.R1Link(false);
+        Assert.False(rig.Manual.BeltToggleCommand.CanExecute(null));                     // 예전 상태로 반대 명령을 보내지 않음
+
+        rig.Source.R1Link(true);
+        Assert.False(rig.Manual.BeltToggleCommand.CanExecute(null));                     // 새 mainbelt 전까지
+        rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
+        Assert.True(rig.Manual.BeltToggleCommand.CanExecute(null));
+        rig.Manual.BeltToggleCommand.Execute(null);
+        Assert.Equal("run", rig.Source.Sent[^1].Args!["action"]);
+    }
+
+    [Fact]
+    public void R7_05_처음_시작하면_흐름_띠_칸은_상태_미확인()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        Assert.All(shell.FlowNodes, n =>
+        {
+            Assert.Equal("상태 미확인", n.Equip.DisplayStatus);
+            Assert.Equal(Tone.Neutral, n.Equip.DisplayTone);
+        });
+        Assert.Equal("상태 미확인", rig.Main.MagazineText);
+    }
 }

@@ -187,14 +187,14 @@
                                 <TextBlock DockPanel.Dock="Left" Text="▶" Foreground="{StaticResource B.Equip}" FontSize="11"
                                            VerticalAlignment="Center" Width="14" TextAlignment="Center" x:Name="arrow" />
                                 <Border Style="{StaticResource FlowNode}" MinWidth="0"
-                                        Background="{Binding Equip.Tone, Converter={StaticResource BgBrush}}"
-                                        BorderBrush="{Binding Equip.Tone, Converter={StaticResource BorderBrush}}">
+                                        Background="{Binding Equip.DisplayTone, Converter={StaticResource BgBrush}}"
+                                        BorderBrush="{Binding Equip.DisplayTone, Converter={StaticResource BorderBrush}}">
                                     <StackPanel>
                                         <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Text="{Binding Name}"
                                                    TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Style="{StaticResource T.Base}" FontSize="13" Text="{Binding Equip.Status}"
-                                                   Foreground="{Binding Equip.Tone, Converter={StaticResource FgBrush}}"
-                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Equip.Status}" />
+                                        <TextBlock Style="{StaticResource T.Base}" FontSize="13" Text="{Binding Equip.DisplayStatus}"
+                                                   Foreground="{Binding Equip.DisplayTone, Converter={StaticResource FgBrush}}"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Equip.DisplayStatus}" />
                                     </StackPanel>
                                 </Border>
                             </DockPanel>

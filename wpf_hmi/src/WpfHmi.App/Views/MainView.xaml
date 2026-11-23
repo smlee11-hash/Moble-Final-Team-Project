@@ -243,7 +243,7 @@
                                     <Run Text="최근 NG" FontWeight="Bold" Foreground="{StaticResource B.Ng}" /> <Run Text="{Binding LastNgText, Mode=OneWay}" />
                                 </TextBlock>
                                 <TextBlock Style="{StaticResource T.Sub}" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis">
-                                    <Run Text="마킹:" /> <Run Text="{Binding Store.Equip[marking].Status, Mode=OneWay}" Foreground="{StaticResource B.Text}" />
+                                    <Run Text="마킹:" /> <Run Text="{Binding Store.Equip[marking].DisplayStatus, Mode=OneWay}" Foreground="{StaticResource B.Text}" />
                                 </TextBlock>
                             </StackPanel>
                         </Border>
