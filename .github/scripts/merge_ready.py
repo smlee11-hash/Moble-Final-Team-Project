@@ -76,6 +76,14 @@ def make_plan(paths, cpp_available=False):
     }
 
 
+def cam1_cpp_available(project=Path(".")):
+    folder = project / "inspection" / "cpp_pass_lab"
+    has_build = (folder / "build.bat").is_file()
+    if not has_build and any(folder.glob("*.cpp")):
+        raise RuntimeError("CAM1 C++ 소스에 필요한 build.bat를 찾을 수 없습니다.")
+    return has_build
+
+
 def git(*args):
     return subprocess.check_output(("git", *args))
 
@@ -85,10 +93,12 @@ def write_plan():
     parents = git("rev-list", "--parents", "-n", "1", "HEAD").decode().split()
     if parents != [merge, base, head]:
         raise RuntimeError("검사본의 부모 커밋이 PR의 main·head와 일치하지 않습니다.")
-    git("diff", "--check", base, merge, "--")
+    subprocess.run(("git", "diff", "--check", base, merge, "--"), check=True)
     changes = git("diff", "--name-only", "--no-renames", "-z", base, merge, "--")
     paths = [os.fsdecode(path) for path in changes.split(b"\0") if path]
-    plan = make_plan(paths, Path("inspection/cpp_pass_lab/build.bat").is_file())
+    plan = make_plan(paths)
+    if "inspection" in plan["suites"]:
+        plan["cpp"] = cam1_cpp_available()
     plan.update(base=base, head=head, merge=merge)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print("plan=" + json.dumps(plan, ensure_ascii=True, separators=(",", ":")), file=output)

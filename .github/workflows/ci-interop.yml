@@ -26,4 +26,3 @@ jobs:
 
       - name: 루프백 MQTT·임시 SQLite 연동 시험
         run: dotnet test tests/merge_readiness/interop/Interop.Tests.csproj
-

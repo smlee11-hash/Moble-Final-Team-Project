@@ -1,6 +1,8 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from merge_ready import evaluate, make_plan
+from merge_ready import cam1_cpp_available, evaluate, make_plan
 
 
 class MergeReadinessTests(unittest.TestCase):
@@ -23,6 +25,18 @@ class MergeReadinessTests(unittest.TestCase):
                 self.assertEqual(set(make_plan([path], cpp_available=True)["suites"]), expected)
         self.assertTrue(make_plan(["inspection/r3/mqtt_service.py"], cpp_available=True)["cpp"])
         self.assertFalse(make_plan(["wpf_hmi/src/WpfHmi.App/Main.cs"], cpp_available=True)["cpp"])
+
+    def test_cpp_source_requires_its_build_script(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory)
+            folder = project / "inspection" / "cpp_pass_lab"
+            self.assertFalse(cam1_cpp_available(project))
+            folder.mkdir(parents=True)
+            (folder / "pass_controller.cpp").touch()
+            with self.assertRaises(RuntimeError):
+                cam1_cpp_available(project)
+            (folder / "build.bat").touch()
+            self.assertTrue(cam1_cpp_available(project))
 
     def test_pr_reports_skipped_selected_suite_and_moved_main(self):
         plan = {**make_plan(["firmware/arduino/test.ino"]), "base": "base", "head": "head"}
