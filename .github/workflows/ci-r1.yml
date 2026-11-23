@@ -4,15 +4,7 @@
 name: CI R1
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'line_controller/**'
-      - 'tests/line_integration/**'
-      - 'contracts/**'
-      - '.github/workflows/ci-r1.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -28,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-r1-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

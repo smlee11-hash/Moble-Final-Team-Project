@@ -3,14 +3,7 @@
 name: CI MES
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'mes/**'
-      - 'agv/dispatcher/**'
-      - '.github/workflows/ci-mes.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -25,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-mes-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

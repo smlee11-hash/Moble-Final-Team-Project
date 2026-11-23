@@ -2,14 +2,7 @@
 name: CI WPF
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'wpf_hmi/**'
-      - 'contracts/**'
-      - '.github/workflows/ci-wpf.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -24,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-wpf-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

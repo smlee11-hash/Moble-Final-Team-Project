@@ -1,0 +1,102 @@
+name: PR 병합 준비
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: merge-readiness-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: PR 변경 범위와 시험본
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: 검사 선택과 시험본 확인
+        id: plan
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -m unittest discover -s .github/scripts -p test_merge_ready.py
+          python3 .github/scripts/merge_ready.py plan
+
+  r1:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'r1') }}
+    uses: ./.github/workflows/ci-r1.yml
+
+  r2:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'r2') }}
+    uses: ./.github/workflows/ci-r2.yml
+
+  inspection:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'inspection') }}
+    uses: ./.github/workflows/ci-inspection.yml
+    with:
+      run_cpp: ${{ fromJSON(needs.scope.outputs.plan).cpp }}
+
+  robot:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'robot') }}
+    uses: ./.github/workflows/ci-robot.yml
+
+  marking:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'marking') }}
+    uses: ./.github/workflows/ci-marking.yml
+
+  mes:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'mes') }}
+    uses: ./.github/workflows/ci-mes.yml
+
+  agv:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'agv') }}
+    uses: ./.github/workflows/ci-agv.yml
+
+  wpf:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'wpf') }}
+    uses: ./.github/workflows/ci-wpf.yml
+
+  interop:
+    needs: scope
+    if: ${{ needs.scope.result == 'success' && contains(fromJSON(needs.scope.outputs.plan).suites, 'interop') }}
+    uses: ./.github/workflows/ci-interop.yml
+
+  gate:
+    name: 병합 준비
+    if: ${{ always() }}
+    needs: [scope, r1, r2, inspection, robot, marking, mes, agv, wpf, interop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 검사 결과와 현재 커밋 대조
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NEEDS_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          CURRENT_BASE="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          CURRENT_HEAD="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')"
+          export CURRENT_BASE CURRENT_HEAD
+          python3 .github/scripts/merge_ready.py report

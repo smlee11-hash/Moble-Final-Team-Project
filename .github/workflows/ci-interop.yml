@@ -1,0 +1,29 @@
+name: CI R1·MES 연동
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  r1-mes:
+    name: R1·MES 보류 및 회수 연동
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: 루프백 MQTT·임시 SQLite 연동 시험
+        run: dotnet test tests/merge_readiness/interop/Interop.Tests.csproj
+

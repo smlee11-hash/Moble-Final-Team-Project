@@ -1,14 +1,7 @@
 name: CI AGV Python
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'agv/agv_remote.py'
-      - 'agv/agv_remote.html'
-      - '.github/workflows/ci-agv.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -23,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-agv-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

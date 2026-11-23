@@ -1,14 +1,7 @@
 name: CI 마킹
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'marking/**'
-      - 'pytest.ini'
-      - '.github/workflows/ci-marking.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -23,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-marking-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -76,7 +69,7 @@ jobs:
           cache: pip
           cache-dependency-path: marking/requirements.txt
 
-      # 설치_실행.cmd와 같은 Python 선택. 화면과 장비는 시작하지 않는다.
+      # 설치_실행.cmd와 같은 Python 선택. CAM2 검사는 오프스크린 가상 장치를 사용한다.
       - name: 새 가상환경에 설치하고 모듈 불러오기
         shell: pwsh
         working-directory: marking
@@ -88,3 +81,6 @@ jobs:
           $python = Join-Path $venv 'Scripts\python.exe'
           & $python -m pip install -r requirements.txt
           & $python -c "import main, mqtt_virtual"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $output = Join-Path $env:RUNNER_TEMP 'cam2-self-test'
+          & $python cam2/align_test.py --self-test $output

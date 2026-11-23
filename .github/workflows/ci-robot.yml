@@ -5,14 +5,7 @@
 name: CI 로봇
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'robot_teach/**'
-      - 'pytest.ini'
-      - '.github/workflows/ci-robot.yml'
-      - '!**/*.md'
-      - '!**/docs/**'
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -27,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-robot-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

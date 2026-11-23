@@ -1,0 +1,43 @@
+name: CI R2 Arduino
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/arduino/**'
+      - 'tests/merge_readiness/arduino/**'
+      - '.github/workflows/ci-r2.yml'
+      - '!**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  r2:
+    name: Arduino UNO 빌드·밀대 시험
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: "1.4.1"
+
+      - name: Arduino UNO 빌드
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.8
+          for sketch in R2_Main_Actuator_Test R2_Main_Only_Test R2_Actuator_Time_Test; do
+            arduino-cli compile --fqbn arduino:avr:uno "firmware/arduino/$sketch"
+          done
+
+      - name: 밀대 타이밍과 정지 동작 시험
+        run: |
+          test_dir=tests/merge_readiness/arduino
+          g++ -std=c++17 -Wall -Wextra -Werror -I "$test_dir" "$test_dir/r2_actuator_test.cpp" -o "$RUNNER_TEMP/r2-actuator-test"
+          "$RUNNER_TEMP/r2-actuator-test"
