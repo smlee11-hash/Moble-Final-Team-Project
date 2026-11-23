@@ -302,7 +302,7 @@ class PlotterTests(unittest.TestCase):
             self.assertEqual(plotter.test_pen_z(0)['MPos'],[0,0,0])
             gcode=[line for line in serial.writes if line.startswith(b'G')]
             self.assertEqual(gcode,[code for z in ('-1','-1.5','-1','0')
-                                   for code in (b'G21 G90\n',f'G53 G1 Z{z} F60\n'.encode())])
+                                   for code in (b'G21 G90 G94\n',f'G53 G1 Z{z} F60\n'.encode())])
         finally:plotter.close()
     def test_manual_xy_jog_is_relative_and_stops_on_switch(self):
         serial=Emulator();serial.xy=[2.0,2.0]

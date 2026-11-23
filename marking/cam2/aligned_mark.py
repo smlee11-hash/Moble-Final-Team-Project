@@ -30,6 +30,7 @@ def move_z(plotter, height, wco):
     machine = height + wco[2]
     if plotter.simulated:
         return plotter.test_pen_z(machine)
+    plotter.send('G21 G90 G94')
     plotter.send(f'G53 G1 Z{machine:.3f} F60')
     deadline = time.monotonic() + abs(current[2] - height) + 4
     while time.monotonic() < deadline:

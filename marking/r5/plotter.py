@@ -446,7 +446,7 @@ class SerialPlotter:
             raise MotionError(f'기계 Z 목표를 {lower:g}~{upper:g} mm 안에서 지정하세요.')
         if abs(position[2]-target)>1.001:
             raise MotionError(f'현재 기계 Z는 {position[2]:g} mm입니다. 한 번에 1 mm 이내로 움직이세요.')
-        self.send('G21 G90')
+        self.send('G21 G90 G94')
         try:
             self.send(f'G53 G1 Z{target:g} F60')
             status=self.idle(timeout=4,reject_active_pins=True)
