@@ -91,6 +91,39 @@ def _send_recipe(service, client, payload, *, retain=False):
     service.drain()
 
 
+def _state(service, client, cmd_id):
+    _send_recipe(service, client, {"cmdId": cmd_id, "cmd": "STATE?"})
+    topic, reply = client.sent[-1]
+    assert topic == REPLY_TOPIC and reply["cmdId"] == cmd_id and reply["type"] == "STATE"
+    return reply
+
+
+def _recipe_identity(state):
+    return state["lotNo"], state["recipeId"], state["recipeVersion"]
+
+
+def test_state_reports_applied_recipe_and_resets_metadata_on_restart(tmp_path):
+    service, client = _service(tmp_path)
+    first = _recipe()
+    _send_recipe(service, client, first)
+    service.coordinator.observe_frame(now=time.monotonic())
+    before = _state(service, client, "before-restart")
+    assert before["ready"] is True and before["zoneEmpty"] is True
+    assert before["lastPassSeq"] == 0 and before["lastFrameAt"] is not None
+    assert _recipe_identity(before) == ("L-002", 1, 3)
+
+    restarted, client = _service(tmp_path)
+    after = _state(restarted, client, "after-restart")
+    assert after["sessionId"] != before["sessionId"]
+    assert after["ready"] is False and after["lastFrameAt"] is None and after["lastPassSeq"] == 0
+    assert _recipe_identity(after) == (None, None, None)
+    assert restarted.camera.inspector.cfg["judge"]["open_px"] == 3
+    _send_recipe(restarted, client, {**first, "cmdId": "reapply"})
+    assert client.sent[-1][1]["status"] == "DONE"
+    assert _recipe_identity(_state(restarted, client, "after-reapply")) == ("L-002", 1, 3)
+    assert restarted.camera.inspector.cfg["judge"]["open_px"] == 7
+
+
 def test_apply_recipe_used_on_first_disc_and_old_retry_does_not_override_new_lot(tmp_path, monkeypatch):
     service, client = _service(tmp_path)
     original = service.camera.inspector
@@ -143,6 +176,13 @@ def test_apply_recipe_used_on_first_disc_and_old_retry_does_not_override_new_lot
     _send_recipe(service, client, first)
     assert client.sent[-1] == (REPLY_TOPIC, done)
     assert service.camera.inspector is new
+    assert _recipe_identity(_state(service, client, "after-old-retry")) == ("L-003", 1, 4)
+
+    _send_recipe(service, client, {**first, "cmdId": "restore-old-lot"})
+    assert client.sent[-1] == (REPLY_TOPIC, {**done, "cmdId": "restore-old-lot"})
+    assert _recipe_identity(_state(service, client, "after-restore")) == ("L-002", 1, 3)
+    assert service.camera.inspector.cfg["judge"]["open_px"] == 7
+    assert service.camera.inspector.cfg["judge"]["min_defect_area_mm2"] == 0.30
 
 
 @pytest.mark.parametrize("overrides,reason", [
@@ -302,3 +342,80 @@ def test_buffer_overrun_cannot_mix_two_discs_in_one_pass(tmp_path):
     event, = [e for topic, e in client.sent if topic == EVENT_TOPIC]
     assert event["reason"] == "CAPTURE_TIMEOUT"
     assert service.coordinator.aggregator.last_audit["frameSummary"]["received"] == 1
+
+
+@pytest.mark.parametrize("cpp_pass", [
+    False, pytest.param(True, marks=pytest.mark.skipif(
+        os.name != "nt" or not _DLL.is_file(), reason="build the optional CAM1 C++ DLL first")),
+])
+def test_snap_test_uses_new_frame_and_keeps_test_disc_out_of_production(tmp_path, monkeypatch, cpp_pass):
+    service, client = _service(tmp_path, cpp_pass=cpp_pass)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    full, _ = render_frame(4, dict(load_samples())[4], Conditions())
+    empty = np.zeros_like(full)
+    now = time.monotonic()
+    monkeypatch.setattr("inspection.r3.mqtt_service.time", SimpleNamespace(monotonic=lambda: now))
+    request = {"cmdId": "snap-1", "cmd": "SNAP_TEST"}
+    ack = (REPLY_TOPIC, {"cmdId": "snap-1", "status": "ACK"})
+    done = (REPLY_TOPIC, {"cmdId": "snap-1", "status": "DONE", "result": {
+        "discNo": 4, "verdict": "NG", "dies": {"D1": "NG", "D2": "OK", "D3": "OK", "D4": "OK"},
+    }})
+
+    _send_recipe(service, client, request, retain=True)
+    assert client.sent == []
+    _send_recipe(service, client, request)
+    source._store(Frame(full, now - 0.01, 0))
+    service.step(source)
+    assert client.sent == [ack]
+    _send_recipe(service, client, request)
+    assert client.sent[-1] == ack
+    _send_recipe(service, client, _recipe("during-snap"))
+    assert client.sent[-1][1]["reason"] == "ZONE_BUSY"
+
+    for index, image in enumerate([full] * 8, start=1):
+        now += 0.03
+        source._store(Frame(image, now, index))
+        service.step(source)
+    assert client.sent[-1] == done
+    held = _state(service, client, "test-disc-in-view")
+    assert held["zoneEmpty"] is False and held["lastPassSeq"] == 0
+    assert not list(tmp_path.iterdir())
+    assert all(topic != EVENT_TOPIC for topic, _ in client.sent)
+    _send_recipe(service, client, request)
+    assert client.sent[-1] == done
+    _send_recipe(service, client, _recipe("snap-1"))
+    assert client.sent[-1][1]["reason"] == "CMD_ID_CONFLICT"
+
+    for index, image in enumerate([empty] * 3 + [full] * 7, start=9):
+        now += 0.03
+        source._store(Frame(image, now, index))
+        service.step(source)
+        if index in (10, 11):
+            assert _state(service, client, f"exit-{index}")["zoneEmpty"] is (index == 11)
+        if index == 12:
+            _send_recipe(service, client, {**request, "cmdId": "snap-during-pass"})
+            assert client.sent[-1][1]["reason"] == "ZONE_BUSY"
+    event, = [event for topic, event in client.sent if topic == EVENT_TOPIC]
+    assert event["discNo"] == 4 and event["passSeq"] == 1
+
+
+@pytest.mark.parametrize("still_receiving,reason", [(False, "CAM1_STALE"), (True, "NO_FIDUCIAL")])
+def test_snap_test_reports_camera_loss_or_missing_marker(tmp_path, monkeypatch, still_receiving, reason):
+    service, client = _service(tmp_path)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    now = time.monotonic()
+    monkeypatch.setattr("inspection.r3.mqtt_service.time", SimpleNamespace(monotonic=lambda: now))
+    request = {"cmdId": "snap-empty", "cmd": "SNAP_TEST"}
+    _send_recipe(service, client, request)
+    empty = np.zeros((96, 96), dtype=np.uint8)
+    if still_receiving:
+        source._store(Frame(empty, now, 0))
+        service.step(source)
+
+    now += service.camera.capture_timeout_s + 0.01
+    if still_receiving:
+        source._store(Frame(empty, now, 1))
+    service.step(source)
+    assert client.sent[-1] == (REPLY_TOPIC, {"cmdId": "snap-empty", "status": "ERR", "reason": reason})
+    assert _state(service, client, "after-test")["lastPassSeq"] == 0
+    assert all(topic != EVENT_TOPIC for topic, _ in client.sent)

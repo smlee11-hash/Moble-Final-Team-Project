@@ -92,9 +92,11 @@ inspection\.venv\Scripts\python.exe -m inspection.r3.mqtt_service --camera 0 --c
 
 CAM1 화면에 원판을 한 장씩 통과시킨다. 첫 7장의 합의가 부족하면 같은 원판에서 최대 7장을 더 받는다. 기본 촬영 제한은 2초이며 `r3.capture_timeout_s`로 조정할 수 있다. 원판이 이탈하거나 제한에 도달하면 모은 프레임으로 결과를 확정한다. 목표 장수에 못 미치면 `CAPTURE_TIMEOUT`, 영상이 중단되면 `CAM1_STALE` 사유로 `INSPECT_FAIL` 한 건을 보낸다.
 
-`line/r3/cmd`의 `STATE?`에는 `line/r3/reply`로 응답한다. `ready`는 CAM1 프레임 최신성이다. `zoneEmpty`는 검사 종료 뒤에도 원판 이탈이 확인될 때까지 `false`다. 최종 결과는 `line/r3/event`로 발행하고 JSONL에도 저장한다. R1은 QoS 1 재전달을 고려해 `inspectionId`로 중복을 제거한다.
+`line/r3/cmd`의 `STATE?`에는 `line/r3/reply`로 응답한다. `ready`는 CAM1 프레임 최신성이다. `zoneEmpty`는 검사 종료 뒤에도 원판 이탈이 확인될 때까지 `false`다. 상태 응답에 현재 적용된 `lotNo`·`recipeId`·`recipeVersion`을 포함하며, 시작 YAML만 적용된 세션에서는 세 값이 모두 `null`이다. 최종 결과는 `line/r3/event`로 발행하고 JSONL에도 저장한다. R1은 QoS 1 재전달을 고려해 `inspectionId`로 중복을 제거한다.
 
-로트 착수 때 같은 명령 토픽으로 `APPLY_RECIPE`를 받는다. 검사 구역이 비어 있으면 새 설정을 검사기에 적용한 뒤 `DONE`을 응답한다. 다음 원판부터 새 기준으로 검사하며 적용한 로트·버전·검사 기준은 프레임별 기록의 `recipe`에 남긴다. [R1 연동 예시와 허용값](docs/협의/2026-11-20_R3_APPLY_RECIPE_회신.md)
+로트 착수 또는 복구 때 같은 명령 토픽으로 `APPLY_RECIPE`를 받는다. 검사 구역이 비어 있으면 요청한 설정을 검사기에 적용한 뒤 `DONE`을 응답한다. 다음 원판부터 적용한 기준으로 검사하며 로트·버전·검사 기준은 프레임별 기록의 `recipe`에 남긴다.
+
+수동 시험 촬영용 `SNAP_TEST`는 기준 마크가 보이는 새 프레임 한 장의 판정을 명령 응답으로 보낸다. 시험 원판을 넣기 전에 요청하며, 시험 원판이 이탈하면 자동 검사를 재개한다. [R1 상태·레시피 복구·수동 촬영 연동](docs/협의/2026-11-23_R3_CAM1_연동_회신.md)
 
 컨베이어에서 확인한 조건을 재현할 때는 로트 레시피의 `inspect.min_defect_mm2`와 `inspect.open_px`에 각각 0.30과 3을 사용한다. 실제 적용값은 감사 기록의 `recipe.inspect`에서 확인한다.
 

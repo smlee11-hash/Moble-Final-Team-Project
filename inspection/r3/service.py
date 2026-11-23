@@ -43,6 +43,7 @@ class R3Coordinator:
         """R1의 ``STATE?`` 요청을 R3 상태 응답으로 바꾼다."""
         if payload.get("cmd") != "STATE?":
             return None
+        recipe = self.active_recipe or {}
         return {
             "cmdId": payload.get("cmdId"),
             "type": "STATE",
@@ -51,6 +52,9 @@ class R3Coordinator:
             "lastFrameAt": self.last_frame_at,
             "sessionId": self.aggregator.session_id,
             "lastPassSeq": self.aggregator.last_pass_seq,
+            "lotNo": recipe.get("lotNo"),
+            "recipeId": recipe.get("recipeId"),
+            "recipeVersion": recipe.get("recipeVersion"),
         }
 
     def start_pass(self, *, source: str) -> dict:
