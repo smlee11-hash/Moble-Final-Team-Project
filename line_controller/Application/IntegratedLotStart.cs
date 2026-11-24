@@ -9,11 +9,18 @@ internal sealed partial class IntegratedLine
     private const string MesLotActivateTopic = "line/mes/lot/activate";
     private const string MesLotActivateResultTopic = "mes/line/lot/activate/result";
     private const string LotRecipeHoldState = "lot-recipe-hold";
-    private static readonly TimeSpan LotStartTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LotStartTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan MesActivationTimeout = TimeSpan.FromSeconds(10);
     private LotStart? _lotStart;
     private bool _lotRecipeUnconfirmed;
 
-    private sealed record LotRecipeHold(string TargetLotNo, MesLot? LastAppliedLot);
+    private sealed record LotRecipeHold(string TargetLotNo, MesLot? LastAppliedLot, LotActivation? Activation = null,
+        bool RestorePrevious = false);
+    private sealed record LotActivation(string CmdId, MesLot Lot);
+
+    private void SaveLotRecipeHold(string targetLotNo, LotActivation? activation = null, bool restorePrevious = false) =>
+        pendingMes.SaveLineState(LotRecipeHoldState, JsonSerializer.SerializeToElement(
+            new LotRecipeHold(targetLotNo, _appliedLot, activation, restorePrevious), LineMessageJson.Options));
 
     public void RestoreLotRecipeHold()
     {
@@ -21,10 +28,18 @@ internal sealed partial class IntegratedLine
             return;
         if (saved.Deserialize<LotRecipeHold>(LineMessageJson.Options) is not { TargetLotNo.Length: > 0 } hold)
             throw new InvalidDataException("저장된 레시피 운전 보류 상태를 확인할 수 없습니다.");
+        if (hold.Activation is { } attempt && (string.IsNullOrWhiteSpace(attempt.CmdId) ||
+            attempt.Lot is not { } target || target.Number != hold.TargetLotNo ||
+            target.Recipe.ValueKind != JsonValueKind.Object || target.Recipe.Int("id") is not > 0 || target.RecipeVersion <= 0))
+            throw new InvalidDataException("저장된 MES 활성화 요청을 확인할 수 없습니다.");
 
         // R1이 재시작돼도 장비에 적용된 값은 남아 있을 수 있다. MES 유지 메시지만으로는 RUN을 허용하지 않는다.
         _lotRecipeUnconfirmed = true;
         _appliedLot = hold.LastAppliedLot;
+        if (hold.Activation is { } activation)
+            _lotRecovery = new(activation);
+        else if (hold.RestorePrevious)
+            SchedulePreviousRecipeRestore(hold.TargetLotNo);
         log.Write("lot-recipe-hold-restored", new { targetLotNo = hold.TargetLotNo, lastAppliedLot = _appliedLot?.Number });
     }
 
@@ -36,20 +51,26 @@ internal sealed partial class IntegratedLine
         public int RecipeId { get; } = recipeId;
         public string? R3Id { get; set; } = r3Id;
         public string? R5Id { get; set; } = r5Id;
-        public bool ActivationRequested { get; set; }
+        public long? ActivationSentAt { get; set; }
+        public bool ActivationRequested => ActivationSentAt is not null;
         public bool MesConfirmed { get; set; }
         public long StartedAt { get; } = startedAt;
     }
 
     private void StartLot(string id, string? lotNumber, CancellationToken token)
     {
-        if (_lotStart is not null)
+        if (_lotStart is not null || ActiveRecipeApplying)
         {
             Reply(id, AckStatus.Err, "다른 로트의 착수를 확인 중입니다.");
             return;
         }
-        if (_state != RunState.Idle || _mainOn || _auxOn || _mainStopRequired || _auxStopRequired ||
-            _activeRobotCommand is not null || HasActiveWafer)
+        if (_lotRecovery is not null || _lotRollback is { Failure: null })
+        {
+            Reply(id, AckStatus.Err, LotRecoveryReason());
+            return;
+        }
+        if (_mode != ControlMode.Auto || _state != RunState.Idle || _mainOn || _auxOn || _mainStopRequired || _auxStopRequired ||
+            _activeRobotCommand is not null || HasActiveWafer || _unfinishedCycles.Count != 0)
         {
             Reply(id, AckStatus.Err, "기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요.");
             return;
@@ -69,12 +90,7 @@ internal sealed partial class IntegratedLine
             Reply(id, AckStatus.Err, "MES에 예약된 다음 로트의 레시피를 확인해 주세요.");
             return;
         }
-        if (lot.Recipe.Int("id") is not int recipeId || recipeId <= 0 ||
-            !lot.Recipe.TryGetProperty("belt_speed_mm_s", out var speed) || speed.ValueKind != JsonValueKind.Number ||
-            !speed.TryGetDouble(out double beltSpeed) || !double.IsFinite(beltSpeed) || beltSpeed <= 0 ||
-            !lot.Recipe.TryGetProperty("params", out var parameters) || parameters.ValueKind != JsonValueKind.Object ||
-            !parameters.TryGetProperty("inspect", out var inspect) || inspect.ValueKind != JsonValueKind.Object ||
-            parameters.Str("marking") is not { Length: > 0 } marking)
+        if (ReadDeviceRecipe(lot) is not { } recipe)
         {
             Reply(id, AckStatus.Err, "대기 로트의 벨트 속도·검사·마킹 설정을 확인하세요.");
             return;
@@ -87,30 +103,76 @@ internal sealed partial class IntegratedLine
             return;
         }
         // 응답을 못 받거나 R1이 종료돼도 장비가 이미 적용했을 수 있다. 첫 장비에 보내기 전에 운전 보류를 저장한다.
-        pendingMes.SaveLineState(LotRecipeHoldState,
-            JsonSerializer.SerializeToElement(new LotRecipeHold(lot.Number, _appliedLot), LineMessageJson.Options));
+        SaveLotRecipeHold(lot.Number, restorePrevious: true);
+        _lotRecovery = null;
+        _lotRollback = null;
         _lotRecipeUnconfirmed = true;
-        long startedAt = Stopwatch.GetTimestamp();
-        if (!r2.TryApplyRecipe(lot.Number, recipeId, lot.RecipeVersion, beltSpeed, token))
+        string r3Id = NewId(), r5Id = NewId();
+        _lotStart = new LotStart(id, lot, recipe.Id, r3Id, r5Id, Stopwatch.GetTimestamp());
+        if (!TryApplyR2Recipe(lot, recipe, token, LotStartTimeout - Stopwatch.GetElapsedTime(_lotStart.StartedAt)))
         {
-            Reply(id, AckStatus.Err, "R2의 대기 로트 또는 레시피 버전과 벨트 속도 적용을 확인해 주세요.");
+            if (!CheckLotStartTimeout())
+                FailLotStart("R2의 대기 로트 또는 레시피 버전과 벨트 속도 적용을 확인해 주세요.");
             return;
         }
 
         // R2 적용 뒤에도 CAM1·CAM2의 같은 요청 ID와 설정 버전을 확인해야 MES에 활성화를 요청한다.
-        string r3Id = NewId(), r5Id = NewId();
-        _lotStart = new LotStart(id, lot, recipeId, r3Id, r5Id, startedAt);
-        log.Write("r2-recipe-applied", new { lotNo = lot.Number, recipeVersion = lot.RecipeVersion, beltSpeed, connection = r2Address });
-        Send("line/r3/cmd", new { cmdId = r3Id, cmd = "APPLY_RECIPE", lotNo = lot.Number,
-            recipeId, recipeVersion = lot.RecipeVersion, @params = new { inspect } });
-        Send("line/r5/cmd", new { cmdId = r5Id, cmd = "APPLY_RECIPE", lotNo = lot.Number,
-            recipeId, recipeVersion = lot.RecipeVersion, @params = new { marking } });
+        if (!CheckLotStartTimeout())
+            ApplyCameraRecipes(lot, recipe, r3Id, r5Id);
+    }
+
+    private sealed record DeviceRecipe(int Id, double BeltSpeed, JsonElement Inspect, string Marking);
+
+    private static DeviceRecipe? ReadDeviceRecipe(MesLot lot) =>
+        lot.Recipe.Int("id") is int id && id > 0 &&
+        lot.Recipe.TryGetProperty("belt_speed_mm_s", out var speed) && speed.ValueKind == JsonValueKind.Number &&
+        speed.TryGetDouble(out double beltSpeed) && double.IsFinite(beltSpeed) && beltSpeed > 0 &&
+        lot.Recipe.TryGetProperty("params", out var parameters) && parameters.ValueKind == JsonValueKind.Object &&
+        parameters.TryGetProperty("inspect", out var inspect) && inspect.ValueKind == JsonValueKind.Object &&
+        parameters.Str("marking") is { Length: > 0 } marking
+            ? new DeviceRecipe(id, beltSpeed, inspect, marking) : null;
+
+    private bool TryApplyR2Recipe(MesLot lot, DeviceRecipe recipe, CancellationToken token, TimeSpan remaining)
+    {
+        try
+        {
+            if (remaining <= TimeSpan.Zero || !r2.TryApplyRecipe(lot.Number, recipe.Id, lot.RecipeVersion,
+                    recipe.BeltSpeed, token, remaining))
+                return false;
+            log.Write("r2-recipe-applied", new { lotNo = lot.Number, recipeVersion = lot.RecipeVersion,
+                beltSpeed = recipe.BeltSpeed, connection = r2Address });
+            return true;
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException)
+        {
+            log.Write("r2-recipe-unconfirmed", new { lotNo = lot.Number, reason = error.Message });
+            return false;
+        }
+    }
+
+    private void ApplyCameraRecipes(MesLot lot, DeviceRecipe recipe, string r3Id, string r5Id)
+    {
+        ApplyCameraRecipe("r3", lot, recipe, r3Id);
+        ApplyCameraRecipe("r5", lot, recipe, r5Id);
+    }
+
+    private void ApplyCameraRecipe(string device, MesLot lot, DeviceRecipe recipe, string cmdId)
+    {
+        object parameters = device == "r3" ? new { inspect = recipe.Inspect } : new { marking = recipe.Marking };
+        Send($"line/{device}/cmd", new { cmdId, cmd = "APPLY_RECIPE", lotNo = lot.Number,
+            recipeId = recipe.Id, recipeVersion = lot.RecipeVersion, @params = parameters });
     }
 
     private bool ReportLotStart(string topic, JsonElement body)
     {
-        if (_lotStart is not { } start || body.Str("cmdId") is not { } id)
+        if (body.Str("cmdId") is not { } id)
             return false;
+        CheckLotStartTimeout();
+        if (ReportPreviousRecipeRestore(topic, id, body) || ReportActiveRecipeApply(topic, id, body))
+            return true;
+        if (_lotStart is not { } start)
+            return topic == MesLotActivateResultTopic && ReportLotRecovery(id, body);
 
         if (topic == MesLotActivateResultTopic && start.ActivationRequested && id == start.CommandId)
         {
@@ -122,7 +184,8 @@ internal sealed partial class IntegratedLine
                 {
                     cmdId = id, lotNo = start.Lot.Number, reason = mesReason, pendingLotNo = body.Str("pendingLotNo"),
                 });
-                FailLotStart(MesLotErrorMessage(mesReason));
+                FailLotStart(MesLotErrorMessage(mesReason),
+                    activationRejected: !start.MesConfirmed && IsActivationRejection(mesReason));
             }
             else if (body.Str("status") == "DONE")
             {
@@ -161,12 +224,12 @@ internal sealed partial class IntegratedLine
             else start.R5Id = null;
             if (start.R3Id is null && start.R5Id is null)
             {
-                start.ActivationRequested = true;
-                Send(MesLotActivateTopic, new
-                {
-                    cmd = "ACTIVATE_LOT", cmdId = start.CommandId, lotNo = start.Lot.Number,
-                    recipeId = start.RecipeId, recipeVersion = start.Lot.RecipeVersion,
-                });
+                // MES가 DB를 갱신한 직후 R1이 종료돼도 동일한 요청 ID와 설정으로 결과를 대조한다.
+                var activation = new LotActivation(start.CommandId, start.Lot);
+                SaveLotRecipeHold(start.Lot.Number, activation);
+                _lotRecovery = new(activation);
+                start.ActivationSentAt = Stopwatch.GetTimestamp();
+                SendLotActivation(activation);
             }
         }
 
@@ -184,8 +247,14 @@ internal sealed partial class IntegratedLine
         _ => "MES에서 새 로트를 활성화하지 못했습니다. MES의 대기 로트와 레시피를 확인해 주세요.",
     };
 
+    private static bool IsActivationRejection(string? reason) =>
+        reason is "NO_PENDING_LOT" or "LOT_MISMATCH" or "RECIPE_MISMATCH" or "RECIPE_VERSION_MISMATCH"
+            or "MISSING_FIELD" or "UNKNOWN_CMD";
+
     private bool UpdateLotStartFromMes()
     {
+        if (CheckLotStartTimeout())
+            return false;
         if (_lotStart is not { } start)
             return false;
         if (!start.ActivationRequested && !SameLotRecipe(_reservedLot, start.Lot))
@@ -202,11 +271,8 @@ internal sealed partial class IntegratedLine
         if (!start.MesConfirmed || !SameLotRecipe(_latestMesLot, start.Lot))
             return false;
 
-        SetAppliedMesLot(start.Lot);
-        pendingMes.ClearLineState(LotRecipeHoldState);
         _lotStart = null;
-        _lotRecipeUnconfirmed = false;
-        Send(LineTopics.State, State, retain: true);
+        ConfirmAppliedLot(start.Lot);
         Reply(start.CommandId, AckStatus.Done);
         return true;
     }
@@ -215,20 +281,27 @@ internal sealed partial class IntegratedLine
         actual is not null && actual.Number == expected.Number && actual.RecipeVersion == expected.RecipeVersion &&
         actual.Recipe.Int("id") == expected.Recipe.Int("id");
 
-    private void CheckLotStartTimeout()
+    private bool CheckLotStartTimeout()
     {
-        if (_lotStart is { } start && Stopwatch.GetElapsedTime(start.StartedAt) >= LotStartTimeout)
-        {
-            string waiting = start.ActivationRequested ? "MES 로트 활성화" : "R3·R5 레시피 적용";
-            FailLotStart($"{waiting}를 제한 시간 안에 확인하지 못했습니다.");
-        }
+        if (_lotStart is not { } start)
+            return false;
+        bool wholeExpired = Stopwatch.GetElapsedTime(start.StartedAt) >= LotStartTimeout;
+        bool mesExpired = start.ActivationSentAt is long sentAt && Stopwatch.GetElapsedTime(sentAt) >= MesActivationTimeout;
+        if (!wholeExpired && !mesExpired)
+            return false;
+        FailLotStart(start.ActivationRequested
+            ? "MES 활성화 결과 미확인 · 기존 착수 요청과 현재 로트를 확인 중입니다."
+            : "장비 레시피 적용을 착수 제한 시간 안에 확인하지 못했습니다.");
+        return true;
     }
 
-    private void FailLotStart(string reason)
+    private void FailLotStart(string reason, bool activationRejected = false)
     {
-        string id = _lotStart!.CommandId;
+        var start = _lotStart!;
         _lotStart = null;
+        if (!start.ActivationRequested || activationRejected)
+            QueuePreviousRecipeRestore(start.Lot.Number);
         // 일부 장비가 새 설정을 이미 적용했을 수 있으므로 확인된 착수까지 RUN을 막는다.
-        Reply(id, AckStatus.Err, reason);
+        Reply(start.CommandId, AckStatus.Err, reason);
     }
 }

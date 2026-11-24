@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Moble.LineContracts;
 
@@ -7,12 +8,16 @@ internal sealed partial class IntegratedLine
 {
     private const string DockAccessRequestTopic = "agv/line/dock/request";
     private const string DockAccessReplyTopic = "line/agv/dock/reply";
+    private const int RestoredSwapQueryLimit = 3;
+    private static readonly TimeSpan RestoredSwapQueryInterval = TimeSpan.FromSeconds(5);
     private DockReservation? _dockReservation;
     private bool _dockPaused;
-    private bool _queryRestoredSwap;
+    private RestoredSwapQuery? _restoredSwapQuery;
+    private bool _restoredSwapTimedOut;
     private string? _swapDelayDetail;
 
     private sealed record DockReservation(string JobId, string Dock, string? GrantedRequestId);
+    private sealed record RestoredSwapQuery(int Sent, long LastSentAt);
 
     public void RestoreDockReservation()
     {
@@ -26,7 +31,33 @@ internal sealed partial class IntegratedLine
         _blockedDocks.Add(reservation.Dock);
         _swapJobs[reservation.Dock] = reservation.JobId;
         _dockPaused = true;
-        _queryRestoredSwap = true;
+        _restoredSwapQuery = new(0, 0);
+    }
+
+    private void PollRestoredSwap()
+    {
+        if (_restoredSwapQuery is not { } query || _dockReservation is not { } reservation ||
+            (query.Sent > 0 && Stopwatch.GetElapsedTime(query.LastSentAt) < RestoredSwapQueryInterval))
+            return;
+
+        if (query.Sent == RestoredSwapQueryLimit)
+        {
+            // 응답을 잃었다고 해서 빈 팔레트가 준비됐다고 판단할 수 없다. 기존 도크 예약은 유지한다.
+            _restoredSwapQuery = null;
+            _restoredSwapTimedOut = true;
+            log.Write("swap-recovery-timeout", new { reservation.JobId, reservation.Dock, attempts = query.Sent });
+            return;
+        }
+
+        // R6 배차에 저장된 교체 상태만 다시 묻는다. 새 작업을 만들거나 차량을 움직이는 명령은 보내지 않는다.
+        _restoredSwapQuery = new(query.Sent + 1, Stopwatch.GetTimestamp());
+        Send("line/mes/cmd", new { cmd = "SWAP_STATUS?", jobId = reservation.JobId, dock = reservation.Dock });
+    }
+
+    private void StopRestoredSwapQueries()
+    {
+        _restoredSwapQuery = null;
+        _restoredSwapTimedOut = false;
     }
 
     private void SaveDockReservation(DockReservation reservation)
@@ -45,7 +76,7 @@ internal sealed partial class IntegratedLine
         bool resume = body.IsTrue("resume");
         string? reason = null;
         if (_dockReservation is not { } current || current.JobId != jobId || current.Dock != dock ||
-            !_blockedDocks.Contains(dock) || _state is RunState.Alarm or RunState.EStop ||
+            !_blockedDocks.Contains(dock) || _state is RunState.Alarm or RunState.EStop || _discHold is not null || _resumeAfterRecheck ||
             (_dockPaused && (!resume || current.GrantedRequestId == requestId)) ||
             (resume && body.Str("dockPosition") is not ("OUTSIDE" or "INSIDE")) ||
             (body.Str("dockPosition") == "INSIDE" && current.GrantedRequestId is null))
@@ -72,7 +103,7 @@ internal sealed partial class IntegratedLine
         pendingMes.ClearLineState("dock-reservation");
         _dockReservation = null;
         _dockPaused = false;
-        _queryRestoredSwap = false;
+        StopRestoredSwapQueries();
         _swapDelayDetail = null;
         _swapJobs.Remove(dock);
         _swapStarted.Remove(dock);

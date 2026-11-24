@@ -1,0 +1,191 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Moble.LineContracts;
+
+namespace LineController;
+
+internal sealed partial class IntegratedLine
+{
+    private enum AppliedRecipeState { Unconfirmed, Unapplied, Mismatch, Matched }
+    private static readonly string[] RecipeDevices = ["r2", "r3", "r5"];
+    private readonly Dictionary<string, RecipeObservation> _recipeObservations = new(StringComparer.Ordinal);
+    private ActiveRecipeRepair? _activeRecipeRepair;
+    private bool _activeRecipeMesObserved;
+
+    private sealed record RecipeObservation(long RequestedAt, bool Reported, string? LotNo, int? RecipeId, int? Version);
+    private sealed record RecipeApplyRequest(string? CmdId, long SentAt);
+
+    private sealed class ActiveRecipeRepair(MesLot lot)
+    {
+        public MesLot Lot { get; } = lot;
+        public long StartedAt { get; } = Stopwatch.GetTimestamp();
+        public Dictionary<string, RecipeApplyRequest> Requests { get; } = new(StringComparer.Ordinal);
+        public string? Failure { get; set; }
+    }
+
+    private bool ActiveRecipeApplying => _activeRecipeRepair is { Failure: null };
+
+    private void ResetActiveRecipeObservations()
+    {
+        _recipeObservations.Clear();
+        _activeRecipeMesObserved = false;
+    }
+
+    private void ReportActiveRecipeSnapshot(string device, JsonElement body, bool operational, long requestedAt)
+    {
+        if (device is not ("r3" or "r5"))
+            return;
+        bool reported = operational && body.Str("status") != "ERR" &&
+            (body.TryGetProperty("lotNo", out var lot) && lot.ValueKind is JsonValueKind.String or JsonValueKind.Null) &&
+            IsRecipeNumberOrNull(body, "recipeId") && IsRecipeNumberOrNull(body, "recipeVersion");
+        _recipeObservations[device] = new(requestedAt, reported, body.Str("lotNo"), body.Int("recipeId"), body.Int("recipeVersion"));
+    }
+
+    private static bool IsRecipeNumberOrNull(JsonElement body, string name) =>
+        body.TryGetProperty(name, out var value) &&
+        (value.ValueKind == JsonValueKind.Null || value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _));
+
+    private AppliedRecipeState ActiveRecipeState(string device, MesLot lot)
+    {
+        if (!_recipeObservations.TryGetValue(device, out var sample) || !sample.Reported ||
+            Stopwatch.GetElapsedTime(sample.RequestedAt) >= DeviceReplyLifetime ||
+            (_activeRecipeRepair is { } repair && SameLotRecipe(repair.Lot, lot) &&
+                repair.Requests.TryGetValue(device, out var request) && sample.RequestedAt < request.SentAt))
+            return AppliedRecipeState.Unconfirmed;
+        if (sample is { LotNo: null, RecipeId: null, Version: null })
+            return AppliedRecipeState.Unapplied;
+        if (string.IsNullOrWhiteSpace(sample.LotNo) || sample.RecipeId is null or <= 0 || sample.Version is null or <= 0)
+            return AppliedRecipeState.Unconfirmed;
+        return MatchesActivationRecipe(lot, sample.LotNo, sample.RecipeId, sample.Version)
+            ? AppliedRecipeState.Matched : AppliedRecipeState.Mismatch;
+    }
+
+    private string? ActiveRecipeHoldReason()
+    {
+        if (!verifyActiveRecipes || _appliedLot is not { } lot)
+            return null;
+        if (!_activeRecipeMesObserved || ReadDeviceRecipe(lot) is null)
+            return "MES 활성 로트의 레시피 사본을 확인할 때까지 운전을 보류합니다.";
+        var problems = RecipeDevices.Select(device => (Device: device, State: ActiveRecipeState(device, lot)))
+            .Where(item => item.State != AppliedRecipeState.Matched).ToArray();
+        if (problems.Length == 0)
+            return null;
+        if (_activeRecipeRepair is { Failure: { } failure } repair && SameLotRecipe(repair.Lot, lot))
+            return failure;
+        string details = string.Join(" · ", problems.Select(problem => $"{problem.Device.ToUpperInvariant()} {problem.State switch
+        {
+            AppliedRecipeState.Mismatch => "불일치",
+            AppliedRecipeState.Unapplied => "미적용",
+            _ => "미확인",
+        }}"));
+        string reason = $"활성 로트 {lot.Number} 레시피 확인 중 · {details}";
+        if (_state is RunState.Idle or RunState.Paused &&
+            problems.Any(problem => problem.State is AppliedRecipeState.Mismatch or AppliedRecipeState.Unapplied) &&
+            LineClearanceHoldReason() is { } clearance)
+            return $"{reason} · {clearance}";
+        return reason;
+    }
+
+    private void CheckActiveRecipeTimeout()
+    {
+        if (_activeRecipeRepair is { Failure: null } repair &&
+            Stopwatch.GetElapsedTime(repair.StartedAt) >= RecipeRestoreTimeout)
+            FailActiveRecipeRepair(repair, "레시피를 재적용한 뒤 30초 안에 실제 적용값을 확인하지 못했습니다.");
+    }
+
+    private void PollActiveRecipe(CancellationToken token)
+    {
+        if (!verifyActiveRecipes || _lotRecipeUnconfirmed || _appliedLot is not { } lot ||
+            !_activeRecipeMesObserved || !SameLotRecipe(_latestMesLot, lot) || ReadDeviceRecipe(lot) is not { } recipe)
+            return;
+        if (_activeRecipeRepair is { } prior && !SameLotRecipe(prior.Lot, lot))
+            _activeRecipeRepair = null;
+        if (RecipeDevices.All(device => ActiveRecipeState(device, lot) == AppliedRecipeState.Matched))
+        {
+            if (_activeRecipeRepair is not null)
+                log.Write("active-recipe-confirmed", new { lotNo = lot.Number, recipeVersion = lot.RecipeVersion });
+            _activeRecipeRepair = null;
+            return;
+        }
+        if (!Ready("mes") || _mode != ControlMode.Auto || LineClearanceHoldReason() is not null ||
+            _activeRecipeRepair?.Failure is not null)
+            return;
+
+        foreach (string device in RecipeDevices)
+        {
+            if (_activeRecipeRepair?.Requests.ContainsKey(device) == true ||
+                ActiveRecipeState(device, lot) is not (AppliedRecipeState.Mismatch or AppliedRecipeState.Unapplied))
+                continue;
+            var repair = _activeRecipeRepair ??= new ActiveRecipeRepair(lot);
+            string? cmdId = device == "r2" ? null : NewId();
+            // 조회 요청 시각이 이 명령보다 앞서면 재적용을 확인하는 근거로 쓰지 않는다.
+            repair.Requests.Add(device, new RecipeApplyRequest(cmdId, Stopwatch.GetTimestamp()));
+            log.Write("active-recipe-apply", new { device, lotNo = lot.Number, recipeId = recipe.Id, recipeVersion = lot.RecipeVersion });
+            if (cmdId is not null)
+                ApplyCameraRecipe(device, lot, recipe, cmdId);
+            else
+                ApplyActiveR2Recipe(repair, recipe, token);
+            CheckActiveRecipeTimeout();
+            if (repair.Failure is not null)
+                return;
+        }
+    }
+
+    private void ApplyActiveR2Recipe(ActiveRecipeRepair repair, DeviceRecipe recipe, CancellationToken token)
+    {
+        var lot = repair.Lot;
+        var remaining = RecipeRestoreTimeout - Stopwatch.GetElapsedTime(repair.StartedAt);
+        if (remaining <= TimeSpan.Zero)
+            return;
+        try
+        {
+            if (!r2.TryApplyRecipe(lot.Number, recipe.Id, lot.RecipeVersion, recipe.BeltSpeed, token, remaining))
+                FailActiveRecipeRepair(repair, "R2 레시피 적용 결과가 요청과 다릅니다.");
+        }
+        catch (TimeoutException error)
+        {
+            // DONE이 유실됐어도 다음 최신 STATE?가 일치하면 실제 적용을 확인할 수 있다.
+            log.Write("active-recipe-r2-reply-unconfirmed", error.Message);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+        {
+            FailActiveRecipeRepair(repair, $"R2 레시피 재적용 실패 · {error.Message}");
+        }
+    }
+
+    private bool ReportActiveRecipeApply(string topic, string id, JsonElement body)
+    {
+        string? device = topic switch { "line/r3/reply" => "r3", "line/r5/reply" => "r5", _ => null };
+        if (device is null || _activeRecipeRepair is not { } repair ||
+            !repair.Requests.TryGetValue(device, out var request) || request.CmdId != id)
+            return false;
+        var status = body.Str("status");
+        if (status == "ERR")
+            FailActiveRecipeRepair(repair, $"{device.ToUpperInvariant()} 레시피 재적용 실패 · {body.Str("reason") ?? "사유 미확인"}");
+        else if (status == "DONE" &&
+            !MatchesActivationRecipe(repair.Lot, body.Str("lotNo"), body.Int("recipeId"), body.Int("recipeVersion")))
+            FailActiveRecipeRepair(repair, $"{device.ToUpperInvariant()} 레시피 재적용 응답이 요청과 다릅니다.");
+        return true;
+    }
+
+    private void FailActiveRecipeRepair(ActiveRecipeRepair repair, string reason)
+    {
+        repair.Failure = reason;
+        log.Write("active-recipe-unconfirmed", new { lotNo = repair.Lot.Number, reason });
+    }
+
+    private void RecordFinishedDuringRecipeStop()
+    {
+        // 정지 요청 전에 지시한 로봇 이송의 완료는 계속 받는다. 새 픽업과 마킹 명령은 발행하지 않는다.
+        if (_auxiliaryWafer is { Completed: true } auxiliary)
+        {
+            RecordWaferCompletion(auxiliary);
+            _auxiliaryWafer = null;
+        }
+        if (Wafer is { Completed: true } completed && _activeRecorded != completed.CycleId)
+        {
+            _activeRecorded = completed.CycleId;
+            RecordWaferCompletion(completed);
+        }
+    }
+}

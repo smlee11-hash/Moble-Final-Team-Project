@@ -6,7 +6,7 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private sealed record RobotState(long RequestedAt, DateTimeOffset ValidUntil, bool Healthy, bool Ready, bool? Busy,
-        bool AtStandby, string? ActiveCmdId);
+        bool AtStandby, string? ActiveCmdId, bool GripperEmpty);
 
     private RobotState? _robotState;
     private string? _activeRobotCommand;
@@ -26,7 +26,7 @@ internal sealed partial class IntegratedLine
         if (requestedAt < _robotCommandChangedAt)
             return;
 
-        if (!body.TryGetProperty("activeCmdId", out var activeId) ||
+        if (body.Str("status") == "ERR" || !body.TryGetProperty("activeCmdId", out var activeId) ||
             activeId.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
         {
             _robotState = null;
@@ -40,7 +40,10 @@ internal sealed partial class IntegratedLine
             _ => null,
         } : null;
         _robotState = new(requestedAt, receivedAt + DeviceReplyLifetime, body.IsTrue("healthy"), body.IsTrue("ready"),
-            busy, body.IsTrue("atStandby"), activeId.GetString());
+            busy, body.IsTrue("atStandby"), activeId.GetString(), body.IsTrue("gripperEmpty"));
+        if (_robotState is { Healthy: true, Busy: true, ActiveCmdId: { } runningCommand } &&
+            runningCommand == _activeRobotCommand)
+            Wafer?.ReportRobotTransfer(runningCommand);
     }
 
     private void InvalidateRobotSlots()

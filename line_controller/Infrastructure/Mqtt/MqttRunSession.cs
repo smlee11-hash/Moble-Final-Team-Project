@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
 using Moble.LineContracts;
@@ -7,7 +8,7 @@ using MQTTnet.Protocol;
 
 namespace LineController;
 
-internal sealed class MqttRunSession(RunSettings settings, RunController controller, IntegratedLine? line = null)
+internal sealed class MqttRunSession(RunSettings settings, RunController controller, Stopwatch processUptime, IntegratedLine? line = null)
 {
     // MQTT 수신 콜백은 본문만 넘긴다. 운전 상태와 명령 ID 기록은 한 곳에서 순서대로 처리한다.
     private readonly Channel<RunEvent> _events = Channel.CreateUnbounded<RunEvent>(
@@ -36,6 +37,46 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
 
         using var client = factory.CreateMqttClient();
         using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var statePublishGate = new SemaphoreSlim(1);
+        LineStateInfo? publishedState = null;
+
+        async Task PublishLineStateAsync(LineStateInfo? newState = null)
+        {
+            await statePublishGate.WaitAsync(disconnected.Token);
+            try
+            {
+                double seconds = Math.Floor(processUptime.Elapsed.TotalSeconds);
+                if (newState is null && (publishedState is null || publishedState.UptimeSec == seconds))
+                    return;
+
+                // 장비 응답을 기다리는 동안에도 마지막 상태에 프로그램 경과 시간을 채워 WPF에 보낸다.
+                // 시간 갱신과 상태 전환을 순서대로 발행해 이전 상태가 최신 유지 메시지를 덮지 않게 한다.
+                var updated = (newState ?? publishedState!) with { UptimeSec = seconds };
+                await PublishAsync(client, LineTopics.State, updated, retain: true, disconnected.Token,
+                    logToConsole: newState is not null);
+                publishedState = updated;
+            }
+            finally
+            {
+                statePublishGate.Release();
+            }
+        }
+
+        async Task RefreshLineStateAsync()
+        {
+            using var refresh = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            try
+            {
+                while (await refresh.WaitForNextTickAsync(disconnected.Token))
+                    await PublishLineStateAsync();
+            }
+            catch (OperationCanceledException) when (disconnected.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                // 상태 발행에 실패하면 운전 세션도 오류를 받고 기존 종료 절차를 실행한다.
+                _events.Writer.TryComplete(error);
+            }
+        }
 
         client.DisconnectedAsync += _ =>
         {
@@ -48,13 +89,14 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             if (!args.ApplicationMessage.Retain ||
                 (line is not null && args.ApplicationMessage.Topic == IntegratedLine.MesLotTopic))
                 _events.Writer.TryWrite(new ReceivedMessage(
-                    args.ApplicationMessage.Topic, args.ApplicationMessage.Payload.ToArray()));
+                    args.ApplicationMessage.Topic, args.ApplicationMessage.Payload.ToArray(), Stopwatch.GetTimestamp()));
 
             return Task.CompletedTask;
         };
 
         await client.ConnectAsync(options.Build(), cancellationToken);
         Task timer = Task.CompletedTask;
+        Task stateRefresh = Task.CompletedTask;
         try
         {
             var topics = line is null ? [LineTopics.Command, LineTopics.CommandResultRequest] : IntegratedLine.InputTopics;
@@ -67,9 +109,14 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             if (subscription.Items.Any(item => (int)item.ResultCode >= 128))
                 throw new InvalidOperationException("MQTT 브로커가 운전 명령 또는 결과 조회 구독을 거부했습니다.");
 
-            await PublishAsync(client, LineTopics.State, line?.State ?? controller.State, retain: true, disconnected.Token);
+            await PublishLineStateAsync(line?.InitialStateForPublish() ?? controller.State);
             if (line is not null)
+            {
+                await PublishAsync(client, LineTopics.Discs, line.InitialDiscPositionsForPublish(), retain: true, disconnected.Token);
+                await PublishAsync(client, IntegratedLine.CountersTopic, line.InitialCountersForPublish(), retain: true, disconnected.Token);
+                await PublishAsync(client, LineTopics.Pallets, line.InitialPalletsForPublish(), retain: true, disconnected.Token);
                 await PublishAsync(client, LineTopics.Alarms, line.ActiveAlarms, retain: true, disconnected.Token);
+            }
 
             // 운전 요청을 받을 준비가 된 뒤 R1을 온라인으로 표시한다.
             r1 = r1 with { LastSeen = DateTimeOffset.UtcNow };
@@ -77,16 +124,22 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             await PublishAsync(client, LineTopics.Links, publishedLinks, retain: true, disconnected.Token);
             Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · IDLE");
             timer = line is null ? Task.CompletedTask : EnqueueTicksAsync(disconnected.Token);
+            stateRefresh = RefreshLineStateAsync();
 
             await foreach (RunEvent item in _events.Reader.ReadAllAsync(disconnected.Token))
             {
                 if (line is not null)
                 {
                     var output = item is ReceivedMessage message
-                        ? line.Receive(message.Topic, message.Payload, disconnected.Token)
+                        ? line.Receive(message.Topic, message.Payload, message.ReceivedAt, disconnected.Token)
                         : line.Tick(disconnected.Token);
                     foreach (var entry in output)
-                        await PublishAsync(client, entry.Topic, entry.Body, entry.Retain, disconnected.Token);
+                    {
+                        if (entry.Body is LineStateInfo state)
+                            await PublishLineStateAsync(state);
+                        else
+                            await PublishAsync(client, entry.Topic, entry.Body, entry.Retain, disconnected.Token);
+                    }
                     LineLinkStatus[] links = [r1, .. line.DeviceLinks()];
                     if (!publishedLinks.SequenceEqual(links))
                     {
@@ -111,7 +164,7 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                     CommandAck reply = controller.CompleteStart(result.CmdId, result.PulseOutput);
                     await PublishAsync(client, LineTopics.CommandAck, reply, retain: false, disconnected.Token);
                     if (reply.Status == AckStatus.Done)
-                        await PublishAsync(client, LineTopics.State, controller.State, retain: true, disconnected.Token);
+                        await PublishLineStateAsync(controller.State);
                 }
             }
         }
@@ -122,7 +175,7 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         finally
         {
             disconnected.Cancel();
-            await timer;
+            await Task.WhenAll(timer, stateRefresh);
             if (client.IsConnected)
             {
                 using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -232,7 +285,7 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
     }
 
     private static async Task PublishAsync<T>(IMqttClient client, string topic, T value, bool retain,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool logToConsole = true)
     {
         string payload = JsonSerializer.Serialize(value, LineMessageJson.Options);
         var result = await client.PublishAsync(new MqttApplicationMessageBuilder()
@@ -245,6 +298,9 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         if (!result.IsSuccess)
             throw new InvalidOperationException($"MQTT 발행 실패 ({topic}): {result.ReasonCode}");
 
+        if (!logToConsole)
+            return;
+
         if (value is CommandAck reply)
             Console.WriteLine($"[MQTT] {topic} {reply.CmdId} {reply.Status.ToString().ToUpperInvariant()} {reply.Reason}".TrimEnd());
         else
@@ -252,7 +308,7 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
     }
 
     private abstract record RunEvent;
-    private sealed record ReceivedMessage(string Topic, byte[] Payload) : RunEvent;
+    private sealed record ReceivedMessage(string Topic, byte[] Payload, long ReceivedAt) : RunEvent;
     private sealed record StartFinished(string CmdId, bool PulseOutput) : RunEvent;
     private sealed record LineTick : RunEvent;
 }

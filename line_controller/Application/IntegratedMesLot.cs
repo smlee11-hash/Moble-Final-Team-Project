@@ -15,7 +15,9 @@ internal sealed partial class IntegratedLine
 
     private sealed record MesLot(string Number, string RecipeName, int RecipeVersion, JsonElement Recipe);
 
-    private bool LotChangePending => _latestMesLot?.Number != _appliedLot?.Number;
+    private bool LotChangePending => _appliedLot is { } applied
+        ? !SameLotRecipe(_latestMesLot, applied)
+        : _latestMesLot is not null;
 
     private void ReceiveMesLot(JsonElement body)
     {
@@ -24,6 +26,7 @@ internal sealed partial class IntegratedLine
             log.Write("mes-lot-invalid", new { reason = "MES 로트 번호 또는 레시피 형식이 올바르지 않습니다." });
             return;
         }
+        _activeRecipeMesObserved = true;
 
         // MES 새 규격의 next_lot을 우선한다. 명시적 null은 예약 취소이므로 예전 next로 되돌아가지 않는다.
         bool hasNext = body.TryGetProperty("next_lot", out var next) || body.TryGetProperty("next", out next);
@@ -44,6 +47,8 @@ internal sealed partial class IntegratedLine
             // 초기 활성 로트와 이전 MES 형식은 기존 방식으로 읽는다. 새 형식의 로트 교체는 착수 응답과 대조한다.
             _allowAutomaticLotUpdate = !_receivedMesLot || !hasNext || lot is null;
             _latestMesLot = lot;
+            if (_lotRecovery is { } recovery && !SameLotRecipe(lot, recovery.Activation.Lot))
+                recovery.MesConfirmedAt = null;
             activeLotApplied = ApplyMesLotIfStopped();
             if (!activeLotApplied && LotChangePending && _lotStart is null)
             {
@@ -55,7 +60,7 @@ internal sealed partial class IntegratedLine
         _receivedMesLot = true;
 
         if (!UpdateLotStartFromMes() && (activeLotApplied || nextLotChanged))
-            Send(LineTopics.State, State, retain: true);
+            PublishState();
     }
 
     private bool ApplyMesLotIfStopped()
@@ -71,6 +76,7 @@ internal sealed partial class IntegratedLine
 
     private void SetAppliedMesLot(MesLot? lot)
     {
+        _activeRecipeRepair = null;
         _appliedLot = lot;
         // 일시정지 뒤에도 로트가 바뀌면 다음 RUN은 새 생산 회차로 기록한다.
         _runId = null;
