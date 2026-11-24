@@ -1,0 +1,208 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Moble.LineContracts;
+
+namespace LineController;
+
+internal sealed partial class IntegratedLine
+{
+    private const string LineClearanceState = "line-clearance";
+    private readonly HashSet<string> _unfinishedCycles = new(StringComparer.Ordinal);
+    private bool _clearanceSaved;
+    private bool _controlledStop;
+    private RestartRecoveryStatus? _restartRecovery;
+    private RestartRecoveryCheck? _lastRestartCheck;
+    private bool _operatorConfirmedClear;
+    private bool _stationOccupied;
+    private bool _auxMarkOccupied;
+    private bool _coverageKnown;
+    private long _clearanceBoundary = Stopwatch.GetTimestamp();
+    private long _r2ClearanceSample;
+    private long _cam1ClearancePoll;
+    private long _r5ClearancePoll;
+    private long _stationEmptyAt;
+    private long _auxEmptyAt;
+    private bool _plotterParked;
+    private string? _lastClearanceReason;
+
+    private sealed record LineClearance(bool ConfirmedEmpty, bool CoverageKnown, string[] UnfinishedCycles,
+        RestartRecoveryCheck? LastRestartCheck = null);
+    private sealed record RestartRecoveryCheck(string CmdId, string User, DateTimeOffset ConfirmedAt, string[] CycleIds);
+
+    public void RestoreLineClearance()
+    {
+        if (pendingMes.ReadLineState(LineClearanceState) is not { } saved)
+            return;
+        if (saved.ValueKind != JsonValueKind.Object || !saved.TryGetProperty("confirmedEmpty", out var flag) ||
+            flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            saved.Deserialize<LineClearance>(LineMessageJson.Options) is not { UnfinishedCycles: { } cycles } clearance ||
+            cycles.Any(string.IsNullOrWhiteSpace) || clearance.ConfirmedEmpty && (!clearance.CoverageKnown || cycles.Length != 0))
+            throw new InvalidDataException("저장된 라인 비움·정지 기록을 읽을 수 없습니다.");
+
+        _clearanceSaved = clearance.ConfirmedEmpty;
+        _coverageKnown = clearance.CoverageKnown;
+        _unfinishedCycles.UnionWith(cycles);
+        _lastRestartCheck = clearance.LastRestartCheck;
+        if (_unfinishedCycles.Count != 0)
+            _restartRecovery = new(NewId(), _unfinishedCycles.Count);
+        log.Write("line-clearance-restored", clearance);
+    }
+
+    private void SaveLineClearance(bool confirmedEmpty) => PersistLineClearance(new(confirmedEmpty,
+        confirmedEmpty || _coverageKnown, _unfinishedCycles.Order(StringComparer.Ordinal).ToArray(), _lastRestartCheck));
+
+    private void PersistLineClearance(LineClearance record)
+    {
+        pendingMes.SaveLineState(LineClearanceState, JsonSerializer.SerializeToElement(record, LineMessageJson.Options));
+        _clearanceSaved = record.ConfirmedEmpty;
+        _coverageKnown = record.CoverageKnown;
+    }
+
+    private string? ConfirmRestartRecovery(LineCommand command, CancellationToken token)
+    {
+        var firstLot = _restartRecovery is null ? _lotRecovery : null;
+        var request = _restartRecovery ?? firstLot?.OperatorClearanceRequest;
+        if (request is null || Argument(command, "recoveryId") != request.Id ||
+            (firstLot is not null && !NeedsFirstLotClearance(firstLot)))
+            return "최신 복구 확인 상태를 다시 확인하세요.";
+        if (_state is not (RunState.Idle or RunState.Paused) || HasActiveWafer || _mainOn || _auxOn ||
+            _mainStopRequired || _auxStopRequired || _dockReservation?.GrantedRequestId is not null)
+            return "라인 정지와 공유 구역의 작업 종료를 먼저 확인하세요.";
+
+        PollR2Equipment(token);
+        if (LineClearanceHoldReason(operatorChecking: true) is { } reason)
+            return reason;
+
+        if (firstLot is not null)
+        {
+            if (!LineStoppedForRecipe())
+                return "첫 착수 복구 전에 자동 모드와 장비 정지 상태를 확인하세요.";
+
+            // 작업자 확인은 이 착수 요청의 재전송에만 쓴다. 재시작 미완료 기록과 운전 보류는 그대로 둔다.
+            firstLot.OperatorConfirmedEmpty = true;
+            firstLot.OperatorClearanceRequest = null;
+            _nextPoll = DateTimeOffset.MinValue;
+            log.Write("first-lot-clearance-confirmed", new
+            {
+                recoveryId = request.Id, cmdId = command.CmdId, user = command.User,
+                activationCmdId = firstLot.Activation.CmdId, lotNo = firstLot.Activation.Lot.Number,
+            });
+            EmitEvent("OPERATOR", detail: "첫 착수 현장 비움 확인 · MES 활성화 확인 대기", user: command.User);
+            return null;
+        }
+
+        // 실물 확인을 받은 복구 기록과 미완료 목록 해제를 같은 파일에 먼저 저장한다.
+        var check = new RestartRecoveryCheck(command.CmdId!, command.User!, DateTimeOffset.UtcNow,
+            _unfinishedCycles.Order(StringComparer.Ordinal).ToArray());
+        PersistLineClearance(new(true, true, [], check));
+        _lastRestartCheck = check;
+        _unfinishedCycles.Clear();
+        _restartRecovery = null;
+        _operatorConfirmedClear = true;
+        log.Write("restart-recovery-confirmed", check);
+        EmitEvent("OPERATOR", detail: $"재시작 복구 확인 · 미완료 {check.CycleIds.Length}건", user: command.User);
+        return null;
+    }
+
+    private void BeforeWaferMotion(string? newCycleId = null)
+    {
+        // FEED 응답이 오기 전에 종료돼도 원판이 장비 안에 남을 수 있다. 명령보다 먼저 기록한다.
+        bool added = newCycleId is not null && _unfinishedCycles.Add(newCycleId);
+        if (_clearanceSaved || added)
+            SaveLineClearance(false);
+        // 자동·수동 운전에서 원판을 움직일 수 있는 명령을 보내기 전에 완료 표시를 지운다.
+        _drainCompleted = false;
+        _controlledStop = false;
+        _operatorConfirmedClear = false;
+        InvalidateFirstLotClearance();
+        _clearanceBoundary = Stopwatch.GetTimestamp();
+        _stationEmptyAt = _auxEmptyAt = 0;
+    }
+
+    private void RecordClearanceCompletion(SingleWaferCycle wafer)
+    {
+        // R4의 실제 적재 확인 또는 보조 벨트의 수거 완료까지 확인한 원판만 목록에서 뺀다.
+        if ((wafer.LoadingCompleted || wafer.Reject?.Completed == true) && _unfinishedCycles.Remove(wafer.CycleId))
+            SaveLineClearance(false);
+    }
+
+    private void ReportClearanceObservation(string topic, JsonElement body, long receivedAt)
+    {
+        switch (topic, body.Str("type"))
+        {
+            case ("line/r4/event", "STATION_EMPTY"):
+                _stationEmptyAt = receivedAt;
+                _stationOccupied = false;
+                break;
+            case ("line/r4/event", "STATION_ARRIVED"):
+                _stationEmptyAt = 0;
+                _stationOccupied = true;
+                _operatorConfirmedClear = false;
+                InvalidateFirstLotClearance();
+                break;
+            case ("line/r5/event", "AUX_EMPTY"):
+                _auxEmptyAt = receivedAt;
+                _auxMarkOccupied = false;
+                break;
+            case ("line/r5/event", "AUX_AT_MARK"):
+                _auxEmptyAt = 0;
+                _auxMarkOccupied = true;
+                _operatorConfirmedClear = false;
+                InvalidateFirstLotClearance();
+                break;
+            case ("line/r3/event", "INSPECTED"):
+                _cam1ClearancePoll = 0;
+                _operatorConfirmedClear = false;
+                InvalidateFirstLotClearance();
+                break;
+        }
+    }
+
+    private string? LineClearanceHoldReason(bool operatorChecking = false)
+    {
+        if ((!operatorChecking && _unfinishedCycles.Count != 0) || HasActiveWafer)
+            return "적재·수거가 확인되지 않은 원판의 위치를 확인하세요.";
+        if (_state is not (RunState.Idle or RunState.Paused) || _mainStopRequired || _auxStopRequired)
+            return "라인이 정지 상태인지 확인하세요.";
+        if (_r2ClearanceSample < _clearanceBoundary || Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||
+            _r2Observed is not { MainPulseOutput: false, AuxPulseOutput: false, FeederReady: true })
+            return "R2 벨트 정지와 공급기 대기를 확인하세요.";
+        if (!RobotAtStandby || _robotState is not { } robot || robot.RequestedAt < _clearanceBoundary)
+            return "R4 로봇의 대기 자세를 확인하세요.";
+        if (_r5ClearancePoll < _clearanceBoundary || !Ready("r5") || !_plotterParked)
+            return "R5 마킹 종료와 펜 대기 위치를 확인하세요.";
+        if (_cam1ClearancePoll < _clearanceBoundary || !Ready("r3") || !_cam1ZoneEmpty)
+            return "CAM1 검사 구역 비움을 확인하세요.";
+        if (operatorChecking || _operatorConfirmedClear)
+        {
+            // 사각지대는 작업자가 확인한다. 장비가 보고한 점유는 현장 확인으로 덮지 않는다.
+            if (_stationOccupied || _auxMarkOccupied || _r2Observed.AuxLoadOccupied == true)
+                return "픽업 받침 또는 보조 벨트에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.";
+            return null;
+        }
+        // 처리 순서를 기다린 이벤트가 정지 이후에 새로 도착한 것처럼 사용되지 않도록 MQTT 수신 시각으로 대조한다.
+        if (_stationEmptyAt < _clearanceBoundary || _auxEmptyAt < _clearanceBoundary ||
+            Stopwatch.GetElapsedTime(_stationEmptyAt) >= DeviceReplyLifetime || Stopwatch.GetElapsedTime(_auxEmptyAt) >= DeviceReplyLifetime)
+            return "CAM3 픽업 받침과 보조 벨트의 비움 신호를 확인하세요.";
+        if (!_coverageKnown && !_controlledStop)
+            return "관측 지점 사이에 원판이 남아 있는지 확인할 기록이 없습니다.";
+        return null;
+    }
+
+    private void UpdateLineClearance()
+    {
+        if (_state is not (RunState.Idle or RunState.Paused))
+        {
+            _lastClearanceReason = null;
+            return;
+        }
+
+        var reason = LineClearanceHoldReason();
+        if (reason is null && !_clearanceSaved)
+            SaveLineClearance(true);
+        if (reason == _lastClearanceReason)
+            return;
+        _lastClearanceReason = reason;
+        log.Write("line-clearance", new { confirmed = reason is null, reason, unfinishedCycles = _unfinishedCycles.Count });
+    }
+}

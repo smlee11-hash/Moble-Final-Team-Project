@@ -12,10 +12,11 @@ internal sealed partial class IntegratedLine
         ["line/r3/reply"] = "r3", ["line/r4/reply"] = "r4", ["line/r5/reply"] = "r5", ["mes/line/reply"] = "mes",
     };
 
-    private void ReportDevice(string topic, JsonElement body)
+    private void ReportDevice(string topic, JsonElement body, long receivedAt, CancellationToken token)
     {
         if (ReportLotStart(topic, body))
             return;
+        ReportClearanceObservation(topic, body, receivedAt);
         if (StateReplyTopics.TryGetValue(topic, out string? device) && _polls.TryGetValue(device, out var poll)
             && poll.Id == body.Str("cmdId") && body.Str("status") != "ACK"
             && (device != "r4" || body.Str("type") == "STATE"))
@@ -60,7 +61,10 @@ internal sealed partial class IntegratedLine
             if (body.Str("status") == "ERR")
             {
                 Wafer?.ReportPickupFailed(robotId);
-                throw new InvalidOperationException($"R4 이송 실패 · {body.Str("reason") ?? robotId}");
+                SetRobotCommand(null);
+                _nextPoll = DateTimeOffset.MinValue;
+                Alarm($"R4 이송 실패 · {body.Str("reason") ?? robotId}", token, "R4_PICK_FAILED");
+                return;
             }
             if (body.Str("status") == "DONE")
                 SetRobotCommand(null);
@@ -98,6 +102,7 @@ internal sealed partial class IntegratedLine
         switch (device)
         {
             case "r3":
+                _cam1ClearancePoll = body.Str("status") == "ERR" ? 0 : requestTimestamp;
                 string? session = body.Str("sessionId");
                 int passSeq = body.Int("lastPassSeq") ?? -1;
                 if (session is null || passSeq < 0 ||
@@ -109,8 +114,14 @@ internal sealed partial class IntegratedLine
                     _lastPassSeq = passSeq;
                 }
                 _cam1ZoneEmpty = ready && operational && body.IsTrue("zoneEmpty");
+                if (ready && operational && body.TryGetProperty("zoneEmpty", out var empty) &&
+                    empty.ValueKind == JsonValueKind.False)
+                    InvalidateFirstLotClearance();
                 break;
             case "r5":
+                _r5ClearancePoll = body.Str("status") == "ERR" ? 0 : requestTimestamp;
+                _plotterParked = ready && operational && body.IsTrue("penClear") &&
+                    (!body.TryGetProperty("activeCmdId", out var activeMark) || activeMark.ValueKind == JsonValueKind.Null);
                 _penClear = operational && body.IsTrue("penClear");
                 _loadPositionClear = ready && operational && body.IsTrue("loadPositionClear");
                 if (requestTimestamp >= _markRequestedAt && MarkingWafer?.Reject?.ActiveMarkId is { } expectedMark &&
@@ -124,6 +135,9 @@ internal sealed partial class IntegratedLine
                 _agvStatus = body.Str("agvState");
                 _agvIdle = ready && _agvStatus == "IDLE";
                 _mesWritable = ready && body.IsTrue("dbWritable");
+                // R6가 계산한 교체 가능 수량만 사용한다. 0개와 응답 누락·미확인을 구분한다.
+                _mesAvailableSpare = ready && body.Str("status") != "ERR" && body.Int("spare") is int spare && spare >= 0
+                    ? spare : null;
                 break;
         }
         if (ready && operational)
@@ -134,6 +148,8 @@ internal sealed partial class IntegratedLine
             _operationalUntil[device] = receivedAt + DeviceReplyLifetime;
         else
             _operationalUntil.Remove(device);
+        ReportPreviousRecipeSnapshot(device, body, ready && operational, requestTimestamp);
+        ReportActiveRecipeSnapshot(device, body, operational, requestTimestamp);
     }
 
     private void ReportInspection(SingleWaferCycle wafer, JsonElement body)
@@ -172,6 +188,7 @@ internal sealed partial class IntegratedLine
     private void PublishInspection(SingleWaferCycle wafer, JsonElement body, IReadOnlyList<MarkTarget> defects)
     {
         var inspection = wafer.Inspection!;
+        CountInspection(wafer, inspection.Verdict);
         string result = inspection.Verdict.ToString().ToUpperInvariant();
         string type = inspection.Verdict == InspectionVerdict.Unknown ? "INSPECT_FAIL" : "INSPECTED";
         var dies = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -301,7 +318,9 @@ internal sealed partial class IntegratedLine
                 reject.ReportMarkVerification(id, observations);
                 break;
             case "AUX_DISCHARGED" when arrivalId is not null:
-                reject.ReportDischarge(arrivalId, binConfirmed: true);
+                // 현재는 R5가 같은 도착 ID로 수거를 보고한다. 이후 R2 IR도 이 확인 경로에 연결한다.
+                if (reject.ReportDischarge(arrivalId, binConfirmed: true))
+                    RecordMes("AUX_DISCHARGED", wafer, new { });
                 break;
             case "AUX_EMPTY" when arrivalId is not null:
                 reject.ReportDischarge(arrivalId, beltEmpty: true);
@@ -315,22 +334,28 @@ internal sealed partial class IntegratedLine
             reject.ReportMarkProgress(id, done: true);
     }
 
-    private void AdvanceWafer(SingleWaferCycle wafer, CancellationToken token)
+    private void AdvanceWafer(SingleWaferCycle wafer, CancellationToken token, bool allowPickup = true,
+        bool allowAuxTransfer = true, bool allowMark = true, bool allowDischarge = true)
     {
         // 수신 순서가 바뀌어도 기존 공정 객체가 명령 ID와 확인값을 대조한 뒤 한 번만 명령을 만든다.
         foreach (string slot in _slots.Keys)
             wafer.ReportSlotState(slot, IsCamSlotEmpty(slot) ? SlotObservation.Empty : SlotObservation.Unknown, true);
-        if (CanRequestRobotPickup &&
+        if (allowPickup && CanRequestRobotPickup &&
             wafer.TryRequestPickup(_state, 0) == PickupDecision.Requested && wafer.Pickup is { } pick)
         {
+            BeforeWaferMotion();
             _cycleProgress = DateTimeOffset.UtcNow;
             SetRobotCommand(pick.CmdId);
             Send("line/r4/cmd", new { pick.CmdId, cmd = "PICK_OK", pick.ArrivalId, pick.Slot, pick.TargetAngleDeg });
         }
 
-        if (_auxiliaryWafer is null && CanRequestRobotPickup && Ready("r5") && wafer.Reject is null &&
+        if (allowPickup && _auxiliaryWafer is null && CanRequestRobotPickup && Ready("r5") && wafer.Reject is null &&
+            _r2Observed?.AuxLoadOccupied != true &&
             wafer.TryRequestRejectPickup(_state, !_auxOn, _loadPositionClear, _penClear) is { } rejectPick)
         {
+            rejectPick.EntryWasClear = _r2Observed?.AuxLoadOccupied == false &&
+                Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime;
+            BeforeWaferMotion();
             _cycleProgress = DateTimeOffset.UtcNow;
             SetRobotCommand(rejectPick.Pickup.CmdId);
             Send("line/r4/cmd", new { rejectPick.Pickup.CmdId, cmd = "PICK_NG", rejectPick.Pickup.ArrivalId });
@@ -338,13 +363,13 @@ internal sealed partial class IntegratedLine
         if (wafer.Reject is not { } reject)
             return;
 
-        if (reject.TryStartTransfer(_penClear) is { } transfer)
+        if (allowAuxTransfer && reject.TryStartTransfer(_penClear) is { } transfer)
             StepAux(wafer, reject, transfer, true, token);
         if (reject.TryStopAtMark() is { } stop)
             StepAux(wafer, reject, stop, false, token);
         if (reject.TryCheckDiscStopped() is { } check)
             Send("line/r5/cmd", new { cmdId = check, cmd = "CHECK_DISC_STOP", arrivalId = reject.MarkArrivalId });
-        if (Ready("r5") && reject.TryRequestMark() is { } mark)
+        if (allowMark && Ready("r5") && reject.TryRequestMark() is { } mark)
         {
             RecordWaferProgress(wafer);
             _markRequestedAt = Stopwatch.GetTimestamp();
@@ -360,7 +385,9 @@ internal sealed partial class IntegratedLine
                 RecordMes("MARK_RESULT", wafer, new { markRequestId = observation.CmdId, die,
                     result = observation.Result.ToString().ToUpperInvariant(), source = "CAM2" }, die);
         }
-        if (reject.TryStartDischarge() is { } discharge)
+        if (_localMesWriteError is not null)
+            return;
+        if (allowDischarge && reject.TryStartDischarge() is { } discharge)
             StepAux(wafer, reject, discharge, true, token);
         if (reject.TryStopAfterDischarge() is { } discharged)
             StepAux(wafer, reject, discharged, false, token);
@@ -387,9 +414,21 @@ internal sealed partial class IntegratedLine
         foreach (var field in document.RootElement.EnumerateObject())
             record.TryAdd(field.Name, field.Value.Clone());
         // R6가 처음 발행과 재전송을 같은 저장 건으로 판단하도록 ID와 본문을 그대로 보관한다.
-        var entry = pendingMes.Save(eventId, JsonSerializer.SerializeToElement(record, LineMessageJson.Options));
-        entry.LastSent = DateTimeOffset.UtcNow;
-        Send("line/mes/event", entry.Body);
+        StoreMesEvent(eventId, JsonSerializer.SerializeToElement(record, LineMessageJson.Options));
+    }
+
+    private void RecordAuxEmpty(SingleWaferCycle completed)
+    {
+        // 수거 확인과 별도로, 같은 벨트에 투입된 다른 원판이 없을 때만 라인 단위로 비움을 기록한다.
+        if ((Wafer is { Completed: false, Reject.RobotHandoffComplete: true } && Wafer != completed) ||
+            (_auxiliaryWafer is { Completed: false, Reject.RobotHandoffComplete: true } && _auxiliaryWafer != completed))
+            return;
+        string eventId = $"{completed.CycleId}-AUX_EMPTY";
+        StoreMesEvent(eventId, JsonSerializer.SerializeToElement(new
+        {
+            @event = "AUX_EMPTY", eventId, runId = _runId, lotNo = completed.Lot?.Number,
+            recipeVersion = completed.Lot?.RecipeVersion, ts = DateTimeOffset.UtcNow,
+        }, LineMessageJson.Options));
     }
 
     private void RequestSwaps()
@@ -421,7 +460,17 @@ internal sealed partial class IntegratedLine
         string? type = body.Str("type");
         if (type == "SWAP_PROGRESS")
         {
-            switch (body.Str("stage"))
+            string? stage = body.Str("stage");
+            if (string.IsNullOrWhiteSpace(stage))
+                return;
+
+            if (_restoredSwapQuery is not null || _restoredSwapTimedOut)
+            {
+                // 같은 작업의 진행을 확인하면 정상 교체 감시로 돌아간다. 도크 예약은 완료를 확인할 때까지 유지한다.
+                StopRestoredSwapQueries();
+                _swapStarted[dock] = DateTimeOffset.UtcNow;
+            }
+            switch (stage)
             {
                 case "PAUSED":
                     _dockPaused = true;
@@ -449,6 +498,9 @@ internal sealed partial class IntegratedLine
         }
         else if (type is "SWAP_ERR" or "SWAP_DONE")
         {
+            if (type == "SWAP_ERR" && body.Str("reason") is { } reason &&
+                !string.IsNullOrWhiteSpace(reason) && reason != "UNKNOWN_JOB")
+                StopRestoredSwapQueries();
             _swapStarted.Remove(dock);
             if (type == "SWAP_ERR")
                 _swapDelayDetail = null;

@@ -6,6 +6,8 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private readonly Dictionary<string, EquipmentStatus> _publishedEquipment = new(StringComparer.Ordinal);
+    private DiscPosition[] _publishedDiscPositions = [];
+    private LinePallets? _publishedPallets;
     private readonly HashSet<string> _devicesReported = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (DateTimeOffset SeenAt, int LatencyMs)> _linkObservations = new(StringComparer.Ordinal);
     private R2Reply? _r2Observed;
@@ -32,8 +34,15 @@ internal sealed partial class IntegratedLine
         var elapsed = Stopwatch.StartNew();
         // 이전 확인값은 장애 뒤 남는 시각으로만 사용한다. 새 조회 실패를 연결로 표시하지 않는다.
         _r2Observed = null;
+        _recipeObservations.Remove("r2");
+        long requestedAt = Stopwatch.GetTimestamp();
         var reply = r2.State(token, timeout);
+        if (reply.MainPulseOutput == true || reply.AuxPulseOutput == true || reply.AuxLoadOccupied == true)
+            InvalidateFirstLotClearance();
+        _r2ClearanceSample = requestedAt;
         _linkObservations["r2"] = (DateTimeOffset.UtcNow, (int)elapsed.ElapsedMilliseconds);
+        _recipeObservations["r2"] = new(requestedAt, reply.RecipeStatusReported && reply.Fault is null,
+            reply.LotNo, reply.RecipeId, reply.RecipeVersion);
         return _r2Observed = reply;
     }
 
@@ -64,6 +73,93 @@ internal sealed partial class IntegratedLine
     {
         if (_r2Observed is { } snapshot)
             _r2Observed = belt == "MAIN" ? snapshot with { MainPulseOutput = output } : snapshot with { AuxPulseOutput = output };
+    }
+
+    public DiscPosition[] InitialDiscPositionsForPublish() => _publishedDiscPositions = CurrentDiscPositions();
+
+    private void PublishDiscPositions()
+    {
+        var positions = CurrentDiscPositions();
+        if (positions.SequenceEqual(_publishedDiscPositions))
+            return;
+
+        _publishedDiscPositions = positions;
+        Send(LineTopics.Discs, positions, retain: true);
+    }
+
+    public LinePallets InitialPalletsForPublish() => _publishedPallets = CurrentPallets();
+
+    private void PublishPallets()
+    {
+        var snapshot = CurrentPallets();
+        if (_publishedPallets is { } previous && snapshot.Spare == previous.Spare &&
+            snapshot.Pallets.Zip(previous.Pallets).All(pair =>
+                pair.First.State == pair.Second.State && pair.First.Slots.SequenceEqual(pair.Second.Slots)))
+            return;
+
+        _publishedPallets = snapshot;
+        Send(LineTopics.Pallets, snapshot, retain: true);
+    }
+
+    private LinePallets CurrentPallets() => new([PalletAt("A"), PalletAt("B")],
+        Ready("mes") ? _mesAvailableSpare : null);
+
+    private LineDockPallet PalletAt(string dock)
+    {
+        // 슬롯 번호 순서에 맞춰 발행한다. R4 복귀와 CAM3 점유가 확인된 칸에만 원판 번호가 들어간다.
+        var slots = _slots.Values.Where(slot => slot.SlotId.StartsWith(dock, StringComparison.Ordinal))
+            .OrderBy(slot => slot.SlotId, StringComparer.Ordinal).ToArray();
+        var state = _blockedDocks.Contains(dock) ? LineDockPalletState.Swapping
+            : slots.All(slot => slot.State == LoadingSlotState.Occupied) ? LineDockPalletState.Full : LineDockPalletState.Loading;
+        return new(dock, slots.Select(slot => slot.DiscNo).ToArray(), state);
+    }
+
+    private DiscPosition[] CurrentDiscPositions()
+    {
+        // 동시 운전에서는 앞 원판(보조 벨트)과 뒤 원판(메인 경로)을 한 배열로 보낸다.
+        var positions = new List<DiscPosition>(2);
+        if (DiscPositionFor(_auxiliaryWafer) is { } auxiliary)
+            positions.Add(auxiliary);
+        if (DiscPositionFor(Wafer) is { } main)
+            positions.Add(main);
+        return positions.ToArray();
+    }
+
+    private DiscPosition? DiscPositionFor(SingleWaferCycle? wafer)
+    {
+        if (wafer is not { Completed: false })
+            return null;
+
+        int? arrived = wafer.Arrival?.DiscNo;
+        int? inspected = wafer.Inspection?.DiscNo;
+        // WPF v0.2는 정수 번호를 요구한다. 번호를 읽을 때까지는 화면용 임시 번호를 만들지 않는다.
+        if ((arrived ?? inspected) is not int number)
+            return null;
+
+        DiscResult? result = null;
+        if (!wafer.IdentityAmbiguous && (arrived is null || inspected is null || arrived == inspected))
+        {
+            result = wafer.Inspection?.Verdict switch
+            {
+                InspectionVerdict.Ok when inspected is not null => DiscResult.Ok,
+                InspectionVerdict.Ng when inspected is not null => DiscResult.Ng,
+                InspectionVerdict.Unknown => DiscResult.Unknown,
+                _ => null,
+            };
+        }
+
+        // CAM1과 CAM2가 원판을 본 지점은 각 벨트의 화면 중앙으로 표시한다.
+        // 픽업 받침과 로봇은 고정 아이콘 위치를 쓰며 장비 신호 사이의 이동 좌표는 계산하지 않는다.
+        if (wafer.Reject?.MarkArrivalId is not null)
+            return new(number, DiscLocation.AuxBelt, 0.5, result);
+        // 재검 때는 로봇 이탈과 R2 시작 IR을 확인한 뒤 보조 벨트 입구에 원판을 세운다.
+        if (wafer == _recheckAtAuxEntry)
+            return new(number, DiscLocation.AuxBelt, 0, result);
+        if (wafer.RobotTransferObserved)
+            return new(number, DiscLocation.Robot, 0, result);
+        if (wafer.Arrival is not null)
+            return new(number, DiscLocation.Station, 0, result);
+        return new(number, DiscLocation.MainBelt, 0.5, result);
     }
 
     private void PublishEquipment()
@@ -98,12 +194,19 @@ internal sealed partial class IntegratedLine
         SetEquipment("cam2", DeviceStatus("r5", false, "", "관측 대기"));
         SetEquipment("marking", DeviceStatus("r5", marking, "마킹 작업 중", "마킹 대기"));
         SetEquipment("plotter", DeviceStatus("r5", marking, "마킹 작업 중", _penClear ? "펜 대기 확인" : "펜 위치 미확인"));
-        SetEquipment("bin", new(EquipmentState.Idle, _binConfirmed ? "수거 이력 있음" : "수거 미확인"));
+        SetEquipment("bin", new(EquipmentState.Idle, _binEmptyReported ? "작업자 비움 확인" : _binConfirmed ? "수거 이력 있음" : "수거 미확인"));
         SetEquipment("agv", AgvEquipment());
     }
 
     private EquipmentStatus AgvEquipment()
     {
+        if (_dockReservation is { } restored)
+        {
+            if (_restoredSwapTimedOut)
+                return new(EquipmentState.Warn, $"▲ {restored.Dock} 도크 교체 상태 미확인");
+            if (_restoredSwapQuery is not null)
+                return new(EquipmentState.Idle, $"{restored.Dock} 도크 교체 상태 확인 중");
+        }
         if (!Ready("mes"))
             return DeviceStatus("mes", false, "", "상태 미확인");
         if (_swapDelayDetail is { } delay)

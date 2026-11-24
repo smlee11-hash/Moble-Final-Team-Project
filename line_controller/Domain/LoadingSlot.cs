@@ -9,19 +9,22 @@ internal sealed class LoadingSlot(string slotId)
     private string? _activeCommand;
     private bool _robotReturned;
     private bool _pickupFailed;
+    private int? _reservedDiscNo;
     private SlotObservation _observation;
     private SlotAngle _observedAngle;
 
     public string SlotId { get; } = slotId;
     public LoadingSlotState State { get; private set; }
     public SlotAngle Angle { get; private set; }
+    public int? DiscNo { get; private set; }
 
-    public bool TryReserve(string cmdId)
+    public bool TryReserve(string cmdId, int? discNo = null)
     {
         if (State != LoadingSlotState.Empty || string.IsNullOrWhiteSpace(cmdId))
             return false;
 
         _activeCommand = cmdId;
+        _reservedDiscNo = discNo;
         _robotReturned = false;
         _pickupFailed = false;
         _observation = SlotObservation.Unknown;
@@ -67,6 +70,7 @@ internal sealed class LoadingSlot(string slotId)
 
         State = LoadingSlotState.Empty;
         _activeCommand = null;
+        _reservedDiscNo = null;
         return true;
     }
 
@@ -80,7 +84,9 @@ internal sealed class LoadingSlot(string slotId)
 
         // 지정 칸의 점유가 확인되면 각도 판정을 별도 결과로 남기고 적재를 완료한다.
         State = LoadingSlotState.Occupied;
+        DiscNo = _reservedDiscNo;
         Angle = _observedAngle;
         _activeCommand = null;
+        _reservedDiscNo = null;
     }
 }

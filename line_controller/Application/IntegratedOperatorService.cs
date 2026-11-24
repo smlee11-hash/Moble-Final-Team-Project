@@ -1,0 +1,247 @@
+using System.Diagnostics;
+using Moble.LineContracts;
+
+namespace LineController;
+
+internal sealed partial class IntegratedLine
+{
+    private ControlMode _mode = ControlMode.Auto;
+    private bool _binEmptyReported;
+    private string? _manualFeedCycle;
+    private long _alarmRaisedAt;
+
+    // 현재 WPF의 버튼 전체와 맞춘다. 실물 완료 신호가 없는 항목은 각각 명시적으로 거절한다.
+    private static readonly Dictionary<(string Device, string Action), string> PendingManualActions = new()
+    {
+        [("feeder", "push")] = "R2 밀대 전진",
+        [("feeder", "retract")] = "R2 밀대 복귀",
+        [("mainbelt", "speed")] = "R2 수동 속도 설정과 활성 레시피 복원",
+        [("gate", "open")] = "R2 게이트 열기",
+        [("gate", "close")] = "R2 게이트 닫기",
+        [("auxbelt", "toMark")] = "R2·R5 마킹 위치 정지",
+        [("auxbelt", "toBin")] = "R2 수거 위치 통과",
+        [("robot", "home")] = "R4 대기 자세",
+        [("robot", "gripper")] = "R4 그리퍼",
+        [("robot", "movePose")] = "R4 지정 자세",
+        [("plotter", "home")] = "R5 원점",
+        [("plotter", "park")] = "R5 대기 위치",
+        [("plotter", "pen")] = "R5 펜 상승·하강",
+        [("plotter", "testDot")] = "R5 시험 마킹",
+        [("agv", "swapA")] = "R6 도크 A 수동 교환",
+        [("agv", "swapB")] = "R6 도크 B 수동 교환",
+        [("cam1", "snapTest")] = "R3 시험 촬영",
+    };
+
+    private void ExecuteOperatorService(LineCommand command, CancellationToken token)
+    {
+        string? reason = command.Cmd switch
+        {
+            "ALARM_ACK" => AcknowledgeOperatorAlarm(command),
+            "MAG_REFILLED" or "BIN_EMPTIED" => ReportOperatorWork(command, token),
+            "DISC_REMOVED" => ReportOperatorRemoval(command, token),
+            "CONFIRM_RESTART_RECOVERY" => ConfirmRestartRecovery(command, token),
+            "SET_MODE" => ChangeControlMode(command, token),
+            "MANUAL" => ExecuteManualAction(command, token),
+            _ => "지원하지 않는 작업자 명령입니다.",
+        };
+        Reply(command.CmdId!, reason is null ? AckStatus.Done : AckStatus.Err, reason);
+    }
+
+    private static string? Argument(LineCommand command, string name) => command.Args?.GetValueOrDefault(name);
+
+    private string? AcknowledgeOperatorAlarm(LineCommand command)
+    {
+        if (_activeAlarm is not { } alarm || Argument(command, "alarmId") != alarm.AlarmId)
+            return "현재 활성 알람의 번호를 확인하세요.";
+        if (!alarm.Acknowledged)
+        {
+            EmitEvent("OPERATOR", alarm.Disc, "알람 확인", level: alarm.Level, alarmId: alarm.AlarmId,
+                user: command.User, cycleId: alarm.CycleId);
+            _activeAlarm = alarm with { Acknowledged = true };
+            Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+        }
+        // DONE은 확인 기록의 완료다. 원인과 장비 상태는 별도의 조회로 확인한다.
+        return null;
+    }
+
+    private void TryClearOperatorAlarm(CancellationToken token)
+    {
+        if (_state != RunState.Alarm || _activeAlarm is not { Acknowledged: true } alarm ||
+            alarm.Code is not ("COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
+                "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED") ||
+            (alarm.Code == "LOCAL_MES_WRITE_FAILED" && StorageFeedHoldReason is not null) ||
+            _unfinishedCycles.Count != 0 || HasActiveWafer || _r2ClearanceSample < _alarmRaisedAt ||
+            Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||
+            StoppedDeviceHoldReason(token, refreshR2: false) is not null)
+            return;
+
+        _activeAlarm = null;
+        Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+        EmitEvent("ALARM_CLEARED", alarm.Disc, "장비 상태와 미완료 원판을 확인해 알람을 해제했습니다.",
+            alarmId: alarm.AlarmId, cycleId: alarm.CycleId);
+        SetState(RunState.Idle);
+    }
+
+    private string? ReportOperatorWork(LineCommand command, CancellationToken token)
+    {
+        if (_state == RunState.EStop)
+            return "비상정지 상태를 현장에서 확인한 뒤 조치 결과를 입력하세요.";
+        if (command.Cmd == "MAG_REFILLED")
+        {
+            EmitEvent("OPERATOR", detail: "매거진 보충 확인", user: command.User);
+            PollR2Equipment(token);
+        }
+        else
+        {
+            _binEmptyReported = true;
+            _binConfirmed = false;
+            EmitEvent("OPERATOR", detail: "NG 수거함 비움 확인", user: command.User);
+        }
+        return null;
+    }
+
+    private SingleWaferCycle[] ActiveOperatorWafers() =>
+        new[] { Wafer, _auxiliaryWafer }.OfType<SingleWaferCycle>().Where(w => !w.Completed).ToArray();
+
+    private static int? ObservedDisc(SingleWaferCycle wafer) => wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo;
+
+    private string? OperatorWaferLocation(SingleWaferCycle? wafer) => wafer switch
+    {
+        { Reject: not null } => "보조 벨트 경로",
+        { Pickup: not null } => "로봇 이송 경로",
+        { Arrival: not null } => "픽업 받침",
+        { } => "투입·검사 구역 · 실제 위치 확인 필요",
+        _ when _manualFeedCycle is not null => "주 벨트 · 시험 원판 위치 확인 필요",
+        _ => null,
+    };
+
+    private string? ReportOperatorRemoval(LineCommand command, CancellationToken token)
+    {
+        if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm) || _mainStopRequired || _auxStopRequired ||
+            !RobotAtStandby || _dockReservation?.GrantedRequestId is not null || !Ready("r5") || !_plotterParked ||
+            ObserveR2(token) is not { MainPulseOutput: false, AuxPulseOutput: false, PusherOutput: false, ActiveCmdId: null })
+            return "벨트·공급기 정지, 로봇 대기와 펜 대기 위치를 확인하세요.";
+
+        string? cycleId = Argument(command, "cycleId");
+        string? discText = Argument(command, "disc");
+        if (discText is not null && !int.TryParse(discText, out _))
+            return "원판 번호 형식을 확인하세요.";
+        int? disc = int.TryParse(discText, out int number) ? number : null;
+        if (cycleId is not null && cycleId == _manualFeedCycle && disc is null)
+        {
+            RecordOperatorRemoval(cycleId, command, disc: null);
+            _manualFeedCycle = null;
+            return null;
+        }
+
+        var candidates = ActiveOperatorWafers();
+        // 이 명령은 현재 실행 중 추적하는 원판만 대상으로 한다. 재시작 전 기록은 별도 복구 확인을 사용한다.
+        var matches = candidates.Where(w => cycleId is not null ? w.CycleId == cycleId : disc is int && ObservedDisc(w) == disc).ToArray();
+        if (matches.Length != 1 || (disc is int && ObservedDisc(matches[0]) != disc) ||
+            (cycleId is null && _unfinishedCycles.Count != candidates.Length))
+            return "제거한 원판에 해당하는 현재 처리 건을 한 건으로 확인할 수 없습니다.";
+
+        var wafer = matches[0];
+        bool recheckEntry = wafer == _recheckAtAuxEntry && wafer.Reject is { AtAuxEntry: true, RobotHandoffComplete: true };
+        if (recheckEntry && _r2Observed?.AuxLoadOccupied != false)
+            return "보조 벨트 투입부의 시작 IR에서 원판 제거를 확인하세요.";
+        if (!recheckEntry && wafer.Arrival is not null && (_stationEmptyAt < Math.Max(_clearanceBoundary, _alarmRaisedAt) ||
+            Stopwatch.GetElapsedTime(_stationEmptyAt) >= DeviceReplyLifetime))
+            return "CAM3에서 픽업 받침이 비었는지 다시 확인하세요.";
+        bool removed = wafer.Pickup is { } pick
+            ? _robotState?.GripperEmpty == true && wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true)
+            : recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() : wafer.TryConfirmRemovalBeforeTransfer();
+        if (!removed)
+            return "이송 결과와 그리퍼·원판 위치를 먼저 확인하세요.";
+
+        RecordWaferCompletion(wafer);
+        _activeRecorded = wafer.CycleId;
+        if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
+            _discHold = null;
+        RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
+        return null;
+    }
+
+    private void RecordOperatorRemoval(string cycleId, LineCommand command, int? disc)
+    {
+        EmitEvent("DISC_REMOVED", disc, "작업자 원판 제거 확인", user: command.User, cycleId: cycleId);
+        if (_unfinishedCycles.Remove(cycleId))
+            SaveLineClearance(false);
+    }
+
+    private string? StoppedDeviceHoldReason(CancellationToken token, bool refreshR2 = true)
+    {
+        if (_mainOn || _auxOn || _mainStopRequired || _auxStopRequired)
+            return "주·보조 벨트를 정지하세요.";
+        if (!Ready("r3") || !Ready("r5") || !_plotterParked || !CanRequestRobotPickup)
+            return "CAM1·CAM2 준비, 로봇 대기 자세와 펜 대기 위치를 확인하세요.";
+        var supply = refreshR2 ? ObserveR2(token) : _r2Observed;
+        return supply is { FeederReady: true, MainPulseOutput: false, AuxPulseOutput: false }
+            ? null : "R2 공급 준비와 두 벨트의 정지 출력을 확인할 수 없습니다.";
+    }
+
+    private string? ChangeControlMode(LineCommand command, CancellationToken token)
+    {
+        ControlMode? requested = Argument(command, "mode") switch
+        {
+            "AUTO" => ControlMode.Auto, "MANUAL" => ControlMode.Manual, _ => null,
+        };
+        if (requested is null)
+            return "모드는 AUTO 또는 MANUAL로 요청하세요.";
+        if (requested == _mode)
+            return null;
+        if (_state is not (RunState.Idle or RunState.Paused) || _lotStart is not null || _lotRollback is { Failure: null } ||
+            ActiveRecipeApplying || _discHold is not null ||
+            HasActiveWafer || _unfinishedCycles.Count != 0 || _activeRobotCommand is not null)
+            return "진행 중인 작업과 시험 원판을 정리한 뒤 모드를 변경하세요.";
+        if (StoppedDeviceHoldReason(token) is { } reason)
+            return reason;
+
+        _mode = requested.Value;
+        PublishState();
+        EmitEvent("OPERATOR", detail: _mode == ControlMode.Manual ? "수동 모드 전환" : "자동 모드 전환", user: command.User);
+        return null;
+    }
+
+    private string? ExecuteManualAction(LineCommand command, CancellationToken token)
+    {
+        if (_mode != ControlMode.Manual || _state is not (RunState.Idle or RunState.Paused))
+            return "라인이 정지한 상태에서 수동 모드로 전환하세요.";
+        var action = (Argument(command, "device") ?? "", Argument(command, "action") ?? "");
+        if (PendingManualActions.TryGetValue(action, out var pending))
+            return $"{pending}의 실물 명령과 완료 신호가 아직 연결되지 않았습니다.";
+        if (action == ("mainbelt", "stop"))
+            Belt("MAIN", false, command.CmdId!, token);
+        else if (action == ("mainbelt", "run"))
+        {
+            if (_mainOn)
+                return ObserveR2(token).MainPulseOutput == true ? null : "R2의 주 벨트 운전 출력을 확인할 수 없습니다.";
+            if (StoppedDeviceHoldReason(token) is { } reason)
+                return reason;
+            Belt("MAIN", true, command.CmdId!, token);
+        }
+        else if (action == ("feeder", "feed"))
+        {
+            ObserveStorageVolume();
+            UpdateMesStorageFlags(DateTimeOffset.UtcNow);
+            if (StorageFeedHoldReason is { } storageReason)
+                return storageReason;
+            if (_manualFeedCycle is not null)
+                return "먼저 이전 시험 원판을 찾아 제거하고 보고하세요.";
+            if (!_mainOn || _auxOn || !RobotAtStandby ||
+                ObserveR2(token) is not { MainPulseOutput: true, AuxPulseOutput: false, FeederReady: true })
+                return "주 벨트를 켜고 공급기 대기와 보조 벨트 정지를 확인하세요.";
+            _manualFeedCycle = NewId();
+            BeforeWaferMotion(_manualFeedCycle);
+            EmitEvent("OPERATOR", detail: "수동 공급 시험 원판 · 주 벨트 확인 필요", user: command.User, cycleId: _manualFeedCycle);
+            var reply = R2Command(command.CmdId!, "FEED", token);
+            if (reply is not { ExitPassed: true, PusherOutput: false, ReturnState: "CONFIRMED" or "ESTIMATED" })
+                throw new InvalidDataException("시험 원판의 출구 통과와 공급기 복귀를 확인하지 못했습니다.");
+        }
+        else
+            return "WPF 수동 점검의 장비와 동작 이름을 확인하세요.";
+
+        EmitEvent("OPERATOR", detail: $"수동 점검 완료 · {action.Item1}/{action.Item2}", user: command.User, cycleId: _manualFeedCycle);
+        return null;
+    }
+}

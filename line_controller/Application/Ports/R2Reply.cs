@@ -1,11 +1,17 @@
+using System.Text.Json.Serialization;
+
 namespace LineController;
 
 internal sealed record R2Reply(
     string? CmdId, string? Type, string? Status, string? Reason, string? Belt, bool? PulseOutput,
     bool? ExitPassed, bool? ExitBlocked, bool? PusherOutput, string? ReturnState,
     bool? MainPulseOutput, bool? AuxPulseOutput, string? ActiveCmdId, string? Fault,
-    string? TargetCmdId, string? TargetStatus, string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null)
+    string? TargetCmdId, string? TargetStatus, string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null,
+    bool? AuxLoadOccupied = null)
 {
+    [JsonIgnore]
+    public bool RecipeStatusReported { get; init; }
+
     public bool FeederReady => ExitBlocked == false && PusherOutput == false &&
         ReturnState is "CONFIRMED" or "ESTIMATED" && ActiveCmdId is null && Fault is null;
 

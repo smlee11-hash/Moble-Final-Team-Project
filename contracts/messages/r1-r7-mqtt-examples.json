@@ -96,5 +96,105 @@
       "nextLot": null,
       "uptimeSec": 240
     }
+  },
+  "recoveryState": {
+    "topic": "line/state",
+    "payload": {
+      "run": "IDLE",
+      "mode": "AUTO",
+      "recipe": "STD",
+      "recipeVersion": 1,
+      "lot": "L-001",
+      "nextLot": null,
+      "uptimeSec": 12,
+      "runHold": true,
+      "runHoldReason": "현장에서 남은 원판을 확인해 주세요.",
+      "drainCompleted": false,
+      "restartRecovery": {
+        "id": "example-recovery",
+        "unfinishedCount": 1
+      }
+    }
+  },
+  "confirmRestartRecovery": {
+    "topic": "line/cmd",
+    "payload": {
+      "cmdId": "W20261123T123000-ab12-1",
+      "ts": "2026-11-23T12:30:00+09:00",
+      "user": "시험 작업자",
+      "cmd": "CONFIRM_RESTART_RECOVERY",
+      "args": {
+        "recoveryId": "example-recovery"
+      }
+    }
+  },
+  "mesStorageState": {
+    "topic": "line/state",
+    "payload": {
+      "run": "RUNNING",
+      "mode": "AUTO",
+      "recipe": "STD",
+      "recipeVersion": 1,
+      "lot": "L-001",
+      "nextLot": null,
+      "uptimeSec": 360,
+      "runHold": false,
+      "drainCompleted": false,
+      "mesStorage": {
+        "pendingCount": 2,
+        "conflictCount": 0,
+        "delayed": true,
+        "capacityWarning": false,
+        "feedHold": false
+      }
+    }
+  },
+  "lineDiscs": {
+    "topic": "line/discs",
+    "payload": [
+      {
+        "disc": 5,
+        "location": "AUX_BELT",
+        "pos": 0,
+        "result": "NG"
+      }
+    ]
+  },
+  "runCounters": {
+    "topic": "line/counters",
+    "payload": {
+      "input": 3,
+      "ok": 1,
+      "ng": 1,
+      "unknown": 0
+    }
+  },
+  "linePallets": {
+    "topic": "line/pallets",
+    "payload": {
+      "pallets": [
+        {
+          "dock": "A",
+          "slots": [
+            7,
+            null,
+            null,
+            null
+          ],
+          "state": "LOADING"
+        },
+        {
+          "dock": "B",
+          "slots": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "state": "SWAPPING"
+        }
+      ],
+      "spare": 2
+    }
   }
 }

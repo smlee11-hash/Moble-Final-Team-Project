@@ -27,8 +27,9 @@ def test_state_reply_and_ir_entry_to_one_final_event(tmp_path):
     r3 = R3Coordinator(cfg, session_id="cam1-test", on_final_event=sent.append)
 
     before = r3.handle_command({"cmd": "STATE?", "cmdId": "r1-1"}, now=0.0)
-    assert before == {"cmdId": "r1-1", "type": "STATE", "ready": False, "zoneEmpty": True,
-                      "lastFrameAt": None, "sessionId": "cam1-test", "lastPassSeq": 0}
+    assert before == {"cmdId": "r1-1", "type": "STATE", "ready": False, "zoneEmpty": False,
+                      "lastFrameAt": None, "sessionId": "cam1-test", "lastPassSeq": 0,
+                      "lotNo": None, "recipeId": None, "recipeVersion": None}
 
     opened = r3.start_pass(source="camera")
     assert opened["inspectionId"] == "cam1-test-1"

@@ -1,20 +1,26 @@
 namespace LineController;
 
-internal sealed class IntegratedMockR2(bool ready, bool startSucceeds) : IIntegratedR2
+internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, bool? auxLoadOccupied = null) : IIntegratedR2
 {
     private bool _main;
     private bool _aux;
+    private (string LotNo, int RecipeId, int Version)? _recipe;
 
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         new(null, "STATE", null, null, null, null, null, false, false,
-            ready ? "ESTIMATED" : "UNKNOWN", _main, _aux, null, null, null, null);
+            ready ? "ESTIMATED" : "UNKNOWN", _main, _aux, null, null, null, null,
+            _recipe?.LotNo, _recipe?.RecipeId, _recipe?.Version, auxLoadOccupied is bool occupied ? occupied && !_main : null)
+        { RecipeStatusReported = true };
 
     public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
-        CancellationToken token)
+        CancellationToken token, TimeSpan? responseTimeout = null)
     {
         token.ThrowIfCancellationRequested();
         // 모의 응답이다. 실제 펄스를 출력하거나 벨트를 구동하지 않는다.
-        return ready && !_main && !_aux && double.IsFinite(beltSpeedMmPerSecond) && beltSpeedMmPerSecond > 0;
+        if (!ready || _main || _aux || !double.IsFinite(beltSpeedMmPerSecond) || beltSpeedMmPerSecond <= 0)
+            return false;
+        _recipe = (lotNo, recipeId, recipeVersion);
+        return true;
     }
 
     public R2Reply Execute(string id, string command, CancellationToken token)

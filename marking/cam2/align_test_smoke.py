@@ -127,8 +127,93 @@ def run(app, folder):
         assert window.auto_mark_button.isEnabled()
         result['profile_survives_window_restart'] = True
         result['changed_wco_rejected_without_motion'] = True
+
+        window.plotter.xy = park[:]
+        window.standalone_button.click()
+        wait_for(lambda: not window.busy)
+        assert '빈 작업대에서 다시 시작' in window.status.text()
+        assert not window.plotter.commands and window.r1.client is None
+        window.standalone_virtual_wafer.click()
+        hidden_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > hidden_at + .15)
+        window.standalone_button.click()
+        wait_for(lambda: window.status.text().startswith('빈 작업대 확인'))
+        assert window.busy and not window.mark_button.isEnabled() and not window.mqtt_button.isEnabled()
+        assert window.standalone_button.isEnabled() and window.stop_button.isEnabled()
+        assert not window.plotter.commands
+
+        window.standalone_virtual_wafer.click()
+        wait_for(lambda: 'D1 끊김 마킹 확인' in window.status.text())
+        assert window.plotter.commands.count('G53 G1 Z-0.400 F60') == 1
+        assert window.plotter.xy == park and window.plotter.z == 0.
+        kept_until = time.monotonic() + 1.
+        wait_for(lambda: time.monotonic() >= kept_until)
+        assert '원판을 제거하세요' in window.status.text()
+        assert window.plotter.commands.count('G53 G1 Z-0.400 F60') == 1
+        window.standalone_virtual_wafer.click()
+        wait_for(lambda: window.status.text().startswith('빈 작업대 확인'))
+        window.standalone_virtual_wafer.click()
+        wait_for(lambda: 'D1 끊김 마킹 확인' in window.status.text())
+        assert window.plotter.commands.count('G53 G1 Z-0.400 F60') == 2
+        assert window.plotter.xy == park and window.plotter.z == 0.
+        assert window.r1.client is None
+        window.standalone_button.click()
+        wait_for(lambda: not window.busy)
+        assert window.standalone is None and not window.plotter.cancel.is_set()
+        result['standalone_two_wafers_without_mqtt'] = True
+        result['standalone_requires_empty_and_does_not_repeat'] = True
+
+        window.camera.camera.clear_ink()
+        cleaned_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > cleaned_at + .15)
+        motion_before = window.plotter.commands[:]
+        window.feed.setValue(300)
+        window.compute_map_button.click()
+        wait_for(lambda: not window.busy)
+        assert window.mark_map_button.isEnabled(), window.status.text()
+        assert window.plotter.commands == motion_before and window.r1.client is None
+        assert window.wafer_map_table.item(0, 1).text() == '끊김'
+        assert window.wafer_map_table.item(1, 1).text() == '정상'
+        assert window.wafer_map_table.item(1, 3).text() == '—'
+        prepared = window.prepared_map[1]
+        centre = [float(x) for x in window.wafer_map_table.item(0, 2).text().split(',')]
+        assert all(abs(a-b) < .15 for a,b in zip(centre, d1_xy)), centre
+        planned = [float(x) for x in window.wafer_map_table.item(0, 3).text().split(',')]
+        assert all(abs(a-b) < .001 for a,b in zip(planned, prepared.targets[0]['work_mm']))
+        window.feed.setValue(30)
+        window.mark_map_button.click()
+        wait_for(lambda: not window.busy)
+        assert 'D1 마킹 확인' in window.status.text(), window.status.text()
+        new_motion = window.plotter.commands[len(motion_before):]
+        x, y = (value - current for value, current in zip(prepared.targets[0]['work_mm'], park))
+        assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F300.00', new_motion
+        assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F300.00', new_motion
+        assert new_motion.count('G53 G1 Z-0.400 F60') == 1
+        assert window.plotter.xy == park and window.plotter.z == 0.
+        assert not window.mark_map_button.isEnabled() and window.prepared_map is None
+
+        window.camera.camera.clear_ink()
+        cleaned_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > cleaned_at + .15)
+        window.compute_map_button.click()
+        wait_for(lambda: not window.busy)
+        assert window.mark_map_button.isEnabled()
+        window.camera.toggle_virtual_wafer()
+        hidden_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > hidden_at + .15)
+        motion_before = window.plotter.commands[:]
+        window.mark_map_button.click()
+        wait_for(lambda: not window.busy)
+        assert window.plotter.commands == motion_before and not window.mark_map_button.isEnabled()
+        assert '정지 상태를 안정적으로 확인하지 못했습니다' in window.status.text()
+        result['wafer_map_displays_g54_without_motion_until_clicked'] = True
+        result['wafer_map_marks_displayed_coordinates_once'] = True
+        result['wafer_map_rejects_removed_wafer'] = True
         (folder/'self_test.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
     finally:
+        if window.standalone is not None:
+            window.standalone.stop()
+            wait_for(lambda: not window.busy)
         window.close()
         app.processEvents()
     return 0

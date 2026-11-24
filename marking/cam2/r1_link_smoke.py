@@ -74,20 +74,20 @@ def run(app, folder, broker):
         window.r1_button.click()
         wait(lambda: any(item.get('type') == 'AUX_AT_MARK' for item in received), 'Arrival observed')
         arrival = next(item['arrivalId'] for item in received if item.get('type') == 'AUX_AT_MARK')
-        command = dict(arrivalId=arrival, discNo=5, markFrame='sticker-v0.2',
-                       targets=[{'die': 'D2', 'markMm': {'x': 5.25, 'y': 5.25}}])
+        command = dict(arrivalId=arrival, discNo=6, markFrame='sticker-v0.2',
+                       targets=[{'die': 'D1', 'markMm': {'x': -5.25, 'y': 5.25}}])
         expect(send('MARK', 'before-stop', **command), status='ERR')
         expect(send('CHECK_DISC_STOP', 'wrong-arrival', arrivalId='another-one'), stopped=False)
         assert not window.plotter.commands
         expect(send('CHECK_DISC_STOP', 'stop', arrivalId=arrival), stopped=True)
-        wrong_die = [{'die': 'D2', 'markMm': {'x': -5.25, 'y': 5.25}}]
+        wrong_die = [{'die': 'D1', 'markMm': {'x': 5.25, 'y': 5.25}}]
         expect(send('MARK', 'bad-coordinates', **{**command, 'targets': wrong_die}), status='ERR')
 
         command_id = send('MARK', 'mark', **command)
         expect(command_id, status='ACK')
         expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False)
         expect(command_id, status='DONE')
-        expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D2', 'result': 'OK'}])
+        expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
         expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
         motion = window.plotter.commands[:]
         assert motion[-3:-1] == ['G53 G1 Z-0.400 F60', 'G53 G1 Z0.000 F60'], motion

@@ -10,7 +10,7 @@ import cv2
 from r5.geometry import Calibration,DIES,FIDS,pose_from_fids,transform,targets_for,validate_target
 from r5.vision import detect,synthetic_frame,verify_marks
 from r5.camera import Camera
-from r5.defects import Inspection
+from r5.defects import Inspection, inspect_wafer
 from r5.plotter import Profile,FakePlotter,SerialPlotter,MotionError,parse_status
 from r5.workflow import Runner,stable_capture
 
@@ -66,6 +66,21 @@ class VisionTests(unittest.TestCase):
         xy=transform(np.linalg.inv(d.pose),[[126,125]])[0]
         self.assertLess(np.linalg.norm(xy-DIES['D1']),.15)
         validate_target('D1',xy)
+    def test_sticker_v02_2_sample04_is_normal_and_sample06_has_d1_open(self):
+        root=Path(__file__).resolve().parents[1]
+        samples=[
+            (root/'tests'/'fixtures'/'sticker_v02_2_sample04.png', 'NO_DEFECT', ['OK']*4, []),
+            (root/'samples'/'sticker_v02_2_sample06.png', 'NG', ['OPEN','OK','OK','OK'], ['D1']),
+        ]
+        for path,state,die_states,targets in samples:
+            with self.subTest(sample=path.name):
+                frame=cv2.imdecode(np.frombuffer(path.read_bytes(),np.uint8),cv2.IMREAD_COLOR)
+                detection=detect(frame)
+                self.assertIsNotNone(detection)
+                inspection=inspect_wafer(frame,detection.pose)
+                self.assertEqual(inspection.state,state,inspection.reason)
+                self.assertEqual([row['state'] for row in inspection.rows],die_states)
+                self.assertEqual(list(inspection.targets),targets)
     def test_rotated_detector(self):
         for angle in [-175,-90,-28,0,14,85,170]:
             with self.subTest(angle=angle):

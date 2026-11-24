@@ -53,7 +53,7 @@ def to_gray(img: np.ndarray) -> np.ndarray:
     return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
 
-def find_blobs(gray: np.ndarray, px_per_mm: float, cfg: dict) -> tuple[list[Blob], list[Blob]]:
+def find_blobs(gray: np.ndarray, px_per_mm: float, cfg: dict, *, adaptive_c: int | None = None) -> tuple[list[Blob], list[Blob]]:
     """(고리 후보, 채운 원 후보)"""
     f = cfg["fiducial"]
     s = px_per_mm
@@ -61,7 +61,7 @@ def find_blobs(gray: np.ndarray, px_per_mm: float, cfg: dict) -> tuple[list[Blob
     if f["pre_blur_mm"] * s >= 0.5:
         g = cv2.GaussianBlur(gray, (0, 0), f["pre_blur_mm"] * s)
     binary = cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV,
-                                   _odd(f["adaptive_block_mm"] * s), f["adaptive_c"])
+                                   _odd(f["adaptive_block_mm"] * s), f["adaptive_c"] if adaptive_c is None else adaptive_c)
     contours, hier = cv2.findContours(binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
     if hier is None:
         return [], []
@@ -149,10 +149,17 @@ def match_fiducials(rings: list[Blob], dots: list[Blob], px_per_mm: float, cfg: 
     return uniq
 
 
-def find_fiducials(img: np.ndarray, cfg: dict, mm_per_px: float | None = None) -> list[FiducialMatch]:
+def find_fiducials(img: np.ndarray, cfg: dict, mm_per_px: float | None = None, *,
+                   retry_contrast: bool = False) -> list[FiducialMatch]:
     """영상에서 스티커(기준 마크 3점 조합)를 모두 찾는다. 잘 맞는 순."""
     gray = to_gray(img)
     mm_per_px = mm_per_px or cfg["camera"]["mm_per_px"]
     ppm = 1.0 / mm_per_px
-    rings, dots = find_blobs(gray, ppm, cfg)
-    return match_fiducials(rings, dots, ppm, cfg)
+    base = cfg["fiducial"]["adaptive_c"]
+    thresholds = (base, max(1, base - 6), base + 6) if retry_contrast else (base,)
+    for value in thresholds:
+        rings, dots = find_blobs(gray, ppm, cfg, adaptive_c=value)
+        matches = match_fiducials(rings, dots, ppm, cfg)
+        if matches:
+            return matches
+    return []

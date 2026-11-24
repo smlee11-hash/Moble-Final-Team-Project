@@ -1,8 +1,8 @@
 # R5 NG 마킹·CAM2
 
-> 상태: 기준 · 담당: R5 조영준 · 최종 수정: 2026-11-23
+> 상태: 기준 · 담당: R5 조영준 · 최종 수정: 2026-11-24
 
-CAM2에서 원판의 기준 마크 3개로 위치와 방향을 측정한다. R1이 보낸 불량 다이의 스티커 좌표를 플로터 G54 X/Y로 변환해 점을 찍는다. 펜을 올려 대기 위치로 이동한 뒤 CAM2 영상에서 새 점을 확인한다.
+CAM2에서 원판의 기준 마크 3개로 위치와 방향을 측정한다. CAM2 단독 모드에서는 영상에서 불량을 검출하고 다이 중심과 마킹점의 플로터 G54 X/Y(mm)를 보여 준다. R1 연동 모드에서는 R1이 요청한 다이와 스티커 좌표를 사용한다. 점을 찍은 뒤 펜을 올려 대기 위치로 돌아와 CAM2 영상에서 새 점을 확인한다.
 
 ## 실행 방법
 
@@ -17,7 +17,9 @@ py -3.12 -m venv .venv
 1. **실제 장치** 모드에서 CAM2를 연결하고 해당 PC의 플로터 포트를 입력한다.
 2. 바깥 모서리 4점과 중앙 확인점에 G54 X/Y를 기록한다. 펜 올림·접촉 높이와 대기 XY를 기록하고 **마킹 설정 저장**을 누른다.
 3. 다시 실행한 뒤 같은 장치와 원점 기준을 확인하고 **저장한 설정 불러오기**를 누른다. 실물 설정 파일은 `%LOCALAPPDATA%\CAM2 Auto Marker\alignment.json`에 저장된다.
-4. 펜이 떠 있고 이동 경로가 비었는지 확인한 뒤 **R1 · MQTT** 탭에서 팀 브로커에 연결하고 **R1 자동 운전 켜기**를 누른다. 같은 원판의 정지를 CAM2가 확인한 뒤 R1의 마킹 요청을 처리한다. [좌표 설정과 R1 운전 안내](docs/CAM2_자동마킹_사용법.md)
+4. R1 없이 한 장을 시험하려면 벨트를 멈추고 **CAM2 단독 → 웨이퍼맵 좌표 계산 → 계산 좌표 마킹** 순서로 진행한다. R1 마킹 명령을 받으려면 **R1 · MQTT**에서 팀 브로커에 연결하고 **R1 자동 운전 켜기**를 누른다. [좌표 설정과 모드별 사용법](docs/CAM2_자동마킹_사용법.md)
+
+플로터의 COM 포트가 보이지 않으면 [Windows USB 드라이버 설치](docs/플로터_USB_드라이버.md)를 확인한다.
 
 ### Windows 실행 파일 빌드
 
@@ -34,6 +36,7 @@ py -3.12 -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe cam2\align_test.py --self-test tmp/cam2-test
 dotnet publish tools/LocalBroker/LocalBroker.csproj -c Release -o build/local-broker
 .\.venv\Scripts\python.exe cam2\align_test.py --r1-self-test tmp/cam2-r1-test build/local-broker/LocalBroker.exe
 ```
