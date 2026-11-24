@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <avr/interrupt.h>
+#include <avr/pgmspace.h>
 #include <string.h>
 
 // Arduino UNO 전용
@@ -35,6 +36,14 @@ ISR(TIMER1_COMPA_vect) {
   PIND = _BV(PD2);
 }
 
+void printStatus(const __FlashStringHelper* message) {
+  const size_t bytes = strlen_P(reinterpret_cast<PGM_P>(message)) + 2;
+  // 실행 중 상태 출력은 송신 버퍼가 찼을 때 기다리지 않는다.
+  if (static_cast<size_t>(Serial.availableForWrite()) >= bytes) {
+    Serial.println(message);
+  }
+}
+
 void setupMainTimer() {
   noInterrupts();
   TCCR1A = 0;
@@ -55,7 +64,7 @@ void startMain() {
   TIMSK1 |= _BV(OCIE1A);
   interrupts();
   mainRunning = true;
-  Serial.println(F("주 컨베이어 시작"));
+  printStatus(F("주 컨베이어 시작"));
 }
 
 void stopMain() {
@@ -84,16 +93,16 @@ void driveActuator(bool extend) {
 
 void startActuator(bool extend, bool automatic) {
   if (actuatorPhase != IDLE) {
-    Serial.println(F("액추에이터 동작 중"));
+    printStatus(F("액추에이터 동작 중"));
     return;
   }
   if (automatic && !mainRunning) {
-    Serial.println(F("j로 벨트를 먼저 시작하세요."));
+    printStatus(F("j로 벨트를 먼저 시작하세요."));
     return;
   }
   actuatorPhase = automatic ? FEED_EXTEND : MANUAL;
   driveActuator(extend);
-  Serial.println(extend ? F("내밀기 시작") : F("당기기 시작"));
+  printStatus(extend ? F("내밀기 시작") : F("당기기 시작"));
 }
 
 void checkActuator() {
@@ -107,15 +116,15 @@ void checkActuator() {
     clearActuatorOutputs();
     actuatorStartedMs = millis();
     actuatorPhase = FEED_WAIT;
-    Serial.println(F("밀기 종료 / 대기"));
+    printStatus(F("밀기 종료 / 대기"));
   } else if (actuatorPhase == FEED_WAIT) {
     driveActuator(false);
     actuatorPhase = FEED_RETRACT;
-    Serial.println(F("당기기 시작"));
+    printStatus(F("당기기 시작"));
   } else {
     const bool wasAutomatic = actuatorPhase == FEED_RETRACT;
     stopActuator();
-    Serial.println(wasAutomatic ? F("자동 왕복 종료") : F("액추에이터 정지"));
+    printStatus(wasAutomatic ? F("자동 왕복 종료") : F("액추에이터 정지"));
   }
 }
 
@@ -125,16 +134,17 @@ void handleCommand() {
     stopMain();
     if (actuatorPhase != IDLE && actuatorPhase != MANUAL) {
       stopActuator();
-      Serial.println(F("벨트 정지 / 자동 왕복 취소"));
+      printStatus(F("벨트 정지 / 자동 왕복 취소"));
     } else {
-      Serial.println(F("주 컨베이어만 정지"));
+      printStatus(F("주 컨베이어만 정지"));
     }
   }
   else if (strcmp(line, "f") == 0) startActuator(true, true);
   else if (strcmp(line, "e") == 0) startActuator(true, false);
   else if (strcmp(line, "r") == 0) startActuator(false, false);
   else {
-    Serial.println(F("j 시작 / k 벨트 정지 / f 자동 왕복 / e 내밀기 / r 당기기 / s 모두 정지"));
+    printStatus(F("j 시작 / k 벨트 정지 / s 모두 정지"));
+    printStatus(F("f 자동 왕복 / e 내밀기 / r 당기기"));
   }
 }
 
@@ -165,7 +175,8 @@ void setup() {
 }
 
 void loop() {
-  while (Serial.available() > 0) {
+  // 입력이 계속 들어와도 매 바이트 처리 뒤 타이머를 확인한다.
+  if (Serial.available() > 0) {
     const char ch = Serial.read();
     // 줄바꿈을 기다리지 않고 s 수신 즉시 두 장치 정지
     if (ch == 's' || ch == 'S') {
@@ -173,13 +184,13 @@ void loop() {
       stopActuator();
       lineLength = 0;
       overflowed = false;
-      Serial.println(F("주 컨베이어 + 액추에이터 모두 정지"));
+      printStatus(F("주 컨베이어 + 액추에이터 모두 정지"));
     }
     else if (ch == '\r') {
       // CRLF도 허용
     }
     else if (ch == '\n') {
-      if (overflowed) Serial.println(F("입력이 너무 깁니다. 다시 입력하세요."));
+      if (overflowed) printStatus(F("입력이 너무 깁니다. 다시 입력하세요."));
       else if (lineLength) {
         line[lineLength] = '\0';
         handleCommand();
