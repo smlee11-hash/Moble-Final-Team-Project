@@ -32,13 +32,14 @@ WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답�
 
 **연결 상태.** WPF는 `line/link`의 `owner:"R1"` 항목으로 R1 연결을 표시합니다. R1 종료 시 오프라인 배열에는 R1 행만 들어갑니다. WPF와 브로커 연결이 끊기면 R1 상태를 확인 불가로 표시합니다. 장비의 연결 여부는 운전 준비 상태와 별개입니다.
 
-**통합 실행.** `--line`에서 `line/equip/{설비}`, `line/alarm`, `line/event`도 발행합니다. 예를 들어 `DRAIN`의 `DONE`은 DRAINING 진입 응답이고, 남은 원판 처리와 벨트 정지는 `DRAIN_DONE` 이벤트로 확인합니다. 비우기 완료 후 재접속한 화면은 `line/state.drainCompleted`도 확인합니다. `uptimeSec`은 현재 R1 프로세스가 실행된 시간으로, 일시정지와 회차 전환 중에도 1초마다 갱신합니다.
+**통합 실행.** `--line`에서 `line/equip/{설비}`, `line/alarm`, `line/event`도 발행합니다. 예를 들어 `DRAIN`의 `DONE`은 DRAINING 진입 응답이고, 남은 원판 처리와 벨트 정지는 `DRAIN_DONE` 이벤트로 확인합니다. 비우기 완료 후 같은 R1에 다시 접속한 화면은 최신 `line/state`의 `run:"IDLE"`과 `drainCompleted:true`로도 완료를 확인합니다. R1 자체가 다시 시작되면 완료 표시는 초기화됩니다. `uptimeSec`은 현재 R1 프로세스가 실행된 시간으로, 일시정지와 회차 전환 중에도 1초마다 갱신합니다.
 
 ### 복구·공정 상태
 
-- `line/state`의 `runHold:true`와 `runHoldReason`은 운전 보류와 화면 표시 이유입니다. `mesStorage`에는 저장 대기·충돌 건수, 지연, 로컬 한도 경고와 투입 보류 사유가 들어갑니다.
+- `line/state`의 `runHold:true`와 `runHoldReason`은 운전 보류와 화면 표시 이유입니다. `mesStorage`에는 저장 대기·충돌 건수, 지연, 로컬 한도 경고와 투입 보류 사유가 들어갑니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `mesStorageState`를 확인합니다.
 - `restartRecovery`가 있으면 WPF는 작업자의 현장 확인을 안내합니다. [복구 확인]의 `CONFIRM_RESTART_RECOVERY` 요청에는 화면이 받은 `restartRecovery.id`를 `args.recoveryId`로 보냅니다. 복구 완료 뒤 운전 시작은 별도 `RUN`입니다.
-- `line/discs`는 현재 원판의 위치 배열, `line/counters`는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. 세 상태 모두 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.
+- `line/discs`는 현재 원판의 위치 배열입니다. 재검으로 보조 벨트 입구 정지가 확인되면 `location:"AUX_BELT"`, `pos:0`으로 표시합니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `lineDiscs`를 확인합니다.
+- line/counters는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. `line/discs`·`line/counters`·`line/pallets`는 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.
 
 ## MQTTX 첫 시험
 

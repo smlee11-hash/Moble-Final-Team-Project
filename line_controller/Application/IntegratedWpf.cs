@@ -123,7 +123,7 @@ internal sealed partial class IntegratedLine
         return positions.ToArray();
     }
 
-    private static DiscPosition? DiscPositionFor(SingleWaferCycle? wafer)
+    private DiscPosition? DiscPositionFor(SingleWaferCycle? wafer)
     {
         if (wafer is not { Completed: false })
             return null;
@@ -150,6 +150,9 @@ internal sealed partial class IntegratedLine
         // 픽업 받침과 로봇은 고정 아이콘 위치를 쓰며 장비 신호 사이의 이동 좌표는 계산하지 않는다.
         if (wafer.Reject?.MarkArrivalId is not null)
             return new(number, DiscLocation.AuxBelt, 0.5, result);
+        // 재검 때는 로봇 이탈과 R2 시작 IR을 확인한 뒤 보조 벨트 입구에 원판을 세운다.
+        if (wafer == _recheckAtAuxEntry)
+            return new(number, DiscLocation.AuxBelt, 0, result);
         if (wafer.RobotTransferObserved)
             return new(number, DiscLocation.Robot, 0, result);
         if (wafer.Arrival is not null)

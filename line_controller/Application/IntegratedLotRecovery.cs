@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Moble.LineContracts;
 
@@ -10,17 +11,11 @@ internal sealed partial class IntegratedLine
     private sealed class LotRecovery(LotActivation activation)
     {
         public LotActivation Activation { get; } = activation;
-        public bool MesConfirmed { get; set; }
+        public long? MesConfirmedAt { get; set; }
+        public bool MesConfirmed => MesConfirmedAt is not null;
         public string? MesError { get; set; }
-        public bool R2Matches { get; set; }
-        public HashSet<string> MatchingDevices { get; } = new(StringComparer.Ordinal);
-
-        public void ForgetConfirmation()
-        {
-            MesConfirmed = false;
-            R2Matches = false;
-            MatchingDevices.Clear();
-        }
+        public long StartedAt { get; } = Stopwatch.GetTimestamp();
+        public long? LastReplayAt { get; set; }
     }
 
     private void SendLotActivation(LotActivation activation) =>
@@ -35,25 +30,45 @@ internal sealed partial class IntegratedLine
         if (_lotStart is not null || _lotRecovery is not { } recovery)
             return;
 
-        var lot = recovery.Activation.Lot;
-        recovery.MatchingDevices.Clear();
-        recovery.R2Matches = false;
-        if (!SameLotRecipe(_latestMesLot, lot))
-            return;
         if (recovery.MesError is not null)
             return;
-        if (!recovery.MesConfirmed)
+        var lot = recovery.Activation.Lot;
+        bool mesShowsTarget = SameLotRecipe(_latestMesLot, lot);
+        if (recovery.MesConfirmedAt is not long confirmedAt)
         {
-            // MES가 같은 로트를 이미 활성 상태로 보고했을 때만 기존 요청의 저장 결과를 다시 받는다.
-            // 대기 로트에는 요청을 재발행하지 않아 복구 중에 새 로트가 활성화되지 않는다.
+            // MES가 이미 전환했으면 저장된 결과를 다시 받는다. 첫 요청이 유실됐을 수 있으면
+            // 기존 활성·대기 로트, 실제 적용값, 현장 비움이 일치할 때만 같은 요청을 재발행한다.
+            if ((!mesShowsTarget && !CanReplayPendingLot(recovery)) ||
+                (recovery.LastReplayAt is long last && Stopwatch.GetElapsedTime(last) < MesActivationTimeout))
+                return;
+            recovery.LastReplayAt = Stopwatch.GetTimestamp();
             SendLotActivation(recovery.Activation);
+            log.Write("lot-activation-replayed", new { recovery.Activation.CmdId, lotNo = lot.Number, mesShowsTarget });
             return;
         }
 
-        // 이 회차 R2 STATE? 응답으로 기존 레시피와 두 벨트의 정지를 다시 확인한다.
-        recovery.R2Matches = _r2Observed is { MainPulseOutput: false, AuxPulseOutput: false, Fault: null } r2State &&
-            MatchesActivationRecipe(lot, r2State.LotNo, r2State.RecipeId, r2State.RecipeVersion);
+        // MES 결과 뒤 새 STATE?로 R2·R3·R5의 현재 적용값을 확인한 뒤 작업자가 별도로 RUN한다.
+        if (!mesShowsTarget || !LineStoppedForRecipe() ||
+            !RecoveryRecipesMatch(lot, confirmedAt))
+            return;
+        ConfirmAppliedLot(lot);
+        log.Write("lot-activation-recovered", new { recovery.Activation.CmdId, lotNo = lot.Number });
     }
+
+    private bool MesStillHasPendingActivation(MesLot target) =>
+        _receivedMesLot && SameLotRecipe(_reservedLot, target) &&
+        (_appliedLot is { } previous ? SameLotRecipe(_latestMesLot, previous) : _latestMesLot is null);
+
+    private bool CanReplayPendingLot(LotRecovery recovery) =>
+        MesStillHasPendingActivation(recovery.Activation.Lot) && Ready("mes") && LineStoppedForRecipe() &&
+        _dockReservation?.GrantedRequestId is null && !_stationOccupied && !_auxMarkOccupied &&
+        _r2Observed?.AuxLoadOccupied != true && LineClearanceHoldReason() is null &&
+        RecoveryRecipesMatch(recovery.Activation.Lot, recovery.StartedAt);
+
+    private bool RecoveryRecipesMatch(MesLot lot, long since) =>
+        Ready("r3") && Ready("r5") && RecipeDevices.All(device =>
+            _recipeObservations.TryGetValue(device, out var sample) && sample.RequestedAt >= since &&
+            ActiveRecipeState(device, lot) == AppliedRecipeState.Matched);
 
     private bool ReportLotRecovery(string id, JsonElement body)
     {
@@ -77,32 +92,11 @@ internal sealed partial class IntegratedLine
             else if (!recovery.MesConfirmed)
             {
                 recovery.MesError = null;
-                recovery.MesConfirmed = true;
+                recovery.MesConfirmedAt = Stopwatch.GetTimestamp();
                 _nextPoll = DateTimeOffset.MinValue;
             }
         }
         return true;
-    }
-
-    private void ReportLotRecoveryRecipe(string device, JsonElement body, bool ready)
-    {
-        if (device is not ("r3" or "r5") ||
-            _lotRecovery is not { MesConfirmed: true, MesError: null } recovery ||
-            !SameLotRecipe(_latestMesLot, recovery.Activation.Lot))
-            return;
-
-        // R3·R5는 최신 STATE? 응답에 실제 적용값을 보고해야 한다. 적용 당시 DONE이나 누락값으로 통과시키지 않는다.
-        var lot = recovery.Activation.Lot;
-        if (ready && body.Str("status") != "ERR" &&
-            MatchesActivationRecipe(lot, body.Str("lotNo"), body.Int("recipeId"), body.Int("recipeVersion")))
-            recovery.MatchingDevices.Add(device);
-        if (!recovery.R2Matches || recovery.MatchingDevices.Count != 2 || _state != RunState.Idle ||
-            _mainOn || _auxOn || _mainStopRequired || _auxStopRequired || _activeRobotCommand is not null || HasActiveWafer)
-            return;
-
-        ConfirmAppliedLot(lot);
-        // 최초 착수 응답 이력은 유지한다. 복구는 현재 로트만 갱신하며, 새 RUN은 작업자가 요청한다.
-        log.Write("lot-activation-recovered", new { recovery.Activation.CmdId, lotNo = lot.Number });
     }
 
     private static bool MatchesActivationRecipe(MesLot lot, string? lotNo, int? recipeId, int? version) =>
@@ -131,10 +125,12 @@ internal sealed partial class IntegratedLine
                 : $"운전을 보류합니다. 착수 실패 · {rollback.Lot.Number} 설정 복구 중입니다.";
         if (_lotRecovery is not { } recovery)
             return hold;
-        if (!SameLotRecipe(_latestMesLot, recovery.Activation.Lot))
-            return $"{hold} MES의 현재 로트를 확인하세요.";
         if (recovery.MesError is { } error)
             return $"{hold} {error}";
+        if (!SameLotRecipe(_latestMesLot, recovery.Activation.Lot))
+            return MesStillHasPendingActivation(recovery.Activation.Lot)
+                ? $"{hold} 기존 착수 요청 재확인 중입니다. R2·R3·R5의 현재 적용 레시피와 라인 비움을 확인하세요."
+                : $"{hold} MES의 현재 로트와 대기 로트가 기존 요청과 일치하는지 확인하세요.";
         if (!recovery.MesConfirmed)
             return $"{hold} MES에서 기존 착수 요청의 결과를 기다리고 있습니다.";
         return $"{hold} R2·R3·R5의 현재 적용 레시피와 벨트 정지 상태를 확인하세요.";

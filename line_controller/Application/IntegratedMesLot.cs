@@ -48,7 +48,7 @@ internal sealed partial class IntegratedLine
             _allowAutomaticLotUpdate = !_receivedMesLot || !hasNext || lot is null;
             _latestMesLot = lot;
             if (_lotRecovery is { } recovery && !SameLotRecipe(lot, recovery.Activation.Lot))
-                recovery.ForgetConfirmation();
+                recovery.MesConfirmedAt = null;
             activeLotApplied = ApplyMesLotIfStopped();
             if (!activeLotApplied && LotChangePending && _lotStart is null)
             {

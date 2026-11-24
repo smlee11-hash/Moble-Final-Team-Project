@@ -145,7 +145,6 @@ internal sealed partial class IntegratedLine
             _operationalUntil[device] = receivedAt + DeviceReplyLifetime;
         else
             _operationalUntil.Remove(device);
-        ReportLotRecoveryRecipe(device, body, ready && operational);
         ReportPreviousRecipeSnapshot(device, body, ready && operational, requestTimestamp);
         ReportActiveRecipeSnapshot(device, body, operational, requestTimestamp);
     }

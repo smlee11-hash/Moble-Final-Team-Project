@@ -1334,6 +1334,11 @@ async Task VerifyRecheckAtAuxEntry()
             await Inspect(1, true);
             var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG");
             string? cmdId = Str(pick, "cmdId");
+            if (occupied == true)
+            {
+                robotBusyId = cmdId;
+                await Wait("line/discs", j => HasDiscPosition(j, 1, "ROBOT", 0, "NG"));
+            }
             await Send("mes/line/cmd", new { cmdId = "recheck-ng", cmd = "HOLD_DISC", cycleId = cmdId![..^"-reject-pick".Length], discNo = 1 });
             await WaitMes("recheck-ng", "IN_MOTION");
             await Send("mes/line/cmd", new { cmdId = "recheck-ng-early-release", cmd = "RELEASE_DISC", holdId = "recheck-ng", discNo = 1 });
@@ -1346,11 +1351,15 @@ async Task VerifyRecheckAtAuxEntry()
             Assert(!seen.Skip(beforeClear).Any(row => Str(row.Body, "result") == "HOLD_APPLIED"),
                 "RELEASED alone must not confirm the recheck position");
             await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId });
+            robotBusyId = null;
             await Send("line/r4/reply", new { status = "DONE", cmdId });
             if (occupied == true)
             {
                 var hold = await WaitMes("recheck-ng", "HOLD_APPLIED");
                 Assert(Str(hold, "holdPoint") == "AUX_ENTRY", "The NG wafer must stop at the entry, before marking");
+                await Wait("line/discs", j => HasDiscPosition(j, 1, "AUX_BELT", 0, "NG"));
+                Assert(HasDiscPosition((await ReadRetained("line/discs"))["line/discs"], 1, "AUX_BELT", 0, "NG"),
+                    "A WPF reconnect must see the recheck wafer at the auxiliary entry");
                 var stopped = (await ReadRetained("line/state"))["line/state"];
                 Assert(Str(stopped, "run") == "PAUSED" && stopped.GetProperty("runHold").GetBoolean(),
                     "Both belts and device standby must be confirmed before PAUSED");
@@ -1944,6 +1953,8 @@ async Task VerifyLostLotActivation()
     const string restartTrial = "lot-activation-lost-restart";
     try
     {
+        await VerifyFirstActivationRequestNotDelivered();
+        await SendLot(oldLot);
         await WithFreshLine(trial, async dir =>
         {
             await SendReservation(oldLot, nextLot);
@@ -2016,6 +2027,62 @@ async Task VerifyLostLotActivation()
         recoveryInspectionLot = null;
         recoveryMarkingLot = null;
     }
+}
+
+async Task VerifyFirstActivationRequestNotDelivered()
+{
+    const string name = "lot-activation-first-request-not-delivered";
+    const string previous = "LOT-BEFORE-DROP", target = "LOT-AFTER-DROP", id = "W-activation-drop";
+    string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"False|127.0.0.1|{port}")));
+    string recovery = Path.Combine(logDir, name, "mes-pending", key);
+    Directory.CreateDirectory(recovery);
+    File.WriteAllText(Path.Combine(recovery, "line-clearance.state"),
+        "{\"confirmedEmpty\":true,\"coverageKnown\":true,\"unfinishedCycles\":[]}");
+    await SendReservation(previous, target);
+    await WithFreshLine(name, async dir =>
+    {
+        await Wait("line/state", j => Str(j, "lot") == previous && Str(j, "nextLot") == target);
+        await Command(id, "START_LOT", target);
+        await WaitAck(id, "ACK");
+        foreach (string device in new[] { "r3", "r5" })
+        {
+            var apply = await Wait($"line/{device}/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+            await Send($"line/{device}/reply", new { cmdId = Str(apply, "cmdId"), status = "DONE", lotNo = target,
+                recipeId = 1, recipeVersion = 1 });
+        }
+        var original = await Wait("line/mes/lot/activate", j => Str(j, "cmdId") == id);
+        // 모의 MES가 첫 발행을 처리하지 않아 활성 로트와 예약이 그대로 남는다.
+        int sent = seen.Count;
+        await WaitAck(id, "ERR");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Send("line/r5/event", new { type = "AUX_EMPTY" });
+        recoveryInspectionLot = target;
+        recoveryMarkingLot = previous;
+        await WaitRobotPoll("activation-drop-wrong-device-recipe");
+        Assert(!seen.Skip(sent).Any(row => row.Topic == "line/mes/lot/activate"),
+            "A mismatched device recipe must prevent a pending activation replay");
+
+        recoveryMarkingLot = target;
+        await SendReservation(previous, "LOT-OTHER-RESERVATION");
+        await Wait("line/state", j => Str(j, "nextLot") == "LOT-OTHER-RESERVATION");
+        await WaitRobotPoll("activation-drop-reservation-changed");
+        Assert(!seen.Skip(sent).Any(row => row.Topic == "line/mes/lot/activate"),
+            "A changed reservation must prevent a replay");
+        await SendReservation(previous, target);
+        await Wait("line/state", j => Str(j, "nextLot") == target);
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Send("line/r5/event", new { type = "AUX_EMPTY" });
+        var replay = await Wait("line/mes/lot/activate", j => Str(j, "cmdId") == id);
+        Assert(replay.GetRawText() == original.GetRawText(), "A dropped request must be replayed with the same ID and payload");
+        await SendLotActivated(id, target);
+        await SendReservation(target, null);
+        await Wait("line/state", j => Str(j, "lot") == target && Str(j, "run") == "IDLE" &&
+            !j.GetProperty("runHold").GetBoolean());
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 0, "Successful activation recovery must never start the belt");
+    }, start: false);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    recoveryInspectionLot = null;
+    recoveryMarkingLot = null;
 }
 
 async Task WaitLotActivation(string id, string lotNo)

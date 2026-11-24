@@ -33,7 +33,7 @@ internal sealed partial class IntegratedLine
 
     private void ReportActiveRecipeSnapshot(string device, JsonElement body, bool operational, long requestedAt)
     {
-        if (!verifyActiveRecipes || device is not ("r3" or "r5"))
+        if (device is not ("r3" or "r5"))
             return;
         bool reported = operational && body.Str("status") != "ERR" &&
             (body.TryGetProperty("lotNo", out var lot) && lot.ValueKind is JsonValueKind.String or JsonValueKind.Null) &&

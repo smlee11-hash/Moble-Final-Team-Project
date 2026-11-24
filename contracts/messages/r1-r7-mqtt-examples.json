@@ -128,6 +128,38 @@
       }
     }
   },
+  "mesStorageState": {
+    "topic": "line/state",
+    "payload": {
+      "run": "RUNNING",
+      "mode": "AUTO",
+      "recipe": "STD",
+      "recipeVersion": 1,
+      "lot": "L-001",
+      "nextLot": null,
+      "uptimeSec": 360,
+      "runHold": false,
+      "drainCompleted": false,
+      "mesStorage": {
+        "pendingCount": 2,
+        "conflictCount": 0,
+        "delayed": true,
+        "capacityWarning": false,
+        "feedHold": false
+      }
+    }
+  },
+  "lineDiscs": {
+    "topic": "line/discs",
+    "payload": [
+      {
+        "disc": 5,
+        "location": "AUX_BELT",
+        "pos": 0,
+        "result": "NG"
+      }
+    ]
+  },
   "runCounters": {
     "topic": "line/counters",
     "payload": {
