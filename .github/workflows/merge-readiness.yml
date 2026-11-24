@@ -24,13 +24,19 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: 검사 선택기 단위 시험
+        run: python3 -m unittest discover -s .github/scripts -p test_merge_ready.py
       - name: 검사 선택과 시험본 확인
         id: plan
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 -m unittest discover -s .github/scripts -p test_merge_ready.py
+          # 이벤트의 base.sha는 체크아웃한 병합 커밋보다 오래될 수 있다.
+          CURRENT_BASE="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          CURRENT_HEAD="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')"
+          export CURRENT_BASE CURRENT_HEAD
           python3 .github/scripts/merge_ready.py plan
 
   r1:

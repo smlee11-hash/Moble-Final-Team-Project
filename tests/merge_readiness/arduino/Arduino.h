@@ -18,8 +18,10 @@ constexpr byte CS11 = 1;
 constexpr byte OCF1A = 1;
 constexpr byte OCIE1A = 1;
 
+class __FlashStringHelper;
+
 #define _BV(bit) (1u << (bit))
-#define F(message) (message)
+#define F(message) reinterpret_cast<const __FlashStringHelper*>(message)
 
 inline std::uint8_t PIND = 0, TCCR1A = 0, TCCR1B = 0, TIMSK1 = 0, TIFR1 = 0;
 inline std::uint16_t TCNT1 = 0, OCR1A = 0;
@@ -27,6 +29,7 @@ inline std::uint16_t TCNT1 = 0, OCR1A = 0;
 namespace arduino_mock {
 inline unsigned long timeMicros = 0;
 inline std::array<byte, 32> levels{};
+inline std::array<unsigned long, 32> roseAtMillis{};
 inline std::array<unsigned long, 32> fellAtMillis{};
 }
 
@@ -35,8 +38,9 @@ inline unsigned long millis() {
 }
 
 inline void digitalWrite(byte pin, byte value) {
-  if (arduino_mock::levels[pin] == HIGH && value == LOW) {
-    arduino_mock::fellAtMillis[pin] = millis();
+  if (arduino_mock::levels[pin] != value) {
+    auto& edges = value == HIGH ? arduino_mock::roseAtMillis : arduino_mock::fellAtMillis;
+    edges[pin] = millis();
   }
   arduino_mock::levels[pin] = value;
 }
@@ -48,11 +52,17 @@ inline void interrupts() {}
 class MockSerial {
  public:
   void begin(unsigned long baud) {
-    baud_ = baud;
+    // 8-N-1 uses ten serial bits per byte. Round up to the next microsecond.
+    byteMicros_ = (10'000'000UL + baud - 1) / baud;
+    nextByteAt_ = arduino_mock::timeMicros + byteMicros_;
   }
 
   int available() const {
     return static_cast<int>(rx_.size());
+  }
+
+  int availableForWrite() const {
+    return static_cast<int>(bufferCapacity - txBytes_);
   }
 
   char read() {
@@ -62,44 +72,98 @@ class MockSerial {
   }
 
   void receive(std::string_view input) {
-    rx_.insert(rx_.end(), input.begin(), input.end());
-  }
-
-  // Keep RX populated as the sketch transmits replies with a full TX buffer.
-  void receiveWhileTransmitting(unsigned int commandCount) {
-    queuedCommands_ = commandCount - 1;
-    timeTransmissions_ = true;
-    receive("?\n");
-  }
-
-  void print(std::string_view text) {
-    transmit(text.size());
-  }
-
-  void print(unsigned long value) {
-    transmit(std::to_string(value).size());
-  }
-
-  void println(std::string_view text) {
-    transmit(text.size() + 2);
-    if (queuedCommands_ > 0) {
-      --queuedCommands_;
-      receive("?\n");
+    for (const char value : input) {
+      receiveByte(value);
     }
   }
 
+  void receiveQuestionsFor(unsigned long milliseconds) {
+    // Send a whole number of "?\n" commands.
+    questionBytes_ = 2 * (milliseconds * 1000 / (2 * byteMicros_));
+    nextQuestionByte_ = '?';
+  }
+
+  bool receivingQuestions() const {
+    return questionBytes_ != 0;
+  }
+
+  void fillTransmitBuffer() {
+    txBytes_ = bufferCapacity;
+  }
+
+  void advanceTime(unsigned long microseconds) {
+    const auto until = arduino_mock::timeMicros + microseconds;
+    while (nextByteAt_ <= until) {
+      arduino_mock::timeMicros = nextByteAt_;
+      nextByteAt_ += byteMicros_;
+      if (txBytes_ != 0) {
+        --txBytes_;
+      }
+      if (receivingQuestions()) {
+        receiveByte(nextQuestionByte_);
+        nextQuestionByte_ = nextQuestionByte_ == '?' ? '\n' : '?';
+        --questionBytes_;
+      }
+    }
+    arduino_mock::timeMicros = until;
+  }
+
+  unsigned long byteIntervalMicros() const {
+    return byteMicros_;
+  }
+
+  const std::string& output() const {
+    return output_;
+  }
+
+  void print(std::string_view text) {
+    output_.append(text);
+    transmit(text.size());
+  }
+
+  void print(const __FlashStringHelper* text) {
+    print(reinterpret_cast<const char*>(text));
+  }
+
+  void print(unsigned long value) {
+    print(std::to_string(value));
+  }
+
+  void println(const __FlashStringHelper* text) {
+    print(text);
+    print("\r\n");
+  }
+
  private:
+  // On UNO, each 64-byte UART ring leaves one slot free to distinguish full from empty.
+  static constexpr std::size_t bufferCapacity = 63;
+
+  void receiveByte(char value) {
+    if (rx_.size() < bufferCapacity) {
+      rx_.push_back(value);
+    }
+  }
+
   void transmit(std::size_t bytes) {
-    if (timeTransmissions_) {
-      // 8-N-1 sends a start bit and a stop bit per byte.
-      arduino_mock::timeMicros += static_cast<unsigned long>(bytes * 10'000'000ULL / baud_);
+    if (byteMicros_ == 0) {
+      return;
+    }
+    for (std::size_t sent = 0; sent < bytes; ++sent) {
+      if (txBytes_ == bufferCapacity) {
+        // HardwareSerial waits for one TX slot, while incoming bytes can still arrive.
+        advanceTime(nextByteAt_ - arduino_mock::timeMicros);
+      }
+      ++txBytes_;
     }
   }
 
   std::deque<char> rx_;
-  unsigned long baud_ = 0;
-  unsigned int queuedCommands_ = 0;
-  bool timeTransmissions_ = false;
+  std::string output_;
+  std::size_t txBytes_ = 0;
+  unsigned long byteMicros_ = 0;
+  unsigned long nextByteAt_ = 0;
+  unsigned long questionBytes_ = 0;
+  char nextQuestionByte_ = '?';
 };
 
 inline MockSerial Serial;
