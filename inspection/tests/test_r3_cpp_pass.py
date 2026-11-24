@@ -3,6 +3,7 @@ import os
 import numpy as np
 import pytest
 
+from inspection.core.fiducials import to_gray
 from inspection.core.pipeline import InspectionResult
 from inspection.r3.camera_run import CameraInspection
 from inspection.r3.cpp_pass import _DLL
@@ -93,3 +94,34 @@ def test_later_frames_recover_pass_and_wait_for_exit(tmp_path, cpp_pass):
         event = camera.on_frame(Frame(empty, 10 + i / 30, i), inspected=unreadable)
     assert event["reason"] == "NO_FIDUCIAL"
     assert event["passSeq"] == 2
+
+
+@pytest.mark.parametrize("cpp_pass", [False, True])
+def test_camera_collects_entire_sticker_on_clipped_disc(tmp_path, cpp_pass):
+    if cpp_pass and (os.name != "nt" or not _DLL.is_file()):
+        pytest.skip("build the optional CAM1 C++ DLL first")
+    cfg = with_overrides(load_config(CONFIG_DIR / "inspection.example.yaml"),
+                         output={"results_dir": str(tmp_path)})
+    events = []
+    coordinator = R3Coordinator(cfg, on_final_event=events.append)
+    camera = CameraInspection(cfg, coordinator, cpp_pass=cpp_pass)
+
+    # The marks and number are readable before the outer edge of the sticker enters the image.
+    clipped_sticker, _ = render_frame(10, {}, Conditions(center_px=(250, 600)))
+    partial = camera.inspector.inspect(clipped_sticker)
+    assert partial.ok and partial.disc_no == 10
+    assert camera.on_frame(Frame(clipped_sticker, 10.0, 0), inspected=partial) is None
+    assert coordinator.zone_occupied and not coordinator.aggregator.active
+
+    for index in range(1, 8):
+        image, _ = render_frame(10, {}, Conditions(center_px=(310 + 10 * index, 600)))
+        event = camera.on_frame(Frame(image, 10 + index / 30, index),
+                                inspected=camera.inspector.inspect(image))
+        assert camera._tracker.observe(to_gray(image)) == ([], True)
+        if index < 7:
+            assert event is None and coordinator.aggregator.progress == (index, 7)
+
+    assert event is not None and (event["type"], event["discNo"], event["verdict"]) == ("INSPECTED", 10, "OK")
+    assert coordinator.aggregator.last_audit["frameSummary"]["received"] == 7
+    assert camera.on_frame(Frame(image, 10.3, 8)) is None
+    assert events == [event]
