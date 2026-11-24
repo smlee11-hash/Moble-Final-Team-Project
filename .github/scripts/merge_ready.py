@@ -113,7 +113,9 @@ def write_plan():
     plan = make_plan(paths)
     if "inspection" in plan["suites"]:
         plan["cpp"] = cam1_cpp_available()
-    plan["hyeop_errors"], plan["hyeop_warnings"] = hyeop_docs.check(paths)
+    plan["hyeop_errors"], plan["hyeop_warnings"], plan["hyeop_notes"] = hyeop_docs.check(paths)
+    for message in plan["hyeop_notes"]:
+        print(f"::notice::협의 문서: {message}")
     for message in plan["hyeop_errors"]:
         print(f"::error::협의 문서: {message}")
     for message in plan["hyeop_warnings"]:
@@ -168,6 +170,10 @@ def write_report():
         if plan.get("hyeop_warnings"):
             print("\n협의 문서 경고 (실패 아님):", file=summary)
             for message in plan["hyeop_warnings"]:
+                print(f"- {message}", file=summary)
+        if plan.get("hyeop_notes"):
+            print("\n협의 문서 정보:", file=summary)
+            for message in plan["hyeop_notes"]:
                 print(f"- {message}", file=summary)
         if failures:
             print("\n자동 검사 보류", file=summary)
