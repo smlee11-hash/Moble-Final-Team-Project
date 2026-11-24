@@ -27,7 +27,7 @@ class Inspection:
 def reference():
     assets = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) / "samples"
     config = {"judge": {
-        "reference_die": assets / "die_normal.png",
+        "reference_die": assets / "sticker_v02_2_normal_die.png",
         "shift_search_px": 16,
         "motion_lengths_px": [0],
         "blur_sigmas_px": [0, .75, 1.5, 2.5, 3.5, 5, 6],

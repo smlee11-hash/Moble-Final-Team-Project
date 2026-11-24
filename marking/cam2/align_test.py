@@ -26,11 +26,12 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from aligned_mark import mark_defects, mark_point
+from aligned_mark import WAFER_MAP_XY_FEED, mark_defects, mark_point, mark_wafer_map, scan_wafer_map
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
 from engine import BenchCamera, BenchPlotter, G54Plotter, manual_step, ready_session, work_xyz
 from r1_link import MarkSetup, R1Link
+from standalone_mark import StandaloneMarker
 from r5.camera import Camera
 from r5.geometry import Calibration, DIES, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, MotionError
@@ -75,6 +76,8 @@ class AlignmentWindow(QMainWindow):
         self.park = self.park_origin = None
         self.current_xy = None
         self.busy = False
+        self.standalone = None
+        self.prepared_map = None
         self.r1 = R1Link(settings_path.parent, self.log_r1, self.show_r1_state,
                          self.set_position, self.progress.emit)
         self.setWindowTitle('CAM2 · 다이 중심과 플로터 좌표 맞춤 시험')
@@ -218,6 +221,7 @@ class AlignmentWindow(QMainWindow):
         right.addWidget(self.validation)
         right.addStretch()
         self.controls.addTab(self.build_mark_panel(), 'Z · 마킹')
+        self.controls.addTab(self.build_standalone_panel(), 'CAM2 단독')
         self.controls.addTab(self.build_r1_panel(), 'R1 · MQTT')
         body.addWidget(self.controls)
         layout.addLayout(body, 1)
@@ -283,6 +287,131 @@ class AlignmentWindow(QMainWindow):
         if hasattr(self, 'mark_choice'):
             self.refresh()
 
+    def build_standalone_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        instructions = QLabel('벨트를 멈추고 원판 한 장을 보정 영역에 놓으세요. G54 좌표는 플로터 기준 mm입니다.')
+        instructions.setWordWrap(True)
+        layout.addWidget(instructions)
+        self.compute_map_button = QPushButton('웨이퍼맵 좌표 계산')
+        self.compute_map_button.clicked.connect(self.compute_wafer_map)
+        layout.addWidget(self.compute_map_button)
+        self.wafer_map_table = QTableWidget(len(DIES), 4)
+        self.wafer_map_table.setHorizontalHeaderLabels(['다이', '판정', '중심 X, Y', '마킹 X, Y'])
+        header = self.wafer_map_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column, width in ((0, 48), (1, 78)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.wafer_map_table.setColumnWidth(column, width)
+        self.wafer_map_table.verticalHeader().hide()
+        self.wafer_map_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.wafer_map_table.setMaximumHeight(165)
+        self.show_wafer_map()
+        layout.addWidget(self.wafer_map_table)
+        self.standalone_clear = QCheckBox('벨트 정지와 펜 이동 구역을 확인했습니다.')
+        self.standalone_clear.toggled.connect(self.refresh)
+        layout.addWidget(self.standalone_clear)
+        layout.addWidget(QLabel(f'계산 좌표 마킹 XY 이동·복귀 속도 {WAFER_MAP_XY_FEED} mm/min'))
+        self.mark_map_button = QPushButton('계산 좌표 마킹')
+        self.mark_map_button.clicked.connect(self.mark_prepared_map)
+        layout.addWidget(self.mark_map_button)
+        continuous_note = QLabel('연속 마킹은 펜을 올리고 작업대를 비운 뒤 시작하세요.')
+        continuous_note.setWordWrap(True)
+        layout.addWidget(continuous_note)
+        self.standalone_button = QPushButton('CAM2 단독 자동 마킹 시작')
+        self.standalone_button.clicked.connect(self.toggle_standalone)
+        layout.addWidget(self.standalone_button)
+        self.standalone_virtual_wafer = QPushButton('가상 원판 넣기 / 빼기')
+        self.standalone_virtual_wafer.clicked.connect(self.toggle_standalone_wafer)
+        layout.addWidget(self.standalone_virtual_wafer)
+        layout.addStretch()
+        return panel
+
+    def show_wafer_map(self, plan=None):
+        inspected = {row['id']: row['label'] for row in plan.inspection.rows} if plan else {}
+        targets = {item['die']: item['work_mm'] for item in plan.targets} if plan else {}
+        for index, die in enumerate(DIES):
+            centre = plan.centres[index] if plan else None
+            target = targets.get(die)
+            self.wafer_map_table.setItem(index, 0, QTableWidgetItem(die))
+            self.wafer_map_table.setItem(index, 1, QTableWidgetItem(inspected.get(die, '—')))
+            for column, point in ((2, centre), (3, target)):
+                text = f'{point[0]:.3f}, {point[1]:.3f}' if point is not None else '—'
+                item = QTableWidgetItem(text)
+                if point is not None:
+                    item.setToolTip(f'G54 X {point[0]:.3f} mm · Y {point[1]:.3f} mm')
+                self.wafer_map_table.setItem(index, column, item)
+
+    def invalidate_wafer_map(self):
+        self.prepared_map = None
+        self.show_wafer_map()
+
+    def toggle_standalone_wafer(self):
+        self.camera.toggle_virtual_wafer()
+        if self.prepared_map is not None:
+            self.invalidate_wafer_map()
+            self.refresh()
+
+    def compute_wafer_map(self):
+        if not self.compute_map_button.isEnabled():
+            return
+        try:
+            setup = self.mark_setup()
+        except (MotionError, ValueError) as error:
+            self.invalidate_wafer_map()
+            self.status.setText(str(error))
+            self.refresh()
+            return
+
+        def done(result):
+            plan, _ = result
+            self.show_wafer_map(plan)
+            self.prepared_map = (setup, plan) if plan.targets else None
+            self.status.setText('G54 좌표 계산 완료 · 마킹 버튼을 누르면 이동합니다.'
+                                if plan.targets else '정상 원판 · 마킹할 불량이 없습니다.')
+
+        self.execute('CAM2 웨이퍼맵과 G54 좌표 계산 중', lambda: scan_wafer_map(setup), done)
+
+    def mark_prepared_map(self):
+        if not self.mark_map_button.isEnabled():
+            return
+        setup, plan = self.prepared_map
+        self.prepared_map = None
+        self.standalone_clear.setChecked(False)
+        self.mark_clear.setChecked(False)
+        self.r1_clear.setChecked(False)
+
+        def done(result):
+            self.set_position(result.status)
+            self.show_wafer_map(plan)
+            if result.state == 'VERIFIED':
+                self.status.setText(f'{", ".join(result.dies)} 마킹 확인 · 펜 상승 및 대기 위치 복귀')
+            else:
+                self.status.setText('대기 위치 복귀 · 목표 위치의 마킹을 확인하지 못했습니다.')
+
+        self.execute('원판의 판정과 좌표를 새 영상에서 확인 중',
+                     lambda: mark_wafer_map(setup, plan, self.progress.emit), done)
+
+    def toggle_standalone(self):
+        if self.standalone is not None:
+            self.standalone.stop()
+            self.status.setText('CAM2 단독 자동 마킹 종료 요청')
+            self.refresh()
+            return
+        if self.busy or self.r1.armed or not (self.simulated or self.standalone_clear.isChecked()):
+            return
+        try:
+            marker = StandaloneMarker(self.mark_setup())
+        except (MotionError, ValueError) as error:
+            self.status.setText(str(error))
+            return
+        self.standalone = marker
+        self.mark_clear.setChecked(False)
+        self.r1_clear.setChecked(False)
+        self.standalone_clear.setChecked(False)
+        self.execute('플로터 대기 위치와 빈 작업대 확인 중', lambda: marker.run(self.progress.emit),
+                     self.status.setText)
+
     def build_r1_panel(self):
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -347,6 +476,7 @@ class AlignmentWindow(QMainWindow):
                 if not self.simulated and not self.r1_clear.isChecked():
                     raise MotionError('실물 펜 높이와 이동 경로 확인란을 체크하세요.')
                 self.r1.arm(self.mark_setup())
+                self.invalidate_wafer_map()
             except (MotionError, ValueError) as error:
                 self.show_r1_state(str(error))
         self.r1_clear.setChecked(False)
@@ -490,6 +620,22 @@ class AlignmentWindow(QMainWindow):
         self.mark_button.setEnabled(can_mark and target is not None)
         complete_points = all(i in self.work for i in range(CHECK_ROW)) or all(i in self.work for i in OUTER_ROWS)
         self.auto_mark_button.setEnabled(can_mark and complete_points and CHECK_ROW in self.work)
+        standalone = self.standalone
+        self.standalone_clear.setEnabled(idle and not self.simulated)
+        can_compute = bool(idle and ready and self.camera and self.reference and not pending
+                           and self.park is not None and len(self.heights) == 2
+                           and complete_points and CHECK_ROW in self.work)
+        confirmed = self.simulated or self.standalone_clear.isChecked()
+        self.compute_map_button.setEnabled(can_compute)
+        self.mark_map_button.setEnabled(can_compute and self.prepared_map is not None and confirmed)
+        self.standalone_button.setText('CAM2 단독 자동 마킹 종료' if standalone
+                                       else 'CAM2 단독 자동 마킹 시작')
+        self.standalone_button.setEnabled(
+            not standalone.stop_requested.is_set() if standalone
+            else can_compute and confirmed
+        )
+        self.standalone_virtual_wafer.setVisible(self.simulated)
+        self.standalone_virtual_wafer.setEnabled(self.camera is not None and (idle or standalone is not None))
         self.save_profile_button.setEnabled(idle and ready and self.camera is not None and not pending
                                             and complete_points and CHECK_ROW in self.work
                                             and self.park is not None and len(self.heights) == 2)
@@ -508,6 +654,7 @@ class AlignmentWindow(QMainWindow):
                                      (not self.r1.task or self.r1.task[0] == 'poll'))
 
     def execute(self, message, function, done):
+        self.invalidate_wafer_map()
         self.busy = True
         self.done = done
         self.status.setText(message)
@@ -523,6 +670,7 @@ class AlignmentWindow(QMainWindow):
 
     def finish(self, result, error):
         self.busy = False
+        self.standalone = None
         if error is None:
             self.done(result)
         else:
@@ -881,9 +1029,13 @@ class AlignmentWindow(QMainWindow):
                                  *self.origin[1], self.simulated,self.heights.get('up',''),self.heights.get('down','')])
 
     def stop(self):
+        self.invalidate_wafer_map()
         if self.r1.setup:
             self.r1.disarm('즉시 정지 · R1 자동 운전 해제', stop=False)
-        self.plotter.stop()
+        if self.standalone is not None:
+            self.standalone.stop()
+        if not self.plotter.cancel.is_set():
+            self.plotter.stop()
         self.status.setText('정지를 요청했습니다. 장치를 확인하고 다시 연결하세요.')
         self.refresh()
 
