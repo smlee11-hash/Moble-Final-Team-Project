@@ -6,6 +6,8 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
+import hyeop_docs
+
 
 SUITES = {
     "r1": "R1 빌드·모의 통합",
@@ -111,6 +113,11 @@ def write_plan():
     plan = make_plan(paths)
     if "inspection" in plan["suites"]:
         plan["cpp"] = cam1_cpp_available()
+    plan["hyeop_errors"], plan["hyeop_warnings"] = hyeop_docs.check(paths)
+    for message in plan["hyeop_errors"]:
+        print(f"::error::협의 문서: {message}")
+    for message in plan["hyeop_warnings"]:
+        print(f"::warning::협의 문서: {message}")
     plan.update(base=base, head=head, merge=merge)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print("plan=" + json.dumps(plan, ensure_ascii=True, separators=(",", ":")), file=output)
@@ -121,6 +128,8 @@ def evaluate(plan, outcomes, current_base, current_head):
     failures = [SUITES[key] + " 검사 미통과" for key in selected if outcomes.get(key) != "success"]
     if plan["uncovered"]:
         failures.append("자동 검사 대상에 등록되지 않은 파일이 있습니다.")
+    if plan.get("hyeop_errors"):
+        failures.append("협의 문서 폴더·파일 이름 또는 요청 ID 규칙을 지키지 않았습니다.")
     if current_base != plan["base"] or current_head != plan["head"]:
         failures.append("검사 중 main 또는 PR 커밋이 바뀌었습니다. 최신 조합으로 확인해야 합니다.")
     return failures
@@ -152,6 +161,14 @@ def write_report():
             print("\n등록되지 않은 경로:", file=summary)
             for path in plan["uncovered"]:
                 print(f"- {path!r}", file=summary)
+        if plan.get("hyeop_errors"):
+            print("\n협의 문서 규칙 위반:", file=summary)
+            for message in plan["hyeop_errors"]:
+                print(f"- {message}", file=summary)
+        if plan.get("hyeop_warnings"):
+            print("\n협의 문서 경고 (실패 아님):", file=summary)
+            for message in plan["hyeop_warnings"]:
+                print(f"- {message}", file=summary)
         if failures:
             print("\n자동 검사 보류", file=summary)
             for reason in failures:
