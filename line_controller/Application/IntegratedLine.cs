@@ -68,7 +68,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return new(_state, _mode, _appliedLot?.RecipeName ?? "", _appliedLot?.RecipeVersion ?? 0,
                 _appliedLot?.Number ?? "", Math.Floor(processUptime.Elapsed.TotalSeconds), _nextLotNumber,
                 RunHold: reason is not null, RunHoldReason: reason, MesStorage: StorageStatus(),
-                DrainCompleted: _drainCompleted, RestartRecovery: _restartRecovery);
+                DrainCompleted: _drainCompleted,
+                RestartRecovery: _restartRecovery ?? _lotRecovery?.OperatorClearanceRequest);
         }
     }
 
@@ -635,6 +636,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     {
         // 착수 실패·복구는 운전 모드가 IDLE인 채로 바뀔 수 있다. WPF 재접속에도 최신 보류 사유를 보낸다.
         // 운전 상태 변화는 즉시 전송한다. 시간만 바뀌는 갱신은 MQTT 세션에서 매초 보낸다.
+        UpdateFirstLotClearanceRequest();
         var state = State;
         var comparable = state with { UptimeSec = 0 };
         if (comparable == _lastPublishedState)

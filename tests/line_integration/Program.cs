@@ -465,6 +465,7 @@ try
     await VerifyConcurrentNgQueue();
     await VerifyLotStartRestart();
     await VerifyLostLotActivation();
+    await VerifyFirstLotClearanceRecovery();
     await VerifyLotRollback();
     await VerifyRepeatedDiscHold();
     await VerifyRecheckAtAuxEntry();
@@ -502,6 +503,7 @@ try
     Console.WriteLine("PASS integrated MQTT: two NG wafers share the marking section one at a time");
     Console.WriteLine("PASS integrated MQTT: rejected lot start blocks belt after R1 restart until matching recipe and active lot are confirmed");
     Console.WriteLine("PASS integrated MQTT: lost MES activation response recovers only after current device recipes agree; RUN stays manual");
+    Console.WriteLine("PASS integrated MQTT: first lot without clearance history requires an operator check before MES replay; RUN stays manual");
     Console.WriteLine("PASS integrated MQTT: lot start observes 20s overall and 10s MES limits, rolls back confirmed failures and holds until three current recipes agree");
     Console.WriteLine("PASS integrated MQTT: confirmed feed and placement use MES event names, repeated disc numbers are held by cycle ID");
     Console.WriteLine("PASS integrated MQTT: stopped clearance persists, requires fresh observations after restart, and is invalidated before feed");
@@ -2085,6 +2087,93 @@ async Task VerifyFirstActivationRequestNotDelivered()
     recoveryMarkingLot = null;
 }
 
+async Task VerifyFirstLotClearanceRecovery()
+{
+    const string trial = "first-lot-line-clearance";
+    const string target = "LOT-FIRST-START", replacement = "LOT-REPLACED-RESERVATION", id = "W-first-start-lost";
+    const string station = "line/r4/event";
+    const string activation = "line/mes/lot/activate";
+    await SendReservation(null, target);
+    try
+    {
+        await WithFreshLine(trial, async dir =>
+        {
+            await Wait("line/state", j => Str(j, "lot") == "" && Str(j, "nextLot") == target);
+            Assert(Directory.GetFiles(dir, "line-clearance.state", SearchOption.AllDirectories).Length == 0,
+                "The first-lot scenario must start with no line clearance history");
+            await Command(id, "START_LOT", target);
+            await WaitAck(id, "ACK");
+            foreach (string device in new[] { "r3", "r5" })
+            {
+                var apply = await Wait($"line/{device}/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+                await Send($"line/{device}/reply", new { cmdId = Str(apply, "cmdId"), status = "DONE", lotNo = target,
+                    recipeId = 1, recipeVersion = 1 });
+            }
+
+            var original = await Wait(activation, j => Str(j, "cmdId") == id);
+            int firstPublished = seen.Count;
+            // 첫 요청을 무시해 MES의 활성 로트와 대기 로트가 바뀌지 않은 상태를 재현한다.
+            recoveryInspectionLot = recoveryMarkingLot = target;
+            await WaitAck(id, "ERR");
+            await WaitRobotPoll("first-lot-device-status");
+            await Send(station, new { type = "STATION_EMPTY" });
+            await Send("line/r5/event", new { type = "AUX_EMPTY" });
+            var recovery = await Wait("line/state", j => j.TryGetProperty("restartRecovery", out _));
+            var request = recovery.GetProperty("restartRecovery");
+            string recoveryId = Str(request, "id")!;
+            Assert(!string.IsNullOrWhiteSpace(recoveryId) && request.GetProperty("unfinishedCount").GetInt32() == 0 &&
+                recovery.GetProperty("runHold").GetBoolean() && Str(recovery, "run") == "IDLE",
+                "The missing first-lot request must expose an operator check with zero unfinished wafers");
+            await Checkpoint("first-lot-before-confirm");
+            Assert(!seen.Skip(firstPublished).Any(row => row.Topic == activation),
+                "A first lot without clearance history must not replay before operator confirmation");
+
+            await ConfirmRecovery("first-lot-stale-check", "from-previous-recovery");
+            await WaitAck("first-lot-stale-check", "ERR");
+            await Send(station, new { type = "STATION_ARRIVED", arrivalId = "first-lot-occupied", discNo = 1 });
+            await ConfirmRecovery("first-lot-occupied-check", recoveryId);
+            var occupied = await WaitAck("first-lot-occupied-check", "ERR");
+            Assert(Str(occupied, "reason")!.Contains("감지"),
+                "The first-lot recovery must not override a station occupancy report");
+            await Send(station, new { type = "STATION_EMPTY" });
+
+            await SendReservation(null, replacement);
+            await Wait("line/state", j => Str(j, "nextLot") == replacement && !j.TryGetProperty("restartRecovery", out _));
+            await ConfirmRecovery("first-lot-replaced-check", recoveryId);
+            await WaitAck("first-lot-replaced-check", "ERR");
+            Assert(!seen.Skip(firstPublished).Any(row => row.Topic == activation),
+                "Stale, occupied, and replaced-lot confirmations must not send MES activation");
+
+            await SendReservation(null, target);
+            var renewed = await Wait("line/state", j => Str(j, "nextLot") == target && j.TryGetProperty("restartRecovery", out _));
+            string currentId = Str(renewed.GetProperty("restartRecovery"), "id")!;
+            Assert(currentId != recoveryId, "Restoring a reservation must not reuse an invalidated operator check");
+            await ConfirmRecovery("first-lot-confirmed", currentId);
+            await WaitAck("first-lot-confirmed", "DONE");
+            await Wait("line/state", j => j.GetProperty("runHold").GetBoolean() && !j.TryGetProperty("restartRecovery", out _));
+            var replay = await Wait(activation, j => Str(j, "cmdId") == id);
+            Assert(replay.GetRawText() == original.GetRawText() && R2CommandCount(dir, "MAIN_RUN") == 0,
+                "Confirmation must replay the original MES command while the belt stays stopped");
+            await Command("first-lot-run-before-mes", "RUN");
+            await WaitAck("first-lot-run-before-mes", "ERR");
+            await SendLotActivated(id, target);
+            await Send("mes/lot", new
+            {
+                lot_no = target, status = "RUN", recipe = ReservationRecipe(), next_lot = (object?)null,
+            }, retain: true);
+            await Wait("line/state", j => Str(j, "lot") == target && Str(j, "run") == "IDLE" &&
+                !j.GetProperty("runHold").GetBoolean());
+            Assert(R2CommandCount(dir, "MAIN_RUN") == 0 && R2CommandCount(dir, "AUX_RUN") == 0 &&
+                R2CommandCount(dir, "FEED") == 0, "First-lot recovery completion must not start production");
+        }, start: false, verifyActiveRecipe: true);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    }
+    finally
+    {
+        recoveryInspectionLot = recoveryMarkingLot = null;
+    }
+}
+
 async Task WaitLotActivation(string id, string lotNo)
 {
     var command = await Wait("line/mes/lot/activate", j => Str(j, "cmdId") == id);
@@ -2113,7 +2202,7 @@ async Task DockAccess(string jobId, string requestId, string dock, bool granted,
 }
 Task SendLot(string lot, string recipe = "STD", int version = 1) =>
     Send("mes/lot", new { lot_no = lot, status = "RUN", recipe = new { name = recipe, version } }, retain: true);
-Task SendReservation(string lot, string? nextLot, int activeRecipeId = 1, string? legacyNextLot = null, bool fullActiveRecipe = false) =>
+Task SendReservation(string? lot, string? nextLot, int activeRecipeId = 1, string? legacyNextLot = null, bool fullActiveRecipe = false) =>
     Send("mes/lot", new
     {
         lot_no = lot, status = "RUN", recipe = fullActiveRecipe
@@ -2126,9 +2215,10 @@ Task SendReservation(string lot, string? nextLot, int activeRecipeId = 1, string
 static object? PendingLot(string? lotNo) => lotNo is null ? null : new
         {
             lot_no = lotNo, status = "PENDING",
-            recipe = new { id = 1, name = "STD", version = 1, belt_speed_mm_s = 35,
-                @params = new { inspect = new { open_px = 7 }, marking = "DOT" } },
+            recipe = ReservationRecipe(),
         };
+static object ReservationRecipe() => new
+    { id = 1, name = "STD", version = 1, belt_speed_mm_s = 35, @params = new { inspect = new { open_px = 7 }, marking = "DOT" } };
 
 async Task Send(string topic, object payload, bool retain = false) =>
     await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic).WithRetainFlag(retain)

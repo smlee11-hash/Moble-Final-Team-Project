@@ -60,8 +60,11 @@ internal sealed partial class IntegratedLine
 
     private string? ConfirmRestartRecovery(LineCommand command, CancellationToken token)
     {
-        if (_restartRecovery is not { } recovery || Argument(command, "recoveryId") != recovery.Id)
-            return "최신 재시작 복구 상태를 다시 확인하세요.";
+        var firstLot = _restartRecovery is null ? _lotRecovery : null;
+        var request = _restartRecovery ?? firstLot?.OperatorClearanceRequest;
+        if (request is null || Argument(command, "recoveryId") != request.Id ||
+            (firstLot is not null && !NeedsFirstLotClearance(firstLot)))
+            return "최신 복구 확인 상태를 다시 확인하세요.";
         if (_state is not (RunState.Idle or RunState.Paused) || HasActiveWafer || _mainOn || _auxOn ||
             _mainStopRequired || _auxStopRequired || _dockReservation?.GrantedRequestId is not null)
             return "라인 정지와 공유 구역의 작업 종료를 먼저 확인하세요.";
@@ -69,6 +72,24 @@ internal sealed partial class IntegratedLine
         PollR2Equipment(token);
         if (LineClearanceHoldReason(operatorChecking: true) is { } reason)
             return reason;
+
+        if (firstLot is not null)
+        {
+            if (!LineStoppedForRecipe())
+                return "첫 착수 복구 전에 자동 모드와 장비 정지 상태를 확인하세요.";
+
+            // 작업자 확인은 이 착수 요청의 재전송에만 쓴다. 재시작 미완료 기록과 운전 보류는 그대로 둔다.
+            firstLot.OperatorConfirmedEmpty = true;
+            firstLot.OperatorClearanceRequest = null;
+            _nextPoll = DateTimeOffset.MinValue;
+            log.Write("first-lot-clearance-confirmed", new
+            {
+                recoveryId = request.Id, cmdId = command.CmdId, user = command.User,
+                activationCmdId = firstLot.Activation.CmdId, lotNo = firstLot.Activation.Lot.Number,
+            });
+            EmitEvent("OPERATOR", detail: "첫 착수 현장 비움 확인 · MES 활성화 확인 대기", user: command.User);
+            return null;
+        }
 
         // 실물 확인을 받은 복구 기록과 미완료 목록 해제를 같은 파일에 먼저 저장한다.
         var check = new RestartRecoveryCheck(command.CmdId!, command.User!, DateTimeOffset.UtcNow,
@@ -93,6 +114,7 @@ internal sealed partial class IntegratedLine
         _drainCompleted = false;
         _controlledStop = false;
         _operatorConfirmedClear = false;
+        InvalidateFirstLotClearance();
         _clearanceBoundary = Stopwatch.GetTimestamp();
         _stationEmptyAt = _auxEmptyAt = 0;
     }
@@ -116,6 +138,7 @@ internal sealed partial class IntegratedLine
                 _stationEmptyAt = 0;
                 _stationOccupied = true;
                 _operatorConfirmedClear = false;
+                InvalidateFirstLotClearance();
                 break;
             case ("line/r5/event", "AUX_EMPTY"):
                 _auxEmptyAt = receivedAt;
@@ -125,10 +148,12 @@ internal sealed partial class IntegratedLine
                 _auxEmptyAt = 0;
                 _auxMarkOccupied = true;
                 _operatorConfirmedClear = false;
+                InvalidateFirstLotClearance();
                 break;
             case ("line/r3/event", "INSPECTED"):
                 _cam1ClearancePoll = 0;
                 _operatorConfirmedClear = false;
+                InvalidateFirstLotClearance();
                 break;
         }
     }

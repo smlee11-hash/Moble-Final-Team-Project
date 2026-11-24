@@ -114,6 +114,9 @@ internal sealed partial class IntegratedLine
                     _lastPassSeq = passSeq;
                 }
                 _cam1ZoneEmpty = ready && operational && body.IsTrue("zoneEmpty");
+                if (ready && operational && body.TryGetProperty("zoneEmpty", out var empty) &&
+                    empty.ValueKind == JsonValueKind.False)
+                    InvalidateFirstLotClearance();
                 break;
             case "r5":
                 _r5ClearancePoll = body.Str("status") == "ERR" ? 0 : requestTimestamp;

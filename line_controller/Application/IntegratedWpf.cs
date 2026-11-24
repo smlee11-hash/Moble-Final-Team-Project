@@ -37,6 +37,8 @@ internal sealed partial class IntegratedLine
         _recipeObservations.Remove("r2");
         long requestedAt = Stopwatch.GetTimestamp();
         var reply = r2.State(token, timeout);
+        if (reply.MainPulseOutput == true || reply.AuxPulseOutput == true || reply.AuxLoadOccupied == true)
+            InvalidateFirstLotClearance();
         _r2ClearanceSample = requestedAt;
         _linkObservations["r2"] = (DateTimeOffset.UtcNow, (int)elapsed.ElapsedMilliseconds);
         _recipeObservations["r2"] = new(requestedAt, reply.RecipeStatusReported && reply.Fault is null,
