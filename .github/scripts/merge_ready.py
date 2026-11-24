@@ -88,11 +88,23 @@ def git(*args):
     return subprocess.check_output(("git", *args))
 
 
-def write_plan():
-    base, head, merge = (os.environ[key] for key in ("PR_BASE", "PR_HEAD", "GITHUB_SHA"))
+def tested_merge_parents(merge, event_head, current_base, current_head):
     parents = git("rev-list", "--parents", "-n", "1", "HEAD").decode().split()
-    if parents != [merge, base, head]:
-        raise RuntimeError("검사본의 부모 커밋이 PR의 main·head와 일치하지 않습니다.")
+    if len(parents) != 3 or parents[0] != merge:
+        raise RuntimeError("체크아웃한 커밋이 이 실행의 PR 병합 시험본과 일치하지 않습니다.")
+    _, base, head = parents
+    if head != event_head:
+        raise RuntimeError("병합 시험본의 두 번째 부모가 이 실행의 PR 커밋과 일치하지 않습니다.")
+    if (base, head) != (current_base, current_head):
+        raise RuntimeError("병합 시험본의 부모가 현재 main·PR 커밋과 일치하지 않습니다.")
+    return base, head
+
+
+def write_plan():
+    merge = os.environ["GITHUB_SHA"]
+    base, head = tested_merge_parents(
+        merge, os.environ["PR_HEAD"], os.environ["CURRENT_BASE"], os.environ["CURRENT_HEAD"]
+    )
     subprocess.run(("git", "diff", "--check", base, merge, "--"), check=True)
     changes = git("diff", "--name-only", "--no-renames", "-z", base, merge, "--")
     paths = [os.fsdecode(path) for path in changes.split(b"\0") if path]

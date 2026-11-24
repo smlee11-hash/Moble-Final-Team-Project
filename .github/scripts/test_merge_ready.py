@@ -1,8 +1,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from merge_ready import cam1_cpp_available, evaluate, make_plan
+from merge_ready import cam1_cpp_available, evaluate, make_plan, tested_merge_parents
 
 
 class MergeReadinessTests(unittest.TestCase):
@@ -37,6 +38,25 @@ class MergeReadinessTests(unittest.TestCase):
                 cam1_cpp_available(project)
             (folder / "build.bat").touch()
             self.assertTrue(cam1_cpp_available(project))
+
+    def test_uses_actual_merge_parents_when_they_match_live_refs(self):
+        with patch("merge_ready.git", return_value=b"merge live-base pr-head\n"):
+            self.assertEqual(
+                tested_merge_parents("merge", "pr-head", "live-base", "pr-head"),
+                ("live-base", "pr-head"),
+            )
+
+    def test_rejects_wrong_checkout_or_pr_parent(self):
+        for parents in (b"different base head\n", b"merge base\n", b"merge base head extra\n", b"merge head base\n"):
+            with self.subTest(parents=parents), patch("merge_ready.git", return_value=parents):
+                with self.assertRaises(RuntimeError):
+                    tested_merge_parents("merge", "head", "base", "head")
+
+    def test_rejects_main_or_pr_changed_before_planning(self):
+        with patch("merge_ready.git", return_value=b"merge base head\n"):
+            for base, head in (("new-base", "head"), ("base", "new-head")):
+                with self.subTest(base=base, head=head), self.assertRaises(RuntimeError):
+                    tested_merge_parents("merge", "head", base, head)
 
     def test_pr_reports_skipped_selected_suite_and_moved_main(self):
         plan = {**make_plan(["firmware/arduino/test.ino"]), "base": "base", "head": "head"}
