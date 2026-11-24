@@ -147,14 +147,14 @@ def manual_step(plotter, axis, delta, dy=0., feed=60.):
         return plotter.test_pen_z(xyz[2] + origin[1][2] + delta)
 
 
-def fresh_frame(camera, plotter):
+def fresh_frame(camera, plotter, *, newer_than=0.):
     deadline = time.monotonic() + 1.8
     while time.monotonic() < deadline:
         plotter.check()
         frame, stamp = camera.snapshot()
         if camera.error:
             raise MotionError(camera.error)
-        if frame is not None and time.monotonic() - stamp < .65:
+        if frame is not None and stamp > newer_than and time.monotonic() - stamp < .65:
             return frame
         plotter.pause(.03)
     raise MotionError('카메라의 최신 영상을 받지 못했습니다.')

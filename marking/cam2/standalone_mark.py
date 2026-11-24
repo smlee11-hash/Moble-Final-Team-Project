@@ -111,7 +111,8 @@ class StandaloneMarker:
                         raise MotionError('펜 높이 또는 대기 위치가 바뀌었습니다.')
                 result = mark_defects(setup.camera, setup.plotter, setup.calibration, setup.park,
                                       setup.up, setup.down, setup.origin, setup.feed, report,
-                                      reference=pose, newer_than=stamp, interlock=self.guard)
+                                      reference=pose, newer_than=stamp, interlock=self.guard,
+                                      verify_before_approach=True)
             finally:
                 self.processing.clear()
             if result.state == 'REVIEW_REQUIRED':

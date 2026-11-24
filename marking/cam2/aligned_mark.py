@@ -7,7 +7,7 @@ from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
 from r5.geometry import DIES, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, MotionError
-from r5.vision import Detection, verify_marks
+from r5.vision import Detection, detect, pose_drift_mm, verify_marks
 from r5.workflow import stable_capture, stable_inspection
 
 
@@ -34,12 +34,16 @@ class WaferMap:
     targets: list
 
 
-def move_z(plotter, height, wco, *, before_send=None):
+def move_z(plotter, height, wco, *, before_send=None, expected_position=None):
     before = plotter.query()
     check_status(before, wco)
     current = work_xyz(before)
     if current is None:
         raise MotionError('현재 Z 높이를 읽을 수 없습니다.')
+    if expected_position is not None:
+        target, up = expected_position
+        if math.dist(current[:2], target) > .15 or abs(current[2] - up) > .03:
+            raise MotionError('펜 하강 전 목표 XY와 펜 올림 높이를 확인하지 못했습니다.')
     if abs(current[2] - height) <= .015:
         return before
     machine = height + wco[2]
@@ -79,8 +83,8 @@ def above_point(plotter, target, up, feed, wco):
 
 
 def mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed,
-               report=lambda _: None, *, interlock=None, check_landing=None, within_die=False,
-               verification_calibration=None):
+               report=lambda _: None, *, interlock=None, check_target=None, within_die=False,
+               verification_calibration=None, verify_before_approach=False, return_between_targets=False):
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     with ready_session(plotter, origin) as (start, (_, wco)):
@@ -89,8 +93,15 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
         if initial_z is None or not all(bounds[0] <= height + wco[2] <= bounds[1]
                                        for height in (initial_z[2], up, down)):
             raise MotionError('현재 또는 기록한 Z가 서보 기계 이동 범위를 벗어났습니다.')
+        route = []
+        for target in targets:
+            route.append(target['work_mm'])
+            if return_between_targets:
+                route.append(park)
+        if not return_between_targets:
+            route.append(park)
         previous = start['xy']
-        for xy in [target['work_mm'] for target in targets] + [park]:
+        for xy in route:
             if (not all(map(math.isfinite, xy)) or
                     max(abs(a-b) for a,b in zip(xy,previous)) > MANUAL_JOG_MAX_MM):
                 raise MotionError('마킹점 또는 대기점이 한 번의 안전 이동 범위를 벗어났습니다.')
@@ -100,19 +111,33 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
             if interlock:
                 interlock()
             move_z(plotter, up, wco)
-            for target in targets:
+            for index, target in enumerate(targets):
                 if interlock:
                     interlock()
+                if index and return_between_targets:
+                    above_point(plotter, park, up, feed, wco)
+                if verify_before_approach and (index == 0 or return_between_targets):
+                    # Confirm the fiducials at park, where the holder leaves them visible.
+                    _, _, approach = stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
+                                                    newer_than=time.monotonic())
+                    if check_target:
+                        check_target(target, approach.pose)
                 report(f"{target['die']} 위치로 이동")
                 above_point(plotter, target['work_mm'], up, feed, wco)
-                if interlock:
-                    _, _, landing = stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
-                                                    newer_than=time.monotonic())
-                    if check_landing:
-                        check_landing(target, landing.pose)
+                if verify_before_approach:
+                    landing = detect(fresh_frame(camera, plotter, newer_than=time.monotonic()))
+                    if landing is not None:
+                        if pose_drift_mm(detection.pose, landing.pose) > .35:
+                            raise MotionError('원판이 이동했습니다. 새 위치를 측정한 뒤 다시 시작하세요.')
+                        if check_target:
+                            check_target(target, landing.pose)
+                elif interlock:
+                    stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
+                                   newer_than=time.monotonic())
                 else:
                     fresh_frame(camera, plotter)
-                move_z(plotter, down, wco, before_send=interlock)
+                expected_position = (target['work_mm'], up) if verify_before_approach else None
+                move_z(plotter, down, wco, before_send=interlock, expected_position=expected_position)
                 plotter.pause(.15)
                 move_z(plotter, up, wco)
                 if plotter.simulated:
@@ -158,7 +183,7 @@ def mark_point(camera, plotter, reference, die, xy, park, up, down, origin, feed
 
 
 def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, report, *,
-                 reference=None, newer_than=0., interlock=None):
+                 reference=None, newer_than=0., interlock=None, verify_before_approach=False):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     report('CAM2 원판 감지 대기 · 30초' if reference is None else '정지한 원판의 불량을 판정 중입니다.')
@@ -170,18 +195,20 @@ def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, rep
     if interlock:
         interlock()
     result = mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
-                           before, detection, inspection.targets, interlock=interlock)
+                           before, detection, inspection.targets, interlock=interlock,
+                           verify_before_approach=verify_before_approach)
     result.inspection = inspection
     return result
 
 
 def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
-                  before, detection, points, *, interlock=None):
+                  before, detection, points, *, interlock=None, verify_before_approach=False):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     targets = work_targets(calibration, detection, points)
     return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
-                      interlock=interlock, within_die=interlock is not None)
+                      interlock=interlock, within_die=interlock is not None,
+                      verify_before_approach=verify_before_approach)
 
 
 def work_targets(calibration, detection, points):
@@ -233,15 +260,16 @@ def mark_wafer_map(setup, plan, report):
                 WAFER_MAP_POSITION_TOLERANCE_MM for target in plan.targets)):
         raise MotionError('원판의 판정 또는 G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
 
-    def check_landing(target, pose):
+    def check_target(target, pose):
         observed = current_targets[target['die']]['sticker_mm']
         try:
             [work_xy] = setup.calibration.project(transform(pose, [observed]))
         except ValueError as error:
             raise MotionError('불량점이 보정 영역 밖으로 이동했습니다. 웨이퍼맵을 다시 계산하세요.') from error
         if math.dist(target['work_mm'], work_xy) > WAFER_MAP_POSITION_TOLERANCE_MM:
-            raise MotionError('XY 이동 후 G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
+            raise MotionError('G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
 
     return mark_route(setup.camera, setup.plotter, before, current.detection, plan.targets,
                       setup.park, setup.up, setup.down, setup.origin, WAFER_MAP_XY_FEED, report,
-                      interlock=guard, check_landing=check_landing, verification_calibration=setup.calibration)
+                      interlock=guard, check_target=check_target, verification_calibration=setup.calibration,
+                      verify_before_approach=True, return_between_targets=True)

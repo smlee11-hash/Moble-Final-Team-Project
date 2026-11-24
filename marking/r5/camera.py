@@ -22,13 +22,13 @@ class Camera:
         self.virtual_wafer_present=True
 
     def start(self, simulated=True, index=0, width=1920, height=1080,
-              backend='DSHOW', pixel_format='MJPG', autofocus=True, fps=30, specimen=None):
+              backend='DSHOW', pixel_format='MJPG', autofocus=True, fps=30, specimen=None, *, focus=None, exposure=None):
         if backend not in ('MSMF','DSHOW','AUTO') or pixel_format not in ('AUTO','MJPG','YUY2'):
             raise ValueError('지원하지 않는 카메라 연결 설정입니다.')
         self.close();self.stop_event.clear();self.source='simulated' if simulated else 'usb';self.index=index;self.error=''
-        self.requests=queue.Queue();self.metadata={};self.revision=0;self.frame_times.clear()
+        self.requests=queue.Queue();self.metadata={};self.revision=int(focus is not None);self.frame_times.clear()
         self.virtual_wafer_present=True
-        self.thread=threading.Thread(target=self._loop,args=(simulated,index,width,height,backend,pixel_format,autofocus,fps,specimen),daemon=True)
+        self.thread=threading.Thread(target=self._loop,args=(simulated,index,width,height,backend,pixel_format,autofocus,fps,specimen,focus,exposure),daemon=True)
         self.thread.start()
 
     def _set(self, cap, prop, value):
@@ -37,7 +37,7 @@ class Camera:
             return {'requested':value,'accepted':accepted,'read':read}
         except Exception as error:return {'requested':value,'accepted':False,'error':str(error)}
 
-    def _open(self,index,width,height,backend,pixel_format,autofocus,fps=0):
+    def _open(self,index,width,height,backend,pixel_format,autofocus,fps=0,*,focus=None):
         choices=([cv2.CAP_MSMF,cv2.CAP_DSHOW] if backend=='AUTO' else
                  [cv2.CAP_MSMF if backend=='MSMF' else cv2.CAP_DSHOW]) if sys.platform=='win32' else [cv2.CAP_ANY]
         failures=[]
@@ -51,11 +51,14 @@ class Camera:
                 settings['width']=self._set(cap,cv2.CAP_PROP_FRAME_WIDTH,width)
                 settings['height']=self._set(cap,cv2.CAP_PROP_FRAME_HEIGHT,height)
                 if fps>0:settings['fps']=self._set(cap,cv2.CAP_PROP_FPS,fps)
-                if autofocus:settings['autofocus']=self._set(cap,cv2.CAP_PROP_AUTOFOCUS,1)
+                if focus is not None:
+                    settings['autofocus']=self._set(cap,cv2.CAP_PROP_AUTOFOCUS,0)
+                    settings['focus']=self._set(cap,cv2.CAP_PROP_FOCUS,focus)
+                elif autofocus:
+                    settings['autofocus']=self._set(cap,cv2.CAP_PROP_AUTOFOCUS,1)
                 # Some DirectShow drivers reset FOURCC to YUY2 when width/height
                 # or FPS changes. Reassert the selected format LAST and verify it.
                 if pixel_format!='AUTO':settings['format_final']=self._set(cap,cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*pixel_format))
-                # Exposure/white balance/gain are left at driver values.
                 ok,frame=cap.read()
                 if not ok or frame is None:raise RuntimeError('첫 영상 수신 실패')
                 metadata={'requested_backend':backend,'backend':cap.getBackendName(),
@@ -71,11 +74,27 @@ class Camera:
                 failures.append(f'{api}: {error}');cap.release()
         raise RuntimeError('카메라 연결 실패: '+'; '.join(failures)+' · 다른 카메라 앱을 종료하거나 연결 방식을 바꿔보세요.')
 
-    def _loop(self,simulated,index,width,height,backend,pixel_format,autofocus,fps,specimen):
+    def _loop(self,simulated,index,width,height,backend,pixel_format,autofocus,fps,specimen,focus,exposure):
         cap=None
+        manual_exposure=False
         try:
             if not simulated:
-                cap,frame,metadata=self._open(index,width,height,backend,pixel_format,autofocus,fps)
+                cap,frame,metadata=self._open(index,width,height,backend,pixel_format,autofocus,fps,focus=focus)
+                if exposure is not None and metadata['backend'] == 'DSHOW':
+                    manual_exposure = bool(cap.set(cv2.CAP_PROP_EXPOSURE, exposure))
+                    observed = float(cap.get(cv2.CAP_PROP_EXPOSURE))
+                    applied = manual_exposure and observed == exposure
+                    metadata['startup_settings']['exposure'] = {
+                        'requested': exposure, 'accepted': applied, 'read': observed,
+                    }
+                    if manual_exposure and not applied:
+                        manual_exposure = not bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1))
+                    if applied:
+                        # Wait for frames captured after the exposure change before publishing video.
+                        for _ in range(8):
+                            ok, frame = cap.read()
+                            if not ok or frame is None:
+                                raise RuntimeError('노출 설정 후 카메라 영상을 받지 못했습니다.')
                 with self.lock:self.metadata=metadata;self.frame=frame;self.timestamp=time.monotonic()
             while not self.stop_event.is_set():
                 if simulated:
@@ -104,7 +123,10 @@ class Camera:
                     self.metadata['actual_resolution']=[frame.shape[1],frame.shape[0]]
         except Exception as e:self.error=str(e)
         finally:
-            if cap is not None:cap.release()
+            if cap is not None:
+                if manual_exposure:
+                    self._set(cap, cv2.CAP_PROP_AUTO_EXPOSURE, 1)
+                cap.release()
 
     def control(self,action,value=0):
         if self.source!='usb' or not self.thread or not self.thread.is_alive() or self.error:

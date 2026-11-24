@@ -10,17 +10,19 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 from r5.defects import Inspection
-from r5.geometry import Calibration, DIES, targets_for, transform
+from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
 from r5.plotter import MotionError, SerialPlotter
-from r5.vision import synthetic_frame, verify_marks
+from r5.vision import detect, synthetic_frame, verify_marks
+from r5.workflow import stable_capture
 from test_station import Emulator
 
 
 MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
-    from aligned_mark import WaferMap, mark_wafer_map, move_z
+    from aligned_mark import WaferMap, mark_defects, mark_wafer_map, move_z
     from engine import BenchPlotter
     from r1_link import MarkSetup
+    from standalone_mark import StandaloneMarker
 
 
 class ModalZController(Emulator):
@@ -141,23 +143,102 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
 
-    def test_wafer_shift_after_xy_blocks_contact(self):
-        moved = self.pose @ np.array([[1., 0., .295], [0., 1., 0.], [0., 0., 1.]])
-        with patch('aligned_mark.stable_capture', return_value=(self.frame, time.monotonic(),
-                                                               SimpleNamespace(pose=moved))):
-            with self.assertRaisesRegex(MotionError, 'XY 이동 후 G54'):
-                mark_wafer_map(self.setup, self.plan, lambda _: None)
+    def test_wafer_shift_after_xy_blocks_contact_when_fiducials_are_visible(self):
+        moved_frame, _ = synthetic_frame(angle=0, shift=(5, 0))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
+        )
+        with self.assertRaisesRegex(MotionError, 'G54 마킹 좌표가 바뀌었습니다'):
+            mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
 
-    def test_camera_fault_after_final_capture_blocks_contact(self):
-        def capture(*args, **kwargs):
+    def test_camera_fault_after_landing_frame_blocks_contact(self):
+        def detect_then_fail(frame):
             self.camera.error = 'Camera capture failed'
-            return self.frame, time.monotonic(), self.detection
+            return detect(frame)
 
-        with patch('aligned_mark.stable_capture', side_effect=capture):
+        with patch('aligned_mark.detect', side_effect=detect_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
+
+    def test_each_target_rechecks_from_park_and_marks_with_an_occluded_fiducial(self):
+        points = {die: list(DIES[die]) for die in ('D1', 'D2')}
+        self.plan.inspection = Inspection(
+            'NG', [{'id': die, 'state': 'OPEN'} for die in points], points
+        )
+        self.plan.targets = targets_for(self.pose, list(points))
+        for target in self.plan.targets:
+            target['work_mm'] = points[target['die']]
+
+        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
+        covered = self.frame.copy()
+        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        self.assertIsNone(detect(covered))
+        frames = [synthetic_frame(angle=0, ink=list(points.values())[:count])[0] for count in range(3)]
+        marked = []
+        self.camera.add_ink.side_effect = marked.append
+
+        def snapshot(*_):
+            frame = frames[len(marked)] if self.plotter.xy == self.setup.park else covered
+            return frame, time.monotonic()
+
+        self.camera.snapshot.side_effect = snapshot
+        with patch('aligned_mark.stable_capture', wraps=stable_capture) as capture:
+            result = mark_wafer_map(self.setup, self.plan, lambda _: None)
+
+        self.assertEqual(result.state, 'VERIFIED')
+        self.assertEqual(marked, list(points.values()))
+        self.assertEqual(capture.call_count, 3)
+        self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 4)
+        self.assertEqual(self.plotter.xy, self.setup.park)
+        self.assertEqual(self.plotter.z, self.setup.up)
+
+    def test_standalone_marks_second_target_directly_and_parks_after_the_last(self):
+        points = {die: list(DIES[die]) for die in ('D2', 'D3')}
+        inspection = Inspection('NG', [{'id': die, 'state': 'OPEN'} for die in points], points)
+        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
+        covered = self.frame.copy()
+        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        self.assertIsNone(detect(covered))
+        marked_frame, _ = synthetic_frame(angle=0, ink=list(points.values()))
+        marked = []
+        self.camera.add_ink.side_effect = marked.append
+
+        def snapshot(*_):
+            if self.plotter.xy != self.setup.park:
+                return covered, time.monotonic()
+            return (marked_frame if marked else self.frame), time.monotonic()
+
+        self.camera.snapshot.side_effect = snapshot
+        with patch('aligned_mark.stable_inspection', return_value=(inspection, self.frame, self.detection)):
+            result = mark_defects(
+                self.camera, self.plotter, self.setup.calibration, self.setup.park,
+                self.setup.up, self.setup.down, self.setup.origin, self.setup.feed,
+                lambda _: None, interlock=StandaloneMarker(self.setup).guard,
+                verify_before_approach=True
+            )
+
+        self.assertEqual(result.state, 'VERIFIED')
+        self.assertEqual(marked, list(points.values()))
+        self.assertEqual(self.plotter.commands, [
+            '$J=G91 G21 X5.250 Y17.250 F30.00',
+            'G53 G1 Z-0.400 F60',
+            'G53 G1 Z0.000 F60',
+            '$J=G91 G21 X0.000 Y-10.500 F30.00',
+            'G53 G1 Z-0.400 F60',
+            'G53 G1 Z0.000 F60',
+            '$J=G91 G21 X-5.250 Y-6.750 F30.00',
+        ])
+        self.assertEqual(self.plotter.xy, self.setup.park)
+        self.assertEqual(self.plotter.z, self.setup.up)
+
+    def test_shift_before_approach_blocks_xy_and_contact(self):
+        moved_frame, _ = synthetic_frame(angle=0, shift=(5, 0))
+        self.camera.snapshot.side_effect = lambda *_: (moved_frame, time.monotonic())
+        with self.assertRaisesRegex(MotionError, 'G54 마킹 좌표가 바뀌었습니다'):
+            mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assertFalse(self.plotter.commands)
 
     def test_same_die_mark_4_62_mm_away_fails(self):
         x, y = DIES['D1']

@@ -23,7 +23,8 @@ from PySide6.QtGui import QFont, QFontDatabase, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from aligned_mark import WAFER_MAP_XY_FEED, mark_defects, mark_point, mark_wafer_map, scan_wafer_map
@@ -43,6 +44,8 @@ POINTS = {**DIES, '확인점': (0., 0.),
           '우하 모서리': (10.5, -10.5), '좌하 모서리': (-10.5, -10.5)}
 CHECK_ROW = len(DIES)
 OUTER_ROWS = range(CHECK_ROW+1, len(POINTS))
+PREVIEW_TONE = np.rint(255 * (np.arange(256) / 255) ** 1.15).astype(np.uint8)
+PREVIEW_SHARPEN = np.array([[0., -.10, 0.], [-.10, 1.40, -.10], [0., -.10, 0.]], dtype=np.float32)
 
 
 @dataclass
@@ -67,6 +70,7 @@ class AlignmentWindow(QMainWindow):
         super().__init__()
         self.settings = CameraSettings.load(settings_path)
         self.settings_folder = settings_path.parent
+        self.preview_key = None
         self.camera = self.plotter = None
         self.reference = self.origin = None
         self.pending_pair = None
@@ -87,7 +91,8 @@ class AlignmentWindow(QMainWindow):
         self.progress.connect(self.status.setText)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.preview)
-        self.timer.start(60)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.start(33)
         self.mqtt_timer = QTimer(self)
         self.mqtt_timer.timeout.connect(self.update_r1)
         self.mqtt_timer.start(80)
@@ -137,10 +142,14 @@ class AlignmentWindow(QMainWindow):
         self.video.setStyleSheet('background: #182b35; color: white;')
         self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.video.setMinimumSize(430, 310)
+        self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         left.addWidget(self.video, 1)
         image_bar = QHBoxLayout()
         self.image_size = QLabel('사진 좌표 단위 px')
         image_bar.addWidget(self.image_size, 1)
+        self.sharp_preview = QCheckBox('선명하게')
+        self.sharp_preview.setChecked(True)
+        image_bar.addWidget(self.sharp_preview)
         self.zoom = QComboBox()
         for name, factor in [('전체', 1), ('선택한 점 2배', 2), ('선택한 점 4배', 4)]:
             self.zoom.addItem(name, factor)
@@ -308,14 +317,14 @@ class AlignmentWindow(QMainWindow):
         self.wafer_map_table.setMaximumHeight(165)
         self.show_wafer_map()
         layout.addWidget(self.wafer_map_table)
-        self.standalone_clear = QCheckBox('벨트 정지와 펜 이동 구역을 확인했습니다.')
+        self.standalone_clear = QCheckBox('벨트 정지·원판 고정·펜 경로를 확인했습니다.')
         self.standalone_clear.toggled.connect(self.refresh)
         layout.addWidget(self.standalone_clear)
         layout.addWidget(QLabel(f'계산 좌표 마킹 XY 이동·복귀 속도 {WAFER_MAP_XY_FEED} mm/min'))
         self.mark_map_button = QPushButton('계산 좌표 마킹')
         self.mark_map_button.clicked.connect(self.mark_prepared_map)
         layout.addWidget(self.mark_map_button)
-        continuous_note = QLabel('연속 마킹은 펜을 올리고 작업대를 비운 뒤 시작하세요.')
+        continuous_note = QLabel('연속 마킹은 펜을 올리고 작업대를 비워 시작하세요. 원판은 매번 고정하세요.')
         continuous_note.setWordWrap(True)
         layout.addWidget(continuous_note)
         self.standalone_button = QPushButton('CAM2 단독 자동 마킹 시작')
@@ -501,7 +510,10 @@ class AlignmentWindow(QMainWindow):
         return self.settings_folder / ('alignment-virtual.json' if self.simulated else 'alignment.json')
 
     def profile_camera_settings(self):
-        return {**vars(self.settings), 'index': self.camera_number.value()}
+        # Exposure changes image brightness, not the calibrated camera geometry.
+        settings = vars(self.settings).copy()
+        settings.pop('exposure')
+        return {**settings, 'index': self.camera_number.value()}
 
     def save_alignment(self):
         try:
@@ -701,6 +713,10 @@ class AlignmentWindow(QMainWindow):
 
         def done(camera):
             self.camera = camera
+            self.preview_key = None
+            if not simulated:
+                self.zoom.setCurrentIndex(self.zoom.findData(2))
+                self.sharp_preview.setChecked(True)
             self.status.setText('영상이 뜨면 웨이퍼를 정지시키고 다이 중심을 측정하세요.')
 
         self.execute('CAM2 연결 중', connect, done)
@@ -1047,21 +1063,34 @@ class AlignmentWindow(QMainWindow):
         if self.camera is None:
             return
         frame, stamp = self.camera.snapshot(False)
-        if self.camera.error or frame is None or time.monotonic()-stamp > .8:
-            self.video.setText(self.camera.error or '최신 CAM2 영상 대기')
+        now = time.monotonic()
+        if self.camera.error or frame is None or now - stamp > .8:
+            message = self.camera.error or '최신 CAM2 영상 대기'
+            if self.video.text() != message:
+                self.video.setText(message)
+            self.preview_key = None
             return
         height, width = frame.shape[:2]
         valid = self.reference is not None and self.reference.binding == self.camera.binding()
         zoom = self.zoom.currentData()
         selected = self.table.currentRow()
+        sharpen = self.sharp_preview.isChecked()
+        view_width, view_height = self.video.width(), self.video.height()
+        key = (stamp, view_width, view_height, zoom, selected, id(self.reference) if valid else None, sharpen)
+        if key == self.preview_key:
+            return
+        self.preview_key = key
         cx, cy = self.reference.pixels[selected] if valid and selected >= 0 else (width/2, height/2)
         crop_w, crop_h = width // zoom, height // zoom
         x0 = min(max(0, round(cx-crop_w/2)), width-crop_w)
         y0 = min(max(0, round(cy-crop_h/2)), height-crop_h)
-        scale = min(self.video.width()/crop_w, self.video.height()/crop_h)
+        scale = min(view_width/crop_w, view_height/crop_h)
         small = cv2.resize(frame[y0:y0+crop_h, x0:x0+crop_w],
                            (max(1, int(crop_w*scale)), max(1, int(crop_h*scale))),
                            interpolation=cv2.INTER_AREA if scale <= 1 else cv2.INTER_LINEAR)
+        if sharpen:
+            cv2.LUT(small, PREVIEW_TONE, dst=small)
+            cv2.filter2D(small, -1, PREVIEW_SHARPEN, dst=small)
         if valid:
             for i, (name, point) in enumerate(zip(POINTS, self.reference.pixels)):
                 x, y = round((point[0]-x0)*scale), round((point[1]-y0)*scale)
@@ -1072,7 +1101,9 @@ class AlignmentWindow(QMainWindow):
                             cv2.FONT_HERSHEY_SIMPLEX, .58, color, 2, cv2.LINE_AA)
         h, w = small.shape[:2]
         self.video.setPixmap(QPixmap.fromImage(QImage(small.data,w,h,small.strides[0],QImage.Format.Format_BGR888)))
-        self.image_size.setText(f'원본 {width}×{height} · 표의 사진 좌표는 원본 픽셀')
+        size_text = f'원본 {width}×{height} · 좌표 px'
+        if self.image_size.text() != size_text:
+            self.image_size.setText(size_text)
 
     def closeEvent(self,event):
         if self.busy or self.r1.armed:
