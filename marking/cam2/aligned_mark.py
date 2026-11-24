@@ -4,9 +4,10 @@ import math
 import time
 
 from engine import check_status, fresh_frame, ready_session, work_xyz
-from r5.geometry import targets_for
+from r5.defects import Inspection
+from r5.geometry import DIES, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, MotionError
-from r5.vision import verify_marks
+from r5.vision import Detection, verify_marks
 from r5.workflow import stable_capture, stable_inspection
 
 
@@ -17,6 +18,15 @@ class MarkResult:
     dies: list
     reason: str = ''
     checks: list | None = None
+    inspection: Inspection | None = None
+
+
+@dataclass
+class WaferMap:
+    detection: Detection
+    inspection: Inspection
+    centres: list
+    targets: list
 
 
 def move_z(plotter, height, wco):
@@ -127,22 +137,34 @@ def mark_point(camera, plotter, reference, die, xy, park, up, down, origin, feed
     return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report)
 
 
-def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, report):
+def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, report, *,
+                 reference=None, newer_than=0., interlock=None):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
-    report('CAM2 원판 감지 대기 · 30초')
-    before, stamp, detection = stable_capture(camera, timeout=30, stop=plotter.cancel)
+    report('CAM2 원판 감지 대기 · 30초' if reference is None else '정지한 원판의 불량을 판정 중입니다.')
+    before, stamp, detection = stable_capture(camera, timeout=30 if reference is None else 3,
+                                              reference=reference, stop=plotter.cancel, newer_than=newer_than)
     inspection, before, detection = stable_inspection(camera,before,stamp,detection,plotter.cancel)
     if inspection.state != 'NG':
-        return MarkResult(plotter.query(), inspection.state, [], inspection.reason)
-    return mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
-                         before, detection, inspection.targets)
+        return MarkResult(plotter.query(), inspection.state, [], inspection.reason, inspection=inspection)
+    if interlock:
+        interlock()
+    result = mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
+                           before, detection, inspection.targets, interlock=interlock)
+    result.inspection = inspection
+    return result
 
 
 def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
                   before, detection, points, *, interlock=None):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
+    targets = work_targets(calibration, detection, points)
+    return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
+                      interlock=interlock)
+
+
+def work_targets(calibration, detection, points):
     targets = targets_for(detection.pose, list(points), points)
     try:
         coordinates = calibration.project([target['pixel'] for target in targets]).tolist()
@@ -150,5 +172,41 @@ def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, re
         raise MotionError('불량점이 보정 영역 밖입니다. 바깥 모서리 네 점을 기록하고 다시 시도하세요.') from error
     for target,xy in zip(targets,coordinates):
         target['work_mm'] = xy
-    return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
-                      interlock=interlock)
+    return targets
+
+
+def scan_wafer_map(setup, reference=None):
+    with ready_session(setup.plotter, setup.origin) as (status, _):
+        if not setup.parked(status):
+            raise MotionError('펜을 올리고 플로터를 기록된 대기 위치에 놓으세요.')
+    if not setup.calibration.usable(setup.camera.binding(), setup.origin[1]):
+        raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
+    before, stamp, detection = stable_capture(setup.camera, timeout=4, reference=reference,
+                                              stop=setup.plotter.cancel, newer_than=time.monotonic())
+    inspection, before, detection = stable_inspection(setup.camera, before, stamp, detection, setup.plotter.cancel)
+    if inspection.state == 'REVIEW_REQUIRED':
+        raise MotionError(f'판정 보류 · {inspection.reason}')
+    try:
+        centres = setup.calibration.project(transform(detection.pose, list(DIES.values()))).tolist()
+    except ValueError as error:
+        raise MotionError('원판을 보정 영역 안에 놓고 좌표를 다시 계산하세요.') from error
+    targets = work_targets(setup.calibration, detection, inspection.targets) if inspection.targets else []
+    return WaferMap(detection, inspection, centres, targets), before
+
+
+def mark_wafer_map(setup, plan, report):
+    def guard():
+        setup.plotter.check()
+        if not setup.calibration.usable(setup.camera.binding(), setup.origin[1]):
+            raise MotionError('카메라 또는 보정이 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
+
+    current, before = scan_wafer_map(setup, reference=plan.detection.pose)
+    planned_dies = [(row['id'], row['state']) for row in plan.inspection.rows]
+    current_dies = [(row['id'], row['state']) for row in current.inspection.rows]
+    current_targets = {target['die']: target['work_mm'] for target in current.targets}
+    if (current_dies != planned_dies or len(current_targets) != len(plan.targets) or
+            any(target['die'] not in current_targets or
+                math.dist(target['work_mm'], current_targets[target['die']]) > .15 for target in plan.targets)):
+        raise MotionError('원판의 판정 또는 G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
+    return mark_route(setup.camera, setup.plotter, before, current.detection, plan.targets,
+                      setup.park, setup.up, setup.down, setup.origin, setup.feed, report, interlock=guard)

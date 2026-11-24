@@ -19,7 +19,7 @@ BENCH_START_XY = (5.000, 100.010)
 
 def sample_specimen():
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
-    image = cv2.imdecode(np.fromfile(root / 'samples' / 'sample04_photo.png', np.uint8), cv2.IMREAD_COLOR)
+    image = cv2.imdecode(np.fromfile(root / 'samples' / 'sticker_v02_2_sample06.png', np.uint8), cv2.IMREAD_COLOR)
     detection = detect(image)
     if detection is None:
         raise RuntimeError('가상 시험용 시편의 기준점을 찾지 못했습니다.')
