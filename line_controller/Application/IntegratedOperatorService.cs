@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Moble.LineContracts;
 
 namespace LineController;
@@ -9,6 +10,9 @@ internal sealed partial class IntegratedLine
     private bool _binEmptyReported;
     private string? _manualFeedCycle;
     private long _alarmRaisedAt;
+
+    // R2가 실물에서 확인한 주 벨트 속도는 현재 32 mm/s 한 점이다. WPF 수동 점검에도 같은 기준을 전달한다.
+    private const decimal VerifiedManualBeltSpeed = 32m;
 
     // 현재 WPF의 버튼 전체와 맞춘다. 실물 완료 신호가 없는 항목은 각각 명시적으로 거절한다.
     private static readonly Dictionary<(string Device, string Action), string> PendingManualActions = new()
@@ -29,11 +33,15 @@ internal sealed partial class IntegratedLine
         [("plotter", "testDot")] = "R5 시험 마킹",
         [("agv", "swapA")] = "R6 도크 A 수동 교환",
         [("agv", "swapB")] = "R6 도크 B 수동 교환",
-        [("cam1", "snapTest")] = "R3 시험 촬영",
     };
 
     private void ExecuteOperatorService(LineCommand command, CancellationToken token)
     {
+        if (command.Cmd == "MANUAL" && Argument(command, "device") == "cam1" && Argument(command, "action") == "snapTest")
+        {
+            StartSnapTest(command.CmdId!, token);
+            return;
+        }
         string? reason = command.Cmd switch
         {
             "ALARM_ACK" => AcknowledgeOperatorAlarm(command),
@@ -190,7 +198,8 @@ internal sealed partial class IntegratedLine
             return "모드는 AUTO 또는 MANUAL로 요청하세요.";
         if (requested == _mode)
             return null;
-        if (_state is not (RunState.Idle or RunState.Paused) || _lotStart is not null || _lotRollback is { Failure: null } ||
+        if (_state is not (RunState.Idle or RunState.Paused) || _pendingSnap is not null ||
+            _lotStart is not null || _lotRollback is { Failure: null } ||
             ActiveRecipeApplying || _discHold is not null ||
             HasActiveWafer || _unfinishedCycles.Count != 0 || _activeRobotCommand is not null)
             return "진행 중인 작업과 시험 원판을 정리한 뒤 모드를 변경하세요.";
@@ -208,6 +217,11 @@ internal sealed partial class IntegratedLine
         if (_mode != ControlMode.Manual || _state is not (RunState.Idle or RunState.Paused))
             return "라인이 정지한 상태에서 수동 모드로 전환하세요.";
         var action = (Argument(command, "device") ?? "", Argument(command, "action") ?? "");
+        if (_pendingSnap is not null && action != ("mainbelt", "stop"))
+            return "CAM1 시험 촬영이 끝난 뒤 장비를 움직이세요.";
+        if (action == ("mainbelt", "speed") &&
+            ManualBeltSpeedError(Argument(command, "value")) is { } speedError)
+            return speedError;
         if (PendingManualActions.TryGetValue(action, out var pending))
             return $"{pending}의 실물 명령과 완료 신호가 아직 연결되지 않았습니다.";
         if (action == ("mainbelt", "stop"))
@@ -242,6 +256,17 @@ internal sealed partial class IntegratedLine
             return "WPF 수동 점검의 장비와 동작 이름을 확인하세요.";
 
         EmitEvent("OPERATOR", detail: $"수동 점검 완료 · {action.Item1}/{action.Item2}", user: command.User, cycleId: _manualFeedCycle);
+        return null;
+    }
+
+    private static string? ManualBeltSpeedError(string? input)
+    {
+        // WPF의 args.value는 문자열이다. PC 언어와 관계없이 같은 소수점 규칙을 적용한다.
+        const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+        if (!decimal.TryParse(input?.Trim(), style, CultureInfo.InvariantCulture, out decimal speed))
+            return "주 벨트 속도를 mm/s 숫자로 입력하세요. 소수점은 점(.)을 사용하세요.";
+        if (speed != VerifiedManualBeltSpeed)
+            return $"현재 수동 점검에서 허용하는 주 벨트 속도는 {VerifiedManualBeltSpeed} mm/s입니다.";
         return null;
     }
 }

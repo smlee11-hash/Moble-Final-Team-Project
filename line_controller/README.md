@@ -1,6 +1,6 @@
 # 라인 컨트롤러
 
-> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-11-23
+> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-11-24
 
 R1 우지훈이 담당하는 .NET 8 콘솔 프로그램입니다. WPF와 별도로 실행하며, 공정 순서와 원판 추적, 장비 명령, 적재 칸 예약, 이력 전달을 관리합니다.
 
@@ -39,6 +39,12 @@ dotnet run --project .\line_controller\LineController.csproj -- --line
 dotnet run --project .\line_controller\LineController.csproj -- --line COM6
 dotnet run --project .\line_controller\LineController.csproj -- --line-multi
 ```
+
+통합 실행의 WPF 착수 버튼은 `line/state.startLotAllowed`와 `startLotBlockReason`으로 제어합니다. CAM1 수동 촬영의 결과는 WPF 명령 응답으로 전달합니다. 수동 주 벨트 속도 입력은 현재 실물 확인 범위인 32 mm/s를 검증합니다. 속도 변경은 R2 수동 명령 연동 후 실행합니다. [WPF 메시지 규격](../contracts/messages/README.md)
+
+자동 NG 이송은 R2의 최신 `STATE?`에서 시작 IR 비움과 보조 벨트 펄스 정지를 확인하고, R5의 펜 대기 상태를 대조한 뒤 허용합니다. 시작 IR은 로봇이 원판을 내려놓을 자리의 점유를 봅니다.
+
+R2가 `STATE?`에 `ngExitCount`와 `ngExitBlocked`를 제공하면 R1은 수거 직전과 직후의 카운트를 대조합니다. 배출 중 카운트 감소나 USB 응답 단절을 감지하면 수거를 보류합니다. 수거 IR 필드가 없는 기존 R2에서는 R5의 기존 수거 응답을 사용합니다. 새 R2 펌웨어와 WPF 실물 연동은 확인 대상입니다.
 
 ## R2 실물 전환 위치
 

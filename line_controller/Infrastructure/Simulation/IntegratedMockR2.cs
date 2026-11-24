@@ -1,15 +1,42 @@
 namespace LineController;
 
-internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, bool? auxLoadOccupied = null) : IIntegratedR2
+internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? auxLoadScenario = null,
+    string? ngExitFixture = null) : IIntegratedR2
 {
     private bool _main;
     private bool _aux;
     private (string LotNo, int RecipeId, int Version)? _recipe;
+    private long _ngExitCount = 4;
+    private bool _ngExitBlocked;
+    private int _ngExitPolls;
 
-    public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
+    public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null)
+    {
+        // 루프백 시험에서는 배출 중 첫 조회에 감지, 다음 조회에 통과 또는 UNO 카운트 초기화를 모의한다.
+        if (_aux && _ngExitPolls > 0 && --_ngExitPolls == 0)
+        {
+            _ngExitBlocked = false;
+            _ngExitCount = ngExitFixture == "reset" ? 0 : _ngExitCount + 1;
+        }
+        return Snapshot();
+    }
+
+    // 자동 재검 시험은 주 벨트 정지 전 비움, 정지 후 투하 관측 또는 관측 단절을 모의한다.
+    private bool? AuxLoadOccupied => auxLoadScenario?.ToLowerInvariant() switch
+    {
+        "occupied" => true,
+        "unknown" => null,
+        "true" or "occupied-after-main-stop" => !_main,
+        "unknown-after-main-stop" => _main ? false : null,
+        null or "" or "false" or "moving" => false,
+        _ => null,
+    };
+
+    private R2Reply Snapshot() =>
         new(null, "STATE", null, null, null, null, null, false, false,
-            ready ? "ESTIMATED" : "UNKNOWN", _main, _aux, null, null, null, null,
-            _recipe?.LotNo, _recipe?.RecipeId, _recipe?.Version, auxLoadOccupied is bool occupied ? occupied && !_main : null)
+            ready ? "ESTIMATED" : "UNKNOWN", _main, _aux || (_main && auxLoadScenario == "moving"), null, null, null, null,
+            _recipe?.LotNo, _recipe?.RecipeId, _recipe?.Version, AuxLoadOccupied,
+            ngExitFixture is null ? null : _ngExitCount, ngExitFixture is null ? null : _ngExitBlocked)
         { RecipeStatusReported = true };
 
     public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
@@ -27,7 +54,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, bool? aux
     {
         token.ThrowIfCancellationRequested();
         Console.WriteLine($"[모의 R2] {command} · {id}");
-        var state = State(token) with { CmdId = id, Type = null, Status = "DONE" };
+        var state = Snapshot() with { CmdId = id, Type = null, Status = "DONE" };
         switch (command)
         {
             case "MAIN_RUN":
@@ -37,6 +64,11 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, bool? aux
             case "AUX_RUN":
             case "AUX_STOP":
                 _aux = command == "AUX_RUN";
+                if (_aux && ngExitFixture is not null && id.EndsWith("-aux-discharge", StringComparison.Ordinal))
+                {
+                    _ngExitBlocked = true;
+                    _ngExitPolls = 2;
+                }
                 return state with { Belt = "AUX", PulseOutput = _aux };
             case "FEED" when ready && _main:
                 return state with { ExitPassed = true };

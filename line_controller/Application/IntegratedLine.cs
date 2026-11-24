@@ -30,7 +30,6 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private bool _mainStopRequired;
     private bool _auxOn;
     private bool _auxStopRequired;
-    private bool _loadPositionClear;
     private bool _penClear;
     private string? _cam1Session;
     private int _lastPassSeq = -1;
@@ -65,11 +64,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         get
         {
             string? reason = RunHoldReason();
+            string? startLotReason = StartLotBlockReason();
             return new(_state, _mode, _appliedLot?.RecipeName ?? "", _appliedLot?.RecipeVersion ?? 0,
                 _appliedLot?.Number ?? "", Math.Floor(processUptime.Elapsed.TotalSeconds), _nextLotNumber,
                 RunHold: reason is not null, RunHoldReason: reason, MesStorage: StorageStatus(),
                 DrainCompleted: _drainCompleted,
-                RestartRecovery: _restartRecovery ?? _lotRecovery?.OperatorClearanceRequest);
+                RestartRecovery: _restartRecovery ?? _lotRecovery?.OperatorClearanceRequest,
+                StartLotAllowed: startLotReason is null, StartLotBlockReason: startLotReason);
         }
     }
 
@@ -108,7 +109,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             if (body.Str("cmdId") is { } id)
             {
                 var previous = _replies.GetValueOrDefault(id);
-                Send(LineTopics.CommandResult, new CommandResult(id, previous is not null, previous?.Status, previous?.Reason));
+                Send(LineTopics.CommandResult, new CommandResult(id, previous is not null, previous?.Status,
+                    previous?.Reason, previous?.Result));
             }
         }
         else
@@ -432,6 +434,15 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         }
         if (completed.Reject is { Completed: true } reject)
         {
+            if (_ngExitWatch?.Wafer == completed)
+            {
+                _ngExitWatch = null;
+                if (!HasOtherAuxiliaryWafer(completed))
+                {
+                    _auxMarkOccupied = false;
+                    _auxEmptyAt = Stopwatch.GetTimestamp();
+                }
+            }
             RecordAuxEmpty(completed);
             _binEmptyReported = false;
             _binConfirmed = true;
@@ -515,6 +526,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void Poll(CancellationToken token)
     {
+        ExpireSnapTest();
         CheckLotStartTimeout();
         CheckPreviousRecipeRestoreTimeout();
         CheckActiveRecipeTimeout();
@@ -645,9 +657,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         _lastPublishedState = comparable;
     }
 
-    private void Reply(string id, AckStatus status, string? reason = null)
+    private void Reply(string id, AckStatus status, string? reason = null, JsonElement? result = null)
     {
-        var reply = new CommandAck(id, status, reason);
+        var reply = new CommandAck(id, status, reason, result);
         _replies[id] = reply;
         Send(LineTopics.CommandAck, reply);
     }

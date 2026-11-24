@@ -27,6 +27,8 @@ var seen = new List<(string Topic, JsonElement Body)>();
 int pass = 0;
 bool allowFeed = true;
 bool markingReady = true;
+bool penParked = true;
+bool legacyAuxLoadClear = false;
 string? busyMarkId = null;
 bool cam1Busy = false;
 bool cam1Responds = true;
@@ -466,8 +468,10 @@ try
     await VerifyLotStartRestart();
     await VerifyLostLotActivation();
     await VerifyFirstLotClearanceRecovery();
+    await VerifyNgExitSensor();
     await VerifyLotRollback();
     await VerifyRepeatedDiscHold();
+    await VerifyNgPickupClearance();
     await VerifyRecheckAtAuxEntry();
     await VerifyRecheckAfterAuxEntry();
     await VerifyLineClearanceRestart();
@@ -504,6 +508,8 @@ try
     Console.WriteLine("PASS integrated MQTT: rejected lot start blocks belt after R1 restart until matching recipe and active lot are confirmed");
     Console.WriteLine("PASS integrated MQTT: lost MES activation response recovers only after current device recipes agree; RUN stays manual");
     Console.WriteLine("PASS integrated MQTT: first lot without clearance history requires an operator check before MES replay; RUN stays manual");
+    Console.WriteLine("PASS integrated MQTT: R2 NG exit confirms one discharge and blocks an interrupted count");
+    Console.WriteLine("PASS integrated MQTT: NG pickup uses R2 entry and belt status with R5 pen park");
     Console.WriteLine("PASS integrated MQTT: lot start observes 20s overall and 10s MES limits, rolls back confirmed failures and holds until three current recipes agree");
     Console.WriteLine("PASS integrated MQTT: confirmed feed and placement use MES event names, repeated disc numbers are held by cycle ID");
     Console.WriteLine("PASS integrated MQTT: stopped clearance persists, requires fresh observations after restart, and is invalidated before feed");
@@ -1067,7 +1073,54 @@ async Task VerifyOperatorManual()
         Assert(Str(bin, "sub") == "작업자 비움 확인", "NG bin clearance must be attributed to the operator");
         await Operate("manual-on", "SET_MODE", args: new { mode = "MANUAL" });
         await Operate("manual-run-auto", "RUN", "ERR");
+        // WPF 검사를 우회해도 허용 범위 밖의 값과 잘못된 문자열이 R2에 전달되지 않아야 한다.
+        foreach (var (id, value, reason) in new[]
+        {
+            ("manual-speed-low", "31.9", "32 mm/s"),
+            ("manual-speed-high", "32.1", "32 mm/s"),
+            ("manual-speed-invalid", "NaN", "숫자로 입력"),
+            ("manual-speed-comma", "32,0", "숫자로 입력"),
+            ("manual-speed-valid", "32.0", "아직 연결되지 않았습니다"),
+        })
+        {
+            await Send("line/cmd", new { cmdId = id, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test",
+                args = new { device = "mainbelt", action = "speed", value } });
+            await WaitAck(id, "ACK");
+            Assert(Str(await WaitAck(id, "ERR"), "reason")?.Contains(reason, StringComparison.Ordinal) == true,
+                "Manual speed must report an input error or correctly reach the pending R2 route");
+        }
+        Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 0, "Manual speed must not reach R2 before the command is supported");
         await Operate("manual-robot", "MANUAL", "ERR", new { device = "robot", action = "home" });
+        var snapArgs = new { device = "cam1", action = "snapTest" };
+        const string snapId = "manual-cam1-snap";
+        await Send("line/cmd", new { cmdId = snapId, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test", args = snapArgs });
+        await WaitAck(snapId, "ACK");
+        var snap = await Wait("line/r3/cmd", j => Str(j, "cmd") == "SNAP_TEST");
+        string? cameraId = Str(snap, "cmdId");
+        await Send("line/r3/reply", new { cmdId = cameraId, status = "ACK" });
+        await Operate("manual-run-during-snap", "MANUAL", "ERR", new { device = "mainbelt", action = "run" });
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 0 && !seen.Any(row => row.Topic == "line/cmd/ack" &&
+            Str(row.Body, "cmdId") == snapId && Str(row.Body, "status") == "DONE"),
+            "A camera ACK must keep the operation pending and reject manual belt motion");
+        await Send("line/r3/reply", new { cmdId = cameraId, status = "DONE",
+            result = new { discNo = 4, verdict = "NG", dies = new { D2 = "NG" } } });
+        var snapResult = (await WaitAck(snapId, "DONE")).GetProperty("result");
+        Assert(snapResult.GetProperty("discNo").GetInt32() == 4 && Str(snapResult, "verdict") == "NG",
+            "A completed NG test must return the original test result rather than an operational failure");
+        await Send("line/cmd/result/get", new { cmdId = snapId });
+        var queriedSnap = await Wait("line/cmd/result", j => Str(j, "cmdId") == snapId);
+        Assert(queriedSnap.GetProperty("found").GetBoolean() && Str(queriedSnap, "status") == "DONE" &&
+            queriedSnap.GetProperty("result").GetRawText() == snapResult.GetRawText(),
+            "Test results must be recoverable by command ID");
+        // 이전 시험에서 수신한 공정 이벤트와 섞이지 않도록 이번 실행의 기록만 확인한다.
+        Assert(LogOccurrenceCount(dir, "\"event\":\"INSPECTION_RESULT\"") == 0,
+            "Manual snapshots must stay out of production history");
+        const string failedSnap = "manual-cam1-fail";
+        await Send("line/cmd", new { cmdId = failedSnap, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test", args = snapArgs });
+        var failed = await Wait("line/r3/cmd", j => Str(j, "cmd") == "SNAP_TEST");
+        await Send("line/r3/reply", new { cmdId = Str(failed, "cmdId"), status = "ERR", reason = "NO_FIDUCIAL" });
+        Assert(Str(await WaitAck(failedSnap, "ERR"), "reason") == "NO_FIDUCIAL",
+            "The CAM1 rejection must return to the matching WPF request");
         await Operate("manual-belt-on", "MANUAL", args: new { device = "mainbelt", action = "run" });
         await Operate("manual-feed", "MANUAL", args: new { device = "feeder", action = "feed" });
         string cycleId = Str(seen.Last(row => row.Topic == "line/event" &&
@@ -1325,6 +1378,44 @@ async Task VerifyActiveRecipeStartup()
     }
 }
 
+async Task VerifyNgPickupClearance()
+{
+    foreach (string scenario in new[] { "occupied", "unknown", "moving" })
+    {
+        await SendLot("LOT-AUX-ENTRY");
+        await WithFreshLine($"ng-entry-{scenario}", async dir =>
+        {
+            // R5 모의 실행본이 빈 자리라고 보내도 R2의 투입부와 보조 벨트 상태가 우선이다.
+            legacyAuxLoadClear = true;
+            await Fed(1, dir);
+            int start = seen.Count;
+            await Inspect(1, true);
+            await WaitRobotPoll($"ng-entry-{scenario}-checked");
+            Assert(!seen.Skip(start).Any(row => row.Topic == "line/r4/cmd" && Str(row.Body, "cmd") == "PICK_NG") &&
+                R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "AUX_RUN") == 0,
+                $"R2 scenario {scenario} must keep the wafer at the pickup station");
+        }, auxLoadScenario: scenario);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    }
+
+    await SendLot("LOT-AUX-ENTRY");
+    await WithFreshLine("ng-entry-pen-park", async dir =>
+    {
+        await Fed(1, dir);
+        penParked = false;
+        await Wait("line/equip/plotter", j => Str(j, "sub") == "펜 위치 미확인");
+        int start = seen.Count;
+        await Inspect(1, true);
+        await Checkpoint("ng-entry-before-pen-park");
+        Assert(!seen.Skip(start).Any(row => row.Topic == "line/r4/cmd" && Str(row.Body, "cmd") == "PICK_NG"),
+            "A ready R5 without a parked pen must block NG pickup");
+        penParked = true;
+        await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG" && Str(j, "arrivalId") == "main-arrival-1");
+        Assert(R2CommandCount(dir, "AUX_RUN") == 0, "NG pickup waits for the robot handoff before moving the auxiliary belt");
+    });
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+}
+
 async Task VerifyRecheckAtAuxEntry()
 {
     foreach (bool? occupied in new bool?[] { null, true })
@@ -1382,7 +1473,7 @@ async Task VerifyRecheckAtAuxEntry()
                 R2CommandCount(dir, "AUX_RUN") == 0 && R2CommandCount(dir, "FEED") == 1 &&
                 !seen.Skip(beforeClear).Any(row => Str(row.Body, "cmd") == "MARK"),
                 "The recheck and its release must never start another feed, move the auxiliary belt, or mark the wafer");
-        }, auxLoadOccupied: occupied);
+        }, auxLoadScenario: occupied == true ? "occupied-after-main-stop" : "unknown-after-main-stop");
         await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     }
 }
@@ -1446,10 +1537,12 @@ async Task VerifyRecheckAfterAuxEntry()
 }
 
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
-    bool? auxLoadOccupied = null, bool verifyActiveRecipe = false)
+    string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null)
 {
     allowFeed = true;
     markingReady = true;
+    penParked = true;
+    legacyAuxLoadClear = false;
     busyMarkId = null;
     cam1Busy = false;
     cam1Responds = true;
@@ -1467,10 +1560,14 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     else
         info.Environment["R1_TEST_LEGACY_RECIPE_FIXTURE"] = "1";
     info.ArgumentList[1] = concurrent ? "--line-multi" : "--line";
-    if (auxLoadOccupied is bool occupancy)
-        info.Environment["R1_SIM_AUX_LOAD_OCCUPIED"] = occupancy.ToString();
+    if (auxLoadScenario is not null)
+        info.Environment["R1_SIM_AUX_LOAD_OCCUPIED"] = auxLoadScenario;
     else
         info.Environment.Remove("R1_SIM_AUX_LOAD_OCCUPIED");
+    if (ngExitFixture is null)
+        info.Environment.Remove("R1_TEST_NG_EXIT_IR");
+    else
+        info.Environment["R1_TEST_NG_EXIT_IR"] = ngExitFixture;
     using var trial = Process.Start(info)!;
     var trialOutput = trial.StandardOutput.ReadToEndAsync();
     var trialError = trial.StandardError.ReadToEndAsync();
@@ -1662,7 +1759,7 @@ async Task React((string Topic, JsonElement Body) msg)
             await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
         }
         if (topic == "line/r5/cmd") await Send("line/r5/reply", new { cmdId, healthy = markingReady, ready = markingReady && busyMarkId is null,
-            activeCmdId = busyMarkId, penClear = busyMarkId is null, loadPositionClear = true,
+            activeCmdId = busyMarkId, penClear = penParked && busyMarkId is null, loadPositionClear = legacyAuxLoadClear,
             lotNo = recoveryMarkingLot, recipeId = 1, recipeVersion = 1 });
         if (topic == "line/mes/cmd" && reportMesState)
             await Send("mes/line/reply", new
@@ -2098,7 +2195,8 @@ async Task VerifyFirstLotClearanceRecovery()
     {
         await WithFreshLine(trial, async dir =>
         {
-            await Wait("line/state", j => Str(j, "lot") == "" && Str(j, "nextLot") == target);
+            await Wait("line/state", j => Str(j, "lot") == "" && Str(j, "nextLot") == target &&
+                j.GetProperty("startLotAllowed").GetBoolean() && !j.TryGetProperty("startLotBlockReason", out _));
             Assert(Directory.GetFiles(dir, "line-clearance.state", SearchOption.AllDirectories).Length == 0,
                 "The first-lot scenario must start with no line clearance history");
             await Command(id, "START_LOT", target);
@@ -2122,7 +2220,9 @@ async Task VerifyFirstLotClearanceRecovery()
             var request = recovery.GetProperty("restartRecovery");
             string recoveryId = Str(request, "id")!;
             Assert(!string.IsNullOrWhiteSpace(recoveryId) && request.GetProperty("unfinishedCount").GetInt32() == 0 &&
-                recovery.GetProperty("runHold").GetBoolean() && Str(recovery, "run") == "IDLE",
+                recovery.GetProperty("runHold").GetBoolean() && Str(recovery, "run") == "IDLE" &&
+                !recovery.GetProperty("startLotAllowed").GetBoolean() &&
+                Str(recovery, "startLotBlockReason")?.Contains("첫 착수") == true,
                 "The missing first-lot request must expose an operator check with zero unfinished wafers");
             await Checkpoint("first-lot-before-confirm");
             Assert(!seen.Skip(firstPublished).Any(row => row.Topic == activation),
@@ -2171,6 +2271,59 @@ async Task VerifyFirstLotClearanceRecovery()
     finally
     {
         recoveryInspectionLot = recoveryMarkingLot = null;
+    }
+}
+
+async Task VerifyNgExitSensor()
+{
+    foreach (string fixture in new[] { "pass", "reset" })
+    {
+        string lot = $"LOT-NG-IR-{fixture}";
+        await SendLot(lot);
+        await WithFreshLine($"ng-exit-ir-{fixture}", async dir =>
+        {
+            await Fed(1, dir);
+            await Inspect(1, true);
+            var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG");
+            string? pickId = Str(pick, "cmdId");
+            await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
+            await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
+            await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+            const string arrivalId = "ng-ir-arrival";
+            await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId, discNo = 1 });
+            var stop = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP");
+            await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(stop, "cmdId"), arrivalId, stopped = true });
+            var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
+            string? markId = Str(mark, "cmdId");
+            expectRobotAlarm = fixture == "reset";
+            int start = seen.Count;
+            await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
+            await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId, results = new[] { new { die = "D2", result = "OK" } } });
+            await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = markId });
+            // 신형 R2 실행에서는 R5의 예전 수거 응답만으로 완료할 수 없다.
+            await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId });
+            await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId });
+            if (fixture == "reset")
+            {
+                await Wait("line/state", j => Str(j, "run") == "ALARM");
+                // 알람 정지는 공정 명령 로그를 거치지 않으므로 R2가 확인한 출력 OFF를 본다.
+                await Wait("line/equip/auxbelt", j => Str(j, "sub") == "펄스 출력 꺼짐");
+                Assert(R2CommandCount(dir, "AUX_RUN") == 2 &&
+                    !seen.Skip(start).Any(row => row.Topic == "line/mes/event" &&
+                        Str(row.Body, "event") == "AUX_DISCHARGED" && Str(row.Body, "lotNo") == lot),
+                    "A reset exit counter must stop the auxiliary belt without recording discharge");
+            }
+            else
+            {
+                await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "lotNo") == lot);
+                Assert(seen.Skip(start).Count(row => row.Topic == "line/mes/event" &&
+                    Str(row.Body, "event") == "AUX_DISCHARGED" && Str(row.Body, "lotNo") == lot) == 1 &&
+                    seen.Skip(start).Any(row => row.Topic == "line/mes/event" &&
+                    Str(row.Body, "event") == "AUX_EMPTY" && Str(row.Body, "lotNo") == lot),
+                    "Exactly one discharge and independent auxiliary clearance must be recorded");
+            }
+        }, ngExitFixture: fixture);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     }
 }
 
