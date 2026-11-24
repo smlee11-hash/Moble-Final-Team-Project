@@ -52,9 +52,14 @@
 사용자가 "PR #N 협의 요청에 Rn 회신"이라고 하면 아래 순서로 한다. 자기 브랜치에서 작업하고 브랜치를 바꾸거나 병합하지 않는다.
 
 1. `git fetch origin` 후 `git fetch origin pull/N/head`로 요청 PR을 받는다.
-2. `git diff --name-only origin/main...FETCH_HEAD`에서 `docs/협의/*/요청.md` 경로를 찾는다.
-3. **요청.md가 없거나 두 개 이상이면 멈추고 사용자에게 어느 파일인지 묻는다.**
-4. `git show FETCH_HEAD:<그 경로>`로 내용을 읽고, 자기 섹션(`H-*-Rn-*`)에만 회신한다.
+2. 요청 PR이 추가·수정한 요청.md 경로를 한글이 그대로 보이게 찾는다. 양식 폴더 `docs/협의/_양식/`은 뺀다.
+
+   ```
+   git -c core.quotepath=false diff --name-only --diff-filter=AM origin/main...FETCH_HEAD -- "docs/협의/*/요청.md" ":(exclude)docs/협의/_양식/*"
+   ```
+
+3. **요청.md가 없거나 두 개 이상이면 멈추고 사용자에게 어느 파일인지 묻는다.** 두 개 이상이면 각 파일의 협의 번호(`H-001` 등)와 제목을 같이 보여 주고 고르게 한다.
+4. `git -c core.quotepath=false show "FETCH_HEAD:<그 경로>"`로 내용을 읽고, 자기 섹션(`H-*-Rn-*`)에만 회신한다.
 5. 그 요청.md와 같은 폴더 경로에 `회신_Rn.md`를 만든다. 폴더 이름은 그대로 쓰고 새로 짓지 않는다. 같은 폴더에 이미 자기 회신이 있으면 `회신_Rn_YYYY-MM-DD.md`로 쓴다.
 6. 자기 브랜치에 커밋하고 자기 PR에 포함한다. PR 본문 "협의 요청 ID" 칸에 회신한 ID들과 "요청 PR #N"을 적는다.
 7. 요청자(R1 등)의 재회신도 같은 방법으로 `회신_Rn_YYYY-MM-DD.md`에 쓴다.
