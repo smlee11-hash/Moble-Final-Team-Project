@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from aligned_mark import mark_defects, mark_point, mark_wafer_map, scan_wafer_map
+from aligned_mark import WAFER_MAP_XY_FEED, mark_defects, mark_point, mark_wafer_map, scan_wafer_map
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
 from engine import BenchCamera, BenchPlotter, G54Plotter, manual_step, ready_session, work_xyz
@@ -311,6 +311,7 @@ class AlignmentWindow(QMainWindow):
         self.standalone_clear = QCheckBox('벨트 정지와 펜 이동 구역을 확인했습니다.')
         self.standalone_clear.toggled.connect(self.refresh)
         layout.addWidget(self.standalone_clear)
+        layout.addWidget(QLabel(f'계산 좌표 마킹 XY 이동·복귀 속도 {WAFER_MAP_XY_FEED} mm/min'))
         self.mark_map_button = QPushButton('계산 좌표 마킹')
         self.mark_map_button.clicked.connect(self.mark_prepared_map)
         layout.addWidget(self.mark_map_button)
@@ -386,7 +387,7 @@ class AlignmentWindow(QMainWindow):
             if result.state == 'VERIFIED':
                 self.status.setText(f'{", ".join(result.dies)} 마킹 확인 · 펜 상승 및 대기 위치 복귀')
             else:
-                self.status.setText('대기 위치 복귀 · 카메라에서 새 점을 확인하지 못했습니다.')
+                self.status.setText('대기 위치 복귀 · 목표 위치의 마킹을 확인하지 못했습니다.')
 
         self.execute('원판의 판정과 좌표를 새 영상에서 확인 중',
                      lambda: mark_wafer_map(setup, plan, self.progress.emit), done)

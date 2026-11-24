@@ -167,6 +167,7 @@ def run(app, folder):
         cleaned_at = time.monotonic()
         wait_for(lambda: window.camera.snapshot(False)[1] > cleaned_at + .15)
         motion_before = window.plotter.commands[:]
+        window.feed.setValue(300)
         window.compute_map_button.click()
         wait_for(lambda: not window.busy)
         assert window.mark_map_button.isEnabled(), window.status.text()
@@ -179,12 +180,14 @@ def run(app, folder):
         assert all(abs(a-b) < .15 for a,b in zip(centre, d1_xy)), centre
         planned = [float(x) for x in window.wafer_map_table.item(0, 3).text().split(',')]
         assert all(abs(a-b) < .001 for a,b in zip(planned, prepared.targets[0]['work_mm']))
+        window.feed.setValue(30)
         window.mark_map_button.click()
         wait_for(lambda: not window.busy)
         assert 'D1 마킹 확인' in window.status.text(), window.status.text()
         new_motion = window.plotter.commands[len(motion_before):]
         x, y = (value - current for value, current in zip(prepared.targets[0]['work_mm'], park))
-        assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F60.00', new_motion
+        assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F300.00', new_motion
+        assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F300.00', new_motion
         assert new_motion.count('G53 G1 Z-0.400 F60') == 1
         assert window.plotter.xy == park and window.plotter.z == 0.
         assert not window.mark_map_button.isEnabled() and window.prepared_map is None
