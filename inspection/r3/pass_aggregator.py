@@ -89,6 +89,8 @@ class _Candidate:
     result: InspectionResult
     quality: FrameQuality
     number: int
+    capture_index: int | None
+    capture_time: float | None
 
 
 @dataclass
@@ -154,65 +156,78 @@ class PassAggregator:
         )
         return {"inspectionId": inspection_id, "sessionId": self.session_id, "passSeq": self.last_pass_seq}
 
-    def add(self, result: InspectionResult) -> dict | None:
-        """검사 프레임 하나를 넣고, 목표 수에 도달하면 최종 이벤트를 반환한다."""
+    def add(self, result: InspectionResult, *, complete: bool | None = None, retry: bool = False,
+            capture_index: int | None = None, capture_time: float | None = None) -> dict | None:
+        """검사 프레임을 모아 수집이 끝나면 최종 이벤트를 반환한다."""
         if self._active is None:
             return None
         self._active.frames_seen += 1
         quality = score_frame(result, self.id_threshold)
-        self._active.candidates.append(_Candidate(result, quality, self._active.frames_seen))
-        if self._active.frames_seen < self.frames_per_pass:
-            return None
-        return self.finalize()
+        self._active.candidates.append(_Candidate(result, quality, self._active.frames_seen, capture_index, capture_time))
+        if complete is None:
+            complete = self._active.frames_seen >= self.frames_per_pass
+        if complete:
+            return self.finalize()
+        if retry and self._active.frames_seen >= self.frames_per_pass:
+            selected, event = self._evaluate(self._active)
+            if event["type"] == "INSPECTED":
+                return self._finish(self._active, selected, event)
+        return None
 
     def finalize(self, *, failure_reason: str | None = None) -> dict:
         """현재 원판을 확정한다. 합의가 부족하면 안전하게 UNKNOWN으로 끝낸다."""
         if self._active is None:
             raise RuntimeError("확정할 검사 건이 없습니다")
-        current, self._active = self._active, None
+        current = self._active
+        if failure_reason is None:
+            selected, event = self._evaluate(current)
+        else:
+            selected = []
+            event = self._event(current, reason=failure_reason)
+        return self._finish(current, selected, event)
+
+    def _event(self, current: _Pass, *, reason: str | None = None, disc_no: int | None = None, **details) -> dict:
         common = {
             "inspectionId": current.inspection_id,
             "sessionId": self.session_id,
             "passSeq": current.pass_seq,
+            "discNo": disc_no,
         }
-        if failure_reason is not None:
-            return self._finish(current, [], {"type": "INSPECT_FAIL", **common, "discNo": None,
-                                              "verdict": "UNKNOWN", "reason": failure_reason})
+        if reason is not None:
+            return {"type": "INSPECT_FAIL", **common, "verdict": "UNKNOWN", "reason": reason}
+        return {"type": "INSPECTED", **common, **details}
 
+    def _evaluate(self, current: _Pass) -> tuple[list[_Candidate], dict]:
         fiducial_ok = [c for c in current.candidates if c.result.ok]
-        usable = [c for c in fiducial_ok if c.quality.score >= self.min_frame_quality]
-        selected = sorted(usable, key=lambda c: c.quality.score, reverse=True)[:self.max_selected_frames]
+        usable = sorted((c for c in fiducial_ok if c.quality.score >= self.min_frame_quality),
+                        key=lambda c: c.quality.score, reverse=True)
+        selected = usable[:self.max_selected_frames]
         if not fiducial_ok:
-            return self._finish(current, [], {"type": "INSPECT_FAIL", **common, "discNo": None,
-                                              "verdict": "UNKNOWN", "reason": "NO_FIDUCIAL"})
+            return [], self._event(current, reason="NO_FIDUCIAL")
         if len(selected) < self.min_consensus_frames:
-            return self._finish(current, selected, {"type": "INSPECT_FAIL", **common, "discNo": None,
-                                                     "verdict": "UNKNOWN", "reason": "LOW_FRAME_QUALITY"})
+            return selected, self._event(current, reason="LOW_FRAME_QUALITY")
 
-        disc_no, disc_votes = _majority(
-            [c.result.disc_no for c in selected if c.result.disc_no is not None], self.min_consensus_frames
-        )
+        numbers = [c.result.disc_no for c in usable if c.result.disc_no is not None]
+        disc_no, disc_votes = _majority(numbers, max(self.min_consensus_frames, len(numbers) // 2 + 1))
         if disc_no is None:
             reason = "NO_DISC_ID" if not disc_votes else "UNSTABLE_DISC_ID"
-            return self._finish(current, selected, {"type": "INSPECT_FAIL", **common, "discNo": None,
-                                                     "verdict": "UNKNOWN", "reason": reason})
+            return selected, self._event(current, reason=reason)
 
-        # 다른 번호로 읽힌 프레임은 현재 원판의 최종 다이 판정에 섞지 않는다.
-        matched = [c for c in selected if c.result.disc_no == disc_no]
+        # 번호 합의에 참여한 영상을 선별한다. 다른 번호나 미인식 영상은 다이 투표에서 제외한다.
+        matched = [c for c in usable if c.result.disc_no == disc_no][:self.max_selected_frames]
+        selected = matched + [c for c in usable if c.result.disc_no != disc_no][:self.max_selected_frames - len(matched)]
         states: dict[int, str] = {}
         picked = {}
         for die_id in (1, 2, 3, 4):
             candidates = [(c, next(d for d in c.result.dies if d.id == die_id)) for c in matched]
             state, _ = _majority([d.state for _, d in candidates], self.min_consensus_frames)
             if state is None:
-                return self._finish(current, selected, {"type": "INSPECT_FAIL", **common, "discNo": disc_no,
-                                                         "verdict": "UNKNOWN", "reason": "UNSTABLE_RESULT"})
+                return selected, self._event(current, reason="UNSTABLE_RESULT", disc_no=disc_no)
             states[die_id] = state
             picked[die_id] = next(d for _, d in candidates if d.state == state)
 
         if "OTHER" in states.values():
-            return self._finish(current, selected, {"type": "INSPECT_FAIL", **common, "discNo": disc_no,
-                                                    "verdict": "UNKNOWN", "reason": "OTHER_REVIEW_REQUIRED"})
+            return selected, self._event(current, reason="OTHER_REVIEW_REQUIRED", disc_no=disc_no)
 
         defects = []
         for die_id, state in states.items():
@@ -223,16 +238,16 @@ class PassAggregator:
             x, y = source.center_mm if source else die.pos_mm
             defects.append({"die": f"D{die_id}", "type": state,
                             "markMm": {"x": round(x, 2), "y": round(y, 2)}})
-        return self._finish(current, selected, {
-            "type": "INSPECTED", **common, "discNo": disc_no,
-            "verdict": "NG" if defects else "OK",
-            "dies": {f"D{i}": "OK" if state == "OK" else "NG" for i, state in states.items()},
-            "markFrame": "sticker-v0.2",
-            "defects": defects,
-        })
+        return selected, self._event(
+            current, disc_no=disc_no, verdict="NG" if defects else "OK",
+            dies={f"D{i}": "OK" if state == "OK" else "NG" for i, state in states.items()},
+            markFrame="sticker-v0.2", defects=defects,
+        )
 
     def _finish(self, current: _Pass, selected: list[_Candidate], event: dict) -> dict:
+        self._active = None
         selected_numbers = {c.number for c in selected}
+        first_time = current.candidates[0].capture_time if current.candidates else None
         self.last_audit = {
             "type": "R3_PASS_AUDIT",
             "inspectionId": current.inspection_id,
@@ -249,6 +264,9 @@ class PassAggregator:
             "frames": [
                 {
                     "frame": c.number,
+                    "cameraFrame": c.capture_index,
+                    "captureOffsetMs": (round(1000 * (c.capture_time - first_time), 1)
+                                        if first_time is not None and c.capture_time is not None else None),
                     "selected": c.number in selected_numbers,
                     "discNo": c.result.disc_no,
                     "result": getattr(c.result, "result", "UNKNOWN"),

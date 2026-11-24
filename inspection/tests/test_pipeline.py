@@ -105,6 +105,88 @@ def test_all_empty_id_cells_are_unread(inspector):
     assert not result.disc_id.ok
 
 
+def test_disc_id_reads_sloped_code_row_shifted_from_die_positions(inspector, cfg):
+    import cv2
+    from inspection.core.align import Rectified, mm_to_image_affine
+    from inspection.core.disc_id import _read_at, ink_levels, read_disc_id
+    from inspection.core.fiducials import to_gray
+
+    image, _ = render_frame(22, {}, Conditions())
+    result = inspector.inspect(image)
+    rect = Rectified(to_gray(image), mm_to_image_affine(result.fiducial), inspector.ppm)
+    x0, y0 = (round(v) for v in rect.mm_to_px(-2.25, -8.65))
+    x1, y1 = (round(v) for v in rect.mm_to_px(7.0, -12.5))
+    row = rect.image[y0:y1, x0:x1]
+    transform = np.float32([[0.96, 0, 2], [0.04, 1, -15]])
+    row[:] = cv2.warpAffine(row, transform, row.shape[::-1], borderMode=cv2.BORDER_REPLICATE)
+    paper, ink = ink_levels(rect)
+    assert _read_at(rect, paper, paper - ink, 4, 0.6, 0.10, (0, 0)).number != 22
+    assert read_disc_id(rect, cfg).number == 22
+
+
+def test_dim_code_reads_broken_borders_under_uneven_light(inspector, cfg):
+    import cv2
+    from inspection.core import geometry as G
+    from inspection.core.align import Rectified, mm_to_image_affine
+    from inspection.core.disc_id import _located_code, read_disc_id
+    from inspection.core.fiducials import to_gray
+
+    image, _ = render_frame(25, {}, Conditions())
+    result = inspector.inspect(image)
+    rect = Rectified(to_gray(image), mm_to_image_affine(result.fiducial), inspector.ppm)
+    x0, y0 = (round(v) for v in rect.mm_to_px(-2.25, -8.45))
+    x1, y1 = (round(v) for v in rect.mm_to_px(6.60, -12.05))
+    rect.image[y0:y1, x0:x1] = np.linspace(153, 184, x1 - x0, dtype=np.uint8)
+    for i, ((mm_x, mm_y), bit) in enumerate(zip(G.id_bit_centers(), f"{25:06b}")):
+        x, y = np.rint(rect.mm_to_px(mm_x, mm_y)).astype(int)
+        x += 1 + (i - 2) // 2
+        y -= 13 + i
+        paper = int(rect.image[y, x])
+        if bit == "1":
+            cv2.rectangle(rect.image, (x - 8, y - 8), (x + 8, y + 8), paper - 102, -1)
+        else:
+            # 희미한 칸의 네 모서리가 윤곽 분리 과정에서 떨어진 상황을 재현한다.
+            for dy in (-8, 8):
+                cv2.line(rect.image, (x - 5, y + dy), (x + 5, y + dy), paper - 65)
+            for dx in (-8, 8):
+                cv2.line(rect.image, (x + dx, y - 5), (x + dx, y + 5), paper - 65)
+    rect.image = cv2.GaussianBlur(rect.image, (0, 0), 1.15)
+    assert _located_code(rect, 4, 0.6, 0.10) is None
+    assert read_disc_id(rect, cfg).number == 25
+
+
+def test_disc_id_requires_code_row_before_accepting_dark_patch(inspector, cfg):
+    import cv2
+    from inspection.core.align import Rectified, mm_to_image_affine
+    from inspection.core.disc_id import _read_at, ink_levels, read_disc_id
+    from inspection.core.fiducials import to_gray
+    from inspection.core.geometry import id_bit_centers
+
+    image, _ = render_frame(16, {}, Conditions())
+    result = inspector.inspect(image)
+    rect = Rectified(to_gray(image), mm_to_image_affine(result.fiducial), inspector.ppm)
+    paper, ink = ink_levels(rect)
+    rect.image[455:506, 233:398] = round(paper)
+    x, y = np.rint(rect.mm_to_px(*id_bit_centers()[1])).astype(int)
+    cv2.rectangle(rect.image, (x - 8, y - 8), (x + 8, y + 8), round(ink), -1)
+    assert _read_at(rect, paper, paper - ink, 4, 0.6, 0.10, (0, 0)).number == 16
+    assert read_disc_id(rect, cfg).number is None
+
+
+def test_fiducial_retry_recovers_low_contrast_ring(inspector, cfg):
+    import cv2
+    from inspection.core.fiducials import find_fiducials
+
+    image, _ = render_frame(14, {3: "끊김"}, Conditions(angle_deg=15, motion_px=8, noise_sigma=2))
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    x, y = np.rint(find_fiducials(gray, cfg)[0].ring).astype(int)
+    patch = gray[y - 22:y + 23, x - 22:x + 23]
+    patch[:] = 200 + 0.20 * (patch.astype(float) - 200)
+    assert not find_fiducials(gray, cfg)
+    result = inspector.inspect(gray)
+    _check(result, 14, {3: "끊김"})
+
+
 def test_event_format(inspector):
     no, defects = SAMPLES[15]  # 16번: D1 끊김, D3 브리지
     img, _ = render_frame(no, defects, _base(16))
@@ -134,10 +216,22 @@ def test_pad_missing_requires_most_of_one_pad(cfg):
     cy, cx = int(np.median(ys)), int(np.median(xs))
     scratch[cy - 1:cy + 2, cx - 1:cx + 2] = True
 
-    coverage = cfg["judge"]["pad_overlap_ratio"]
-    assert not list(_missing_pads(scratch, ref, coverage))
-    assert not list(_missing_pads(pad & ~rim, ref, coverage))
-    assert len(list(_missing_pads(pad, ref, coverage))) == 1
+    area_coverage = cfg["judge"]["pad_area_overlap_ratio"]
+    rim_coverage = cfg["judge"]["pad_overlap_ratio"]
+    assert not list(_missing_pads(scratch, ref, area_coverage, rim_coverage))
+    assert not list(_missing_pads(pad & ~rim, ref, area_coverage, rim_coverage))
+    assert len(list(_missing_pads(pad, ref, area_coverage, rim_coverage))) == 1
+
+    # 이동 시험 27번 D4에서 잰 테두리 83.7%, 전체 61.4%의 손실.
+    missing = np.zeros_like(pad)
+    rim_pixels = np.flatnonzero(rim)
+    inner_pixels = np.flatnonzero(pad & ~rim)
+    missing_rim = round(len(rim_pixels) * 0.837)
+    missing_total = round(len(ys) * 0.614)
+    missing.flat[rim_pixels[:missing_rim]] = True
+    missing.flat[inner_pixels[:missing_total - missing_rim]] = True
+    assert not list(_missing_pads(missing, ref, rim_coverage, rim_coverage))
+    assert len(list(_missing_pads(missing, ref, area_coverage, rim_coverage))) == 1
 
 
 def test_open_requires_gap_width_even_when_scratch_crosses_trace():
@@ -174,6 +268,26 @@ def test_bridge_requires_continuous_ink_between_two_traces():
 
     assert not _bridges_nets(excess, ref, disconnected)
     assert _bridges_nets(excess, ref, connected)
+
+
+@pytest.mark.parametrize("missing,expected", [(False, "OK"), (True, "MISSING_PAD")])
+def test_die_alignment_with_local_scale_and_shear(cfg, missing, expected):
+    import cv2
+    from inspection.core.judge import Reference, judge_die
+
+    cfg = with_overrides(cfg, judge={"min_defect_area_mm2": 0.30})
+    ref = Reference(cfg, cfg["rectify"]["px_per_mm"])
+    ink = ref.ink.copy()
+    if missing:
+        ink[ref.pad_components[0]] = 0
+    gray = np.uint8(225 - 192 * ink)
+    margin = cfg["judge"]["shift_search_px"]
+    # 2번 실물에서 관찰한 정도의 배율 차이와 기울기를 재현한다.
+    warp = np.float32([[1.047, 0.013, margin - 5.6], [0.042, 1.049, margin - 7.95]])
+    size = ref.n + 2 * margin
+    crop = cv2.warpAffine(gray, warp, (size, size), borderValue=225)
+    result, _ = judge_die(1, crop, ref, cfg)
+    assert result.state == expected
 
 
 @pytest.mark.parametrize("name", ["real_01_center.jpg", "real_01_edge_rot26.jpg"])

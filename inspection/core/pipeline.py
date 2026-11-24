@@ -50,7 +50,7 @@ class Inspector:
         if roi is not None:
             x0, y0, x1, y1 = max(0, roi[0]), max(0, roi[1]), min(w, roi[2]), min(h, roi[3])
             gray, ox, oy = full[y0:y1, x0:x1], x0, y0
-        matches = find_fiducials(gray, self.cfg, mm_per_px)
+        matches = find_fiducials(gray, self.cfg, mm_per_px, retry_contrast=True)
         if not matches:
             return InspectionResult(False, "UNKNOWN", "기준 마크 3점을 찾지 못함",
                                     proc_ms=(time.perf_counter() - t0) * 1000)

@@ -1,14 +1,18 @@
-"""CAM1 자동 검사 결과를 발행하고 R1의 상태 조회에 응답한다."""
+"""CAM1의 자동 검사 결과와 R1 명령 응답을 MQTT로 보낸다."""
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import logging
 import os
 from queue import Empty, Full, Queue
+import time
+
+import cv2
 
 from ..settings import load_config
-from ..sources.base import SourceError, make_source
+from ..sources.base import Frame, SourceError, make_source
 from .camera_run import CameraInspection
 from .service import R3Coordinator
 
@@ -18,12 +22,50 @@ EVENT_TOPIC = "line/r3/event"
 log = logging.getLogger(__name__)
 
 
+@dataclass
+class _SnapTest:
+    cmd_id: str
+    started_at: float
+    saw_frame: bool = False
+
+
+def _inspect_recipe(payload: dict, defaults: dict) -> tuple[dict, dict]:
+    lot_no = payload.get("lotNo")
+    recipe_id = payload.get("recipeId")
+    version = payload.get("recipeVersion")
+    if (
+        not isinstance(lot_no, str) or not lot_no.strip()
+        or type(recipe_id) is not int or recipe_id < 1
+        or type(version) is not int or version < 1
+    ):
+        raise ValueError("INVALID_RECIPE_METADATA")
+
+    params = payload.get("params")
+    inspect = params.get("inspect") if isinstance(params, dict) else None
+    if not isinstance(inspect, dict) or inspect.keys() - {"min_defect_mm2", "open_px"}:
+        raise ValueError("INVALID_INSPECT_PARAMS")
+    min_area = inspect.get("min_defect_mm2", defaults["min_defect_area_mm2"])
+    open_px = inspect.get("open_px", defaults["open_px"])
+    if (
+        type(min_area) not in (int, float) or not 0.02 <= min_area <= 0.60
+        or type(open_px) is not int or not 1 <= open_px <= 15
+    ):
+        raise ValueError("INVALID_INSPECT_PARAMS")
+
+    identity = {"lotNo": lot_no, "recipeId": recipe_id, "recipeVersion": version}
+    return identity, {"min_defect_area_mm2": float(min_area), "open_px": open_px}
+
+
 class R3Mqtt:
-    def __init__(self, client, cfg: dict):
+    def __init__(self, client, cfg: dict, *, cpp_pass: bool = False):
         self.client = client
         self.incoming: Queue[bytes] = Queue(maxsize=128)
         self.coordinator = R3Coordinator(cfg, on_final_event=self.publish_event)
-        self.camera = CameraInspection(cfg, self.coordinator)
+        self.camera = CameraInspection(cfg, self.coordinator, cpp_pass=cpp_pass)
+        self._recipe_defaults = {key: cfg["judge"][key] for key in ("min_defect_area_mm2", "open_px")}
+        self._command_replies: dict[str, tuple[str, dict]] = {}
+        self._snap_test: _SnapTest | None = None
+        self._snap_holds_zone = False
         client.on_connect = self.on_connect
         client.on_message = self.on_message
 
@@ -33,7 +75,7 @@ class R3Mqtt:
             return
         status, _ = client.subscribe([(COMMAND_TOPIC, 1)])
         if status == 0:
-            log.info("MQTT 연결: 상태 요청 %s", COMMAND_TOPIC)
+            log.info("MQTT 연결: R1 명령 수신 %s", COMMAND_TOPIC)
         else:
             log.error("MQTT 구독 요청 실패: %s", status)
 
@@ -61,11 +103,99 @@ class R3Mqtt:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("JSON 객체가 필요합니다")
-        if payload.get("cmd") == "STATE?":
-            cmd_id = payload.get("cmdId")
-            if not isinstance(cmd_id, str) or not cmd_id.strip():
-                raise ValueError("STATE?에 cmdId 문자열이 필요합니다")
+        cmd = payload.get("cmd")
+        if cmd not in ("STATE?", "APPLY_RECIPE", "SNAP_TEST"):
+            return
+        cmd_id = payload.get("cmdId")
+        if not isinstance(cmd_id, str) or not cmd_id.strip():
+            raise ValueError(f"{cmd}에 cmdId 문자열이 필요합니다")
+        if cmd == "STATE?":
             self.publish(REPLY_TOPIC, self.coordinator.handle_command(payload))
+            return
+
+        fingerprint = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        previous = self._command_replies.get(cmd_id)
+        if previous is not None:
+            old_fingerprint, reply = previous
+            if old_fingerprint != fingerprint:
+                reply = {"cmdId": cmd_id, "status": "ERR", "reason": "CMD_ID_CONFLICT"}
+            self.publish(REPLY_TOPIC, reply)
+            return
+        if cmd == "APPLY_RECIPE":
+            reply = self._apply_recipe(cmd_id, payload)
+        else:
+            reply = self._start_snap_test(cmd_id)
+        self._command_replies[cmd_id] = (fingerprint, reply)
+        self.publish(REPLY_TOPIC, reply)
+
+    def _apply_recipe(self, cmd_id: str, payload: dict) -> dict:
+        try:
+            identity, settings = _inspect_recipe(payload, self._recipe_defaults)
+        except ValueError as exc:
+            return {"cmdId": cmd_id, "status": "ERR", "reason": str(exc)}
+        if self.coordinator.zone_occupied or self.coordinator.aggregator.active or self._snap_test is not None:
+            return {"cmdId": cmd_id, "status": "ERR", "reason": "ZONE_BUSY"}
+        if not self.coordinator.zone_empty():
+            return {"cmdId": cmd_id, "status": "ERR", "reason": "ZONE_UNCONFIRMED"}
+
+        self.publish(REPLY_TOPIC, {"cmdId": cmd_id, "status": "ACK"})
+        try:
+            self.camera.apply_judge_settings(settings)
+        except (OSError, ValueError, cv2.error):
+            log.exception("검사기 레시피 적용 실패 (%s)", cmd_id)
+            return {"cmdId": cmd_id, "status": "ERR", "reason": "RECIPE_APPLY_FAILED"}
+        self.coordinator.active_recipe = {
+            "cmdId": cmd_id, **identity,
+            "inspect": {"min_defect_mm2": settings["min_defect_area_mm2"], "open_px": settings["open_px"]},
+        }
+        log.info("검사 레시피 적용 완료 · %s %s", cmd_id, identity["lotNo"])
+        return {"cmdId": cmd_id, "status": "DONE", **identity}
+
+    def _start_snap_test(self, cmd_id: str) -> dict:
+        if self.coordinator.aggregator.active or self._snap_test is not None:
+            return {"cmdId": cmd_id, "status": "ERR", "reason": "ZONE_BUSY"}
+        self._snap_test = _SnapTest(cmd_id, time.monotonic())
+        return {"cmdId": cmd_id, "status": "ACK"}
+
+    def _finish_snap_test(self, test: _SnapTest, **outcome) -> None:
+        reply = {"cmdId": test.cmd_id, "status": "ERR" if "reason" in outcome else "DONE", **outcome}
+        fingerprint, _ = self._command_replies[test.cmd_id]
+        self._command_replies[test.cmd_id] = (fingerprint, reply)
+        self._snap_test = None
+        self.publish(REPLY_TOPIC, reply)
+
+    def _on_snap_frame(self, frame: Frame, test: _SnapTest) -> None:
+        now = time.monotonic()
+        fresh = test.started_at <= frame.t and now - frame.t <= self.coordinator.stale_timeout_s
+        inspected = None
+        if fresh and now <= test.started_at + self.camera.capture_timeout_s:
+            test.saw_frame = True
+            try:
+                inspected = self.camera.inspector.inspect(frame.image)
+            except (OSError, ValueError, cv2.error):
+                log.exception("CAM1 시험 판정 실패 (%s)", test.cmd_id)
+                self._finish_snap_test(test, reason="SNAP_TEST_FAILED")
+
+        # 점유 판정은 계속하고 시험 원판으로 자동 검사 건을 열지 않는다.
+        self.camera.on_frame(frame, auto=False, inspected=inspected)
+        self._snap_holds_zone = self.coordinator.zone_occupied
+        if inspected is None or not inspected.ok:
+            return
+        if inspected.disc_no is None:
+            self._finish_snap_test(test, reason="NO_DISC_ID")
+            return
+        self._finish_snap_test(test, result={
+            "discNo": inspected.disc_no,
+            "verdict": inspected.result,
+            "dies": {f"D{die.id}": "OK" if die.state == "OK" else "NG" for die in inspected.dies},
+        })
+
+    def _expire_snap_test(self) -> None:
+        test = self._snap_test
+        now = time.monotonic()
+        if test is not None and now > test.started_at + self.camera.capture_timeout_s:
+            reason = "NO_FIDUCIAL" if test.saw_frame and self.coordinator.camera_fresh(now=now) else "CAM1_STALE"
+            self._finish_snap_test(test, reason=reason)
 
     def publish_event(self, event: dict):
         log.info("%s %s · 원판 %s · %s",
@@ -78,17 +208,32 @@ class R3Mqtt:
             log.warning("MQTT 발행 즉시 완료 불가 (%s): %s", topic, info.rc)
 
     def step(self, source):
-        self.drain()
-        frame = source.read()
+        latest = source.latest_time
+        if latest is not None:
+            self.coordinator.observe_frame(now=latest)
+        frame = source.read(ordered=self._snap_test is None and (
+            self.coordinator.aggregator.active or self.camera.handled or self._snap_holds_zone
+        ))
         if frame is not None:
-            self.camera.on_frame(frame)
-        self.camera.expire()
+            if self._snap_test is not None:
+                self._on_snap_frame(frame, self._snap_test)
+            else:
+                # C++ 운전은 실물 시험 화면과 같은 전체 프레임 판정을 사용한다.
+                inspected = self.camera.inspector.inspect(frame.image) if self.coordinator.pass_engine == "cpp" else None
+                self.camera.on_frame(frame, auto=not self._snap_holds_zone, inspected=inspected)
+                self._snap_holds_zone &= self.coordinator.zone_occupied
+        else:
+            self.camera.expire()
+        self._expire_snap_test()
+        # 현재 영상의 점유 판정을 끝낸 다음 R1 조회와 레시피 명령을 처리한다.
+        self.drain()
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="CAM1 자동 원판 검사 서비스")
     ap.add_argument("--config")
     ap.add_argument("--camera", type=int, help="CAM1 번호. 생략하면 camera.index 사용")
+    ap.add_argument("--cpp-pass", action="store_true", help="실물 시험과 같은 전체 프레임 판정 및 C++ 검사 순서")
     ap.add_argument("--mqtt-host", required=True, help="R1과 합의한 MQTT 브로커 주소")
     ap.add_argument("--mqtt-port", type=int, default=1883)
     ap.add_argument("--mqtt-tls", action="store_true")
@@ -106,12 +251,13 @@ def main(argv=None) -> int:
             client.tls_set()
         if user := os.environ.get("R3_MQTT_USER"):
             client.username_pw_set(user, os.environ.get("R3_MQTT_PASSWORD"))
-        service = R3Mqtt(client, cfg)
-        with make_source(cfg, "camera", index=args.camera) as source:
+        service = R3Mqtt(client, cfg, cpp_pass=args.cpp_pass)
+        with make_source(cfg, "camera", index=args.camera, pass_buffer=True) as source:
             client.connect(args.mqtt_host, args.mqtt_port, keepalive=30)
             client.loop_start()
             try:
-                log.info("CAM1 %s · 세션 %s", source.info(), service.coordinator.aggregator.session_id)
+                log.info("CAM1 %s · 세션 %s · 검사 순서 %s", source.info(),
+                         service.coordinator.aggregator.session_id, service.coordinator.pass_engine)
                 while True:
                     service.step(source)
             finally:

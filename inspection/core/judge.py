@@ -115,10 +115,37 @@ def _subpixel(res: np.ndarray, loc: tuple[int, int]) -> tuple[float, float]:
     return x + float(np.clip(fx, -0.5, 0.5)), y + float(np.clip(fy, -0.5, 0.5))
 
 
-def _missing_pads(absent_ink: np.ndarray, ref: Reference, min_coverage: float):
+def _align_pattern(dark, reference, sx, sy, corr, ppm, min_correlation):
+    """다이 전체의 작은 기울기·배율 오차를 맞춘 뒤 원본을 한 번만 보간한다."""
+    n = reference.shape[0]
+    center = (sx + (n - 1) / 2, sy + (n - 1) / 2)
+    aligned = cv2.getRectSubPix(dark, (n, n), center)
+    if corr < min_correlation or corr > 0.97:
+        return aligned, corr
+    try:
+        _, warp = cv2.findTransformECC(reference, aligned, np.eye(2, 3, dtype=np.float32),
+                                       cv2.MOTION_AFFINE, (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS,
+                                                           20, 1e-4))
+    except cv2.error:  # 패턴이 없어 수렴하지 않은 경우
+        return aligned, corr
+    corners = np.float32([(0, 0), (0, n - 1), (n - 1, 0), (n - 1, n - 1)])
+    delta = corners @ (warp[:, :2] - np.eye(2)).T + warp[:, 2]
+    # 모서리 변위가 배선 폭(약 0.57 mm)보다 크면 보정을 기각한다.
+    if not np.all(np.linalg.norm(delta, axis=1) <= 0.55 * ppm):
+        return aligned, corr
+    warp[:, 2] += (sx, sy)
+    refined = cv2.warpAffine(dark, warp, (n, n), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                             borderMode=cv2.BORDER_REPLICATE)
+    refined_corr = float(cv2.matchTemplate(refined, reference, cv2.TM_CCOEFF_NORMED)[0, 0])
+    if refined_corr > corr + 0.015:
+        return refined, refined_corr
+    return aligned, corr
+
+
+def _missing_pads(absent_ink: np.ndarray, ref: Reference, min_area_coverage: float, min_rim_coverage: float):
     """정렬된 영상에서 패드 면적과 테두리의 잉크 손실을 각각 측정한다."""
     for pad, rim in zip(ref.pad_components, ref.pad_rims):
-        if absent_ink[pad].mean() >= min_coverage and absent_ink[rim].mean() >= min_coverage:
+        if absent_ink[pad].mean() >= min_area_coverage and absent_ink[rim].mean() >= min_rim_coverage:
             yield pad
 
 
@@ -171,7 +198,7 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
                 best = (mx, float(sigma), float(motion), loc, res, r)
     corr, sigma, motion, loc, res, r = best
     sx, sy = _subpixel(res, loc)
-    aligned = cv2.getRectSubPix(dark, (n, n), (sx + (n - 1) / 2, sy + (n - 1) / 2))
+    aligned, corr = _align_pattern(dark, r, sx, sy, corr, ref.ppm, j["min_correlation"])
 
     # 밝기 맞춤: aligned ≈ gain * r + offset  (불량 부분은 두 번째 계산에서 제외)
     x, y = r.ravel(), aligned.ravel()
@@ -196,7 +223,9 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
     defects: list[Defect] = []
     missing_pad_area = np.zeros_like(observed_ink)
     absent_ink = ~observed_ink
-    for pad in _missing_pads(absent_ink, ref, j["pad_overlap_ratio"]):
+    rim_coverage = j["pad_overlap_ratio"]
+    area_coverage = j.get("pad_area_overlap_ratio", rim_coverage)
+    for pad in _missing_pads(absent_ink, ref, area_coverage, rim_coverage):
         ys, xs = np.nonzero(pad & absent_ink)
         if len(xs) < min_px:
             continue

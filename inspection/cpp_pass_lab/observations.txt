@@ -1,0 +1,26 @@
+# frame elapsed_ms index empty|partial|full
+# tick elapsed_ms
+# First disc completes on frame 9 and stays in view.
+frame 0 1 empty
+frame 30 2 partial
+frame 60 3 full
+frame 90 4 full
+frame 120 5 full
+frame 150 6 full
+frame 180 7 full
+frame 210 8 full
+frame 240 9 full
+frame 270 10 full
+frame 300 11 partial
+frame 330 12 empty
+frame 360 13 empty
+frame 390 14 empty
+frame 420 15 empty
+frame 450 16 empty
+
+# Second disc starts after exit. The camera stops during capture.
+frame 480 17 full
+frame 510 18 full
+tick 1010
+tick 1011
+tick 1100
