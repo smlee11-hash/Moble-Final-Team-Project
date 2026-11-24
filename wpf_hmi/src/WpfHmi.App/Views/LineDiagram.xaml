@@ -82,6 +82,8 @@
             <!-- 팔레트 A·B (칸마다 원판 번호) -->
             <TextBlock Canvas.Left="760" Canvas.Top="146" Text="{Binding PalletAText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" />
             <TextBlock Canvas.Left="760" Canvas.Top="214" Text="{Binding PalletBText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" />
+            <!-- 교체용 빈 팔레트 (line/pallets.spare: 생략 = 미확인, 0 = 0개) -->
+            <TextBlock Canvas.Left="560" Canvas.Top="268" Text="{Binding SpareText}" Style="{StaticResource Lbl}" FontSize="12" Foreground="{StaticResource B.Text}" />
             <ItemsControl ItemsSource="{Binding Slots}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate><Canvas /></ItemsPanelTemplate>
@@ -94,7 +96,7 @@
                 </ItemsControl.ItemContainerStyle>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Border Width="36" Height="36" BorderThickness="1.5" CornerRadius="3" x:Name="cell"
+                        <Border Width="36" Height="36" BorderThickness="1.5" CornerRadius="3" x:Name="cell" ToolTip="{Binding Tip}"
                                 BorderBrush="{StaticResource B.Equip}" Background="{StaticResource B.Panel}">
                             <TextBlock Text="{Binding Text}" FontSize="13" FontWeight="Bold" FontFamily="{StaticResource F.Num}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource B.Text}" />
@@ -122,7 +124,7 @@
                 </ItemsControl.ItemContainerStyle>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Grid Width="40" Height="40" Margin="-20,-20,0,0">
+                        <Grid Width="40" Height="40" Margin="-20,-20,0,0" ToolTip="{Binding Tip}">
                             <Ellipse StrokeThickness="3"
                                      Fill="{Binding Result, Converter={StaticResource ResultFill}}"
                                      Stroke="{Binding Result, Converter={StaticResource ResultBrush}}" />

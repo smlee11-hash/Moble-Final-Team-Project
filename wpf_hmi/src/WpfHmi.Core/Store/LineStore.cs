@@ -113,7 +113,35 @@ public sealed partial class LineStore : ObservableObject
     private void ForgetEquipReceived()
     {
         foreach (var e in _equip.Values) e.Received = false;
+        R1ExtrasReceived = false;   // R1 신규 필드도 다시 받기 전까지 미확인 (예전 값이 되살아나지 않게)
     }
+
+    // ---------- R1 신규 line/state 필드 (A단계, Line:R1StateV2일 때 화면 표시) ----------
+
+    /// <summary>마지막으로 받은 line/state의 R1 신규 필드 (없으면 Empty).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(R1ExtrasKnown))]
+    private R1StateExtras _r1Extras = R1StateExtras.Empty;
+
+    /// <summary>R1 신규 필드를 (MQTT 재접속·R1 복귀 뒤) 다시 받음. 끊기면 false.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(R1ExtrasKnown))]
+    private bool _r1ExtrasReceived;
+
+    /// <summary>화면에 R1 신규 필드를 써도 됨: MQTT 연결 + R1 ● + 그 뒤 line/state를 받음. 아니면 전부 미확인.</summary>
+    public bool R1ExtrasKnown => Connection == ConnectionState.Connected && LineControllerOnline == true && R1ExtrasReceived;
+
+    partial void OnConnectionChanged(ConnectionState value) => OnPropertyChanged(nameof(R1ExtrasKnown));
+    partial void OnLineControllerOnlineChanged(bool? value) => OnPropertyChanged(nameof(R1ExtrasKnown));
+
+    /// <summary>화면이 남기는 기록 한 줄 (R1 이벤트가 아님). 예: MES 저장 지연 경고 (켜질 때 한 번).</summary>
+    public void AddNote(string category, string text, Tone tone)
+    {
+        Events.Insert(0, new EventRow(--_noteId, DateTime.Now, category, text, tone));
+        while (Events.Count > MaxEvents) Events.RemoveAt(Events.Count - 1);
+    }
+
+    private long _noteId;
 
     private readonly Dictionary<string, EquipItem> _equip = [];
     public IReadOnlyDictionary<string, EquipItem> Equip => _equip;
@@ -148,6 +176,12 @@ public sealed partial class LineStore : ObservableObject
             case StateMessage m:
                 // 비우기 완료 표시는 다른 운전 상태(운전·일시정지·알람 …)로 바뀌면 끝
                 if (m.State.Run is not (RunState.Idle or RunState.Draining)) DrainFinished = false;
+                // R1 신규 필드: 메시지마다 통째로 바꿈 (빠진 필드는 미확인). R1 끊김 중 받은 것은 받음으로 치지 않음 (R7-04와 같게)
+                if (LineControllerOnline != false)
+                {
+                    R1Extras = m.Extras ?? R1StateExtras.Empty;
+                    R1ExtrasReceived = true;
+                }
                 State = m.State;
                 break;
             case CountersMessage m: Counters = m.Counters; break;

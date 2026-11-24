@@ -9,7 +9,13 @@ public sealed partial class KpiTile(string label, string unit = "") : Observable
 {
     public string Label { get; } = label;
     public string Unit { get; } = unit;
-    [ObservableProperty] private string _value = "-";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShownUnit))]
+    private string _value = "-";
+
+    /// <summary>값이 미확인이면 단위를 숨김 ("미확인 %"가 되지 않게).</summary>
+    public string ShownUnit => Value == DisplayText.UnknownText ? "" : Unit;
     [ObservableProperty] private Tone _tone = Tone.Neutral;
 }
 
@@ -56,10 +62,15 @@ public sealed record DieCell(string Name, string StateText, Tone Tone, int Row, 
 public sealed record DiscDot(int No, double X, double Y, InspectResult? Result)
 {
     public string Label => $"{No:00}";
+    /// <summary>마우스를 올리면: 번호 · 결과 (line/discs의 result 생략 = 결과 미정).</summary>
+    public string Tip => $"#{No:00} · " + (Result is { } r ? EventText.Of(r) : "결과 미정");
 }
 
-/// <summary>팔레트 칸 하나 (상태도).</summary>
-public sealed record SlotCell(string Text, bool Filled, double X, double Y);
+/// <summary>팔레트 칸 하나 (상태도). 번호가 없는 칸 = R1이 확인한 적재 번호 없음.</summary>
+public sealed record SlotCell(string Text, bool Filled, double X, double Y)
+{
+    public string Tip => Filled ? $"#{Text} 적재" : "확인된 번호 없음";
+}
 
 /// <summary>
 /// 상태도 좌표 (캔버스 940 × 290). 원판 위치 → 좌표만 여기서 정한다. LineDiagram.xaml의 도형 위치와 맞춘다.

@@ -50,6 +50,13 @@ public sealed class LineOptions
     /// </summary>
     public bool? StartLotEnabled { get; set; }
 
+    /// <summary>
+    /// R1 신규 line/state 필드(runHold·restartRecovery·mesStorage·drainCompleted)와 line/alarm acknowledged를 화면에 표시할지 (A단계, 읽기 전용).
+    /// 기본 false = 지금 화면 그대로. 필드가 있는지로 새 R1을 판단하지 않고 이 스위치로만 켠다 (R1 #43 병합·새 R1 배포 뒤 켬).
+    /// 버튼 조건([운전 시작]·[착수])은 이 값과 상관없이 그대로 (B단계에서 정함).
+    /// </summary>
+    public bool R1StateV2 { get; set; }
+
     /// <summary>실제로 착수를 쓰는지 (StartLotEnabled, 없으면 가짜 라인이면 true).</summary>
     public bool StartLotOn => StartLotEnabled ?? IsFake;
 
