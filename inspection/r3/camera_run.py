@@ -4,9 +4,9 @@ from __future__ import annotations
 import math
 import time
 
-from ..core.align import RECT_HALF_MM, mm_to_image_affine, project_mm
+from ..core.align import mm_to_image_affine, project_mm
 from ..core.fiducials import find_fiducials, to_gray
-from ..core.geometry import DISC_D
+from ..core.geometry import STICKER_MM
 from ..core.pipeline import InspectionResult, Inspector
 from ..core.tracker import DiscTracker, Track
 from ..settings import with_overrides
@@ -86,18 +86,13 @@ class CameraInspection:
             visible = visible or bool(matches)
             if len(matches) == 1:
                 fiducial = matches[0]
-                x, y = fiducial.center
-                radius = (DISC_D / 2 + 1.0) * fiducial.px_per_mm
-                if min(x, y, tracker.w - x, tracker.h - y) >= radius:
-                    center = (x, y)
-                elif agg.active and agg.progress[0] >= self.target_frames:
-                    # 이탈 중에도 정렬에 필요한 스티커 영역이 다 보이면 추가로 판정한다.
-                    edge_mm = RECT_HALF_MM
-                    corners = project_mm(mm_to_image_affine(fiducial), [
-                        (-edge_mm, edge_mm), (edge_mm, edge_mm), (edge_mm, -edge_mm), (-edge_mm, -edge_mm),
-                    ])
-                    if all(0 <= u < tracker.w and 0 <= v < tracker.h for u, v in corners):
-                        center = (x, y)
+                # 원판 테두리가 잘려도 실제 판정 대상인 스티커가 모두 보이면 수집한다.
+                half_mm = STICKER_MM / 2
+                corners = project_mm(mm_to_image_affine(fiducial), [
+                    (-half_mm, half_mm), (half_mm, half_mm), (half_mm, -half_mm), (-half_mm, -half_mm),
+                ])
+                if all(0 <= u <= tracker.w - 1 and 0 <= v <= tracker.h - 1 for u, v in corners):
+                    center = fiducial.center
 
         # 건너뛴 구간에서 다른 원판이 들어왔을 수 있다. 기존 검사에는 이후 영상을 섞지 않는다.
         if agg.active and frame.sequence_gap:
