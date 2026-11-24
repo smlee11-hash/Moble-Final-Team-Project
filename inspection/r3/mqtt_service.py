@@ -135,6 +135,8 @@ class R3Mqtt:
             return {"cmdId": cmd_id, "status": "ERR", "reason": str(exc)}
         if self.coordinator.zone_occupied or self.coordinator.aggregator.active or self._snap_test is not None:
             return {"cmdId": cmd_id, "status": "ERR", "reason": "ZONE_BUSY"}
+        if not self.coordinator.zone_empty():
+            return {"cmdId": cmd_id, "status": "ERR", "reason": "ZONE_UNCONFIRMED"}
 
         self.publish(REPLY_TOPIC, {"cmdId": cmd_id, "status": "ACK"})
         try:
@@ -209,7 +211,6 @@ class R3Mqtt:
         latest = source.latest_time
         if latest is not None:
             self.coordinator.observe_frame(now=latest)
-        self.drain()
         frame = source.read(ordered=self._snap_test is None and (
             self.coordinator.aggregator.active or self.camera.handled or self._snap_holds_zone
         ))
@@ -224,6 +225,8 @@ class R3Mqtt:
         else:
             self.camera.expire()
         self._expire_snap_test()
+        # 현재 영상의 점유 판정을 끝낸 다음 R1 조회와 레시피 명령을 처리한다.
+        self.drain()
 
 
 def main(argv=None) -> int:

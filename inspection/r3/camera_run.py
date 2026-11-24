@@ -58,7 +58,8 @@ class CameraInspection:
         self._last_index = None
         self._tracker = None
         self._missing = 0
-        self.handled = self.manual_pending = self.coordinator.zone_occupied = False
+        self.handled = self.manual_pending = False
+        self.coordinator.reset_zone()
 
     def on_frame(self, frame: Frame, *, auto: bool = True, inspected: InspectionResult | None = None,
                  mm_per_px: float | None = None) -> dict | None:
@@ -104,6 +105,8 @@ class CameraInspection:
         if agg.active and self._capture_gap:
             center = None
 
+        # 수신 시각만 갱신된 영상과 점유를 판별한 영상을 구분한다.
+        self.coordinator.observe_zone(captured_at=frame.t)
         complete = None
         if self._cpp_pass is not None:
             view = DiscView.FULL if center is not None else DiscView.PARTIAL if visible else DiscView.EMPTY

@@ -46,6 +46,7 @@ def test_cpp_service_uses_conveyor_path_and_publishes_once(tmp_path, monkeypatch
     service, client = _service(tmp_path, cpp_pass=True)
     source = CameraSource(service.coordinator.cfg, pass_buffer=True)
     recipe = _recipe(params={"inspect": {"min_defect_mm2": 0.30, "open_px": 3}})
+    _confirm_empty_zone(service)
     _send_recipe(service, client, recipe)
     assert client.sent[-1][1]["status"] == "DONE"
 
@@ -61,7 +62,7 @@ def test_cpp_service_uses_conveyor_path_and_publishes_once(tmp_path, monkeypatch
 
     monkeypatch.setattr(inspector, "inspect", inspect)
     start = time.monotonic()
-    for index, image in enumerate([full] * 9 + [empty] * 3 + [full] * 7):
+    for index, image in enumerate([full] * 9 + [empty] * 3 + [full] * 7, start=1):
         source._store(Frame(image, start + index / 30, index))
         service.step(source)
 
@@ -102,11 +103,67 @@ def _recipe_identity(state):
     return state["lotNo"], state["recipeId"], state["recipeVersion"]
 
 
+def _confirm_empty_zone(service):
+    empty = np.zeros((96, 96), dtype=np.uint8)
+    service.camera.on_frame(Frame(empty, time.monotonic(), 0))
+
+
+@pytest.mark.parametrize("cpp_pass", [
+    False, pytest.param(True, marks=pytest.mark.skipif(
+        os.name != "nt" or not _DLL.is_file(), reason="build the optional CAM1 C++ DLL first")),
+])
+@pytest.mark.parametrize("occupied", [False, True])
+def test_first_frame_determines_zone_and_recipe_reply(tmp_path, cpp_pass, occupied):
+    service, client = _service(tmp_path, cpp_pass=cpp_pass)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    full, _ = render_frame(4, dict(load_samples())[4], Conditions())
+    source._store(Frame(full if occupied else np.zeros_like(full), time.monotonic(), 0))
+    recipe = _recipe()
+    for command in ({"cmdId": "first-frame", "cmd": "STATE?"}, recipe):
+        client.on_message(client, None, _message(COMMAND_TOPIC, command))
+    service.step(source)
+
+    (topic, state), *replies = client.sent
+    assert topic == REPLY_TOPIC and state["cmdId"] == "first-frame"
+    assert state["ready"] is True and state["zoneEmpty"] is not occupied
+    assert _recipe_identity(state) == (None, None, None)
+    if occupied:
+        assert replies == [(REPLY_TOPIC, {"cmdId": recipe["cmdId"], "status": "ERR", "reason": "ZONE_BUSY"})]
+        assert service.camera.inspector.cfg["judge"]["open_px"] == 3
+        assert service.coordinator.active_recipe is None
+    else:
+        assert replies == [
+            (REPLY_TOPIC, {"cmdId": recipe["cmdId"], "status": "ACK"}),
+            (REPLY_TOPIC, {"cmdId": recipe["cmdId"], "status": "DONE", "lotNo": "L-002",
+                           "recipeId": 1, "recipeVersion": 3}),
+        ]
+        assert service.camera.inspector.cfg["judge"]["open_px"] == 7
+        assert _recipe_identity(_state(service, client, "after-apply")) == ("L-002", 1, 3)
+
+
+@pytest.mark.parametrize("expired_observation", [False, True])
+def test_fresh_capture_time_alone_does_not_confirm_empty_zone(tmp_path, expired_observation):
+    service, client = _service(tmp_path)
+    if expired_observation:
+        empty = np.zeros((96, 96), dtype=np.uint8)
+        service.camera.on_frame(Frame(empty, time.monotonic() - service.coordinator.stale_timeout_s - 1, 0))
+    service.coordinator.observe_frame(now=time.monotonic())
+
+    state = _state(service, client, "unconfirmed")
+    assert state["ready"] is True and state["zoneEmpty"] is False
+    recipe = _recipe()
+    _send_recipe(service, client, recipe)
+    assert client.sent[1:] == [
+        (REPLY_TOPIC, {"cmdId": recipe["cmdId"], "status": "ERR", "reason": "ZONE_UNCONFIRMED"})
+    ]
+    assert service.coordinator.active_recipe is None
+
+
 def test_state_reports_applied_recipe_and_resets_metadata_on_restart(tmp_path):
     service, client = _service(tmp_path)
     first = _recipe()
+    _confirm_empty_zone(service)
     _send_recipe(service, client, first)
-    service.coordinator.observe_frame(now=time.monotonic())
     before = _state(service, client, "before-restart")
     assert before["ready"] is True and before["zoneEmpty"] is True
     assert before["lastPassSeq"] == 0 and before["lastFrameAt"] is not None
@@ -116,8 +173,10 @@ def test_state_reports_applied_recipe_and_resets_metadata_on_restart(tmp_path):
     after = _state(restarted, client, "after-restart")
     assert after["sessionId"] != before["sessionId"]
     assert after["ready"] is False and after["lastFrameAt"] is None and after["lastPassSeq"] == 0
+    assert after["zoneEmpty"] is False
     assert _recipe_identity(after) == (None, None, None)
     assert restarted.camera.inspector.cfg["judge"]["open_px"] == 3
+    _confirm_empty_zone(restarted)
     _send_recipe(restarted, client, {**first, "cmdId": "reapply"})
     assert client.sent[-1][1]["status"] == "DONE"
     assert _recipe_identity(_state(restarted, client, "after-reapply")) == ("L-002", 1, 3)
@@ -134,6 +193,7 @@ def test_apply_recipe_used_on_first_disc_and_old_retry_does_not_override_new_lot
     assert client.sent == []
     assert service.camera.inspector is original
 
+    _confirm_empty_zone(service)
     _send_recipe(service, client, first)
     assert client.sent == [(REPLY_TOPIC, {"cmdId": first["cmdId"], "status": "ACK"}), (REPLY_TOPIC, done)]
     applied = service.camera.inspector
@@ -155,8 +215,9 @@ def test_apply_recipe_used_on_first_disc_and_old_retry_does_not_override_new_lot
         return original_inspect(*args, **kwargs)
 
     monkeypatch.setattr(applied, "inspect", inspect)
-    for i in range(7):
-        event = service.camera.on_frame(Frame(image, 10 + i * 0.03, i))
+    start = time.monotonic()
+    for i in range(1, 8):
+        event = service.camera.on_frame(Frame(image, start + i * 0.03, i))
     assert seen_settings == [(0.30, 7)] * 7
     assert event["discNo"] == 4 and event["passSeq"] == 1
     audit_path, = tmp_path.glob("r3_pass_audit_*.jsonl")
@@ -166,8 +227,8 @@ def test_apply_recipe_used_on_first_disc_and_old_retry_does_not_override_new_lot
     }
 
     empty = np.zeros_like(image)
-    for i in range(7, 10):
-        service.camera.on_frame(Frame(empty, 10 + i * 0.03, i))
+    for i in range(8, 11):
+        service.camera.on_frame(Frame(empty, time.monotonic(), i))
     second = _recipe("next-lot", lotNo="L-003", recipeVersion=4, params={"inspect": {"open_px": 5}})
     _send_recipe(service, client, second)
     new = service.camera.inspector
@@ -212,6 +273,7 @@ def test_recipe_busy_and_failed_apply_keep_previous_inspector(tmp_path, monkeypa
     _send_recipe(service, client, _recipe("busy"))
     assert client.sent[-1] == (REPLY_TOPIC, {"cmdId": "busy", "status": "ERR", "reason": "ZONE_BUSY"})
     service.coordinator.zone_occupied = False
+    _confirm_empty_zone(service)
 
     def missing_reference(cfg):
         raise FileNotFoundError("reference")
@@ -354,7 +416,9 @@ def test_snap_test_uses_new_frame_and_keeps_test_disc_out_of_production(tmp_path
     full, _ = render_frame(4, dict(load_samples())[4], Conditions())
     empty = np.zeros_like(full)
     now = time.monotonic()
-    monkeypatch.setattr("inspection.r3.mqtt_service.time", SimpleNamespace(monotonic=lambda: now))
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr("inspection.r3.mqtt_service.time", clock)
+    monkeypatch.setattr("inspection.r3.service.time", clock)
     request = {"cmdId": "snap-1", "cmd": "SNAP_TEST"}
     ack = (REPLY_TOPIC, {"cmdId": "snap-1", "status": "ACK"})
     done = (REPLY_TOPIC, {"cmdId": "snap-1", "status": "DONE", "result": {
