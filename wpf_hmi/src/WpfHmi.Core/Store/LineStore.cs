@@ -114,7 +114,30 @@ public sealed partial class LineStore : ObservableObject
     {
         foreach (var e in _equip.Values) e.Received = false;
         R1ExtrasReceived = false;   // R1 신규 필드도 다시 받기 전까지 미확인 (예전 값이 되살아나지 않게)
+        PalletsReceived = false;    // 교체용 빈 팔레트 수도 (Codex 점검 ④)
+        AlarmsReceived = false;     // 알람 [확인됨]도
     }
+
+    // ---------- 끊긴 동안 마지막 값이 남지 않게 (교체용 빈 팔레트·알람 [확인됨]) ----------
+
+    /// <summary>line/pallets를 (MQTT 재접속·R1 복귀 뒤) 다시 받음. 끊기면 false. R1 끊김 중 받은 것은 치지 않음.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PalletsKnown))]
+    private bool _palletsReceived;
+
+    /// <summary>line/alarm을 (MQTT 재접속·R1 복귀 뒤) 다시 받음. 끊기면 false. R1 끊김 중 받은 것은 치지 않음.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AlarmsKnown))]
+    private bool _alarmsReceived;
+
+    /// <summary>
+    /// 교체용 빈 팔레트(spare)를 화면에 써도 됨: MQTT 연결 + R1 끊김 아님 + 그 뒤 line/pallets를 받음.
+    /// R1 모름(null: 시작·재접속 직후)은 허용 — 유지 발행된 pallets가 line/link보다 먼저 올 수 있음 (설비 상태와 같은 규칙).
+    /// </summary>
+    public bool PalletsKnown => Connection == ConnectionState.Connected && LineControllerOnline != false && PalletsReceived;
+
+    /// <summary>알람 [확인됨]을 화면에 써도 됨: 조건은 PalletsKnown과 같고 line/alarm 기준.</summary>
+    public bool AlarmsKnown => Connection == ConnectionState.Connected && LineControllerOnline != false && AlarmsReceived;
 
     // ---------- R1 신규 line/state 필드 (A단계, Line:R1StateV2일 때 화면 표시) ----------
 
@@ -131,8 +154,15 @@ public sealed partial class LineStore : ObservableObject
     /// <summary>화면에 R1 신규 필드를 써도 됨: MQTT 연결 + R1 ● + 그 뒤 line/state를 받음. 아니면 전부 미확인.</summary>
     public bool R1ExtrasKnown => Connection == ConnectionState.Connected && LineControllerOnline == true && R1ExtrasReceived;
 
-    partial void OnConnectionChanged(ConnectionState value) => OnPropertyChanged(nameof(R1ExtrasKnown));
-    partial void OnLineControllerOnlineChanged(bool? value) => OnPropertyChanged(nameof(R1ExtrasKnown));
+    partial void OnConnectionChanged(ConnectionState value) => NotifyKnown();
+    partial void OnLineControllerOnlineChanged(bool? value) => NotifyKnown();
+
+    private void NotifyKnown()
+    {
+        OnPropertyChanged(nameof(R1ExtrasKnown));
+        OnPropertyChanged(nameof(PalletsKnown));
+        OnPropertyChanged(nameof(AlarmsKnown));
+    }
 
     /// <summary>화면이 남기는 기록 한 줄 (R1 이벤트가 아님). 예: MES 저장 지연 경고 (켜질 때 한 번).</summary>
     public void AddNote(string category, string text, Tone tone)
@@ -185,7 +215,10 @@ public sealed partial class LineStore : ObservableObject
                 State = m.State;
                 break;
             case CountersMessage m: Counters = m.Counters; break;
-            case PalletsMessage m: Pallets = m.Pallets; break;
+            case PalletsMessage m:
+                Pallets = m.Pallets;
+                if (LineControllerOnline != false) PalletsReceived = true;   // 유지 발행 재수신이면 복원
+                break;
             case DiscsMessage m: Discs = m.Discs; break;
             case EquipMessage m:
                 // R7-04: R1 끊김(false) 중 받은 설비 상태는 무시 (State·Status·Received 모두 그대로).
@@ -223,6 +256,7 @@ public sealed partial class LineStore : ObservableObject
                 AlarmCount = ActiveAlarms.Count(a => a.Level == AlarmLevel.Alarm);
                 WarnCount = ActiveAlarms.Count(a => a.Level == AlarmLevel.Warn);
                 TopAlarm = ActiveAlarms.FirstOrDefault(a => a.Level == AlarmLevel.Alarm) ?? ActiveAlarms.FirstOrDefault();
+                if (LineControllerOnline != false) AlarmsReceived = true;   // 유지 발행 재수신이면 [확인됨] 복원
                 AlarmsChanged?.Invoke();
                 break;
             case LinksMessage m:

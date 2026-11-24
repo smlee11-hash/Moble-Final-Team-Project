@@ -216,6 +216,97 @@ public class R1StateV2Tests
         Assert.Empty(rig.AlarmPage.Cards);
     }
 
+    // ---------- Codex 점검 ④: 끊긴 동안 spare·[확인됨]이 마지막 값으로 남지 않음 ----------
+
+    private static AlarmCardViewModel Card(Rig rig) => Assert.Single(rig.AlarmPage.Cards);
+
+    [Fact]
+    public void R1_끊김이면_교체용_빈_팔레트는_미확인_알람_확인됨은_숨김()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/pallets", Pallets);
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        Assert.Equal("교체용 빈 팔레트 2개", rig.Main.SpareText);
+        Assert.True(Card(rig).IsAcknowledged);
+
+        rig.Source.R1Link(false);                                                         // R1 끊김 (LWT)
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        Assert.False(Card(rig).IsAcknowledged);
+        Assert.Equal("팔레트 A 2/4 · 적재 중", rig.Main.PalletAText);                     // 다른 팔레트 표시는 그대로 (범위 밖)
+    }
+
+    [Fact]
+    public void MQTT_끊김이면_교체용_빈_팔레트는_미확인_알람_확인됨은_숨김()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/pallets", Pallets);
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+
+        rig.Source.SetConnection(ConnectionState.Disconnected);
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        Assert.False(Card(rig).IsAcknowledged);
+
+        rig.Source.SetConnection(ConnectionState.Connected);                             // 다시 붙었지만 아직 재수신 전
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        Assert.False(Card(rig).IsAcknowledged);
+    }
+
+    [Fact]
+    public void 재접속_뒤_유지_메시지를_다시_받으면_그_값으로_복원()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/pallets", Pallets);
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        rig.Source.SetConnection(ConnectionState.Disconnected);
+
+        // 재접속: 유지 발행(retained) pallets·alarm이 line/link보다 먼저 올 수 있음 (R1 모름)
+        rig.Source.SetConnection(ConnectionState.Connected);
+        rig.Json("line/pallets", Pallets);
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        rig.Source.R1Link(true);
+        Assert.Equal("교체용 빈 팔레트 2개", rig.Main.SpareText);
+        Assert.True(Card(rig).IsAcknowledged);
+
+        // R1 끊김 → 복귀 뒤 다시 받아도 복원
+        rig.Source.R1Link(false);
+        rig.Source.R1Link(true);
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        rig.Json("line/pallets", Pallets.Replace("\"spare\":2", "\"spare\":0"));
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        Assert.Equal("교체용 빈 팔레트 0개", rig.Main.SpareText);
+        Assert.True(Card(rig).IsAcknowledged);
+    }
+
+    [Fact]
+    public void R1_끊김_중에_받은_pallets와_alarm은_복원으로_치지_않음()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/pallets", Pallets);
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        rig.Source.R1Link(false);
+
+        rig.Json("line/pallets", Pallets);                                                // 끊김 중 받음
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        Assert.False(Card(rig).IsAcknowledged);
+
+        rig.Source.R1Link(true);                                                          // 복귀만으로는 복원 안 됨
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        Assert.False(Card(rig).IsAcknowledged);
+    }
+
+    [Fact]
+    public void R1_끊김이면_스위치_꺼짐에서도_교체용_빈_팔레트는_미확인()
+    {
+        var rig = new Rig();                                                              // 1부: 스위치와 상관없이
+        rig.Json("line/pallets", Pallets);
+        Assert.Equal("교체용 빈 팔레트 2개", rig.Main.SpareText);
+        rig.Source.R1Link(false);
+        Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
+        rig.Json("line/alarm", Alarms(acknowledged: true));
+        Assert.False(Card(rig).IsAcknowledged);                                           // 스위치 꺼짐은 원래 숨김
+    }
+
     [Fact]
     public void R1_끊김이면_새_표시_전부_미확인_다시_붙어도_새_line_state_전까지_미확인()
     {

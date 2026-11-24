@@ -236,6 +236,7 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.Counters): UpdateCounters(); break;
             case nameof(LineStore.Discs): UpdateDiscs(); break;
             case nameof(LineStore.Pallets): UpdatePallets(); break;
+            case nameof(LineStore.PalletsKnown): UpdateSpare(); break;
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
@@ -321,8 +322,16 @@ public sealed partial class MainViewModel : PageViewModel
         if (p.Pallets.Count > 0) PalletAText = PalletText(p.Pallets[0]);
         if (p.Pallets.Count > 1) PalletBText = PalletText(p.Pallets[1]);
         BinText = p.Bin is int bin && p.BinMax is int max ? $"{bin} / {max}" : DisplayText.UnknownText;
-        SpareText = p.Spare is int spare ? $"교체용 빈 팔레트 {spare}개" : $"교체용 빈 팔레트 {DisplayText.UnknownText}";
+        UpdateSpare();
     }
+
+    /// <summary>
+    /// 교체용 빈 팔레트. R1 끊김·MQTT 끊김 동안은 마지막 값 대신 미확인, 재접속 뒤 line/pallets를 다시 받으면 그 값 (Codex 점검 ④).
+    /// </summary>
+    private void UpdateSpare()
+        => SpareText = _store.PalletsKnown && _store.Pallets?.Spare is int spare
+            ? $"교체용 빈 팔레트 {spare}개"
+            : $"교체용 빈 팔레트 {DisplayText.UnknownText}";
 
     public static string PalletText(PalletInfo x)
     {

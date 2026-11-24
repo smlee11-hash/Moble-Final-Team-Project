@@ -40,8 +40,15 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// <summary>Line:R1StateV2일 때만 line/alarm의 acknowledged를 보여 줌 (A단계).</summary>
     public bool ShowAcknowledged { get; init; }
 
+    /// <summary>
+    /// line/alarm을 끊긴 뒤 다시 받음 (LineStore.AlarmsKnown). R1 끊김·MQTT 끊김 동안은 false → [확인됨]을 숨김 (Codex 점검 ④).
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAcknowledged))]
+    private bool _alarmsKnown;
+
     /// <summary>[확인됨] — 작업자가 확인했지만 원인이 남아 R1이 목록에 둔 알람 (R1-04). 묶음이면 모두 확인됐을 때.</summary>
-    public bool IsAcknowledged => ShowAcknowledged && Group.Items.All(a => a.Acknowledged);
+    public bool IsAcknowledged => ShowAcknowledged && AlarmsKnown && Group.Items.All(a => a.Acknowledged);
     public Tone Tone => Alarm.Level == AlarmLevel.Alarm ? Tone.Alarm : Tone.Warn;
     public string Time => $"{Alarm.Ts:HH:mm:ss}";
 
@@ -146,6 +153,11 @@ public sealed partial class AlarmViewModel : PageViewModel
         _ui = ui;
         _wafer = wafer;
         _store.AlarmsChanged += SyncCards;
+        _store.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(LineStore.AlarmsKnown)) return;
+            foreach (var c in Cards) c.AlarmsKnown = _store.AlarmsKnown;
+        };
         _mes.Changed += QueueReload;
         SyncCards();
         _clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -179,6 +191,7 @@ public sealed partial class AlarmViewModel : PageViewModel
                 card = new AlarmCardViewModel(g, _commands, _dialog) { ShowAcknowledged = _showAcknowledged };
                 card.UpdateElapsed(DateTime.Now);
             }
+            card.AlarmsKnown = _store.AlarmsKnown;
             next.Add(card);
         }
         if (next.SequenceEqual(Cards)) return;
