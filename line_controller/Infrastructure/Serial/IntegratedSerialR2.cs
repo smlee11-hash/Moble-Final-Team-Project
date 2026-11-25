@@ -5,6 +5,9 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         session.Query(null, token, responseTimeout);
 
+    public R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token) =>
+        session.SetMainBeltSpeed(id, speedMmPerSecond, token);
+
     public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
         CancellationToken token, TimeSpan? responseTimeout = null)
     {

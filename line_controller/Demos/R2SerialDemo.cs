@@ -20,8 +20,10 @@ internal static class R2SerialDemo
             VerifyRecipe(FeedScenario.Normal, expected: true);
             VerifyRecipe(FeedScenario.RecipeMismatch, expected: false);
             VerifyRecipe(FeedScenario.RecipeAckOnly, expected: false);
+            VerifyManualSpeed(FeedScenario.Normal);
+            VerifyManualSpeed(FeedScenario.ManualSpeedError);
             VerifyNgExitStatus();
-            Console.WriteLine("R2 시리얼 모의 시험 12건 통과");
+            Console.WriteLine("R2 시리얼 모의 시험 14건 통과");
             return 0;
         }
         catch (Exception error)
@@ -46,6 +48,26 @@ internal static class R2SerialDemo
         }
         WaferCycleDemo.Check(applied == expected && link.Commands.SequenceEqual(["APPLY_RECIPE"]),
             "속도 적용 시험에서 상이한 응답을 승인했거나 벨트 가동을 요청했습니다.");
+    }
+
+    private static void VerifyManualSpeed(FeedScenario scenario)
+    {
+        var link = new ScriptedLink(scenario);
+        var r2 = new IntegratedSerialR2(new R2SerialSession(link, TimeSpan.FromMilliseconds(300)));
+        try
+        {
+            var reply = r2.SetMainBeltSpeed("manual-speed", 25, CancellationToken.None);
+            WaferCycleDemo.Check(scenario == FeedScenario.Normal && reply is
+                { CmdId: "manual-speed", Status: "DONE", Belt: "MAIN", PulseOutput: false, BeltSpeedMmPerSecond: 25 },
+                "수동 속도와 벨트 정지가 R2의 같은 명령 완료에 보고돼야 합니다.");
+        }
+        catch (InvalidOperationException error) when (scenario == FeedScenario.ManualSpeedError &&
+            error.Message.Contains("BELT_RUNNING", StringComparison.Ordinal))
+        {
+            // R2가 가동 중 변경을 거절하면 시리얼 호출이 실패로 돌아온다.
+        }
+        WaferCycleDemo.Check(link.Commands.SequenceEqual(["MAIN_SET_SPEED"]),
+            "수동 속도 변경 명령은 벨트 가동 없이 한 번만 보내야 합니다.");
     }
 
     private static void VerifyNgExitStatus()
@@ -143,7 +165,7 @@ internal static class R2SerialDemo
     private enum FeedScenario
     {
         Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed,
-        RecipeMismatch, RecipeAckOnly, NgExitStatus,
+        RecipeMismatch, RecipeAckOnly, NgExitStatus, ManualSpeedError,
     }
 
     private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
@@ -189,6 +211,16 @@ internal static class R2SerialDemo
                     if (scenario != FeedScenario.RecipeAckOnly)
                         Reply(new { cmdId = id, status = "DONE", lotNo = "LOT-R2", recipeId = 1,
                             recipeVersion = scenario == FeedScenario.RecipeMismatch ? 4 : 3 });
+                    break;
+                case "MAIN_SET_SPEED":
+                    WaferCycleDemo.Check(id == "manual-speed" &&
+                        root.GetProperty("params").GetProperty("belt_speed_mm_s").GetInt32() == 25,
+                        "수동 속도는 WPF와 같은 요청 ID 및 mm/s 숫자로 R2에 보내야 합니다.");
+                    Reply(new { cmdId = id, status = "ACK" });
+                    if (scenario == FeedScenario.ManualSpeedError)
+                        Reply(new { cmdId = id, status = "ERR", reason = "BELT_RUNNING" });
+                    else
+                        Reply(new { cmdId = id, status = "DONE", belt = "MAIN", pulseOutput = false, belt_speed_mm_s = 25 });
                     break;
                 case "MAIN_RUN":
                 case "MAIN_STOP":
