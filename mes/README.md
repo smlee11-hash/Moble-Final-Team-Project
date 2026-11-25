@@ -64,7 +64,7 @@ Visual Studio 없이: `run_mes.bat` → `../agv/dispatcher/run_dispatcher.bat` �
 ## 필요한 것: Mosquitto (MQTT 브로커)
 
 mosquitto.org/download → Windows 64-bit 설치 → 「서비스」에서 **Mosquitto Broker 시작**.
-다른 PC(라인 컨트롤러·AGV·WPF)가 접속하려면 `deploy/mosquitto.conf` 두 줄을 설치 폴더의 `mosquitto.conf`에 추가 → 서비스 재시작.
+다른 PC(라인 컨트롤러·AGV·WPF)가 접속하려면 [배포 설정](deploy/mosquitto.conf)을 설치 폴더의 `mosquitto.conf`에 반영한 뒤 서비스를 재시작합니다. 기존 활성 지시문은 값을 바꿔 중복을 피합니다.
 방화벽 창이 뜨면 **개인·공용 둘 다 체크 → 액세스 허용** (1883 MQTT, 5000 웹).
 
 ## DB: SQLite 파일 하나
