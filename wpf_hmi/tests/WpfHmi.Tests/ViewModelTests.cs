@@ -31,8 +31,11 @@ internal sealed class Rig
     public RecipeViewModel Recipe { get; }
     public StatsViewModel Stats { get; }
 
-    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true)
+    /// <param name="r1StateV2">Line:R1StateV2 (R1 신규 상태 표시, A단계).</param>
+    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true, bool r1StateV2 = false)
     {
+        _r1StateV2 = r1StateV2;
+        var lineOpts = Options.Create(new LineOptions { Operator = "테스트", R1StateV2 = r1StateV2 });
         var ui = new ImmediateDispatcher();
         Store = new LineStore(Source, ui);
         if (r1Online) Source.R1Link();   // 라인 컨트롤러 ● (운전 시작 조건)
@@ -43,8 +46,8 @@ internal sealed class Rig
         }));
         Dialog = new FakeDialog(dialogAnswer);
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
-        AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer);
-        Main = new MainViewModel(Store, Commands, Dialog, Wafer);
+        AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer, lineOpts);
+        Main = new MainViewModel(Store, Commands, Dialog, Wafer, lineOptions: lineOpts);
         var opts = Options.Create(new LineOptions { Operator = "테스트", RobotPoses = ["대기자세", "받침_위"] });
         Manual = new ManualViewModel(Store, Commands, Dialog, opts);
         Recipe = new RecipeViewModel(Mes, Store, Commands, Dialog, opts);
@@ -54,8 +57,15 @@ internal sealed class Rig
     public void State(RunState run, ControlMode mode = ControlMode.Auto)
         => Source.Push(new StateMessage(new LineStateInfo(run, mode, "WAFER-8MM", 3, "L-1111-02", 75)));
 
-    public ShellViewModel Shell(string mode = "fake") => new(Store, Commands, Options.Create(new LineOptions { Operator = "테스트", Mode = mode }),
+    public ShellViewModel Shell(string mode = "fake") => new(Store, Commands,
+        Options.Create(new LineOptions { Operator = "테스트", Mode = mode, R1StateV2 = _r1StateV2 }),
         Main, Wafer, AlarmPage, Manual, Stats, Recipe);
+
+    private readonly bool _r1StateV2;
+
+    /// <summary>R1 원본 JSON을 실제 매퍼로 읽어 넣기 (토픽 + 본문).</summary>
+    public void Json(string topic, string json)
+        => Source.Push(WpfHmi.Core.Sources.Mqtt.LineMapper.Map(topic, System.Text.Encoding.UTF8.GetBytes(json))!);
 
     public static ActiveAlarm Alarm(string id, AlarmLevel level, string title, int sec, int? disc = null)
         => new(id, title, level, DateTime.Today.AddHours(10).AddSeconds(sec), title, "내용", disc, "조치");   // 코드 = 제목 (경고는 같은 코드끼리 묶이므로)

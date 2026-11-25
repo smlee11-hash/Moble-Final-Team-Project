@@ -26,7 +26,7 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="{Binding Value}" Style="{StaticResource T.NumBig}"
                                            Foreground="{Binding Tone, Converter={StaticResource FgBrush}}" />
-                                <TextBlock Text="{Binding Unit}" Style="{StaticResource T.Unit}" VerticalAlignment="Bottom" Margin="4,0,0,4" />
+                                <TextBlock Text="{Binding ShownUnit}" Style="{StaticResource T.Unit}" VerticalAlignment="Bottom" Margin="4,0,0,4" />
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -215,6 +215,25 @@
                                    Foreground="{Binding LastCommand.Tone, Converter={StaticResource FgBrush}}">
                             <Run Text="최근 명령:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding LastCommand.Text, Mode=OneWay}" />
                         </TextBlock>
+                        <!-- R1 상태 (A단계, Line:R1StateV2일 때만 — 읽기 전용, 버튼 조건과 무관) -->
+                        <Border Margin="0,10,0,0" Padding="10,6" Background="{StaticResource B.Bg}" CornerRadius="4"
+                                DataContext="{Binding R1Status}" Visibility="{Binding Enabled, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="R1 상태 (표시만)" Style="{StaticResource T.Sub}" FontSize="12" />
+                                <TextBlock Text="{Binding Hold.Text}" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
+                                           Foreground="{Binding Hold.Tone, Converter={StaticResource FgBrush}}" />
+                                <TextBlock Text="{Binding Recovery}" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
+                                           Foreground="{StaticResource B.WarnText}" Visibility="{Binding HasRecovery, Converter={StaticResource BoolToVis}}" />
+                                <ItemsControl ItemsSource="{Binding Storage}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Text}" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap"
+                                                       Foreground="{Binding Tone, Converter={StaticResource FgBrush}}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 

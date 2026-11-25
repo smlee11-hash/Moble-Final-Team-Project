@@ -144,7 +144,15 @@ public sealed partial class FakeLine
                 var a = Alarms.FirstOrDefault(x => x.AlarmId == Arg(c, "alarmId"));
                 if (a is null) return "이미 해제된 알람입니다";
                 var why = CauseRemains(a);
-                if (why is not null) return why;
+                if (why is not null)
+                {
+                    if (!_o.R1AlarmAckKeeps) return why;
+                    // R1-04 방식: 확인은 DONE, 원인이 남은 동안 목록에 두고 acknowledged:true
+                    var i = Alarms.IndexOf(a);
+                    Alarms[i] = a with { Acknowledged = true };
+                    _alarmsDirty = true;
+                    return null;
+                }
                 ClearAlarm(a, c.User);
                 return null;
             }
