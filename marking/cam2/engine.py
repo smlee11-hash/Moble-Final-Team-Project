@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from r5.camera import Camera
-from r5.plotter import FakePlotter, MotionError, SerialPlotter
+from r5.plotter import PEN_Z_FEED_MM_MIN, FakePlotter, MotionError, SerialPlotter
 from r5.vision import detect
 
 
@@ -70,7 +70,7 @@ class BenchPlotter(FakePlotter):
         return self.query()
 
     def test_pen_z(self, target):
-        self.send(f'G53 G1 Z{target:.3f} F60')
+        self.send(f'G53 G1 Z{target:.3f} F{PEN_Z_FEED_MM_MIN}')
         self.z = target
         return self.query()
 
@@ -147,14 +147,14 @@ def manual_step(plotter, axis, delta, dy=0., feed=60.):
         return plotter.test_pen_z(xyz[2] + origin[1][2] + delta)
 
 
-def fresh_frame(camera, plotter):
+def fresh_frame(camera, plotter, *, newer_than=0.):
     deadline = time.monotonic() + 1.8
     while time.monotonic() < deadline:
         plotter.check()
         frame, stamp = camera.snapshot()
         if camera.error:
             raise MotionError(camera.error)
-        if frame is not None and time.monotonic() - stamp < .65:
+        if frame is not None and stamp > newer_than and time.monotonic() - stamp < .65:
             return frame
         plotter.pause(.03)
     raise MotionError('카메라의 최신 영상을 받지 못했습니다.')

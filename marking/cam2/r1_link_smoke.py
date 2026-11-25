@@ -71,6 +71,7 @@ def run(app, folder, broker):
         window.mqtt_port.setValue(port)
         window.mqtt_button.click()
         wait(lambda: window.r1.online, 'MQTT subscribed')
+        window.feed.setValue(600)
         window.r1_button.click()
         wait(lambda: any(item.get('type') == 'AUX_AT_MARK' for item in received), 'Arrival observed')
         arrival = next(item['arrivalId'] for item in received if item.get('type') == 'AUX_AT_MARK')
@@ -90,7 +91,9 @@ def run(app, folder, broker):
         expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
         expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
         motion = window.plotter.commands[:]
-        assert motion[-3:-1] == ['G53 G1 Z-0.400 F60', 'G53 G1 Z0.000 F60'], motion
+        xy_moves = [command for command in motion if command.startswith('$J=')]
+        assert len(xy_moves) == 2 and all(command.endswith(' F600.00') for command in xy_moves), motion
+        assert motion[-3:-1] == ['G53 G1 Z-0.400 F100', 'G53 G1 Z0.000 F100'], motion
         assert window.plotter.z == 0 and tuple(window.plotter.xy) == window.park
 
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
