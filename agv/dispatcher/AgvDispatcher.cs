@@ -11,7 +11,7 @@ namespace WaferAgv;
 /// <summary>
 /// AGV 배차 프로그램 (MES 웹과 따로 실행 — R1 역할 분담 v2 연동 협의안 3절).
 /// MES 웹을 다시 켜도 AGV 작업이 끊기지 않도록, 배차 판단·대기열·재전송·시간 초과를 여기서 한다.
-///  · R1 교체 요청: line/mes/cmd 의 SWAP_REQUEST / SWAP_STATUS? → mes/line/reply 로 SWAP_ACK/PROGRESS/DONE/ERR
+///  · R1 교체 요청: line/mes/cmd 의 SWAP_REQUEST / SWAP_TEST / SWAP_STATUS? → mes/line/reply 로 SWAP_ACK/PROGRESS/DONE/ERR
 ///    (R1 회신 2026-11-19: 기존 교체 토픽 유지 — Compat.SwapOnMesTopic. line/agv/cmd · line/req 도 받고 agv/line/reply 에도 같이 답함)
 ///  · R1 도크 사용 허가: AGV를 A/B 도크로 보내기 전 agv/line/dock/request DOCK_ACCESS_REQUEST → line/agv/dock/reply granted:true 를 받은 뒤 출발
 ///  · 안전: 일시정지 중·배차 프로그램 재시작 뒤·브로커 재연결 뒤에는 작업자가 [재개]할 때까지 AGV 명령(새 작업·재전송)을 보내지 않음
@@ -58,6 +58,7 @@ public sealed partial class AgvDispatcher
     private int _connects;
     public DateTime Now => _now();
 
+    private const string ManualSwap = "SWAP_TEST";
     private static readonly string[] Active = ["SENT", "ACKED", "RUNNING"];
     [GeneratedRegex(@"^A(\d+)$")] private static partial Regex CmdNo();
 
@@ -117,7 +118,8 @@ public sealed partial class AgvDispatcher
             var r = ReqOf(p);
             switch ((r.Str("type") ?? "").ToUpperInvariant())
             {
-                case "SWAP_REQUEST": SwapRequest(r, now); break;
+                case "SWAP_REQUEST": SwapRequest(r, now, manual: false); break;
+                case ManualSwap when topic == Topics.LineMesCmd && !retained: SwapRequest(r, now, manual: true); break;
                 case "SWAP_STATUS?": SwapStatusReq(r); break;
                 default: break;   // STATE? · LOT_ACTIVATE 등은 MES가 답함
             }
@@ -308,7 +310,13 @@ public sealed partial class AgvDispatcher
             case "RETURN_PALLET":
             {
                 using var t = Db.BeginWrite();
-                var pal = ReturnPallet(t, p.Str("pallet"), p.Str("dock")?.ToUpperInvariant(), now);
+                var code = p.Str("pallet");
+                if (code != null && t.Scalar<bool>("SELECT EXISTS(SELECT 1 FROM agv_tasks WHERE status IN @Open AND (full_pallet=@code OR spare_pallet=@code))", new { code, Open }))
+                {
+                    Fail("PALLET_IN_SWAP", "교환 작업에 사용 중인 팔레트는 반납할 수 없습니다.");
+                    break;
+                }
+                var pal = ReturnPallet(t, code, p.Str("dock")?.ToUpperInvariant(), now);
                 t.Commit();
                 if (pal == null) Fail("NO_PALLET", "반납할 팔레트 없음 (반출된 팔레트가 없음)");
                 else
@@ -443,37 +451,69 @@ public sealed partial class AgvDispatcher
         PumpAgv(t);
     }
 
-    // ───────────────────────── R1 교체 요청 (SWAP_REQUEST) ─────────────────────────
-    /// <summary>R1: "A 네 칸 다 참 + 로봇이 A 구역 벗어남" → SWAP_REQUEST swap-9 A. 같은 ID가 다시 오면 지금 상태를 다시 답함.</summary>
-    private void SwapRequest(JsonObject p, DateTime now)
+    // ───────────────────────── R1 교체 요청 ─────────────────────────
+    private void SwapRequest(JsonObject p, DateTime now, bool manual)
     {
         var swapId = JobIdOf(p);
         var dock = p.Str("dock")?.ToUpperInvariant();
-        if (swapId == null) { Reply("SWAP_ERR", ("swapId", null), ("dock", dock), ("reason", "MISSING_JOB_ID")); return; }
+        if (string.IsNullOrWhiteSpace(swapId)) { Reply("SWAP_ERR", ("swapId", null), ("dock", dock), ("reason", "MISSING_JOB_ID")); return; }
         using var t = Db.BeginWrite();
-        Record(t, Topics.LineMesCmd, "SWAP_REQUEST", p, now);
+        Record(t, Topics.LineMesCmd, manual ? ManualSwap : "SWAP_REQUEST", p, now);
         var old = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE req_id=@swapId ORDER BY id DESC LIMIT 1", new { swapId });
-        if (old != null && dock != null && dock != old.Dock)
-        {   // 같은 작업 ID에 다른 도크 → 거절 (R1 도크 허가 협의안 4절)
-            Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "JOB_ID_DOCK_MISMATCH"), ("jobDock", old.Dock));
-            t.Commit();
-            return;
+        void Reject(string reason)
+        {
+            if (manual)
+            {
+                // 이미 거절했다고 응답한 작업이 상태 변화 뒤 재전송만으로 출발하지 않도록 저장한다.
+                t.Exec("""
+                    INSERT INTO agv_tasks(cmd_id,cmd,dock,trigger_src,status,error,created_at,done_at,req_id)
+                    VALUES(@cmdId,'SWAP',@dock,@trigger,'ERR',@reason,@now,@now,@swapId)
+                    """, new { cmdId = NextCmdId(), dock = dock ?? "", trigger = ManualSwap, reason, now, swapId });
+                _changed = true;
+            }
+            Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", reason));
         }
-        if (old != null) { SwapStatus(old, again: true); t.Commit(); return; }
-        if (O.Line.Kind(dock) != "LINE") { Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "INVALID_DOCK")); t.Commit(); return; }
-        if (!O.Agv.Enabled) { Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "AGV_NOT_CONFIGURED")); t.Commit(); return; }
-        if (t.Exec("UPDATE pallets SET status='FULL', updated_at=@now WHERE dock=@dock AND status='FILLING'", new { now, dock }) > 0) _changed = true;
-        DispatchSwap(t, dock!, "R1", swapId);
+        if (old != null)
+        {
+            if ((manual || dock != null) && (dock ?? "") != old.Dock)
+                Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "JOB_ID_DOCK_MISMATCH"), ("jobDock", old.Dock));
+            else if ((old.TriggerSrc == ManualSwap) != manual)
+                Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "JOB_ID_TYPE_MISMATCH"));
+            else SwapStatus(old, again: true);
+        }
+        else if (O.Line.Kind(dock) != "LINE")
+            Reject("INVALID_DOCK");
+        else if (!O.Agv.Enabled)
+            Reject("AGV_NOT_CONFIGURED");
+        else
+        {
+            var open = OpenSwap(t, dock!);
+            if (open != null && (manual || open.TriggerSrc == ManualSwap))
+                Reject("DOCK_SWAP_IN_PROGRESS");
+            else if (manual && !t.Scalar<bool>("SELECT EXISTS(SELECT 1 FROM pallets WHERE dock=@dock AND status IN ('FILLING','FULL'))", new { dock }))
+                Reject("NO_PALLET_AT_DOCK");
+            else
+            {
+                // 수동 교환은 원판 수와 적재 상태를 그대로 두고, 실제 반출이 끝나면 기존 재고 흐름으로 이동한다.
+                if (!manual && t.Exec("UPDATE pallets SET status='FULL', updated_at=@now WHERE dock=@dock AND status='FILLING'", new { now, dock }) > 0)
+                    _changed = true;
+                DispatchSwap(t, dock!, manual ? ManualSwap : "R1", swapId);
+            }
+        }
         t.Commit();
     }
 
-    /// <summary>SWAP_STATUS? jobId → 지금 상태를 다시 답함 (없으면 SWAP_ERR UNKNOWN_JOB)</summary>
+    /// <summary>SWAP_STATUS?로 기존 작업만 조회한다.</summary>
     private void SwapStatusReq(JsonObject p)
     {
         var swapId = JobIdOf(p);
+        var dock = p.Str("dock")?.ToUpperInvariant();
         using var t = Db.Begin();
         var task = swapId == null ? null : t.One<AgvTask>("SELECT * FROM agv_tasks WHERE req_id=@swapId ORDER BY id DESC LIMIT 1", new { swapId });
-        if (task == null) Reply("SWAP_ERR", ("swapId", swapId), ("dock", p.Str("dock")), ("reason", "UNKNOWN_JOB"));
+        if (task == null)
+            Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "UNKNOWN_JOB"));
+        else if (dock != null && task.Dock != dock)
+            Reply("SWAP_ERR", ("swapId", swapId), ("dock", dock), ("reason", "JOB_ID_DOCK_MISMATCH"), ("jobDock", task.Dock));
         else SwapStatus(task, again: true);
     }
 
@@ -484,7 +524,7 @@ public sealed partial class AgvDispatcher
         var id = SwapIdOf(task);
         switch (task.Status)
         {
-            case "DONE": Reply("SWAP_DONE", ("swapId", id), ("dock", task.Dock), ("fullRemoved", true), ("emptyPlaced", true)); break;
+            case "DONE": Reply("SWAP_DONE", ("swapId", id), ("dock", task.Dock), ("fullRemoved", true), ("emptyPlaced", true), ("newPallet", task.SparePallet)); break;
             case "ERR": Reply("SWAP_ERR", ("swapId", id), ("dock", task.Dock), ("reason", SwapErrReason(task)), ("detail", task.Error), ("lastStage", LastStage(task)), ("agvStep", task.Step)); break;
             default:
                 Reply("SWAP_ACK", ("swapId", id), ("dock", task.Dock), ("again", again));
@@ -507,15 +547,18 @@ public sealed partial class AgvDispatcher
     private static string LastStage(AgvTask task) => task.FullRemovedAt != null ? "FULL_REMOVED" : task.Status == "QUEUED" ? "WAITING_AGV" : "DISPATCHED";
 
     private static string SwapErrReason(AgvTask task) =>
-        task.Error?.StartsWith("ACK") == true ? "AGV_NO_RESPONSE"
+        task.TriggerSrc == ManualSwap && task.SentAt == null && task.Error is { } rejected ? rejected
+        : task.Error?.StartsWith("ACK") == true ? "AGV_NO_RESPONSE"
         : task.FullRemovedAt != null ? "EMPTY_PLACEMENT_FAILED" : "FULL_REMOVAL_FAILED";
 
     // ───────────────────────── 배차 ─────────────────────────
+    private static AgvTask? OpenSwap(Tx t, string dock) =>
+        t.One<AgvTask>("SELECT * FROM agv_tasks WHERE dock=@dock AND status IN @Open", new { dock, Open });
+
     /// <summary>배차 요청 → 대기열. AGV는 1대 → 한 번에 한 작업만 보내고 나머지는 QUEUED (예비 팔레트 이중 배정 방지).</summary>
     private AgvTask DispatchSwap(Tx t, string dock, string trigger, string? reqId = null)
     {
-        var open = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE dock=@dock AND status IN @st",
-            new { dock, st = new[] { "QUEUED", "WAIT_SPARE", "SENT", "ACKED", "RUNNING" } });
+        var open = OpenSwap(t, dock);
         if (open != null)
         {   // 이미 이 도크 교환이 진행 중 (예: 웹 버튼으로 먼저 시작) → R1의 ID를 붙이고 지금 상태를 답함
             if (reqId != null && open.ReqId == null) { t.Exec("UPDATE agv_tasks SET req_id=@reqId WHERE id=@Id", new { reqId, open.Id }); open.ReqId = reqId; }
@@ -529,7 +572,7 @@ public sealed partial class AgvDispatcher
             VALUES(@CmdId,'SWAP',@Dock,@FullPallet,@TriggerSrc,'QUEUED',0,@CreatedAt,@ReqId)
             """, task);
         _changed = true;
-        var how = trigger switch { "AUTO" => "자동", "R1" => $"R1 {reqId}", _ => "버튼" };
+        var how = trigger switch { "AUTO" => "자동", "R1" => $"R1 {reqId}", ManualSwap => $"R1 수동 {reqId}", _ => "버튼" };
         TaskEvent(task, null, $"AGV 배차 요청 {task.CmdId} ({how}) 도크 {dock} {task.FullPallet}");
         if (reqId != null) Reply("SWAP_ACK", ("swapId", reqId), ("dock", dock), ("cmdId", task.CmdId), ("fullPallet", task.FullPallet));
         PumpAgv(t);
@@ -546,8 +589,7 @@ public sealed partial class AgvDispatcher
         if (t.Scalar<long?>("SELECT id FROM agv_tasks WHERE status IN @Active LIMIT 1", new { Active }) != null) return;
         var task = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') ORDER BY id LIMIT 1");
         if (task == null) return;
-        var spare = t.One<Pallet>("SELECT * FROM pallets WHERE status='SPARE' AND dock IN @docks ORDER BY updated_at LIMIT 1",
-            new { docks = O.Line.SpareDocks.ToArray() });
+        var spare = AgvSpareInventory.Next(t, O.Line);
         if (spare == null)
         {
             if (task.Status != "WAIT_SPARE")
@@ -557,7 +599,7 @@ public sealed partial class AgvDispatcher
                 RaiseAlarm(t, "AGV_NO_SPARE", "WARN", $"도크 {task.Dock} 교환 대기: 예비 빈 팔레트 없음 → 반출된 팔레트를 비워 반납하세요");
             }
         }
-        else if (DockPermitOn && task.Permit != "GRANTED")
+        else if ((DockPermitOn || task.TriggerSrc == ManualSwap) && task.Permit != "GRANTED")
         {   // 예비 팔레트는 있음 → 도크에 들어가기 전에 R1 허가부터 (허가 동안 R1은 그 구역 로봇 작업을 보류하므로, 예비가 없을 때는 묻지 않음)
             RequestDock(t, task);
             return;
@@ -647,7 +689,7 @@ public sealed partial class AgvDispatcher
         if (task != null && task.Status is "ACKED" or "RUNNING"
             && _resume is { } rw && rw.TaskId == task.Id && task.Permit == "REQUESTED"
             && MqttConnected && rw.Generation == Volatile.Read(ref _resumeGeneration)
-            && (dock == null || dock == task.Dock) && (job == null || job == JobOf(task)))
+            && MatchesDockReply(task, dock, job))
         {   // 작업 중 재개 허가 응답
             if (ResumeStateProblem(task, now) is { } problem)
                 CancelResume(task, rw.Pos, problem);
@@ -669,7 +711,7 @@ public sealed partial class AgvDispatcher
             return;
         }
         if (task == null || task.Status is not ("QUEUED" or "WAIT_SPARE") || task.Permit != "REQUESTED"
-            || (dock != null && dock != task.Dock) || (job != null && job != JobOf(task)) || Paused)
+            || !MatchesDockReply(task, dock, job) || Paused)
         {   // 지난 요청·끝난 작업·다른 도크의 응답, 또는 일시정지 중 (재개 뒤 새로 요청) → 진입하지 않음
             Event("task", ("event", "DOCK_IGNORED"), ("text", $"도크 허가 응답 {rid} 무시 (현재 요청과 다름{(Paused ? " · 일시정지 중" : "")})"));
             t.Commit();
@@ -692,6 +734,17 @@ public sealed partial class AgvDispatcher
         }
         _changed = true;
         t.Commit();
+    }
+
+    private static bool MatchesDockReply(AgvTask task, string? dock, string? job) =>
+        task.TriggerSrc == ManualSwap ? dock == task.Dock && job == JobOf(task)
+            : (dock == null || dock == task.Dock) && (job == null || job == JobOf(task));
+
+    private void HandleSwapFailure(Tx t, AgvTask task)
+    {
+        if (task.TriggerSrc == ManualSwap && task.SparePallet != null)
+            Pause(t, "SWAP_TEST_FAILED"); // 차량 위치와 예비 팔레트 실제 상태가 확인될 때까지 예약을 보존한다.
+        else Unreserve(t, task);
     }
 
     private void Unreserve(Tx t, AgvTask task)
@@ -737,6 +790,12 @@ public sealed partial class AgvDispatcher
             Event("task", ("event", name), ("text", $"AGV {task.CmdId} {name} 무시 (작업 불일치 또는 끝난 작업)"));
             return;
         }
+        if (task.TriggerSrc == ManualSwap && (vJob != JobOf(task) || task.SentAt == null || task.Permit != "GRANTED" ||
+            name == "DONE" && (task.FullRemovedAt == null || task.EmptyPlacedAt == null)))
+        {
+            Event("task", ("event", name), ("text", $"AGV 수동 교환 {task.CmdId} {name} 무시 (작업 번호·도크 허가·배차 또는 팔레트 교환 단계 미확인)"));
+            return;
+        }
         switch (name)
         {
             case "ACK":
@@ -774,7 +833,7 @@ public sealed partial class AgvDispatcher
             case "ERR":
                 var err = Trunc(p.Str("reason") ?? p.Str("error") ?? "ERR", 100);
                 t.Exec("UPDATE agv_tasks SET status='ERR', error=@err, done_at=@now WHERE id=@Id", new { err, now, task.Id });
-                Unreserve(t, task);
+                HandleSwapFailure(t, task);
                 RaiseAlarm(t, "AGV_FAIL", "ALARM", $"AGV 교환 실패 {task.CmdId}: {err} — 팔레트 위치를 확인한 뒤 다시 요청하세요");
                 task.Error = err;
                 Reply("SWAP_ERR", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("reason", SwapErrReason(task)), ("detail", err), ("lastStage", LastStage(task)), ("agvStep", task.Step));
@@ -786,7 +845,7 @@ public sealed partial class AgvDispatcher
         TaskEvent(cur, name, $"AGV {cur.CmdId} {Names.AgvKo.GetValueOrDefault(name, name)}");
     }
 
-    /// <summary>교환 완료: 만재 팔레트 → 반출(SHIPPED), 예비 → 라인 도크(FILLING). 원판 '반출됨'은 MES가 shipped 알림으로 처리</summary>
+    /// <summary>교환 완료: 기존 팔레트 → 반출(SHIPPED), 예비 → 라인 도크(FILLING). 실제 원판은 MES가 shipped 알림으로 처리</summary>
     private void AgvDone(Tx t, AgvTask task, DateTime now)
     {
         t.Exec("UPDATE agv_tasks SET status='DONE', step='DONE', done_at=@now WHERE id=@Id", new { now, task.Id });
@@ -828,7 +887,7 @@ public sealed partial class AgvDispatcher
                     else
                     {
                         t.Exec("UPDATE agv_tasks SET status='ERR', error='ACK 없음 (재전송 후)', done_at=@now WHERE id=@Id", new { now, task.Id });
-                        Unreserve(t, task);
+                        HandleSwapFailure(t, task);
                         RaiseAlarm(t, "AGV_COMM_LOST", "ALARM", $"AGV가 {task.CmdId} 명령에 응답 없음");
                         Reply("SWAP_ERR", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("reason", "AGV_NO_RESPONSE"), ("lastStage", LastStage(task)), ("agvStep", task.Step));
                         PumpAgv(t);

@@ -188,8 +188,11 @@ public sealed class Hold
     public string? ReleaseNote { get; set; }
     public int? DiscNo { get; set; }             // 원판 하나 보류(HOLD_DISC)일 때
     public string? AckResult { get; set; }       // R1 응답: HOLD_APPLIED / IN_MOTION / ALREADY_FINISHED …
+    public string? AckReason { get; set; }
     public string? ReleaseCmdId { get; set; }    // 해제 명령 ID (RELEASE_DISC · RELEASE_FEED)
     public string? ReleaseAck { get; set; }      // 해제 명령에 대한 R1 응답 (DONE …)
+    public string? ReleaseReason { get; set; }
+    public DateTime? ReleaseRequestedAt { get; set; }
     public string? Separation { get; set; }      // 실물 재검: RESERVED(분리 예약) / SEPARATED / FAILED / RECOVER(회수 대상) / RECOVERED
     public string? Location { get; set; }        // 분리된 자리 또는 회수할 위치 (예: "재검 자리", "P1-3", "수거함")
     public DateTime? RecoveredAt { get; set; }

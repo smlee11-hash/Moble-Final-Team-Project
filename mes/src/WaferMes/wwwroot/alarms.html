@@ -41,16 +41,18 @@
 <div class="panel mt"><h3>알람 이력 <span class="right muted">발생 → 확인(누가) → 해제, 지속 시간</span></h3><table id="hist"></table></div>
 <script>
 let ch;
+let awaitingRelease = false;
 async function draw() {
   const [act, hist, holds, k] = await Promise.all([api("/api/alarms?active=1"), api("/api/alarms?limit=200"), api("/api/holds"), api("/api/kpi")]);
   $("#active").innerHTML = act.map((a) => `<div class="alarm-card ${a.level}"><span class="tag ${a.level}">${a.level === "ALARM" ? "■ 알람" : "▲ 경고"}</span>
      <div><b>${esc(a.name)}</b> <span class="code">${a.code} · ${a.source}</span><div class="muted" style="font-size:12px">${a.raised_at.replace("T", " ")} · ${esc(a.equip || "")} ${a.disc != null ? "· " + a.disc + "번" : ""}<br>${esc(a.message || "")}</div></div>
      ${a.code === "SPC_HOLD" ? `<span class="muted" style="font-size:12px">아래 표에서 해제</span>` : a.source === "LINE" ? `<span class="muted" style="font-size:12px">WPF에서 확인</span>` : `<button class="btn" onclick="ack(${a.id})">${a.acked_at ? "다시 확인" : "확인"}</button>`}</div>`).join("") || `<div class="empty">진행 중인 알람 없음 ✓</div>`;
+  awaitingRelease = holds.some((h) => h.rule === "DISC" && !h.released_at && h.release_cmd_id && !h.release_ack && !h.release_unconfirmed);
   $("#holds").innerHTML = `<tr><th>#</th><th>종류</th><th>대상</th><th>내용</th><th>명령 · 라인 응답</th><th>발생</th><th>해제</th><th></th></tr>` + (holds.map((h) =>
-    `<tr><td>${h.id}</td><td>${h.rule === "DISC" ? "원판 보류" : `SPC <span class="mono muted">${esc(h.rule)}</span>`}</td><td>${h.rule === "DISC" ? `<a href="/trace?disc=${h.disc_no}">${h.disc_no}번</a>` : esc(h.die || "")}</td><td>${esc(h.detail)}</td>
-     <td class="mono">${h.cmd_id || "–"}<div class="muted">${esc(ACK_KO(h.ack_result))}</div></td><td class="mono">${hms(h.triggered_at)}</td>
-     <td>${h.released_at ? `${hms(h.released_at)} · ${esc(h.released_by)}<div class="muted">${esc(h.release_note || "")}${REL_KO(h)}</div>` : '<span class="tag ALARM">보류 중</span>'}${SEP_KO(h)}</td>
-     <td>${h.released_at ? "" : (h.separation === "SEPARATED" || (h.separation === "RECOVER" && h.location)) ? `<button class="btn primary" onclick="recover(${h.id})">회수 완료</button>` : `<button class="btn primary" onclick="rel(${h.id})">보류 해제</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">보류 기록 없음</td></tr>`);
+    `<tr><td>${h.id}</td><td>${h.rule === "DISC" ? "원판 보류" : `SPC <span class="mono muted">${esc(h.rule)}</span>`}</td><td>${h.rule === "DISC" ? `<a href="/trace?disc=${h.disc_no}${h.pass_id ? `&pass_id=${h.pass_id}` : ""}">${h.disc_no}번</a>` : esc(h.die || "")}</td><td>${esc(h.detail)}</td>
+     <td class="mono">${h.cmd_id || "–"}<div class="muted">${esc(ACK_KO(h.ack_result))}${h.ack_reason ? `<br>${esc(h.ack_reason)}` : ""}</div></td><td class="mono">${hms(h.triggered_at)}</td>
+     <td>${h.released_at ? `${hms(h.released_at)} · ${esc(h.released_by)}<div class="muted">${esc(h.release_note || "")}</div>` : '<span class="tag ALARM">보류 중</span>'}${REL_KO(h)}${SEP_KO(h)}</td>
+     <td>${holdAction(h)}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">보류 기록 없음</td></tr>`);
   $("#hist").innerHTML = `<tr><th>발생</th><th>수준</th><th>코드</th><th>이름</th><th>출처</th><th>설비</th><th>원판</th><th>확인</th><th>해제</th><th>지속</th></tr>` + hist.map((a) =>
     `<tr><td class="mono">${a.raised_at.replace("T", " ")}</td><td><span class="tag ${a.level}">${a.level}</span></td><td class="mono">${a.code}</td><td>${esc(a.name)}</td><td>${a.source}</td><td>${esc(a.equip || "")}</td>
      <td>${a.disc ?? ""}</td><td>${a.acked_at ? hms(a.acked_at) + " · " + esc(a.acked_by || "") : "–"}</td><td>${a.cleared_at ? hms(a.cleared_at) : '<span class="tag ALARM">진행 중</span>'}</td><td>${dur(a.duration_s)}</td></tr>`).join("");
@@ -65,9 +67,10 @@ async function ack(id) { const r = await post(`/api/alarms/${id}/ack`, { by: pro
 function ACK_KO(a) {
   if (!a) return "응답 대기";
   const [r, step] = a.split(":");
-  return ({ HOLD_APPLIED: "적용됨", DONE: "적용됨", IN_MOTION: "이송 중 · 분리 예약", ALREADY_FINISHED: "이미 처리된 원판 → 회수 대상" }[r] || r) + (step ? ` (${step})` : "");
+  const position = ({ PICKUP: "픽업 받침", AUX_ENTRY: "보조 벨트 투입부", MARK: "마킹 위치", DESTINATION: "적재·배출 위치" })[step] || step;
+  return ({ HOLD_APPLIED: "제자리 보류", DONE: "적용됨", IN_MOTION: "정지·위치 확인 중", ALREADY_FINISHED: "접수 후 기존 이송 완료", ERR: "요청 거절" }[r] || r) + (position ? ` (${position})` : "");
 }
-// 실물 재검 (R1 역할 분담 v2 4절): 분리 예약 → 분리 완료/불가, 이미 끝난 원판은 회수 대상
+// 과거 별도 분리 기록과 최종 위치에서 회수할 대상.
 function SEP_KO(h) {
   const s = { RESERVED: ["WARN", "분리 예약"], SEPARATED: ["OK", "분리 완료"], FAILED: ["WARN", "분리 불가 → 최종 위치 확인되면 회수"], RECOVER: ["ALARM", "회수 대상"], RECOVERED: ["s", "회수 완료"] }[h.separation];
   if (!s) return "";
@@ -76,12 +79,20 @@ function SEP_KO(h) {
 function REL_KO(h) {
   if (!h.release_cmd_id) return "";
   const r = h.release_ack;
-  return ` · ${h.release_cmd_id} ${!r ? "라인 응답 대기" : r === "DONE" ? "해제됨(라인 확인)" : esc(r)}`;
+  const label = r === "DONE" ? "해제됨(라인 확인)" : r === "ERR" ? "해제 거절" : h.release_unconfirmed ? "해제 결과 미확인" : "해제 응답 대기";
+  return `<div class="muted">${esc(h.release_cmd_id)} · ${label}${h.release_reason ? " · " + esc(h.release_reason) : ""}</div>`;
+}
+function holdAction(h) {
+  if (h.released_at) return "";
+  if (h.separation === "SEPARATED" || (h.separation === "RECOVER" && h.location)) return `<button class="btn primary" onclick="recover(${h.id})">회수 완료</button>`;
+  if (h.separation === "FAILED" || (h.release_cmd_id && !h.release_ack && !h.release_unconfirmed)) return "";
+  return `<button class="btn primary" onclick="rel(${h.id})">${h.release_unconfirmed ? "해제 결과 재확인" : "보류 해제"}</button>`;
 }
 async function recover(id) { const note = prompt("회수 메모 (어디로 가져갔는지 등)", "회수 완료"); if (note === null) return; const r = await post(`/api/holds/${id}/recovered`, { by: prompt("회수한 사람", "작업자") || "web", note }); toast(r.msg); draw(); }
 async function rel(id) { const note = prompt("보류 해제 사유"); if (note === null) return; const r = await post(`/api/holds/${id}/release`, { by: "web", note }); toast(r.msg); draw(); }
 Chart.defaults.color = "#637487"; Chart.defaults.borderColor = "#e8edf2";
 window.onLive = (m) => { if (["alarm", "hold"].includes(m.type)) draw(); };
+setInterval(() => { if (awaitingRelease) draw(); }, 5000);
 draw();
 </script>
 </main>

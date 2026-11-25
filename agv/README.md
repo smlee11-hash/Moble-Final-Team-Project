@@ -13,7 +13,7 @@
 | `run_agv.sh` | Pi에서 실행: 와이파이 절전 끄기 → 예전 프로그램 종료 → 새로 실행 |
 | `AGV_START.bat` / `agv_start.ps1` | PC에서 한 번에: AGV 찾기 → 프로그램 보내기 → 실행 → 조종 화면 열기 |
 | `docs/작업_테이프_배치.png` | 테이프 배치 초안 |
-| `dispatcher/` | **AGV 배차 프로그램** (C#, PC에서 실행). R1 교체 요청(`SWAP_REQUEST`) → 대기열·예비 팔레트 확인 → R1 도크 사용 허가 → `agv/cmd` SWAP, ACK 재전송·시간 초과, 일시정지·재개. MES와 같은 DB 사용 |
+| `dispatcher/` | **AGV 배차 프로그램** (C#, PC에서 실행). R1 교체 요청(`SWAP_REQUEST`·`SWAP_TEST`) → 대기열·예비 팔레트 확인 → R1 도크 사용 허가 → `agv/cmd` SWAP, ACK 재전송·시간 초과, 일시정지·재개. MES와 같은 DB 사용 |
 
 ## 실행 방법
 
@@ -26,7 +26,8 @@
 R1 「역할 분담 v2 연동 협의안」(2026-11-18) 3절: MES 웹을 다시 켜도 AGV 작업이 끊기지 않도록 배차를 MES 밖으로 뺐습니다.
 
 - 실행: `dispatcher/run_dispatcher.bat` (MES와 같은 PC, 창을 켜 둠). 설정은 `dispatcher/dispatcher.json` — DB·브로커가 MES `appsettings.json`과 같아야 함
-- 받는 것: `line/mes/cmd`의 `SWAP_REQUEST`·`SWAP_STATUS?`, `line/agv/dock/reply`의 `DOCK_ACCESS_RESULT` (R1. 교체는 기존 토픽 유지 — R1 회신 2026-11-19. `line/agv/cmd`·`line/req`도 받음), `agv/dispatch/cmd` (MES 웹·WPF: `DISPATCH`[시험 설정에서만]·`RETURN_PALLET`·`PAUSE`·`RESUME`·`STATUS?`), `agv/event`·`agv/state` (AGV)
+- 받는 것: `line/mes/cmd`의 `SWAP_REQUEST`·`SWAP_TEST`·`SWAP_STATUS?`, `line/agv/dock/reply`의 `DOCK_ACCESS_RESULT` (R1. 자동 교체와 조회는 `line/agv/cmd`·`line/req`도 받음), `agv/dispatch/cmd` (MES 웹·WPF: `DISPATCH`[시험 설정에서만]·`RETURN_PALLET`·`PAUSE`·`RESUME`·`STATUS?`), `agv/event`·`agv/state` (AGV)
+- 만재 전 수동 교환은 `line/mes/cmd`의 `SWAP_TEST`를 사용합니다. R1 도크 허가가 필요하며, 기존 팔레트의 실제 적재량을 보존합니다. WPF에서 실제 장비까지의 연동 조건은 [수동 점검 R6 회신](../docs/협의/2026-11-24_수동점검/회신_R6.md)을 확인합니다.
 - 보내는 것: `mes/line/reply` (R1에 `SWAP_ACK/PROGRESS/DONE/ERR`, `agv/line/reply`에도 같이), `agv/line/dock/request` (R1에 `DOCK_ACCESS_REQUEST`), `agv/cmd` (AGV), `agv/dispatch/reply`·`agv/dispatch/event` (MES·WPF), `agv/dispatch/state` (유지, 5초마다 · 꺼지면 `online:false`)
 - 안전 (R7 PR #24 검토 2026-11-19): 일시정지 중에는 AGV에 명령을 보내지 않음(새 작업·재전송·도크 허가 요청). 다시 켰을 때나 브로커에 다시 붙었을 때 끝나지 않은 작업이 있으면 **일시정지로 시작** → 차량·팔레트를 확인하고 WPF에서 [재개]. 끊기기 직전 발행 대기열에 남은 SWAP도 재개 전에는 버리고, 재개 뒤 같은 번호로 다시 보냄
 - 작업 중 재개 (R1 2026-11-20): 작업자가 도크 안/밖을 고르고, 차량 `agv/state`(`jobId`·30초 이내·`lastStep`)가 기록과 맞으면 R1에 재개 허가(`resume:true`) → 허가 뒤 `agv/cmd` `RESUME`. 빈 팔레트를 놓은 뒤 20초(`ExitTimeoutS`) 안에 이탈선 `DONE`이 없으면 R1에 `DELAYED`(`AGV_EXIT_TIMEOUT`)

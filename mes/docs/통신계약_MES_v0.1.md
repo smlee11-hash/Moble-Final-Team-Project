@@ -22,8 +22,9 @@
 | `agv/dispatch/reply` | 배차 프로그램 → 요청한 쪽 | | `{"cmdId","ok","msg"}` (미정 / 담당 R6·R7 확인) |
 | `agv/dispatch/event` | 배차 프로그램 → MES | | 작업 진행·반출·알람 알림 → MES가 화면·원판 상태 갱신 |
 | `agv/dispatch/state` | 배차 프로그램 → 모두 | ✓ | `online`·`agv_state`·`paused`·`pause_reason`·대기 수, 5초마다 · Last Will `online:false` |
-| `line/mes/cmd` | R1 → 배차 프로그램 | | `SWAP_REQUEST`·`SWAP_STATUS?` (R1 회신 2026-11-19: 기존 교체 토픽 유지. `line/agv/cmd`도 받음) |
+| `line/mes/cmd` | R1 → 배차 프로그램·MES | | 배차 프로그램은 `SWAP_REQUEST`·`SWAP_STATUS?` 및 [수동 교환 `SWAP_TEST`](../../docs/협의/2026-11-24_수동점검/회신_R6.md), MES는 `STATE?` 처리 |
 | `mes/line/reply` | 배차 프로그램 → R1 | | `SWAP_ACK`·`SWAP_PROGRESS`·`SWAP_DONE`·`SWAP_ERR` (`agv/line/reply`에도 같이) |
+| `mes/line/reply` | MES → R1 | | `STATE`에 같은 `cmdId`, `mesOnline`, `dbWritable`, `agvState`, 가용 예비 팔레트 수 `spare` |
 | `agv/line/dock/request` | 배차 프로그램 → R1 | | `DOCK_ACCESS_REQUEST` 도크 사용 허가 요청 |
 | `line/agv/dock/reply` | R1 → 배차 프로그램 | | `DOCK_ACCESS_RESULT` (`granted`, 거절 시 `reason`) |
 | `line/mes/lot/activate` | R1 → MES | | `ACTIVATE_LOT` 로트 활성화 요청 (R1 회신안 2026-11-18. 옮기는 동안 `line/mes/cmd`의 `LOT_ACTIVATE`도 받음) |
@@ -36,6 +37,8 @@
 | `mes/status` | MES → 모두 | ✓ | `online/offline` (Last Will) |
 
 `{설비}` 이름 약속: `line`(전체 운전 모드) · `feeder` · `inspect` · `gate` · `robot` · `marking` · `operator`(WPF 버튼)
+
+`STATE?` 응답의 `spare`는 지정 예비 위치에 있으며 빈 상태이고 배정·예약·이송 중이 아닌 팔레트 수입니다. 가용 팔레트가 없으면 `0`, 재고 조회 실패 시 `null`입니다. MES 상태 응답과 배차 대상 선택에 같은 기준을 씁니다.
 
 ## 2. 라인 → MES 이벤트 (`line/{설비}/event`)
 
