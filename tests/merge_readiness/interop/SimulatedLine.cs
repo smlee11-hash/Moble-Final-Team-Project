@@ -34,6 +34,14 @@ internal sealed class SimulatedLine : IAsyncDisposable
     private Db? database;
     private MesService? mes;
     private int cam1Pass;
+    private bool holdMesInbox;
+    private readonly Queue<(string Topic, JsonElement Body)> mesInbox = new();
+
+    /// <summary>시험 중 본 모든 메시지(순서대로). 특정 시점 전에 어떤 명령이 나갔는지 확인할 때 쓴다.</summary>
+    public List<(string Topic, JsonElement Body)> Seen { get; } = new();
+
+    /// <summary>마지막으로 받은 line/state의 run 값.</summary>
+    public string? LastRun { get; private set; }
 
     public async Task StartAsync()
     {
@@ -71,10 +79,38 @@ internal sealed class SimulatedLine : IAsyncDisposable
 
         StartLineController(port);
         await WaitAsync("line/equip/marking", body => body.Text("sub") == "마킹 대기");
-        await SendAsync("line/cmd", new { cmdId = "interop-run", cmd = "RUN", user = "interop", ts = DateTimeOffset.UtcNow });
-        var response = await WaitAsync("line/cmd/ack", body => body.Text("cmdId") == "interop-run" && body.Text("status") != "ACK");
-        Assert.True(response.Text("status") == "DONE", response.GetRawText());
+        await RunAsync("interop-run");
         await WaitAsync("line/mes/event", body => body.Text("event") == "EXIT_IR");
+    }
+
+    /// <summary>WPF와 같은 line/cmd RUN을 보내고 DONE을 기다린다.</summary>
+    public async Task RunAsync(string cmdId)
+    {
+        await SendAsync("line/cmd", new { cmdId, cmd = "RUN", user = "interop", ts = DateTimeOffset.UtcNow });
+        var response = await WaitAsync("line/cmd/ack", body => body.Text("cmdId") == cmdId && body.Text("status") != "ACK");
+        Assert.True(response.Text("status") == "DONE", response.GetRawText());
+    }
+
+    /// <summary>R1→MES 메시지를 MES에 넘기지 않고 쌓아 둔다. MES 접수와 R1 도착 사이에 처리가 끝나는 경우를 만든다.</summary>
+    public void HoldMesInbox() => holdMesInbox = true;
+
+    /// <summary>쌓아 둔 R1→MES 메시지를 받은 순서대로 MES에 넘긴다.</summary>
+    public async Task DeliverMesInboxAsync()
+    {
+        holdMesInbox = false;
+        while (mesInbox.TryDequeue(out var message))
+        {
+            await mes!.HandleAsync(message.Topic, message.Body.GetRawText());
+            await FlushMesAsync();
+        }
+    }
+
+    /// <summary>MES가 화면에서 선택한 원판 번호로 새 재검을 요청한다. 거절이면 null.</summary>
+    public async Task<string?> TryRequestHoldAsync()
+    {
+        var result = await mes!.HoldDiscAsync(Disc, "interop", "확인 필요");
+        await FlushMesAsync();
+        return result.Ok ? CurrentHold().CmdId : null;
     }
 
     public async Task InspectDiscAsync()
@@ -115,7 +151,19 @@ internal sealed class SimulatedLine : IAsyncDisposable
     public Hold CurrentHold()
     {
         using var transaction = database!.Begin();
-        return transaction.One<Hold>("SELECT * FROM holds WHERE disc_no = @discNo", new { discNo = Disc })!;
+        return transaction.One<Hold>("SELECT * FROM holds WHERE disc_no = @discNo ORDER BY id DESC LIMIT 1", new { discNo = Disc })!;
+    }
+
+    public long HoldCount()
+    {
+        using var transaction = database!.Begin();
+        return transaction.Scalar<long>("SELECT COUNT(*) FROM holds WHERE disc_no = @discNo", new { discNo = Disc });
+    }
+
+    public WaferMes.Data.Disc CurrentDisc()
+    {
+        using var transaction = database!.Begin();
+        return transaction.One<WaferMes.Data.Disc>("SELECT * FROM discs WHERE disc_no = @discNo ORDER BY id DESC LIMIT 1", new { discNo = Disc })!;
     }
 
     public Task SendAsync(string topic, object body, bool retain = false) =>
@@ -131,6 +179,9 @@ internal sealed class SimulatedLine : IAsyncDisposable
             while (true)
             {
                 var message = await received.Reader.ReadAsync(timeout.Token);
+                Seen.Add(message);
+                if (message.Topic == "line/state" && message.Body.Text("run") is { } run)
+                    LastRun = run;
                 await RespondAsync(message.Topic, message.Body);
                 if (matches(message.Topic, message.Body))
                     return message.Body;
@@ -148,6 +199,11 @@ internal sealed class SimulatedLine : IAsyncDisposable
     {
         if (topic is "line/mes/event" or "line/mes/cmd" or "line/mes/cmd/result")
         {
+            if (holdMesInbox)
+            {
+                mesInbox.Enqueue((topic, body));
+                return;
+            }
             await mes!.HandleAsync(topic, body.GetRawText());
             await FlushMesAsync();
         }
