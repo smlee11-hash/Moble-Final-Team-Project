@@ -50,3 +50,10 @@ public sealed record KpiReport(
     IReadOnlyList<EquipTime> EquipTimes, double EquipWindowSec, bool EquipWholeLot,
     IReadOnlyList<SpcRecord> Spc,
     KpiExtra? Extra = null);
+
+/// <summary>
+/// ① 운전 화면 KPI 칸 (이번 로트). R1 line/counters에 없는 값만 MES에서 (R1-09: 로트 통계는 R6 MES HTTP).
+/// 진짜: GET /api/kpi (lot 생략 = 진행 중 로트) 한 번 — yield·uph·oee.oee. 가짜: FakeMesClient가 계산.
+/// LotKey가 null이면 진행 중 로트 없음. 각 값이 null이면 MES가 안 줌(원판 0장 등) → 화면 "미확인".
+/// </summary>
+public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, double? ThroughputPerMin, double? OeePct);

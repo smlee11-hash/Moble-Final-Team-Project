@@ -20,5 +20,8 @@ public sealed class MesOptions
     /// <summary>MES 상태(/api/health) 확인 간격. 새 기록이 있으면 보고 있는 화면을 다시 조회.</summary>
     public double PollSec { get; set; } = 5;
 
+    /// <summary>① 운전 화면 KPI(수율·처리량·OEE) 조회 간격. 실패·Mes:TimeoutSec 넘김은 "미확인".</summary>
+    public double KpiPollSec { get; set; } = 5;
+
     public bool IsHttp => string.Equals(Mode, "http", StringComparison.OrdinalIgnoreCase);
 }

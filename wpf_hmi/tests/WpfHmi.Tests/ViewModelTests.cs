@@ -142,8 +142,8 @@ public class MainViewModelTests
         var v = rig.Main.Kpis.ToDictionary(k => k.Label, k => k.Value);
         Assert.Equal("42", v["투입"]);
         Assert.Equal("9", v["NG"]);
-        Assert.Equal("77.5", v["수율"]);
-        Assert.Equal("2.7", v["처리량"]);
+        Assert.Equal(DisplayText.UnknownText, v["수율"]);    // 수율·처리량·OEE는 MES HTTP만 (counters 값 안 씀, LiveKpiTests)
+        Assert.Equal(DisplayText.UnknownText, v["처리량"]);
         Assert.Equal("01:15", v["가동 시간"]);
         Assert.Equal(Tone.Alarm, rig.Main.Kpis.Single(k => k.Label == "NG").Tone);
         Assert.Equal(Tone.Neutral, rig.Main.Kpis.Single(k => k.Label == "OK").Tone);

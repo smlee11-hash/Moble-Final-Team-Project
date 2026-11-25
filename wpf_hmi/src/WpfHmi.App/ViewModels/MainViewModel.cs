@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
+using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
 using WpfHmi.Core.Store;
@@ -19,8 +20,10 @@ public sealed partial class MainViewModel : PageViewModel
     private readonly WaferViewModel? _wafer;
 
     public MainViewModel(LineStore store, CommandService commands, IDialogService dialog, WaferViewModel? wafer = null,
-        StartLotService? startLot = null, IOptions<LineOptions>? lineOptions = null) : base("운전")
+        StartLotService? startLot = null, IOptions<LineOptions>? lineOptions = null, LiveKpiService? liveKpi = null) : base("운전")
     {
+        _liveKpi = liveKpi;
+        if (_liveKpi is not null) _liveKpi.Changed += UpdateLiveKpi;
         R1Status = new R1StatusPanel(store, lineOptions?.Value.R1StateV2 == true);
         _wafer = wafer;
         _startLot = startLot;
@@ -47,6 +50,7 @@ public sealed partial class MainViewModel : PageViewModel
         UpdateBelt();
         if (_store.Equip.TryGetValue("feeder", out var feeder)) feeder.PropertyChanged += (_, _) => UpdateMagazine();
         UpdateMagazine();
+        UpdateLiveKpi();
         EventsView = new ListCollectionView(_store.Events) { Filter = o => !OnlyAlarms || o is EventRow { Tone: not Tone.Neutral } };
     }
 
@@ -64,6 +68,14 @@ public sealed partial class MainViewModel : PageViewModel
     private readonly KpiTile _input = new("투입"), _ok = new("OK"), _ng = new("NG"), _unknown = new("판정 불가"),
         _yield = new("수율", "%"), _tput = new("처리량", "장/분"), _oee = new("OEE", "%"), _uptime = new("가동 시간");
     public IReadOnlyList<KpiTile> Kpis { get; }
+
+    /// <summary>수율·처리량·OEE의 출처·마지막 갱신 (MES HTTP). 조회 실패면 경고 색.</summary>
+    [ObservableProperty] private string _kpiNote = "";
+    [ObservableProperty] private Tone _kpiNoteTone = Tone.Neutral;
+
+    private readonly LiveKpiService? _liveKpi;
+    private string? _kpiLot;
+    private bool _kpiLotSeen;
 
     // ---------- 상태도 ----------
     [ObservableProperty] private IReadOnlyList<DiscDot> _discDots = [];
@@ -247,6 +259,9 @@ public sealed partial class MainViewModel : PageViewModel
         var s = _store.State;
         if (s is null) return;
         _uptime.Value = FormatUptime(s.UptimeSec);
+        var lot = LineStateInfo.LotOrNull(s.Lot);
+        if (_kpiLotSeen && lot != _kpiLot) _liveKpi?.LotChanged();   // 로트 바뀜(없음 포함) → 앞 로트 KPI를 바로 지우고 다시 조회
+        (_kpiLot, _kpiLotSeen) = (lot, true);
         UpdateMagazine();
         StartRunCommand.NotifyCanExecuteChanged();
         PauseCommand.NotifyCanExecuteChanged();
@@ -279,8 +294,8 @@ public sealed partial class MainViewModel : PageViewModel
     }
 
     /// <summary>
-    /// 지표 8칸. R1 line/counters는 input·ok·ng·unknown만 보냄 (R1-09) → 본문에 없는 값(수율·처리량·OEE)은 0이 아니라 "미확인".
-    /// 로트 통계는 ⑤ 통계(MES HTTP)가 기준.
+    /// 지표 8칸 중 투입·OK·NG·판정 불가 = R1 line/counters 그대로 (R1-09). 수율·처리량·OEE는 <see cref="UpdateLiveKpi"/> (MES HTTP).
+    /// 본문에 없는 값은 0이 아니라 "미확인".
     /// </summary>
     private void UpdateCounters()
     {
@@ -293,9 +308,31 @@ public sealed partial class MainViewModel : PageViewModel
         _ng.Value = N(c.Ng);
         _ng.Tone = c.Ng > 0 ? Tone.Alarm : Tone.Neutral;
         _unknown.Value = N(c.Unknown);
-        _yield.Value = D(c.YieldPct, "0.0");
-        _tput.Value = D(c.ThroughputPerMin, "0.0");
-        _oee.Value = D(c.OeePct, "0");
+    }
+
+    /// <summary>
+    /// 수율·처리량·OEE = MES HTTP 이번 로트 (R1-09, Mes:KpiPollSec마다). line/counters의 같은 이름 값은 쓰지 않는다.
+    /// 아직 못 받음·실패·시간 초과·로트 바뀐 직후·MES가 값을 안 줌 → "미확인" (0 아님). 아래 줄에 마지막 갱신 시각.
+    /// </summary>
+    private void UpdateLiveKpi()
+    {
+        var k = _liveKpi?.Current;
+        static string D(double? v, string f) => v?.ToString(f) ?? DisplayText.UnknownText;
+        _yield.Value = D(k?.YieldPct, "0.0");
+        _tput.Value = D(k?.ThroughputPerMin, "0.0");
+        _oee.Value = D(k?.OeePct, "0");
+        (KpiNote, KpiNoteTone) = KpiNoteText(_liveKpi is not null, k, _liveKpi?.UpdatedAt);
+    }
+
+    /// <summary>KPI 출처 줄 문구.</summary>
+    public static (string Text, Tone Tone) KpiNoteText(bool enabled, LiveKpi? k, DateTime? updatedAt)
+    {
+        if (!enabled) return ("수율·처리량·OEE: MES 조회 없음", Tone.Neutral);
+        var at = updatedAt is DateTime t ? $"마지막 갱신 {t:HH:mm:ss}" : "갱신 기록 없음";
+        if (k is null) return (updatedAt is null ? "수율·처리량·OEE (MES): 조회 중 · 갱신 기록 없음" : $"수율·처리량·OEE (MES): 미확인 · {at}",
+            updatedAt is null ? Tone.Neutral : Tone.Warn);
+        if (k.LotKey is null) return ($"수율·처리량·OEE (MES): 진행 중 로트 없음 · {at}", Tone.Neutral);
+        return ($"수율·처리량·OEE (MES, 로트 {k.LotNo}) · {at}", Tone.Neutral);
     }
 
     /// <summary>상태도 원판 (R1-09): 받은 목록 그대로 (빈 배열이면 비움). result 생략 = 결과 미정.</summary>

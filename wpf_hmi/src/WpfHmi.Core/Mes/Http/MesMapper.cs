@@ -144,6 +144,18 @@ public static class MesMapper
     /// - 구간 수율: series 칸마다 OK ÷ (OK+NG+UNKNOWN), 원판이 없는 칸은 뺌
     /// - SPC: holds 중 이 로트 기간에 걸린 것 (MES holds는 로트 구분이 없음) + 알람 SPC_WARN 수
     /// </summary>
+    /// <summary>
+    /// ① 운전 화면 KPI. yield·oee.oee는 0~1 → %, uph(장/시간) → 장/분. lot이 없으면(진행 중 로트 없음) 모두 null.
+    /// 값이 없으면 0이 아니라 null (화면 "미확인").
+    /// </summary>
+    public static LiveKpi LiveKpi(MesKpi k)
+    {
+        if (k.Lot is null) return new LiveKpi(null, null, null, null, null);
+        static double? Pct(double? v) => v is double x ? Math.Round(x * 100, 1) : null;
+        return new LiveKpi(k.Lot.Id.ToString(), k.Lot.LotNo, Pct(k.Yield),
+            k.Uph is double uph ? Math.Round(uph / 60, 1) : null, Pct(k.Oee?.Oee));
+    }
+
     public static KpiReport Kpi(MesKpi k, IReadOnlyList<MesHold> holds, LotSummary? lot)
     {
         var c = k.Counts ?? new MesKpiCounts();
