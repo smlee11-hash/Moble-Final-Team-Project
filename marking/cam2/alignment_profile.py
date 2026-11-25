@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from r5.plotter import MAX_XY_FEED_MM_MIN, MIN_XY_FEED_MM_MIN
+
 
 def vector(values, size):
     if (not isinstance(values, list) or len(values) != size or
@@ -48,7 +50,8 @@ class AlignmentProfile:
             vector(profile.park, 2)
             vector(profile.wco, 3)
             vector([profile.up, profile.down], 2)
-            if abs(profile.up - profile.down) < .05 or type(profile.feed) is not int or not 30 <= profile.feed <= 300:
+            if (abs(profile.up - profile.down) < .05 or type(profile.feed) is not int
+                    or not MIN_XY_FEED_MM_MIN <= profile.feed <= MAX_XY_FEED_MM_MIN):
                 raise ValueError('저장한 Z 높이 또는 이동 속도가 올바르지 않습니다.')
             return profile
         except FileNotFoundError:

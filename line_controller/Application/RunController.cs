@@ -10,7 +10,8 @@ internal sealed class RunController(IMainBelt mainBelt)
 
     // 기본 RUN 시험의 상태다. 프로그램 경과 시간은 MQTT 발행 때 공통 시계에서 채운다.
     public LineStateInfo State => new(
-        _running ? RunState.Running : RunState.Idle, ControlMode.Auto, "기본", 1, "LOT-01", 0, RunHold: false);
+        _running ? RunState.Running : RunState.Idle, ControlMode.Auto, "기본", 1, "LOT-01", 0, RunHold: false,
+        StartLotAllowed: false, StartLotBlockReason: "통합 실행 모드에서 착수할 수 있습니다.");
 
     public CommandAck? PreviousReply(string cmdId) =>
         _pendingStart == cmdId ? new(cmdId, AckStatus.Ack) : _results.GetValueOrDefault(cmdId);

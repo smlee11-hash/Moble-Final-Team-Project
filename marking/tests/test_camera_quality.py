@@ -81,6 +81,40 @@ class CameraQualityTests(unittest.TestCase):
             finally:camera.close()
         self.assertTrue(driver.released)
 
+    def test_manual_focus_is_requested_before_the_first_frame(self):
+        driver = Driver(api=cv2.CAP_DSHOW)
+        camera = Camera()
+        first_read = driver.read
+
+        def read_after_focus():
+            self.assertIn((cv2.CAP_PROP_AUTOFOCUS, 0), driver.calls)
+            self.assertIn((cv2.CAP_PROP_FOCUS, 33), driver.calls)
+            return first_read()
+
+        with patch('r5.camera.cv2.VideoCapture', return_value=driver), patch.object(driver, 'read', read_after_focus):
+            cap, _, metadata = camera._open(0, 1920, 1080, 'DSHOW', 'MJPG', False, 30, focus=33)
+        self.addCleanup(cap.release)
+        self.assertEqual(metadata['startup_settings']['focus']['requested'], 33)
+        self.assertFalse(metadata['startup_settings']['focus']['accepted'])
+
+    def test_selected_exposure_is_applied_and_auto_is_restored_on_close(self):
+        driver = Driver(api=cv2.CAP_DSHOW)
+        camera = Camera()
+        with patch('r5.camera.cv2.VideoCapture', return_value=driver):
+            try:
+                camera.start(False, exposure=-7)
+                deadline = time.monotonic() + 3
+                while not camera.details() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                exposure = camera.details()['startup_settings']['exposure']
+                self.assertEqual(exposure, {'requested': -7, 'accepted': True, 'read': -7})
+                self.assertIsNotNone(camera.snapshot(False)[0])
+            finally:
+                camera.close()
+        self.assertIn((cv2.CAP_PROP_EXPOSURE, -7), driver.calls)
+        self.assertEqual(driver.calls[-1], (cv2.CAP_PROP_AUTO_EXPOSURE, 1))
+        self.assertTrue(driver.released)
+
     def test_codec_is_reasserted_after_fps_to_prevent_yuy2_reset(self):
         driver=Driver();camera=Camera()
         with patch('r5.camera.cv2.VideoCapture',return_value=driver):

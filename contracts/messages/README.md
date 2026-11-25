@@ -1,6 +1,6 @@
 # 메시지 명세·예제
 
-> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-11-23
+> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-11-24
 
 ## R1 ↔ R7 MQTT
 
@@ -9,11 +9,11 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 | 토픽 | 방향 | 유지 | 본문 |
 |---|---|---|---|
 | `line/cmd` | WPF → R1 | 끔 | `cmdId`, `ts`, `user`, `cmd`, 선택 `args` |
-| `line/cmd/ack` | R1 → WPF | 끔 | 같은 `cmdId`, `status`(ACK·DONE·ERR), 선택 `reason` |
-| `line/state` | R1 → WPF | 켬 | `run`, `mode`, `recipe`, 정수 `recipeVersion`, 현재 로트 `lot`, 대기 로트 `nextLot`, 숫자 `uptimeSec` |
+| `line/cmd/ack` | R1 → WPF | 끔 | 같은 `cmdId`, `status`(ACK·DONE·ERR), 선택 `reason`·`result` |
+| `line/state` | R1 → WPF | 켬 | `run`, `mode`, `recipe`, 정수 `recipeVersion`, 현재 로트 `lot`, 대기 로트 `nextLot`, 숫자 `uptimeSec`, 불리언 `startLotAllowed`, 선택 `startLotBlockReason` |
 | `line/link` | R1 → WPF | 켬 | 배열. `device`, `owner`, `address`, 불리언 `connected`, 선택 정수 `latencyMs`·시각 `lastSeen` |
 | `line/cmd/result/get` | WPF → R1 | 끔 | 조회할 `cmdId` |
-| `line/cmd/result` | R1 → WPF | 끔 | `cmdId`, 불리언 `found`, 기록이 있으면 `status`와 선택 `reason` |
+| `line/cmd/result` | R1 → WPF | 끔 | `cmdId`, 불리언 `found`, 기록이 있으면 `status`와 선택 `reason`·`result` |
 | `line/equip/{설비}` | R1 → WPF | 켬 | `state`(RUN·IDLE·WARN·DOWN), 설명 `sub` |
 | `line/alarm` | R1 → WPF | 켬 | 활성 알람 배열. 알람 없으면 `[]` |
 | `line/event` | R1 → WPF | 끔 | 숫자 `id`, `ts`, `type`과 이벤트별 필드 |
@@ -24,7 +24,9 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 
 `line/state.lot`과 `nextLot`은 각각 현재 로트와 대기 로트 번호이며 자료형은 문자열 또는 null입니다. WPF는 null이나 미포함을 로트 없음으로 표시합니다. 현재 R1이 활성 로트가 없을 때 보내는 빈 문자열도 같은 상태로 해석합니다. `recipe`와 `recipeVersion`은 현재 로트 기준입니다.
 
-WPF는 라인이 비고 정지한 `IDLE`에서 대상 번호를 `args.lotNo` 문자열로 넣어 `START_LOT`를 요청합니다. R1은 같은 `cmdId`로 접수 `ACK`, 착수 완료 `DONE` 또는 사유가 있는 `ERR`를 답합니다. WPF는 같은 요청의 `DONE`과 `line/state.lot`의 대상 로트가 모두 일치하면 운전 시작 버튼을 활성화합니다. 두 메시지의 도착 순서는 무관합니다. 착수 완료 후 작업자는 별도로 `RUN`을 요청합니다.
+R1은 최신 상태의 `startLotAllowed`로 [착수] 버튼을 열 수 있는지 알립니다. `false`면 `startLotBlockReason`을 표시합니다. 이전 R1에서 필드를 보내지 않거나 R1 연결·최신 상태를 확인하기 어려우면 화면에서 착수 가능 여부를 미확인으로 표시합니다. WPF는 R1 연결, 유효한 `nextLot`, 이전 착수 응답 대기 여부도 확인합니다. 이 값은 [운전 시작]의 `runHold`와 별개입니다. R1은 요청 시 대기 로트와 장비 상태를 다시 대조합니다. [상태 예제](r1-r7-mqtt-examples.json)의 `lotPending`과 `startLotBlockedState`를 확인합니다.
+
+WPF는 라인이 비고 정지한 `IDLE`에서 대상 번호를 `args.lotNo` 문자열로 넣어 `START_LOT`를 요청합니다. R1은 같은 `cmdId`로 접수 `ACK`, 착수 완료 `DONE` 또는 사유가 있는 `ERR`를 답합니다. WPF는 같은 요청의 `DONE`과 `line/state.lot`의 대상 로트가 모두 일치하면 운전 시작 버튼을 활성화합니다. 두 메시지의 도착 순서는 무관합니다. 최초 착수의 응답 유실을 [복구 확인]으로 처리한 경우에는 `line/state`의 활성 로트와 `runHold:false`로 복구 완료를 확인합니다. 착수 완료 후 작업자는 별도로 `RUN`을 요청합니다.
 
 WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답을 놓치면 같은 `cmdId`로 `line/cmd/result/get`을 조회하고 `line/state`를 다시 확인합니다. 기록이 없으면 착수 결과 미확인으로 표시하고 자동 재전송하지 않습니다.
 
@@ -39,7 +41,11 @@ WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답�
 - `line/state`의 `runHold:true`와 `runHoldReason`은 운전 보류와 화면 표시 이유입니다. `mesStorage`에는 저장 대기·충돌 건수, 지연, 로컬 한도 경고와 투입 보류 사유가 들어갑니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `mesStorageState`를 확인합니다.
 - `restartRecovery`가 있으면 WPF는 작업자의 현장 확인을 안내합니다. [복구 확인]의 `CONFIRM_RESTART_RECOVERY` 요청에는 화면이 받은 `restartRecovery.id`를 `args.recoveryId`로 보냅니다. 복구 완료 뒤 운전 시작은 별도 `RUN`입니다.
 - `line/discs`는 현재 원판의 위치 배열입니다. 재검으로 보조 벨트 입구 정지가 확인되면 `location:"AUX_BELT"`, `pos:0`으로 표시합니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `lineDiscs`를 확인합니다.
-- line/counters는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. `line/discs`·`line/counters`·`line/pallets`는 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.
+- `line/counters`는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. `line/discs`·`line/counters`·`line/pallets`는 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.
+
+## WPF CAM1 수동 촬영
+
+라인을 비우고 정지한 수동 모드에서 WPF가 `MANUAL`을 보냅니다. `args.device:"cam1"`, `args.action:"snapTest"`를 사용합니다. R1은 CAM1에 `SNAP_TEST`를 전달합니다. `ACK`는 WPF 요청 접수입니다. CAM1 촬영이 완료되면 `line/cmd/ack`의 같은 WPF `cmdId`, `status:"DONE"`에 `result.discNo`, `result.verdict`, `result.dies`를 담습니다. 판정이 NG여도 촬영과 판정에 성공하면 `DONE`입니다. 촬영 실패나 응답 시간 초과는 `ERR`로 답합니다. 놓친 결과는 `line/cmd/result/get`으로 조회할 수 있습니다. 시험 판정은 생산 수량과 MES 이력에 합산하지 않습니다. [요청·응답 예제](r1-r7-mqtt-examples.json)의 `snapTestRequest`와 `snapTestDone`을 확인합니다.
 
 ## MQTTX 첫 시험
 

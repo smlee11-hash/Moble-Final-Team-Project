@@ -20,7 +20,8 @@ internal static class R2SerialDemo
             VerifyRecipe(FeedScenario.Normal, expected: true);
             VerifyRecipe(FeedScenario.RecipeMismatch, expected: false);
             VerifyRecipe(FeedScenario.RecipeAckOnly, expected: false);
-            Console.WriteLine("R2 시리얼 모의 시험 11건 통과");
+            VerifyNgExitStatus();
+            Console.WriteLine("R2 시리얼 모의 시험 12건 통과");
             return 0;
         }
         catch (Exception error)
@@ -45,6 +46,16 @@ internal static class R2SerialDemo
         }
         WaferCycleDemo.Check(applied == expected && link.Commands.SequenceEqual(["APPLY_RECIPE"]),
             "속도 적용 시험에서 상이한 응답을 승인했거나 벨트 가동을 요청했습니다.");
+    }
+
+    private static void VerifyNgExitStatus()
+    {
+        var link = new ScriptedLink(FeedScenario.NgExitStatus);
+        var session = new R2SerialSession(link, TimeSpan.FromMilliseconds(300));
+        var status = session.Query(null, CancellationToken.None);
+        WaferCycleDemo.Check(status.NgExitCount == 5 && status.NgExitBlocked == false &&
+            link.Commands.SequenceEqual(["STATE?"]),
+            "USB 상태에서 NG 수거 횟수와 현재 점유를 읽지 못했습니다.");
     }
 
     private static void VerifyMainBelt(FeedScenario scenario, string? expectedError)
@@ -132,7 +143,7 @@ internal static class R2SerialDemo
     private enum FeedScenario
     {
         Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed,
-        RecipeMismatch, RecipeAckOnly,
+        RecipeMismatch, RecipeAckOnly, NgExitStatus,
     }
 
     private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
@@ -165,6 +176,8 @@ internal static class R2SerialDemo
                         activeCmdId = (string?)null, fault = (string?)null, targetCmdId = target,
                         targetStatus = target is null ? null : FeedId is null ? "UNKNOWN" : "DONE",
                         exitPassed = target is not null && scenario == FeedScenario.LostDone ? true : (bool?)null,
+                        ngExitCount = scenario == FeedScenario.NgExitStatus ? 5 : (int?)null,
+                        ngExitBlocked = scenario == FeedScenario.NgExitStatus ? false : (bool?)null,
                     });
                     break;
                 case "APPLY_RECIPE":

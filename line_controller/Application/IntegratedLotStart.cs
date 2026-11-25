@@ -11,6 +11,8 @@ internal sealed partial class IntegratedLine
     private const string LotRecipeHoldState = "lot-recipe-hold";
     private static readonly TimeSpan LotStartTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MesActivationTimeout = TimeSpan.FromSeconds(10);
+    private const string LotStartCheckingCam1 = "착수 전 CAM1 검사 구역 비움을 확인 중입니다.";
+    private (string CommandId, string PollId, MesLot Lot, long RequestedAt)? _lotStartClearance;
     private LotStart? _lotStart;
     private bool _lotRecipeUnconfirmed;
 
@@ -57,51 +59,97 @@ internal sealed partial class IntegratedLine
         public long StartedAt { get; } = startedAt;
     }
 
-    private void StartLot(string id, string? lotNumber, CancellationToken token)
+    private string? StartLotBlockReason(bool includeR2 = true)
     {
+        if (_lotStartClearance is not null)
+            return LotStartCheckingCam1;
         if (_lotStart is not null || ActiveRecipeApplying)
-        {
-            Reply(id, AckStatus.Err, "다른 로트의 착수를 확인 중입니다.");
-            return;
-        }
+            return "다른 로트의 착수를 확인 중입니다.";
         if (_lotRecovery is not null || _lotRollback is { Failure: null })
-        {
-            Reply(id, AckStatus.Err, LotRecoveryReason());
-            return;
-        }
+            return LotRecoveryReason();
         if (_mode != ControlMode.Auto || _state != RunState.Idle || _mainOn || _auxOn || _mainStopRequired || _auxStopRequired ||
             _activeRobotCommand is not null || HasActiveWafer || _unfinishedCycles.Count != 0)
-        {
-            Reply(id, AckStatus.Err, "기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요.");
-            return;
-        }
+            return "기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요.";
         if (_nextLotNumber is null || _nextLotNumber == _latestMesLot?.Number)
-        {
-            Reply(id, AckStatus.Err, "MES에서 다음 로트를 예약해 주세요.");
-            return;
-        }
-        if (_nextLotNumber != lotNumber)
-        {
-            Reply(id, AckStatus.Err, "화면의 다음 로트 번호를 확인해 주세요.");
-            return;
-        }
+            return "MES에서 다음 로트를 예약해 주세요.";
         if (_reservedLot is not { } lot)
+            return "MES에 예약된 다음 로트의 레시피를 확인해 주세요.";
+        if (ReadDeviceRecipe(lot) is null)
+            return "대기 로트의 벨트 속도·검사·마킹 설정을 확인하세요.";
+        if (Cam1ClearanceHoldReason() is { } cam1Reason)
+            return cam1Reason;
+        if (includeR2 && (Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||
+            !CanStartLotWithR2(_r2Observed)))
+            return "R2의 벨트 정지와 공급기 대기 상태를 확인하세요.";
+        return null;
+    }
+
+    private static bool CanStartLotWithR2(R2Reply? state) =>
+        state is { MainPulseOutput: false, AuxPulseOutput: false, FeederReady: true };
+
+    private void StartLot(string id, string? lotNumber)
+    {
+        // 화면과 같은 비움 기준을 쓴다. 착수 요청 전에 받은 응답으로 설정을 바꾸지 않도록 CAM1에 다시 묻는다.
+        string? reason = StartLotBlockReason(includeR2: false);
+        if (reason is null && _nextLotNumber != lotNumber)
+            reason = "화면의 다음 로트 번호를 확인해 주세요.";
+        if (reason is not null)
         {
-            Reply(id, AckStatus.Err, "MES에 예약된 다음 로트의 레시피를 확인해 주세요.");
-            return;
-        }
-        if (ReadDeviceRecipe(lot) is not { } recipe)
-        {
-            Reply(id, AckStatus.Err, "대기 로트의 벨트 속도·검사·마킹 설정을 확인하세요.");
+            Reply(id, AckStatus.Err, reason);
             return;
         }
 
-        var observed = ObserveR2(token);
-        if (observed.MainPulseOutput != false || observed.AuxPulseOutput != false || !observed.FeederReady)
+        long requestedAt = Stopwatch.GetTimestamp();
+        _lotStartClearance = (id, RequestDeviceState("r3"), _reservedLot!, requestedAt);
+    }
+
+    private void ExpireLotStartClearance()
+    {
+        if (_lotStartClearance is not { } check || Stopwatch.GetElapsedTime(check.RequestedAt) < DeviceReplyLifetime)
+            return;
+        _lotStartClearance = null;
+        if (_polls.TryGetValue("r3", out var poll) && poll.Id == check.PollId)
+            _polls.Remove("r3");
+        Reply(check.CommandId, AckStatus.Err, "CAM1의 착수 전 비움 응답을 확인하지 못했습니다.");
+    }
+
+    private void ConfirmLotStartClearance(string pollId, CancellationToken token)
+    {
+        ExpireLotStartClearance();
+        if (_lotStartClearance is not { } check || check.PollId != pollId)
+            return;
+        _lotStartClearance = null;
+
+        string? reason = StartLotBlockReason(includeR2: false);
+        if (reason is null && !SameLotRecipe(_reservedLot, check.Lot))
+            reason = "비움을 확인하는 동안 MES 대기 로트 또는 레시피가 변경됐습니다.";
+        if (reason is not null)
         {
-            Reply(id, AckStatus.Err, "R2의 벨트 정지와 공급기 대기 상태를 확인하세요.");
+            Reply(check.CommandId, AckStatus.Err, reason);
             return;
         }
+
+        try
+        {
+            ObserveR2(token);
+            if (StartLotBlockReason() is { } latestReason)
+            {
+                Reply(check.CommandId, AckStatus.Err, latestReason);
+                return;
+            }
+            ApplyLotStart(check.CommandId, check.Lot, token);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException or InvalidOperationException
+            or UnauthorizedAccessException)
+        {
+            Reply(check.CommandId, AckStatus.Err, error.Message);
+            Alarm(error.Message, token);
+        }
+    }
+
+    private void ApplyLotStart(string id, MesLot lot, CancellationToken token)
+    {
+        var recipe = ReadDeviceRecipe(lot)!;
         // 응답을 못 받거나 R1이 종료돼도 장비가 이미 적용했을 수 있다. 첫 장비에 보내기 전에 운전 보류를 저장한다.
         SaveLotRecipeHold(lot.Number, restorePrevious: true);
         _lotRecovery = null;

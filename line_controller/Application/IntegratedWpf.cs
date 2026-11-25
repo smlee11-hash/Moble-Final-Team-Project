@@ -25,6 +25,7 @@ internal sealed partial class IntegratedLine
         catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException)
         {
+            InterruptNgExitWatch();
             log.Write("r2-state-unavailable", error.Message);
         }
     }
@@ -41,6 +42,7 @@ internal sealed partial class IntegratedLine
             InvalidateFirstLotClearance();
         _r2ClearanceSample = requestedAt;
         _linkObservations["r2"] = (DateTimeOffset.UtcNow, (int)elapsed.ElapsedMilliseconds);
+        ObserveNgExit(reply);
         _recipeObservations["r2"] = new(requestedAt, reply.RecipeStatusReported && reply.Fault is null,
             reply.LotNo, reply.RecipeId, reply.RecipeVersion);
         return _r2Observed = reply;
