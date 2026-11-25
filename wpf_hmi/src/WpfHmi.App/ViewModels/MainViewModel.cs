@@ -262,6 +262,7 @@ public sealed partial class MainViewModel : PageViewModel
         var lot = LineStateInfo.LotOrNull(s.Lot);
         if (_kpiLotSeen && lot != _kpiLot) _liveKpi?.LotChanged();   // 로트 바뀜(없음 포함) → 앞 로트 KPI를 바로 지우고 다시 조회
         (_kpiLot, _kpiLotSeen) = (lot, true);
+        UpdateLiveKpi();   // 운전 상태만 바뀌어도(예: 로트 끝나 IDLE) KPI 표시 여부 다시 판단
         UpdateMagazine();
         StartRunCommand.NotifyCanExecuteChanged();
         PauseCommand.NotifyCanExecuteChanged();
@@ -317,21 +318,27 @@ public sealed partial class MainViewModel : PageViewModel
     private void UpdateLiveKpi()
     {
         var k = _liveKpi?.Current;
+        var s = _store.State;
+        var match = LiveKpi.Match(k, s?.Run, s?.Lot);   // 라인이 RUN 계열이고 같은 로트일 때만 값 (종료 로트 KPI 다시 뜨지 않게)
+        var shown = match == LiveKpiMatch.Shown ? k : null;
         static string D(double? v, string f) => v?.ToString(f) ?? DisplayText.UnknownText;
-        _yield.Value = D(k?.YieldPct, "0.0");
-        _tput.Value = D(k?.ThroughputPerMin, "0.0");
-        _oee.Value = D(k?.OeePct, "0");
-        (KpiNote, KpiNoteTone) = KpiNoteText(_liveKpi is not null, k, _liveKpi?.UpdatedAt);
+        _yield.Value = D(shown?.YieldPct, "0.0");
+        _tput.Value = D(shown?.ThroughputPerMin, "0.0");
+        _oee.Value = D(shown?.OeePct, "0");
+        (KpiNote, KpiNoteTone) = KpiNoteText(_liveKpi is not null, k, _liveKpi?.UpdatedAt, match, LineStateInfo.LotOrNull(s?.Lot));
     }
 
-    /// <summary>KPI 출처 줄 문구.</summary>
-    public static (string Text, Tone Tone) KpiNoteText(bool enabled, LiveKpi? k, DateTime? updatedAt)
+    /// <summary>KPI 출처 줄 문구. match = <see cref="LiveKpi.Match"/> (생략하면 k만 보고 판단 — 라인 대조 없음).</summary>
+    public static (string Text, Tone Tone) KpiNoteText(bool enabled, LiveKpi? k, DateTime? updatedAt,
+        LiveKpiMatch? match = null, string? lineLot = null)
     {
         if (!enabled) return ("수율·처리량·OEE: MES 조회 없음", Tone.Neutral);
         var at = updatedAt is DateTime t ? $"마지막 갱신 {t:HH:mm:ss}" : "갱신 기록 없음";
         if (k is null) return (updatedAt is null ? "수율·처리량·OEE (MES): 조회 중 · 갱신 기록 없음" : $"수율·처리량·OEE (MES): 미확인 · {at}",
             updatedAt is null ? Tone.Neutral : Tone.Warn);
-        if (k.LotKey is null) return ($"수율·처리량·OEE (MES): 진행 중 로트 없음 · {at}", Tone.Neutral);
+        if (k.LotKey is null || match == LiveKpiMatch.NoLineLot) return ($"수율·처리량·OEE (MES): 진행 중 로트 없음 · {at}", Tone.Neutral);
+        if (match == LiveKpiMatch.OtherLot)
+            return ($"수율·처리량·OEE (MES): 미확인 · MES 로트 {k.LotNo} ≠ 라인 로트 {lineLot} · {at}", Tone.Warn);
         return ($"수율·처리량·OEE (MES, 로트 {k.LotNo}) · {at}", Tone.Neutral);
     }
 

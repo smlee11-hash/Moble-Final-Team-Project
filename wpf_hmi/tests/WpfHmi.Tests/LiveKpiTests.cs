@@ -42,11 +42,16 @@ public class LiveKpiTests
             Source.R1Link();
             var cmds = new CommandService(Source, Store, ui, Options.Create(new LineOptions { Operator = "테스트" }));
             Main = new MainViewModel(Store, cmds, new FakeDialog(true), liveKpi: kpi);
+            Lot(SampleLot);   // 기본: 라인이 kpi.json과 같은 로트로 운전 중
         }
 
         public Dictionary<string, string> Tiles => Main.Kpis.ToDictionary(k => k.Label, k => k.Value);
-        public void Lot(string? lot) => Source.Push(new StateMessage(new LineStateInfo(RunState.Running, ControlMode.Auto, "STD", 1, lot, 60)));
+        public void Lot(string? lot, RunState run = RunState.Running)
+            => Source.Push(new StateMessage(new LineStateInfo(run, ControlMode.Auto, "STD", 1, lot, 60)));
+        public (string, string, string) Three => (Tiles["수율"], Tiles["처리량"], Tiles["OEE"]);
     }
+
+    private const string SampleLot = "AUTO-261118-114245";   // MesSamples/kpi.json의 lot_no (status DONE)
 
     // ===================== MES 응답 → 값 =====================
 
@@ -170,6 +175,70 @@ public class LiveKpiTests
     public void MES_조회가_없으면_세_칸은_미확인()
     {
         Assert.Equal(("수율·처리량·OEE: MES 조회 없음", Tone.Neutral), MainViewModel.KpiNoteText(false, null, null));
+    }
+
+    // ===================== 라인 로트와 대조 (#58 점검: 종료 로트 KPI가 다시 뜨던 문제) =====================
+
+    [Fact]
+    public async Task 로트가_끝나_라인_로트가_없으면_MES가_돌려준_종료_로트_KPI는_다시_뜨지_않는다()
+    {
+        var stub = new StubMes().On("/api/kpi", "kpi.json");          // 실제 MES: 진행 중 로트가 없으면 마지막 로트(DONE)를 돌려줌
+        var svc = Service(Http(stub));
+        var kit = new Kit(svc);
+        await svc.RefreshAsync();
+        Assert.Equal(("53.3", "20.4", "51"), kit.Three);
+
+        kit.Lot(null, RunState.Idle);                                   // R1이 로트를 비움
+        Assert.Equal((U, U, U), kit.Three);
+        await svc.RefreshAsync();                                       // 다음 조회도 같은 DONE 로트
+        Assert.Equal((U, U, U), kit.Three);                             // 예전에는 53.3·20.4·51로 돌아왔음
+        Assert.Equal("수율·처리량·OEE (MES): 진행 중 로트 없음 · 마지막 갱신 10:00:00", kit.Main.KpiNote);
+        Assert.Equal(Tone.Neutral, kit.Main.KpiNoteTone);
+    }
+
+    [Fact]
+    public async Task 라인이_RUN_계열이_아니면_같은_로트여도_미확인()
+    {
+        var svc = Service(Http(new StubMes().On("/api/kpi", "kpi.json")));
+        var kit = new Kit(svc);
+        await svc.RefreshAsync();
+
+        foreach (var run in new[] { RunState.Idle, RunState.Booting, RunState.Alarm, RunState.EStop })
+        {
+            kit.Lot(SampleLot, run);                                    // 로트 이름은 그대로, 상태만 바뀜 → 바로 다시 판단
+            Assert.Equal((U, U, U), kit.Three);
+            Assert.Contains("진행 중 로트 없음", kit.Main.KpiNote);
+        }
+        foreach (var run in new[] { RunState.Running, RunState.Paused, RunState.Draining })
+        {
+            kit.Lot(SampleLot, run);
+            Assert.Equal(("53.3", "20.4", "51"), kit.Three);
+        }
+    }
+
+    [Fact]
+    public async Task MES_응답_로트가_라인_로트와_다르면_미확인과_두_로트_표시()
+    {
+        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var svc = Service(Http(stub));
+        var kit = new Kit(svc);
+        kit.Lot("L-NEW");                                               // 라인은 새 로트, MES는 아직 앞 로트를 돌려줌
+        await svc.RefreshAsync();
+        Assert.Equal((U, U, U), kit.Three);
+        Assert.Equal($"수율·처리량·OEE (MES): 미확인 · MES 로트 {SampleLot} ≠ 라인 로트 L-NEW · 마지막 갱신 10:00:00", kit.Main.KpiNote);
+        Assert.Equal(Tone.Warn, kit.Main.KpiNoteTone);
+    }
+
+    [Fact]
+    public void 대조_규칙()
+    {
+        var k = new LiveKpi("1", "L-1", 90, 3, 80);
+        Assert.Equal(LiveKpiMatch.Shown, LiveKpi.Match(k, RunState.Running, " L-1 "));
+        Assert.Equal(LiveKpiMatch.OtherLot, LiveKpi.Match(k, RunState.Running, "L-2"));
+        Assert.Equal(LiveKpiMatch.NoLineLot, LiveKpi.Match(k, RunState.Running, null));
+        Assert.Equal(LiveKpiMatch.NoLineLot, LiveKpi.Match(k, null, "L-1"));                       // line/state 아직 못 받음
+        Assert.Equal(LiveKpiMatch.NoLineLot, LiveKpi.Match(new LiveKpi(null, null, null, null, null), RunState.Running, "L-1"));
+        Assert.Equal(LiveKpiMatch.NotReceived, LiveKpi.Match(null, RunState.Running, "L-1"));
     }
 
     // ===================== 로트 바뀜 =====================

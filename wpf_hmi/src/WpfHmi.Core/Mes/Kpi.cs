@@ -56,4 +56,27 @@ public sealed record KpiReport(
 /// 진짜: GET /api/kpi (lot 생략 = 진행 중 로트) 한 번 — yield·uph·oee.oee. 가짜: FakeMesClient가 계산.
 /// LotKey가 null이면 진행 중 로트 없음. 각 값이 null이면 MES가 안 줌(원판 0장 등) → 화면 "미확인".
 /// </summary>
-public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, double? ThroughputPerMin, double? OeePct);
+public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, double? ThroughputPerMin, double? OeePct)
+{
+    /// <summary>
+    /// 운전 화면에 보여도 되는지 (#58 점검). MES /api/kpi는 진행 중 로트가 없으면 마지막 종료·대기 로트를 돌려줄 수 있다.
+    /// → 라인(line/state)이 RUN 계열(운전·일시정지·비우기)이고 line/state.lot이 MES 응답 로트와 같을 때만 Shown.
+    /// </summary>
+    public static LiveKpiMatch Match(LiveKpi? k, RunState? run, string? lineLot)
+    {
+        if (k is null) return LiveKpiMatch.NotReceived;
+        var lot = LineStateInfo.LotOrNull(lineLot);
+        if (k.LotKey is null || lot is null || run is not (RunState.Running or RunState.Paused or RunState.Draining))
+            return LiveKpiMatch.NoLineLot;
+        return string.Equals(LineStateInfo.LotOrNull(k.LotNo), lot, StringComparison.Ordinal) ? LiveKpiMatch.Shown : LiveKpiMatch.OtherLot;
+    }
+}
+
+/// <summary>MES KPI 응답과 라인 로트 대조 결과. Shown만 값 표시, 나머지는 "미확인".</summary>
+public enum LiveKpiMatch
+{
+    NotReceived,   // 아직 못 받음·실패·시간 초과
+    NoLineLot,     // 라인에 진행 중 로트 없음 (RUN 계열 아님·lot 없음) 또는 MES에 진행 중 로트 없음
+    OtherLot,      // MES 응답 로트 ≠ 라인 로트 (종료 로트·다음 로트 반영 전)
+    Shown,
+}
