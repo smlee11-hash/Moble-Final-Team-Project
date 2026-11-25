@@ -396,7 +396,8 @@ class AlignmentWindow(QMainWindow):
             if result.state == 'VERIFIED':
                 self.status.setText(f'{", ".join(result.dies)} 마킹 확인 · 펜 상승 및 대기 위치 복귀')
             else:
-                self.status.setText('대기 위치 복귀 · 목표 위치의 마킹을 확인하지 못했습니다.')
+                detail = result.reason or '새 점이 없거나 목표 위치를 벗어났습니다.'
+                self.status.setText(f'NG · 마킹 검증 실패 · 대기 위치 복귀 · {detail}')
 
         self.execute('원판의 판정과 좌표를 새 영상에서 확인 중',
                      lambda: mark_wafer_map(setup, plan, self.progress.emit), done)
@@ -588,6 +589,7 @@ class AlignmentWindow(QMainWindow):
             self.r1_clear.setChecked(False)
             self.status.setText('마킹 설정 불러오기 완료 · 펜 높이와 대기 경로를 실물로 확인하세요.')
 
+        self.standalone_clear.setChecked(False)
         self.execute('저장한 CAM2 기준점과 G54 확인 중', load, done)
 
     def update_r1(self):
@@ -695,6 +697,7 @@ class AlignmentWindow(QMainWindow):
                     self, 'CAM2 연결 해제', '연결을 해제하면 화면의 좌표 짝을 지웁니다. 계속할까요?'
             ) != QMessageBox.StandardButton.Yes:
                 return
+            self.standalone_clear.setChecked(False)
             self.execute('카메라 연결 해제 중', self.camera.close, self.camera_closed)
             return
         simulated = self.simulated
@@ -719,6 +722,7 @@ class AlignmentWindow(QMainWindow):
                 self.sharp_preview.setChecked(True)
             self.status.setText('영상이 뜨면 웨이퍼를 정지시키고 다이 중심을 측정하세요.')
 
+        self.standalone_clear.setChecked(False)
         self.execute('CAM2 연결 중', connect, done)
 
     def camera_closed(self, _):
@@ -734,6 +738,7 @@ class AlignmentWindow(QMainWindow):
                     self, '플로터 연결 해제', '연결을 해제하면 기록한 G54 좌표를 화면에서 지웁니다. 계속할까요?'
             ) != QMessageBox.StandardButton.Yes:
                 return
+            self.standalone_clear.setChecked(False)
             self.execute('플로터 연결 해제 중', self.plotter.close, self.plotter_closed)
             return
         simulated, port = self.simulated, self.port.text().strip().upper()
@@ -755,6 +760,7 @@ class AlignmentWindow(QMainWindow):
             self.set_position(status)
             self.status.setText('플로터 Idle · 수동 XY 이동 준비')
 
+        self.standalone_clear.setChecked(False)
         self.execute('플로터 상태 확인 중', connect, done)
 
     def plotter_closed(self, _):

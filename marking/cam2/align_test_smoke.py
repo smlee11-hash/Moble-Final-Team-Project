@@ -1,5 +1,8 @@
 import json
 import time
+from unittest.mock import patch
+
+from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, POINTS
 
@@ -113,16 +116,20 @@ def run(app, folder):
         window.plotter_button.click()
         wait_for(lambda: window.plotter is not None and not window.busy)
         window.plotter.wco = [0., 0., .4]
+        window.standalone_clear.setChecked(True)
         window.load_profile_button.click()
         wait_for(lambda: not window.busy)
         assert not window.work and '오프셋' in window.status.text(), window.status.text()
+        assert not window.standalone_clear.isChecked()
         assert not window.plotter.commands
         window.plotter.wco = [0., 0., 0.]
+        window.standalone_clear.setChecked(True)
         window.load_profile_button.click()
         wait_for(lambda: not window.busy)
         assert window.work == expected_work, window.status.text()
         assert window.heights == {'up': 0., 'down': -.4} and window.park == park
         assert '불러오기 완료' in window.status.text()
+        assert not window.standalone_clear.isChecked()
         assert not window.r1.armed and not window.plotter.commands
         assert window.auto_mark_button.isEnabled()
         result['profile_survives_window_restart'] = True
@@ -192,6 +199,25 @@ def run(app, folder):
         assert window.plotter.xy == park and window.plotter.z == 0.
         assert not window.mark_map_button.isEnabled() and window.prepared_map is None
 
+        add_ink = window.camera.add_ink
+
+        def add_offset_ink(xy):
+            add_ink([xy[0] + 3., xy[1]])
+
+        for draw in (lambda _: None, add_offset_ink):
+            window.camera.camera.clear_ink()
+            cleaned_at = time.monotonic()
+            wait_for(lambda: window.camera.snapshot(False)[1] > cleaned_at + .15)
+            window.compute_map_button.click()
+            wait_for(lambda: not window.busy)
+            assert window.mark_map_button.isEnabled(), window.status.text()
+            with patch.object(window.camera, 'add_ink', side_effect=draw):
+                window.mark_map_button.click()
+                wait_for(lambda: not window.busy)
+            assert window.status.text().startswith('NG · 마킹 검증 실패'), window.status.text()
+            assert window.plotter.xy == park and window.plotter.z == 0.
+        result['wafer_map_missing_or_offset_dot_reports_ng'] = True
+
         window.camera.camera.clear_ink()
         cleaned_at = time.monotonic()
         wait_for(lambda: window.camera.snapshot(False)[1] > cleaned_at + .15)
@@ -209,6 +235,18 @@ def run(app, folder):
         result['wafer_map_displays_g54_without_motion_until_clicked'] = True
         result['wafer_map_marks_displayed_coordinates_once'] = True
         result['wafer_map_rejects_removed_wafer'] = True
+
+        for button, device in ((window.camera_button, 'camera'), (window.plotter_button, 'plotter')):
+            window.standalone_clear.setChecked(True)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                button.click()
+                wait_for(lambda: not window.busy)
+            assert getattr(window, device) is None and not window.standalone_clear.isChecked()
+            window.standalone_clear.setChecked(True)
+            button.click()
+            wait_for(lambda: not window.busy)
+            assert getattr(window, device) is not None and not window.standalone_clear.isChecked()
+        result['standalone_safety_cleared_on_reconnect_and_profile_load'] = True
         (folder/'self_test.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
     finally:
         if window.standalone is not None:
