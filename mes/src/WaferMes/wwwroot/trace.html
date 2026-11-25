@@ -45,12 +45,21 @@
 <div id="out"></div>
 
 <script>
+let currentTrace = null, traceRequest = 0, awaitingRelease = false;
 function go(no, passId) {
-  no = no ?? $("#q").value; if (no === "" || no == null) return;
-  $("#q").value = no; history.replaceState(null, "", `/trace?disc=${no}`); load(no, passId);
+  no = no ?? $("#q").value;
+  if (no === "" || no == null || !Number.isInteger(Number(no))) return;
+  currentTrace = { no: Number(no), passId: passId == null ? null : Number(passId) };
+  $("#q").value = no;
+  history.replaceState(null, "", `/trace?disc=${no}` + (currentTrace.passId ? `&pass_id=${currentTrace.passId}` : ""));
+  load(currentTrace);
 }
-async function load(no, passId) {
+async function load(selection) {
+  const { no, passId } = selection;
+  const request = ++traceRequest;
   const r = await api(`/api/discs/${no}` + (passId ? `?pass_id=${passId}` : ""));
+  if (request !== traceRequest || currentTrace !== selection) return;
+  awaitingRelease = !!r.hold?.release_requested && !r.hold.released && !r.hold.release_ack && !r.hold.release_unconfirmed;
   if (!r.ok) { $("#out").innerHTML = `<div class="panel mt empty">${esc(r.msg || "기록 없음")}</div>`; return; }
   const d = r.disc;
   const story = esc(r.story).replace(/^(\d+번 원판[^:]*)/, "<b>$1</b>");
@@ -73,7 +82,7 @@ async function load(no, passId) {
         <tr><th>지금 위치</th><td>${esc(d.state_label)}</td><th>팔레트 · 칸</th><td class="mono">${d.pallet ? `${d.pallet} · ${d.slot}` : "–"}</td></tr>
         <tr><th>검사 각도</th><td class="mono">${num(d.angle_deg, 1)}°</td><th>적재 방향</th><td class="mono">${d.notch_err_deg != null ? num(d.notch_err_deg, 1) + "°" : "–"} ${d.slot_angle_ok === false ? '<span class="tag WARN">허용 범위 밖</span>' : d.slot_angle_ok ? '<span class="tag OK">범위 안</span>' : ""}</td></tr>
         <tr><th>검사</th><td class="mono">${hms(d.inspected_at)}</td><th>완료</th><td class="mono">${hms(d.finished_at)}${d.bin_estimated ? ' <span class="tag WARN">배출 추정</span>' : ""}</td></tr>
-        <tr><th>보류</th><td>${d.on_hold ? '<span class="tag ALARM">보류 중</span>' : `<button class="btn" onclick="holdDisc(${d.disc})" title="라인 컨트롤러에 이 원판만 멈추라고 요청 (HOLD_DISC)">이 원판 보류</button>`}</td><th>알람</th><td>${al}</td></tr></table></div>
+        <tr><th>보류</th><td>${holdCell(r)}</td><th>알람</th><td>${al}</td></tr></table></div>
       <div class="grid g-2"><div class="panel"><h3>다이 판정</h3><table><tr><th>다이</th><th>판정</th><th>종류</th><th>위치 mm</th><th>넓이</th></tr>${dies}</table></div>
         <div class="panel"><h3>마킹 (카메라2 확인)</h3><table><tr><th>다이</th><th>결과</th><th>오차 mm</th></tr>${marks}</table></div></div>
     </div>
@@ -82,6 +91,7 @@ async function load(no, passId) {
     <div class="panel"><h3>시간순 기록</h3><div class="timeline">${tl}</div></div>
     <div class="panel"><h3>이 번호의 통과 이력 <span class="right muted">눌러서 보기</span></h3><table><tr><th>통과</th><th>판정</th><th>최종</th><th>검사 시각</th></tr>${hist}</table></div>
   </div>`;
+  $("#hold-disc")?.addEventListener("click", () => holdDisc(d, selection));
 }
 async function recent() {
   const ds = await api("/api/discs?limit=12"); const seen = new Set();
@@ -89,13 +99,35 @@ async function recent() {
     .map((d) => `<button class="btn" onclick="go(${d.disc})"><span class="tag ${d.result}" style="padding:0 5px">${d.disc}</span></button>`).join("");
 }
 $("#q").addEventListener("keydown", (e) => e.key === "Enter" && go());
-window.onLive = (m) => { if (m.type === "disc" && String(m.disc) === $("#q").value) load(m.disc); if (m.type === "disc") recent(); };
-const p = new URLSearchParams(location.search).get("disc"); if (p) go(p); recent();
-async function holdDisc(no) {
-  const why = prompt(`${no}번 원판을 보류할 이유 (라인 컨트롤러에 HOLD_DISC를 보냅니다)`, "확인 필요");
+window.onLive = (m) => {
+  if (["disc", "hold"].includes(m.type) && m.disc != null && currentTrace?.no === Number(m.disc)) load(currentTrace);
+  if (m.type === "disc") recent();
+};
+const query = new URLSearchParams(location.search);
+if (query.has("disc")) go(query.get("disc"), query.get("pass_id"));
+recent();
+setInterval(() => { if (awaitingRelease && currentTrace) load(currentTrace); }, 5000);
+function holdCell(r) {
+  const h = r.hold;
+  const [result, point] = (h?.ack ?? "").split(":");
+  const location = ({ PICKUP: "픽업 받침", AUX_ENTRY: "보조 벨트 투입부", MARK: "마킹 위치", DESTINATION: "적재·배출 위치" })[point] || point;
+  const where = h?.location || location;
+  const position = where ? `<div class="muted">${esc(where)}</div>` : "";
+  const button = r.can_hold ? ' <button class="btn" id="hold-disc">이 원판 보류</button>' : "";
+  if (!r.disc.on_hold) {
+    if (result === "ERR") return `<span class="tag WARN">요청 거절</span>${position}${h.reason ? `<div class="muted">${esc(h.reason)}</div>` : ""}${button}`;
+    return button || "–";
+  }
+  const label = ({ IN_MOTION: "정지·위치 확인 중", HOLD_APPLIED: "제자리 보류", DONE: "제자리 보류", ALREADY_FINISHED: "접수 후 기존 이송 완료" })[result] || (h ? "보류 응답 대기" : "보류 중");
+  const release = !h?.release_requested || h.released ? "" : h.release_ack === "ERR" ? `해제 거절${h.release_reason ? " · " + h.release_reason : ""}` : h.release_unconfirmed ? "해제 결과 미확인" : "해제 응답 대기";
+  return `<span class="tag ALARM">${label}</span>${position}${release ? `<div class="muted">${esc(release)}</div>` : ""}`;
+}
+async function holdDisc(d, selection) {
+  const why = prompt(`${d.disc}번 원판의 이 처리 건을 보류할 이유`, "확인 필요");
   if (why === null) return;
-  const r = await post(`/api/discs/${no}/hold`, { by: "web", note: why });
-  toast(r.msg); setTimeout(() => go(no), 400);
+  const r = await post(`/api/discs/${d.disc}/hold`, { cycleId: d.cycle_id, by: "web", note: why });
+  toast(r.msg);
+  if (currentTrace === selection) load(selection);
 }
 </script>
 </main>

@@ -11,6 +11,7 @@ public static class Api
     private sealed record LotReq(long? RecipeId, int? Qty, string? Operator, string? ReqId);
     private sealed record RecipeReq(string? Name, double? BeltSpeedMmS, double? IdealCycleS, JsonNode? Params, string? Note);
     private sealed record ByReq(string? By, string? Note);
+    private sealed record HoldReq(string? CycleId, string? By, string? Note);
     private sealed record DockReq(string? Dock);
     private sealed record PalletReq(string? Pallet);
     private sealed record AssignReq(string? LotNo, string? By);
@@ -123,12 +124,13 @@ public static class Api
             var passes = t.Q<Disc>("SELECT * FROM discs WHERE disc_no=@no ORDER BY id DESC", new { no });
             if (passes.Count == 0) return Results.Json(new { ok = false, msg = $"{no}번 원판 기록 없음" }, Json.Opts, statusCode: 404);
             var want = cycleId ?? runId;
-            var d = want != null
-                ? passes.FirstOrDefault(x => x.CycleId == want) ?? passes.FirstOrDefault(x => x.RunId == want)
+            var d = cycleId != null ? passes.FirstOrDefault(x => x.CycleId == cycleId)
+                : runId != null ? passes.FirstOrDefault(x => x.CycleId == runId) ?? passes.FirstOrDefault(x => x.RunId == runId)
                 : pass_id.HasValue ? passes.FirstOrDefault(x => x.Id == pass_id.Value) : passes[0];
             if (d == null)
                 return Results.Json(new { ok = false, msg = $"{no}번 원판에 처리 건 {want ?? pass_id?.ToString()} 없음" }, Json.Opts, statusCode: 404);
             var s = mes.DiscSummary(t, d);
+            var selectedHold = mes.LatestDiscHold(t, d);
             var lot = d.LotId.HasValue ? t.One<Lot>("SELECT * FROM lots WHERE id=@LotId", d) : null;
             var tl = t.Q<EventRow>("SELECT * FROM events WHERE disc_id=@Id ORDER BY ts, id", d).Select(e => new
             {
@@ -139,6 +141,16 @@ public static class Api
             return Results.Json(new
             {
                 ok = true, story = Story.Of(s), disc = s, lot = lot?.LotNo, timeline = tl, alarms,
+                can_hold = MesService.CanHoldDisc(d) && !d.OnHold,
+                hold = selectedHold == null ? null : new
+                {
+                    ack = selectedHold.AckResult, reason = selectedHold.AckReason,
+                    released = selectedHold.ReleasedAt != null, release_ack = selectedHold.ReleaseAck,
+                    release_reason = selectedHold.ReleaseReason,
+                    release_requested = selectedHold.ReleaseCmdId != null,
+                    release_unconfirmed = mes.IsDiscReleaseUnconfirmed(selectedHold),
+                    separation = selectedHold.Separation, location = selectedHold.Location,
+                },
                 history = passes.Select(x => new
                 {
                     x.Id, run_id = x.RunId, cycle_id = x.CycleId, recipe_version = x.RecipeVersion, lot_check = x.LotCheck, pass = x.PassNo,
@@ -148,7 +160,8 @@ public static class Api
         });
 
         // 특정 원판 하나 보류 → R1에 HOLD_DISC (R1이 현재 단계를 보고 적용 여부를 답함)
-        app.MapPost("/api/discs/{no:int}/hold", async (int no, ByReq? b) => Results.Json(await mes.HoldDiscAsync(no, b?.By ?? "web", b?.Note), Json.Opts));
+        app.MapPost("/api/discs/{no:int}/hold", async (int no, HoldReq? b) =>
+            Results.Json(await mes.HoldDiscAsync(no, b?.CycleId, b?.By ?? "web", b?.Note), Json.Opts));
 
         // '귀속 확인 필요' 원판 (이벤트의 로트 번호가 없는 로트이거나, 같은 처리 건에 다른 로트 번호가 옴)
         app.MapGet("/api/discs/unassigned", () =>
@@ -187,7 +200,9 @@ public static class Api
             {
                 h.Id, rule = h.RuleName, h.Die, h.Detail, cmd_id = h.CmdId, triggered_at = Fmt.Iso(h.TriggeredAt),
                 released_at = Fmt.Iso(h.ReleasedAt), released_by = h.ReleasedBy, release_note = h.ReleaseNote,
-                disc_no = h.DiscNo, ack_result = h.AckResult, release_cmd_id = h.ReleaseCmdId, release_ack = h.ReleaseAck,
+                disc_no = h.DiscNo, pass_id = MesService.HoldDiscId(h), ack_result = h.AckResult, ack_reason = h.AckReason,
+                release_cmd_id = h.ReleaseCmdId, release_ack = h.ReleaseAck, release_reason = h.ReleaseReason,
+                release_unconfirmed = mes.IsDiscReleaseUnconfirmed(h),
                 h.Separation, h.Location, recovered_at = Fmt.Iso(h.RecoveredAt), recovered_by = h.RecoveredBy,
             }), Json.Opts);
         });

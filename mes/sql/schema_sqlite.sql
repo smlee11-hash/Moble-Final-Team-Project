@@ -92,7 +92,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_agv_cmd ON agv_tasks (cmd_id);
 CREATE TABLE IF NOT EXISTS holds (
   id INTEGER PRIMARY KEY AUTOINCREMENT, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id INTEGER, disc_ids TEXT, detail VARCHAR(200),
   cmd_id VARCHAR(16), triggered_at TEXT NOT NULL, released_at TEXT, released_by VARCHAR(30), release_note VARCHAR(200),
-  disc_no INT, ack_result VARCHAR(30), release_cmd_id VARCHAR(16), release_ack VARCHAR(30),
+  disc_no INT, ack_result VARCHAR(30), ack_reason VARCHAR(200), release_cmd_id VARCHAR(16), release_ack VARCHAR(30),
+  release_reason VARCHAR(200), release_requested_at TEXT,
   separation VARCHAR(20), location VARCHAR(40), recovered_at TEXT, recovered_by VARCHAR(30)
 );
 CREATE INDEX IF NOT EXISTS ix_hold_open ON holds (released_at);

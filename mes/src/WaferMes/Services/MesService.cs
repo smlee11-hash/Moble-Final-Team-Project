@@ -14,7 +14,7 @@ namespace WaferMes.Services;
 ///  · 팔레트·도크 맵 (칸마다 원판). AGV 배차는 별도 프로그램(agv/dispatcher)이 맡고 MES는 요청·조회만 (역할 분담 v2)
 ///  · 로트: MES 웹에서 다음 로트 예약 → R1 착수 확인(LOT_ACTIVATE) 뒤 활성화. 이벤트의 lotNo·recipeVersion·cycleId로 귀속
 ///  · 설비 상태 구간 (SEMI E10 → OEE)
-///  · R1(라인 컨트롤러)과의 약속 (R1↔R6 운전 설계): STATE? 응답, 이벤트 저장 확인(EVENT_SAVED), 원판 보류(HOLD_DISC)·실물 재검(분리 예약·회수)
+///  · R1(라인 컨트롤러)과의 약속 (R1↔R6 운전 설계): STATE? 응답, 이벤트 저장 확인(EVENT_SAVED), 원판 보류(HOLD_DISC)·실물 재검(제자리 보류·회수)
 /// MQTT 메시지와 웹 명령이 동시에 와도 _gate 로 한 번에 하나씩 처리 → DB 경합 없음.
 /// </summary>
 public sealed partial class MesService
@@ -518,7 +518,9 @@ public sealed partial class MesService
 
             case "AUX_DISCHARGED":
             {   // R1 통합 확인 협의 (2026-11-20): 수거 IR이 원판 한 장의 통과를 확인 → 그 처리 건(cycleId)만 수거됨, 수거 수 +1 (한 번만)
-                var d = DiscOf(t, p);
+                var cycle = CycleOf(p);
+                var d = cycle == null ? null : t.One<Disc>(
+                    "SELECT * FROM discs WHERE cycle_id=@cycle AND disc_no=@no LIMIT 1", new { cycle, no });
                 if (d == null) { text = "수거함 통과 (처리 건 모름 — 수거 수 안 올림)"; break; }
                 text = Discharge(t, d, p, now);
                 break;
@@ -770,9 +772,10 @@ public sealed partial class MesService
         switch (type)
         {
             case "STATE?" or "STATE":
-                Reply("STATE", ("reqId", ReqIdOf(p)), ("mesOnline", true), ("dbWritable", DbWritable()), ("agvState", AgvStateCode()));
+                Reply("STATE", ("reqId", ReqIdOf(p)), ("mesOnline", true), ("dbWritable", DbWritable()),
+                    ("agvState", AgvStateCode()), ("spare", JsonValue.Create(SpareAvailable())));
                 break;
-            case "SWAP_REQUEST" or "SWAP_STATUS?":
+            case "SWAP_REQUEST" or "SWAP_TEST" or "SWAP_STATUS?":
                 break;   // AGV 교체는 배차 프로그램(agv/dispatcher)이 같은 토픽을 구독해서 답함 → MES는 답하지 않음
             case ReqNames.LotActivate or ReqNames.ActivateLot:   // 예전 토픽으로 온 활성화 요청 (R1이 line/mes/lot/activate 로 옮길 때까지)
                 ActivateLot(p, now, legacy: true);
@@ -784,6 +787,16 @@ public sealed partial class MesService
     }
 
     private static string? ReqIdOf(JsonObject p) => p.Str("cmdId") ?? p.Str("reqId") ?? p.Str("id");
+
+    private int? SpareAvailable()
+    {
+        try
+        {
+            using var t = Db.Begin();
+            return AgvSpareInventory.Count(t, O.Line);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException) { return null; }
+    }
 
     /// <summary>실제로 쓰기 잠금을 잡아 보고 판단 (조회만으로는 디스크 가득·잠김을 모름)</summary>
     private bool DbWritable()
@@ -1123,131 +1136,14 @@ public sealed partial class MesService
         Notify("hold", ("die", die), ("text", $"SPC 자동 보류: {detail}"));
     }
 
-    public async Task<OpResult> ReleaseHoldAsync(long id, string by, string? note)
-    {
-        var r = await Locked(() =>
-        {
-            using var t = Db.BeginWrite();
-            var h = t.One<Hold>("SELECT * FROM holds WHERE id=@id", new { id });
-            if (h == null || h.ReleasedAt != null) return OpResult.Fail("이미 해제됐거나 없는 보류");
-            var now = Now;
-            var cid = NextCmdId();
-            t.Exec("UPDATE holds SET released_at=@now, released_by=@by, release_note=@note, release_cmd_id=@cid WHERE id=@id",
-                new { now, by, note = string.IsNullOrEmpty(note) ? null : Trunc(note, 200), cid, id });
-            if (h.RuleName == "DISC")
-            {
-                LaterCmd(new JsonObject { ["id"] = cid, ["cmd"] = "RELEASE_DISC", ["holdId"] = h.CmdId, ["discNo"] = h.DiscNo, ["by"] = by, ["ts"] = Fmt.IsoMs(now) });
-                t.Exec("UPDATE discs SET on_hold=0 WHERE disc_no=@n AND on_hold=1", new { n = h.DiscNo });
-            }
-            else LaterCmd(new { id = cid, cmd = "RELEASE_FEED", hold = h.Id, by, ts = Fmt.IsoMs(now) });
-            if (t.Scalar<long?>("SELECT id FROM holds WHERE released_at IS NULL LIMIT 1") == null)
-                t.Exec("UPDATE alarms SET acked_at=COALESCE(acked_at,@now), acked_by=COALESCE(acked_by,@by), cleared_at=@now WHERE code='SPC_HOLD' AND cleared_at IS NULL",
-                    new { now, by });
-            t.Commit();
-            Dirty("alarms", "kpi");
-            Notify("hold", ("text", $"보류 해제 ({by}) {note}"));
-            return new OpResult(true, h.RuleName == "DISC" ? $"{h.DiscNo}번 원판 보류 해제 명령 보냄" : "공급 재개 명령 보냄");
-        });
-        await FlushAsync();
-        return r;
-    }
-
-    /// <summary>웹·WPF: 특정 원판 하나 보류 → R1에 HOLD_DISC. R1이 현재 단계를 보고 HOLD_APPLIED / IN_MOTION / ALREADY_FINISHED로 답함.</summary>
-    public async Task<OpResult> HoldDiscAsync(int no, string by, string? reason)
-    {
-        var r = await Locked(() =>
-        {
-            using var t = Db.BeginWrite();
-            var d = t.One<Disc>("SELECT * FROM discs WHERE disc_no=@no ORDER BY id DESC LIMIT 1", new { no });
-            if (d == null) return OpResult.Fail($"{no}번 원판 기록 없음");
-            if (t.Scalar<long?>("SELECT id FROM holds WHERE rule_name='DISC' AND disc_no=@no AND released_at IS NULL", new { no }) != null)
-                return OpResult.Fail($"{no}번은 이미 보류 중");
-            var now = Now;
-            var cid = NextCmdId();
-            var why = string.IsNullOrWhiteSpace(reason) ? "확인 필요" : Trunc(reason.Trim(), 150);
-            LaterCmd(new JsonObject
-            {
-                ["id"] = cid, ["cmd"] = "HOLD_DISC", ["discNo"] = no, ["cycleId"] = d.CycleId, ["runId"] = d.RunId, ["reason"] = why, ["by"] = by, ["ts"] = Fmt.IsoMs(now),
-            });
-            t.Exec("""
-                INSERT INTO holds(rule_name,die,lot_id,disc_ids,detail,cmd_id,triggered_at,disc_no)
-                VALUES('DISC',NULL,@lot,@ids,@detail,@cid,@now,@no)
-                """, new { lot = d.LotId, ids = Json.Ser(new[] { d.Id }), detail = $"{no}번 원판 보류: {why} ({by})", cid, now, no });
-            d.OnHold = true; SaveDisc(t, d);
-            t.Commit();
-            Dirty("kpi");
-            Notify("hold", ("disc", no), ("text", $"{no}번 원판 보류 요청 ({cid}) — 라인 응답 대기"));
-            return new OpResult(true, $"{no}번 원판 보류 요청 보냄 ({cid})");
-        });
-        await FlushAsync();
-        return r;
-    }
-
-    /// <summary>line/mes/cmd/result: 보류·해제 명령에 대한 R1의 판단 기록</summary>
-    private void OnCmdAck(Tx t, JsonObject p, DateTime now)
-    {
-        var res = (p.Str("result") ?? "ACK").ToUpperInvariant();
-        if (res == "ACK") return;   // 받았다는 뜻일 뿐
-        var cid = p.Str("cmdId") ?? p.Str("id");
-        var h = t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@cid", new { cid });
-        if (h == null)
-        {
-            // 해제 명령(RELEASE_DISC·RELEASE_FEED)의 결과는 해제 요청 ID로 옴 (R1 회신 2026-11-17)
-            var r = t.One<Hold>("SELECT * FROM holds WHERE release_cmd_id=@cid", new { cid });
-            if (r == null) return;
-            t.Exec("UPDATE holds SET release_ack=@res WHERE id=@Id", new { res = Trunc(res, 30), r.Id });
-            var what = r.RuleName == "DISC" ? $"{r.DiscNo}번 원판 보류 해제" : "공급 재개";
-            Notify("hold", ("disc", r.DiscNo), ("text", $"{what} 라인 응답: {(res == "DONE" ? "해제됨(라인 확인)" : res)}"));
-            return;
-        }
-        var step = p.Str("step") ?? p.Str("holdPoint");
-        var ack = Trunc(res + (step != null ? ":" + step : ""), 30);
-        t.Exec("UPDATE holds SET ack_result=@ack WHERE id=@Id", new { ack, h.Id });
-        var who = h.RuleName == "DISC" ? $"{h.DiscNo}번 원판 보류" : "공급 보류";
-        var disc = h.RuleName == "DISC";
-        var ko = res switch
-        {
-            "HOLD_APPLIED" or "DONE" => "적용됨",
-            "IN_MOTION" => (disc ? "이송 중 · 분리 예약" : "이송 중 · 현재 작업 계속") + (step != null ? $" ({step})" : ""),
-            "ALREADY_FINISHED" => disc ? "이미 처리된 원판 → 회수 대상" : "이미 처리된 원판",
-            _ => res,
-        };
-        if (disc && res == "IN_MOTION")   // v2: 이송 중이면 R1이 분리를 예약 → 분리 결과는 DISC_SEPARATED / SEPARATE_FAILED 이벤트로 옴
-            t.Exec("UPDATE holds SET separation=COALESCE(separation,'RESERVED') WHERE id=@Id", h);
-        if (res == "ALREADY_FINISHED" && h.ReleasedAt == null)
-        {
-            if (disc && h.Separation is ("SEPARATED" or "RECOVER")) { /* 이미 분리 완료·회수 대상 → 그대로 */ }
-            else if (disc)
-            {   // v2: 이미 적재·수거가 끝난 원판 → MES가 최종 위치(팔레트 칸·수거함)를 확인했으면 회수 대상 (작업자가 「알람 · 보류」에서 [회수 완료]).
-                // 아직 최종 위치 기록이 안 왔으면 '분리 불가'로 두고, 적재·수거 기록이 오면 그때 회수 대상으로 올림 (Touch)
-                if (FinalLocation(HoldDisc(t, h)) is { } loc)
-                {
-                    t.Exec("UPDATE holds SET separation='RECOVER', location=@loc WHERE id=@Id", new { loc, h.Id });
-                    ko += $" ({loc})";
-                }
-                else
-                {
-                    t.Exec("UPDATE holds SET separation='FAILED' WHERE id=@Id", h);
-                    ko = "이미 처리된 원판 → 최종 위치 확인되면 회수 대상";
-                }
-            }
-            else
-            {
-                t.Exec("UPDATE holds SET released_at=@now, released_by='line', release_note='이미 처리된 원판' WHERE id=@Id", new { now, h.Id });
-                if (h.DiscNo != null) t.Exec("UPDATE discs SET on_hold=0 WHERE disc_no=@n AND on_hold=1", new { n = h.DiscNo });
-            }
-        }
-        Notify("hold", ("disc", h.DiscNo), ("text", $"{who} 라인 응답: {ko}"));
-    }
-
     // ───────────────────────── 실물 재검 (역할 분담 v2 연동 협의안 4절) ─────────────────────────
-    /// <summary>보류한 원판 하나 (holds.disc_ids 첫 번째, 없으면 번호로 최신)</summary>
-    private static Disc? HoldDisc(Tx t, Hold h)
-    {
-        if (Json.Node(h.DiscIds) is JsonArray a && a.Count > 0 && a[0] is JsonValue v && v.TryGetValue<long>(out var id))
-            return t.One<Disc>("SELECT * FROM discs WHERE id=@id", new { id });
-        return h.DiscNo == null ? null : t.One<Disc>("SELECT * FROM discs WHERE disc_no=@n ORDER BY id DESC LIMIT 1", new { n = h.DiscNo });
-    }
+    /// <summary>보류 기록에 저장된 원판 처리 건.</summary>
+    public static long? HoldDiscId(Hold h) =>
+        h.RuleName == "DISC" && Json.Node(h.DiscIds) is JsonArray a && a.Count == 1 &&
+        a[0] is JsonValue v && v.TryGetValue<long>(out var id) ? id : null;
+
+    private static Disc? HoldDisc(Tx t, Hold h) => HoldDiscId(h) is { } id
+        ? t.One<Disc>("SELECT * FROM discs WHERE id=@id", new { id }) : null;
 
     /// <summary>회수할 최종 위치: 팔레트 칸("P1-3", 반출됐으면 표시) · 수거함. 아직 최종 적재·수거 기록이 없으면 null</summary>
     private static string? FinalLocation(Disc? d) => d is null ? null : d.State switch
@@ -1264,8 +1160,8 @@ public sealed partial class MesService
     private void GuardSeparation(Tx t, Disc d, ref string label)
     {
         if (d.DiscNo == null) return;
-        var h = t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC' AND disc_no=@n AND separation IS NOT NULL ORDER BY id DESC LIMIT 1", new { n = d.DiscNo });
-        if (h == null || HoldDisc(t, h)?.Id != d.Id) return;
+        var h = FindDiscHold(t, d, withSeparation: true);
+        if (h == null) return;
         switch (h.Separation)
         {
             case "RECOVERED" when d.State != DiscState.Removed:
@@ -1285,36 +1181,37 @@ public sealed partial class MesService
         }
     }
 
-    /// <summary>R1 → DISC_SEPARATED(분리 완료) / SEPARATE_FAILED(분리 불가). 보류 건과는 holdId(보류 명령 ID) → 없으면 원판 번호로 연결.
+    /// <summary>R1 → DISC_SEPARATED(분리 완료) / SEPARATE_FAILED(분리 불가). 보류 건은 holdId 또는 일치하는 처리 건으로 연결.
     /// 분리 불가면 원판은 원래 경로로 끝나고, 끝난 뒤 R1의 ALREADY_FINISHED로 회수 대상이 됨.</summary>
     private string OnSeparation(Tx t, string name, JsonObject p, DateTime now)
     {
         var ok = name == ReqNames.DiscSeparated;
-        var d = DiscOf(t, p);
         var hid = p.Str("holdId") ?? p.Str("holdCmdId");
-        var h = (hid != null ? t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@hid", new { hid }) : null)
-                ?? (d != null ? t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC' AND disc_no=@n AND released_at IS NULL ORDER BY id DESC LIMIT 1", new { n = d.DiscNo }) : null);
+        var cycle = CycleOf(p);
+        var reported = cycle == null ? null : t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cycle AND disc_no=@disc LIMIT 1", new { cycle, disc = p.Int("disc") });
+        var h = hid != null ? t.One<Hold>("SELECT * FROM holds WHERE rule_name='DISC' AND cmd_id=@hid", new { hid })
+            : reported == null ? null : FindDiscHold(t, reported, openOnly: true);
+        var d = h == null ? null : HoldDisc(t, h);
+        if (h == null || d == null || (cycle != null && reported?.Id != d.Id) ||
+            (p.Int("disc") is { } no && d.DiscNo != no))
+            return "재검 결과 대상 처리 건 미확인 → 기존 원판 상태 유지";
         var loc = p.Str("location") ?? (ok ? "재검 자리" : null);
-        if (h != null && (h.ReleasedAt != null || h.Separation is not (null or "RESERVED")))
+        if (h.ReleasedAt != null || h.Separation is not (null or "RESERVED"))
         {   // 이미 분리 완료·회수 대상·회수 완료로 정해진 뒤 늦게 온 결과 → 기록만, 상태는 그대로
             var late = $"늦게 온 재검 {(ok ? "분리 완료" : "분리 불가")} 무시 (이미 {h.Separation ?? "해제"})";
-            Notify("hold", ("disc", d?.DiscNo ?? h.DiscNo), ("text", late));
+            Notify("hold", ("disc", d.DiscNo), ("id", d.Id), ("text", late));
             return late;
         }
-        if (h != null)
-            t.Exec("UPDATE holds SET separation=@sep, location=COALESCE(@loc, location) WHERE id=@Id", new { sep = ok ? "SEPARATED" : "FAILED", loc, h.Id });
+        t.Exec("UPDATE holds SET separation=@sep, location=COALESCE(@loc, location) WHERE id=@Id", new { sep = ok ? "SEPARATED" : "FAILED", loc, h.Id });
         var text = ok ? $"재검 분리 완료 ({loc})" : $"재검 분리 불가: {p.Str("reason") ?? "-"} → 최종 위치 확인되면 회수 대상";
-        if (d != null)
+        if (ok)
         {
-            if (ok)
-            {
-                d.State = DiscState.Separated;
-                d.FinishedAt = now;
-                if (d.Result == "OK") d.SlotNo = null;   // 예약했던 칸은 풀림
-            }
-            Touch(t, d, text);
+            d.State = DiscState.Separated;
+            d.FinishedAt = now;
+            if (d.Result == "OK") d.SlotNo = null;   // 예약했던 칸은 풀림
         }
-        Notify("hold", ("disc", d?.DiscNo ?? h?.DiscNo), ("text", text));
+        Touch(t, d, text);
+        Notify("hold", ("disc", d.DiscNo), ("id", d.Id), ("text", text));
         return text;
     }
 
@@ -1335,20 +1232,18 @@ public sealed partial class MesService
                     "FAILED" => "분리 불가 — 최종 적재·수거 위치가 확인되면 회수 대상이 됨",
                     _ => "분리 완료나 최종 위치가 확인된 원판만 회수 완료를 받을 수 있음",
                 });
+            if (HoldDisc(t, h) is not { } d) return OpResult.Fail("회수할 원판 처리 건을 확인할 수 없습니다.");
             var now = Now;
             var why = string.IsNullOrWhiteSpace(note) ? "회수 완료" : Trunc(note.Trim(), 200);
             t.Exec("""
                 UPDATE holds SET separation='RECOVERED', recovered_at=@now, recovered_by=@by, released_at=@now, released_by=@by, release_note=@why
                 WHERE id=@id
                 """, new { now, by, why, id });
-            if (HoldDisc(t, h) is { } d)
-            {
-                if (t.Exec("UPDATE pallet_slots SET emptied_at=@now WHERE disc_id=@Id AND emptied_at IS NULL", new { now, d.Id }) > 0) Dirty("pallets");
-                d.State = DiscState.Removed;
-                d.OnHold = false;
-                d.FinishedAt ??= now;
-                Touch(t, d, $"작업자 회수 ({by}) {why}");
-            }
+            if (t.Exec("UPDATE pallet_slots SET emptied_at=@now WHERE disc_id=@Id AND emptied_at IS NULL", new { now, d.Id }) > 0) Dirty("pallets");
+            d.State = DiscState.Removed;
+            d.FinishedAt ??= now;
+            ClearDiscHoldIfClosed(t, d);
+            Touch(t, d, $"작업자 회수 ({by}) {why}");
             t.Commit();
             Dirty("alarms", "kpi");
             Notify("hold", ("disc", h.DiscNo), ("text", $"{h.DiscNo}번 원판 회수 완료 ({by})"));

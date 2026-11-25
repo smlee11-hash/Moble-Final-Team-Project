@@ -231,6 +231,128 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Manual_swap_keeps_actual_load_and_requires_matching_permit_and_exit_before_done()
+    {
+        _o.TestMode = true;
+        _o.Agv.DockPermitRequired = false;
+        _autoGrant = false;
+        await OkDisc(1, 1);
+        await OkDisc(2, 2);
+        var test = new { cmd = "SWAP_TEST", jobId = "manual-1", dock = "A" };
+        await _disp.HandleAsync("line/mes/cmd", JsonSerializer.Serialize(test), retained: true);
+        Assert.Empty(R1("SWAP_ACK"));
+        await Send("line/mes/cmd", test);
+        var ack = Assert.Single(_bus.On("mes/line/reply", "SWAP_ACK"));
+        Assert.Equal(("manual-1", "manual-1", "A"), (ack.Str("swapId"), ack.Str("jobId"), ack.Str("dock")));
+        var permit = Assert.Single(DockReqs());
+        using (var t = T())
+        {
+            Assert.Equal("FILLING", t.Scalar<string>("SELECT status FROM pallets WHERE code='P1'"));
+            Assert.Equal("SWAP_TEST", t.Scalar<string>("SELECT trigger_src FROM agv_tasks"));
+        }
+
+        var id = ack.Str("cmdId");
+        var identity = new { jobId = "manual-1", dock = "A" };
+        await Agv(id, "DONE", identity); // 허가 전 보고로는 작업을 완료할 수 없다.
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = permit.Str("requestId"), granted = true });
+        Assert.Empty(AgvCmds());
+        Assert.Empty(R1("SWAP_DONE"));
+
+        await Send("line/mes/cmd", test);
+        Assert.True(R1("SWAP_ACK")[^1].Bool("again"));
+        await Send("line/mes/cmd", new { cmd = "SWAP_REQUEST", jobId = "manual-1", dock = "A" });
+        Assert.Equal("JOB_ID_TYPE_MISMATCH", R1("SWAP_ERR")[^1].Str("reason"));
+        await Send("line/mes/cmd", new { cmd = "SWAP_REQUEST", jobId = "auto-2", dock = "A" });
+        Assert.Equal("DOCK_SWAP_IN_PROGRESS", R1("SWAP_ERR")[^1].Str("reason"));
+        using (var t = T())
+        {
+            Assert.Equal("FILLING", t.Scalar<string>("SELECT status FROM pallets WHERE code='P1'"));
+            Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM agv_tasks"));
+        }
+
+        await Send("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = permit.Str("requestId"), jobId = "manual-1", dock = "A", granted = true });
+        Assert.Equal(id, Assert.Single(AgvCmds()).Str("id"));
+        await Agv(id, "ACK");
+        await Agv(id, "ACK", new { jobId = "another-job", dock = "A" });
+        using (var t = T()) Assert.Equal("SENT", t.Scalar<string>("SELECT status FROM agv_tasks"));
+        await Agv(id, "DONE", identity);
+        Assert.Empty(R1("SWAP_DONE"));
+        foreach (var stage in new[] { "ACK", "AT_DOCK", "LIFTED", "AT_OUT" })
+            await Agv(id, stage, identity);
+        var drop = new { identity.jobId, identity.dock, ts = "2026-11-18T10:01:00" };
+        await Agv(id, "DROPPED", drop);
+        await Agv(id, "DROPPED", drop);
+        Assert.Single(R1("SWAP_PROGRESS"), result => result.Str("step") == "FULL_REMOVED");
+        foreach (var stage in new[] { "AT_SPARE", "LIFTED", "AT_DOCK", "DROPPED" })
+            await Agv(id, stage, identity);
+        Assert.Empty(R1("SWAP_DONE")); // 빈 팔레트를 놓은 것과 최종 이탈은 다르다.
+        await Agv(id, "DONE");
+        Assert.Empty(R1("SWAP_DONE"));
+        await Agv(id, "DONE", new { jobId = "manual-1", dock = "B" });
+        Assert.Empty(R1("SWAP_DONE"));
+        await Agv(id, "DONE", new { jobId = "manual-1", dock = "A" });
+        var done = Assert.Single(_bus.On("mes/line/reply", "SWAP_DONE"));
+        Assert.Equal(("manual-1", "A", true, true), (done.Str("jobId"), done.Str("dock"), done.Bool("fullRemoved"), done.Bool("emptyPlaced")));
+        using (var t = T())
+        {
+            Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE state='SHIPPED'"));
+            Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM pallet_slots WHERE pallet_id=(SELECT id FROM pallets WHERE code='P1') AND emptied_at IS NULL"));
+            Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM pallet_slots WHERE pallet_id=(SELECT id FROM pallets WHERE code=@newPallet) AND emptied_at IS NULL",
+                new { newPallet = done.Str("newPallet") }));
+            Assert.Equal("FILLING", t.Scalar<string>("SELECT status FROM pallets WHERE code=@newPallet", new { newPallet = done.Str("newPallet") }));
+        }
+        await Send("line/mes/cmd", new { cmd = "SWAP_STATUS?", jobId = "manual-1", dock = "B" });
+        Assert.Equal("JOB_ID_DOCK_MISMATCH", R1("SWAP_ERR")[^1].Str("reason"));
+        await Send("line/mes/cmd", test);
+        Assert.Equal(2, R1("SWAP_DONE").Count);
+        Assert.Single(AgvCmds());
+    }
+
+    [Fact]
+    public async Task Failed_manual_swap_keeps_uncertain_spare_reserved_and_replays_failure()
+    {
+        var test = new { cmd = "SWAP_TEST", jobId = "manual-2", dock = "A" };
+        await Send("line/mes/cmd", test);
+        var cmd = Assert.Single(AgvCmds());
+        var spare = cmd.Str("spare");
+        await Send("agv/dispatch/cmd", new { cmd = "RETURN_PALLET", cmdId = "return-active", pallet = spare });
+        Assert.Equal("PALLET_IN_SWAP", _bus.On("agv/dispatch/reply")[^1].Str("reason"));
+        await Agv(cmd.Str("id"), "ERR", new { jobId = "manual-2", dock = "A", reason = "위치 확인 필요" });
+        Assert.True(_disp.Paused);
+        using (var t = T())
+        {
+            Assert.Equal("RESERVED", t.Scalar<string>("SELECT status FROM pallets WHERE code=@spare", new { spare }));
+            Assert.Equal("FILLING", t.Scalar<string>("SELECT status FROM pallets WHERE code='P1'"));
+        }
+        await Send("line/mes/cmd", test);
+        Assert.Equal(2, R1("SWAP_ERR").Count);
+        await Send("agv/dispatch/cmd", new { cmd = "RETURN_PALLET", cmdId = "return-confirmed", pallet = spare });
+        Assert.True(_bus.On("agv/dispatch/reply")[^1].Bool("ok"));
+        using (var t = T()) Assert.Equal("SPARE", t.Scalar<string>("SELECT status FROM pallets WHERE code=@spare", new { spare }));
+        Assert.Single(AgvCmds());
+    }
+
+    [Fact]
+    public async Task Rejected_manual_swap_does_not_start_when_retried_after_inventory_changes_and_restart()
+    {
+        using (var t = _db.BeginWrite()) { t.Exec("UPDATE pallets SET dock=NULL WHERE code='P1'"); t.Commit(); }
+        var rejected = new { cmd = "SWAP_TEST", jobId = "manual-old", dock = "A" };
+        await Send("line/mes/cmd", rejected);
+        Assert.Equal("NO_PALLET_AT_DOCK", Assert.Single(R1("SWAP_ERR")).Str("reason"));
+
+        using (var t = _db.BeginWrite()) { t.Exec("UPDATE pallets SET dock='A' WHERE code='P1'"); t.Commit(); }
+        _disp = new AgvDispatcher(_o, _db, _bus, () => _t);
+        await _disp.OnConnectedAsync();
+        await Pump();
+        await Send("line/mes/cmd", rejected);
+        Assert.Equal("NO_PALLET_AT_DOCK", R1("SWAP_ERR")[^1].Str("reason"));
+        Assert.Empty(AgvCmds());
+
+        await Send("line/mes/cmd", new { cmd = "SWAP_TEST", jobId = "manual-new", dock = "A" });
+        Assert.Equal("manual-new", Assert.Single(AgvCmds()).Str("jobId"));
+    }
+
+    [Fact]
     public async Task R1_swap_error_after_full_removed_is_empty_placement_failed()
     {
         await Send("line/req", "SWAP_REQUEST swap-1 A");

@@ -101,7 +101,8 @@ public sealed class Db
         yield return new("holds", $"""
           id {pk}, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id {id}, disc_ids {json}, detail VARCHAR(200),
           cmd_id VARCHAR(16), triggered_at {dt} NOT NULL, released_at {dt}, released_by VARCHAR(30), release_note VARCHAR(200),
-          disc_no INT, ack_result VARCHAR(30), release_cmd_id VARCHAR(16), release_ack VARCHAR(30),
+          disc_no INT, ack_result VARCHAR(30), ack_reason VARCHAR(200), release_cmd_id VARCHAR(16), release_ack VARCHAR(30),
+          release_reason VARCHAR(200), release_requested_at {dt},
           separation VARCHAR(20), location VARCHAR(40), recovered_at {dt}, recovered_by VARCHAR(30)
         """, ["ix_hold_open(released_at)"], []);
     }
@@ -165,6 +166,7 @@ public sealed class Db
             ("agv_tasks", "req_id", "VARCHAR(40)"), ("agv_tasks", "full_removed_at", dt),
             ("holds", "disc_no", "INT"), ("holds", "ack_result", "VARCHAR(30)"),
             ("holds", "release_cmd_id", "VARCHAR(16)"), ("holds", "release_ack", "VARCHAR(30)"),
+            ("holds", "ack_reason", "VARCHAR(200)"), ("holds", "release_reason", "VARCHAR(200)"), ("holds", "release_requested_at", dt),
             // R1 역할 분담 v2 연동 협의안 (2026-11-18): 로트 예약·활성화, 원판 처리 건(cycleId)·레시피 버전·로트 귀속, 실물 재검
             ("lots", "reserved_at", dt), ("lots", "req_id", "VARCHAR(40)"), ("lots", "activate_cmd_id", "VARCHAR(40)"),
             ("discs", "cycle_id", "VARCHAR(40)"), ("discs", "recipe_version", "INT"), ("discs", "lot_check", "VARCHAR(20)"),
