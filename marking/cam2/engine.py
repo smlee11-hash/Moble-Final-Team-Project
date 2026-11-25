@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from r5.camera import Camera
-from r5.plotter import FakePlotter, MotionError, SerialPlotter
+from r5.plotter import PEN_Z_FEED_MM_MIN, FakePlotter, MotionError, SerialPlotter
 from r5.vision import detect
 
 
@@ -70,7 +70,7 @@ class BenchPlotter(FakePlotter):
         return self.query()
 
     def test_pen_z(self, target):
-        self.send(f'G53 G1 Z{target:.3f} F60')
+        self.send(f'G53 G1 Z{target:.3f} F{PEN_Z_FEED_MM_MIN}')
         self.z = target
         return self.query()
 

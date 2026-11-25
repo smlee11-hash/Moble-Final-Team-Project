@@ -317,21 +317,22 @@ class PlotterTests(unittest.TestCase):
             self.assertEqual(plotter.test_pen_z(0)['MPos'],[0,0,0])
             gcode=[line for line in serial.writes if line.startswith(b'G')]
             self.assertEqual(gcode,[code for z in ('-1','-1.5','-1','0')
-                                   for code in (b'G21 G90 G94\n',f'G53 G1 Z{z} F60\n'.encode())])
+                                   for code in (b'G21 G90 G94\n',f'G53 G1 Z{z} F100\n'.encode())])
         finally:plotter.close()
     def test_manual_xy_jog_is_relative_and_stops_on_switch(self):
         serial=Emulator();serial.xy=[2.0,2.0]
         plotter=SerialPlotter('EMULATOR',serial_factory=lambda **_:serial)
         try:
             with self.assertRaisesRegex(MotionError,'±50 mm'):plotter.jog_xy(50.01,0,60)
-            self.assertEqual(plotter.jog_xy(1,-.5,60)['MPos'],[3,1.5,0])
+            with self.assertRaisesRegex(MotionError,'30~600'):plotter.jog_xy(1,0,601)
+            self.assertEqual(plotter.jog_xy(1,-.5,600)['MPos'],[3,1.5,0])
             with patch.object(plotter,'idle',wraps=plotter.idle) as idle:
                 self.assertEqual(plotter.jog_xy(50,-50,30)['MPos'],[53,-48.5,0])
                 self.assertGreater(idle.call_args.kwargs['timeout'],60*np.hypot(50,50)/30)
             serial.pin_on_jog='|Pn:X'
             with self.assertRaisesRegex(MotionError,'이동을 중지'):plotter.jog_xy(-1,0,60)
             self.assertEqual([line for line in serial.writes if line.startswith(b'$J=')],
-                             [b'$J=G91 G21 X1.000 Y-0.500 F60.00\n',
+                             [b'$J=G91 G21 X1.000 Y-0.500 F600.00\n',
                               b'$J=G91 G21 X50.000 Y-50.000 F30.00\n',
                               b'$J=G91 G21 X-1.000 Y0.000 F60.00\n'])
             self.assertIn(b'!',serial.writes)

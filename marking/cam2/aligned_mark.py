@@ -6,12 +6,11 @@ import time
 from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
 from r5.geometry import DIES, targets_for, transform
-from r5.plotter import MANUAL_JOG_MAX_MM, MotionError
+from r5.plotter import MANUAL_JOG_MAX_MM, PEN_Z_FEED_MM_MIN, MotionError
 from r5.vision import Detection, detect, pose_drift_mm, verify_marks
 from r5.workflow import stable_capture, stable_inspection
 
 
-WAFER_MAP_XY_FEED = 300
 WAFER_MAP_POSITION_TOLERANCE_MM = .15
 WAFER_MAP_MARK_TOLERANCE_MM = 1.
 
@@ -53,7 +52,7 @@ def move_z(plotter, height, wco, *, before_send=None, expected_position=None):
         before_send()
     if plotter.simulated:
         return plotter.test_pen_z(machine)
-    plotter.send(f'G53 G1 Z{machine:.3f} F60')
+    plotter.send(f'G53 G1 Z{machine:.3f} F{PEN_Z_FEED_MM_MIN}')
     deadline = time.monotonic() + abs(current[2] - height) + 4
     while time.monotonic() < deadline:
         status = plotter.query(timeout=.65)
@@ -270,6 +269,6 @@ def mark_wafer_map(setup, plan, report):
             raise MotionError('G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
 
     return mark_route(setup.camera, setup.plotter, before, current.detection, plan.targets,
-                      setup.park, setup.up, setup.down, setup.origin, WAFER_MAP_XY_FEED, report,
+                      setup.park, setup.up, setup.down, setup.origin, setup.feed, report,
                       interlock=guard, check_target=check_target, verification_calibration=setup.calibration,
                       verify_before_approach=True, return_between_targets=True)

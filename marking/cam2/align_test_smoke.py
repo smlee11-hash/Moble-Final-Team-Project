@@ -83,9 +83,9 @@ def run(app, folder):
         wait_for(lambda: not window.busy)
         assert '대기 위치 복귀 · CAM2 새 점 확인' in window.status.text(),window.status.text()
         assert window.plotter.xy==park and window.plotter.z==0.
-        assert window.plotter.commands[-5:]==['G53 G1 Z0.000 F60',
+        assert window.plotter.commands[-5:]==['G53 G1 Z0.000 F100',
                                               '$J=G91 G21 X-5.250 Y5.250 F60.00',
-                                              'G53 G1 Z-0.400 F60','G53 G1 Z0.000 F60',
+                                              'G53 G1 Z-0.400 F100','G53 G1 Z0.000 F100',
                                               '$J=G91 G21 X-9.750 Y-5.250 F60.00']
         window.camera.camera.clear_ink()
         cleaned_at=time.monotonic()
@@ -94,7 +94,7 @@ def run(app, folder):
         wait_for(lambda: not window.busy)
         assert window.status.text()=='D1 마킹 · 펜 올림 확인 · 대기 위치 복귀 · CAM2 새 점 확인',window.status.text()
         assert all(abs(a-b)<.001 for a,b in zip(park,window.plotter.xy)) and window.plotter.z==0.
-        assert window.plotter.commands[-3:-1]==['G53 G1 Z-0.400 F60','G53 G1 Z0.000 F60']
+        assert window.plotter.commands[-3:-1]==['G53 G1 Z-0.400 F100','G53 G1 Z0.000 F100']
         window.write_csv(folder/'mapping.csv')
         assert len((folder/'mapping.csv').read_text(encoding='utf-8-sig').splitlines())==len(POINTS)+1
         window.grab().save(str(folder/'alignment.png'))
@@ -104,6 +104,7 @@ def run(app, folder):
                 'automatic_detect_mark_raise_park_and_verify':True,'park_g54':park,
                 'validation':window.validation.text(),'motion_commands':window.plotter.commands}
         expected_work = window.work.copy()
+        window.feed.setValue(600)
         window.save_profile_button.click()
         wait_for(lambda: not window.busy)
         assert '설정을 저장했습니다' in window.status.text()
@@ -127,6 +128,7 @@ def run(app, folder):
         window.load_profile_button.click()
         wait_for(lambda: not window.busy)
         assert window.work == expected_work, window.status.text()
+        assert window.feed.value() == 600
         assert window.heights == {'up': 0., 'down': -.4} and window.park == park
         assert '불러오기 완료' in window.status.text()
         assert not window.standalone_clear.isChecked()
@@ -151,17 +153,19 @@ def run(app, folder):
 
         window.standalone_virtual_wafer.click()
         wait_for(lambda: 'D1 끊김 마킹 확인' in window.status.text())
-        assert window.plotter.commands.count('G53 G1 Z-0.400 F60') == 1
+        assert window.plotter.commands.count('G53 G1 Z-0.400 F100') == 1
+        assert all(command.endswith(' F600.00') for command in window.plotter.commands
+                   if command.startswith('$J='))
         assert window.plotter.xy == park and window.plotter.z == 0.
         kept_until = time.monotonic() + 1.
         wait_for(lambda: time.monotonic() >= kept_until)
         assert '원판을 제거하세요' in window.status.text()
-        assert window.plotter.commands.count('G53 G1 Z-0.400 F60') == 1
+        assert window.plotter.commands.count('G53 G1 Z-0.400 F100') == 1
         window.standalone_virtual_wafer.click()
         wait_for(lambda: window.status.text().startswith('빈 작업대 확인'))
         window.standalone_virtual_wafer.click()
         wait_for(lambda: 'D1 끊김 마킹 확인' in window.status.text())
-        assert window.plotter.commands.count('G53 G1 Z-0.400 F60') == 2
+        assert window.plotter.commands.count('G53 G1 Z-0.400 F100') == 2
         assert window.plotter.xy == park and window.plotter.z == 0.
         assert window.r1.client is None
         window.standalone_button.click()
@@ -187,15 +191,15 @@ def run(app, folder):
         assert all(abs(a-b) < .15 for a,b in zip(centre, d1_xy)), centre
         planned = [float(x) for x in window.wafer_map_table.item(0, 3).text().split(',')]
         assert all(abs(a-b) < .001 for a,b in zip(planned, prepared.targets[0]['work_mm']))
-        window.feed.setValue(30)
+        window.feed.setValue(600)
         window.mark_map_button.click()
         wait_for(lambda: not window.busy)
         assert 'D1 마킹 확인' in window.status.text(), window.status.text()
         new_motion = window.plotter.commands[len(motion_before):]
         x, y = (value - current for value, current in zip(prepared.targets[0]['work_mm'], park))
-        assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F300.00', new_motion
-        assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F300.00', new_motion
-        assert new_motion.count('G53 G1 Z-0.400 F60') == 1
+        assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F600.00', new_motion
+        assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F600.00', new_motion
+        assert new_motion.count('G53 G1 Z-0.400 F100') == 1
         assert window.plotter.xy == park and window.plotter.z == 0.
         assert not window.mark_map_button.isEnabled() and window.prepared_map is None
 

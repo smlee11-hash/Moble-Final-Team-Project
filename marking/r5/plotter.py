@@ -12,6 +12,9 @@ Y_TRIAL_TRAVEL_MM=50
 Y_TRIAL_MAX_SEEK_SCALER=1.1
 Y_TRIAL_MAX_SEEK_MM=Y_TRIAL_TRAVEL_MM*Y_TRIAL_MAX_SEEK_SCALER
 MANUAL_JOG_MAX_MM=50
+MIN_XY_FEED_MM_MIN=30
+MAX_XY_FEED_MM_MIN=600
+PEN_Z_FEED_MM_MIN=100
 LIMIT_RELEASE_MM=.5
 LIMIT_RELEASE_FEED=30
 
@@ -332,8 +335,9 @@ class SerialPlotter:
     def jog_xy(self,dx,dy,feed):
         delta=np.asarray([dx,dy],dtype=float)
         if (not np.isfinite(delta).all() or not .1<=np.max(np.abs(delta))<=MANUAL_JOG_MAX_MM or
-                not np.isfinite(feed) or not 30<=feed<=300):
-            raise MotionError(f'X/Y 이동량을 축당 ±{MANUAL_JOG_MAX_MM} mm 안에서 최소 0.1 mm 입력하세요. 속도는 30~300 mm/min입니다.')
+                not np.isfinite(feed) or not MIN_XY_FEED_MM_MIN<=feed<=MAX_XY_FEED_MM_MIN):
+            raise MotionError(f'X/Y 이동량을 축당 ±{MANUAL_JOG_MAX_MM} mm 안에서 최소 0.1 mm 입력하세요. '
+                              f'속도는 {MIN_XY_FEED_MM_MIN}~{MAX_XY_FEED_MM_MIN} mm/min입니다.')
         status=self.ready()
         if '|Pn:' in status['raw']:
             raise MotionError('리미트 스위치를 해제한 뒤 XY 이동을 시작하세요.')
@@ -448,7 +452,7 @@ class SerialPlotter:
             raise MotionError(f'현재 기계 Z는 {position[2]:g} mm입니다. 한 번에 1 mm 이내로 움직이세요.')
         self.send('G21 G90 G94')
         try:
-            self.send(f'G53 G1 Z{target:g} F60')
+            self.send(f'G53 G1 Z{target:g} F{PEN_Z_FEED_MM_MIN}')
             status=self.idle(timeout=4,reject_active_pins=True)
             position=status.get('MPos',[])
             if len(position)<3 or not np.isfinite(position[2]) or abs(position[2]-target)>.02:

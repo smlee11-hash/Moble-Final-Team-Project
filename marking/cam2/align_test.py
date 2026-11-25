@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import csv
 import json
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from aligned_mark import WAFER_MAP_XY_FEED, mark_defects, mark_point, mark_wafer_map, scan_wafer_map
+from aligned_mark import mark_defects, mark_point, mark_wafer_map, scan_wafer_map
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
 from engine import BenchCamera, BenchPlotter, G54Plotter, manual_step, ready_session, work_xyz
@@ -35,7 +35,7 @@ from r1_link import MarkSetup, R1Link
 from standalone_mark import StandaloneMarker
 from r5.camera import Camera
 from r5.geometry import Calibration, DIES, transform
-from r5.plotter import MANUAL_JOG_MAX_MM, MotionError
+from r5.plotter import MANUAL_JOG_MAX_MM, MAX_XY_FEED_MM_MIN, MIN_XY_FEED_MM_MIN, MotionError
 from r5.workflow import stable_capture
 
 
@@ -198,7 +198,7 @@ class AlignmentWindow(QMainWindow):
             box.setDecimals(2)
         self.dx.setValue(1.)
         self.feed = QSpinBox()
-        self.feed.setRange(30, 300)
+        self.feed.setRange(MIN_XY_FEED_MM_MIN, MAX_XY_FEED_MM_MIN)
         self.feed.setValue(60)
         jog.addRow('X 이동량 (mm)', self.dx)
         jog.addRow('Y 이동량 (mm)', self.dy)
@@ -320,7 +320,7 @@ class AlignmentWindow(QMainWindow):
         self.standalone_clear = QCheckBox('벨트 정지·원판 고정·펜 경로를 확인했습니다.')
         self.standalone_clear.toggled.connect(self.refresh)
         layout.addWidget(self.standalone_clear)
-        layout.addWidget(QLabel(f'계산 좌표 마킹 XY 이동·복귀 속도 {WAFER_MAP_XY_FEED} mm/min'))
+        layout.addWidget(QLabel('계산 좌표 마킹의 이동·복귀는 XY 좌표 탭의 속도를 사용합니다.'))
         self.mark_map_button = QPushButton('계산 좌표 마킹')
         self.mark_map_button.clicked.connect(self.mark_prepared_map)
         layout.addWidget(self.mark_map_button)
@@ -385,6 +385,7 @@ class AlignmentWindow(QMainWindow):
         if not self.mark_map_button.isEnabled():
             return
         setup, plan = self.prepared_map
+        setup = replace(setup, feed=self.feed.value())
         self.prepared_map = None
         self.standalone_clear.setChecked(False)
         self.mark_clear.setChecked(False)

@@ -82,7 +82,7 @@ class Cam2AlignmentTests(unittest.TestCase):
 
         arrived = move_z(plotter, -.4, status['wco'])
 
-        self.assertEqual(controller.z_moves, [(-.4, 60.)])
+        self.assertEqual(controller.z_moves, [(-.4, 100.)])
         self.assertEqual(controller.distance_mode, 'G90')
         self.assertAlmostEqual(arrived['MPos'][2], -.4)
 
@@ -223,11 +223,11 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertEqual(marked, list(points.values()))
         self.assertEqual(self.plotter.commands, [
             '$J=G91 G21 X5.250 Y17.250 F30.00',
-            'G53 G1 Z-0.400 F60',
-            'G53 G1 Z0.000 F60',
+            'G53 G1 Z-0.400 F100',
+            'G53 G1 Z0.000 F100',
             '$J=G91 G21 X0.000 Y-10.500 F30.00',
-            'G53 G1 Z-0.400 F60',
-            'G53 G1 Z0.000 F60',
+            'G53 G1 Z-0.400 F100',
+            'G53 G1 Z0.000 F100',
             '$J=G91 G21 X-5.250 Y-6.750 F30.00',
         ])
         self.assertEqual(self.plotter.xy, self.setup.park)
@@ -253,5 +253,5 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertFalse(result.checks[0]['verified'])
         xy_moves = [command for command in self.plotter.commands if command.startswith('$J=')]
         self.assertEqual(len(xy_moves), 2)
-        self.assertTrue(all(command.endswith(' F300.00') for command in xy_moves))
+        self.assertTrue(all(command.endswith(' F30.00') for command in xy_moves))
         self.assertEqual(self.plotter.xy, self.setup.park)
