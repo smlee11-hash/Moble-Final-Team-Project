@@ -50,3 +50,45 @@ public sealed record KpiReport(
     IReadOnlyList<EquipTime> EquipTimes, double EquipWindowSec, bool EquipWholeLot,
     IReadOnlyList<SpcRecord> Spc,
     KpiExtra? Extra = null);
+
+/// <summary>
+/// ① 운전 화면 KPI 칸 (이번 로트). R1 line/counters에 없는 값만 MES에서 (R1-09: 로트 통계는 R6 MES HTTP).
+/// 진짜: GET /api/kpi (lot 생략 = 진행 중 로트) 한 번 — yield·uph·oee.oee. 가짜: FakeMesClient가 계산.
+/// LotKey가 null이면 진행 중 로트 없음. 각 값이 null이면 MES가 안 줌(원판 0장 등) → 화면 "미확인".
+/// LotStatus = MES lot.status (RUN / DONE / PENDING …, 없으면 null).
+/// </summary>
+public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, double? ThroughputPerMin, double? OeePct, string? LotStatus = null)
+{
+    /// <summary>
+    /// 운전 화면에 보여도 되는지 (#58 점검). MES /api/kpi는 진행 중 로트가 없으면 마지막 종료·대기 로트를 돌려줄 수 있고,
+    /// MES 웹이 로트를 먼저 종료하면 R1이 같은 번호로 운전 중이어도 DONE이 온다 (R6-04).
+    /// → 라인(line/state)이 RUN 계열(운전·일시정지·비우기)이고 line/state.lot이 MES 응답 로트와 같고 MES lot.status가 RUN일 때만 Shown.
+    /// </summary>
+    public static LiveKpiMatch Match(LiveKpi? k, RunState? run, string? lineLot)
+    {
+        if (k is null) return LiveKpiMatch.NotReceived;
+        var lot = LineStateInfo.LotOrNull(lineLot);
+        if (k.LotKey is null || lot is null || run is not (RunState.Running or RunState.Paused or RunState.Draining))
+            return LiveKpiMatch.NoLineLot;
+        if (!string.Equals(LineStateInfo.LotOrNull(k.LotNo), lot, StringComparison.Ordinal)) return LiveKpiMatch.OtherLot;
+        return k.LotStatus?.Trim().ToUpperInvariant() switch
+        {
+            "RUN" => LiveKpiMatch.Shown,
+            "DONE" => LiveKpiMatch.MesLotDone,
+            "PENDING" => LiveKpiMatch.MesLotPending,
+            _ => LiveKpiMatch.MesLotUnknown,   // 상태 없음·그 밖의 값도 숫자 안 보임
+        };
+    }
+}
+
+/// <summary>MES KPI 응답과 라인 로트 대조 결과. Shown만 값 표시, 나머지는 "미확인".</summary>
+public enum LiveKpiMatch
+{
+    NotReceived,   // 아직 못 받음·실패·시간 초과
+    NoLineLot,     // 라인에 진행 중 로트 없음 (RUN 계열 아님·lot 없음) 또는 MES에 진행 중 로트 없음
+    OtherLot,      // MES 응답 로트 ≠ 라인 로트 (종료 로트·다음 로트 반영 전)
+    MesLotDone,    // 같은 로트지만 MES lot.status = DONE (MES 로트 종료)
+    MesLotPending, // 같은 로트지만 MES lot.status = PENDING (MES 로트 대기)
+    MesLotUnknown, // 같은 로트지만 MES lot.status 없음·그 밖의 값
+    Shown,
+}

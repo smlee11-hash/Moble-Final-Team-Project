@@ -110,6 +110,7 @@ public partial class App : Application
         services.AddSingleton<LineStore>();
         services.AddSingleton<CommandService>();
         services.AddSingleton<StartLotService>();
+        services.AddSingleton<LiveKpiService>();   // ① 운전 화면 수율·처리량·OEE (MES, Mes:KpiPollSec)
 
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<WaferViewModel>();
@@ -146,6 +147,7 @@ public partial class App : Application
 
         _ = _host.Services.GetRequiredService<LineStore>();   // 소스 구독을 먼저 걸고
         if (_host.Services.GetRequiredService<IMesClient>() is HttpMesClient http) http.Start();   // MES ●○ 확인 시작
+        _host.Services.GetRequiredService<LiveKpiService>().Start();   // ① KPI 주기 조회 (가짜·진짜 MES 모두)
         var source = _host.Services.GetRequiredService<ILineSource>();
         source.Error += ex => _log.LogError(ex, "라인 데이터 소스 오류 — 연결 끊김으로 표시");
         await source.StartAsync();

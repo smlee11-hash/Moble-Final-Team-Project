@@ -130,6 +130,9 @@ public sealed class HttpMesClient : IMesClient, IDisposable
         return MesMapper.Kpi(kpi, holds, lot);
     }
 
+    /// <summary>① 운전 화면 KPI: /api/kpi (진행 중 로트) 한 번만 — 보류·로트 목록은 안 부름.</summary>
+    public async Task<LiveKpi> GetLiveKpiAsync() => MesMapper.LiveKpi(await GetAsync<MesKpi>("api/kpi"));
+
     // ===================== 아직 (8-3) =====================
 
     public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
