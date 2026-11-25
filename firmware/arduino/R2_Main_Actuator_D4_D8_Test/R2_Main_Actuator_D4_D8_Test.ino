@@ -26,8 +26,12 @@ struct IrInput {
 
   void begin() {
     pinMode(pin, INPUT_PULLUP);
+    sync(millis());
+  }
+
+  void sync(unsigned long now) {
     rawDetected = detected = digitalRead(pin) == detectedLevel;
-    changedAt = millis();
+    changedAt = now;
   }
 
   bool update(unsigned long now) {
@@ -100,6 +104,8 @@ void startMain() {
     return;
   }
 
+  // Treat D4's level before the first pulse as the baseline for this run.
+  startIr.sync(millis());
   noInterrupts();
   digitalWrite(MAIN_PULSE_PIN, HIGH);
   TCNT1 = 0;
@@ -197,6 +203,8 @@ void checkTravelSensors() {
   if (startChanged) {
     if (!startIr.detected) {
       printStatus(F("D4 CLEAR"));
+    } else if (!mainRunning) {
+      printStatus(F("D4 DETECTED - MAIN OFF"));
     } else if (timerWasRunning) {
       printStatus(F("D4 DETECTED - START UNCHANGED"));
     } else {
@@ -286,7 +294,7 @@ void setup() {
   finishIr.begin();
 
   Serial.begin(115200);
-  Serial.println(F("R2 D4-D8 TIMING V2 READY"));
+  Serial.println(F("R2 D4-D8 TIMING V3 READY"));
   Serial.println(F("115200 baud / New Line or No Line Ending"));
   Serial.println(F("j MAIN START / k MAIN STOP / s STOP ALL"));
   Serial.println(F("f FEED / e EXTEND / r RETRACT / ? STATUS"));
