@@ -45,6 +45,7 @@ POINTS = {**DIES, '확인점': (0., 0.),
           '우하 모서리': (10.5, -10.5), '좌하 모서리': (-10.5, -10.5)}
 CHECK_ROW = len(DIES)
 OUTER_ROWS = range(CHECK_ROW+1, len(POINTS))
+DEFAULT_BELT_ROWS = (365, 750)  # 1920×1080 원본 화면에서 추정한 초기 위치
 PREVIEW_TONE = np.rint(255 * (np.arange(256) / 255) ** 1.15).astype(np.uint8)
 PREVIEW_SHARPEN = np.array([[0., -.10, 0.], [-.10, 1.40, -.10], [0., -.10, 0.]], dtype=np.float32)
 
@@ -54,6 +55,39 @@ class Reference:
     pose: object
     binding: dict
     pixels: list
+    belt_rows: tuple[int, int] | None = None
+
+    @classmethod
+    def from_pose(cls, pose, binding, belt_rows=None):
+        pixels = transform(pose, list(POINTS.values()))
+        if belt_rows is not None:
+            height, width = binding['height'], binding['width']
+            top, bottom = belt_rows
+            tl, tr, br, bl = pixels[OUTER_ROWS]
+            if not 0 <= top < bottom < height:
+                raise ValueError(f'벨트 위·아래 Y를 원본 영상의 0~{height - 1} px 안에서 입력하세요.')
+            if not top <= min(tl[1], tr[1]) < max(bl[1], br[1]) <= bottom:
+                raise ValueError('벨트 위·아래 Y가 스티커 P1~P4를 위아래로 감싸도록 입력하세요.')
+
+            def side_at_y(upper, lower, y):
+                delta = lower - upper
+                if delta[1] <= 0:
+                    raise ValueError('시험용 원판의 P1·P2가 화면 위쪽을 향하도록 놓으세요.')
+                return upper[0] + (y - upper[1]) * delta[0] / delta[1]
+
+            top_left, top_right = side_at_y(tl, bl, top), side_at_y(tr, br, top)
+            bottom_left, bottom_right = side_at_y(tl, bl, bottom), side_at_y(tr, br, bottom)
+            if not (0 <= top_left < top_right < width and 0 <= bottom_left < bottom_right < width):
+                raise ValueError('확장한 보정점이 화면을 벗어납니다. 원판 방향과 벨트 경계를 확인하세요.')
+            pixels[OUTER_ROWS] = [(top_left, top), (top_right, top),
+                                  (bottom_right, bottom), (bottom_left, bottom)]
+        return cls(pose, binding, pixels.tolist(), belt_rows)
+
+
+def calibration_rows(reference, work):
+    if (reference is not None and reference.belt_rows is not None) or all(i in work for i in OUTER_ROWS):
+        return OUTER_ROWS
+    return range(CHECK_ROW)
 
 
 @dataclass
@@ -186,6 +220,23 @@ class AlignmentWindow(QMainWindow):
         self.measure = QPushButton('다이 중심 4개 측정')
         self.measure.clicked.connect(self.capture_centres)
         right.addWidget(self.measure)
+        self.belt_extension = QCheckBox('P1~P4를 벨트 위·아래로 확장')
+        self.belt_extension.setToolTip('위·아래 Y는 다음에 다이 중심 4개 측정을 누를 때 적용됩니다.')
+        right.addWidget(self.belt_extension)
+        self.belt_inputs = QWidget()
+        belt_fields = QHBoxLayout(self.belt_inputs)
+        belt_fields.setContentsMargins(0, 0, 0, 0)
+        self.belt_top, self.belt_bottom = QSpinBox(), QSpinBox()
+        for box, label, value in zip((self.belt_top, self.belt_bottom), ('위 Y (px)', '아래 Y (px)'),
+                                     DEFAULT_BELT_ROWS):
+            box.setRange(0, 9999)
+            box.setValue(value)
+            belt_fields.addWidget(QLabel(label))
+            belt_fields.addWidget(box)
+        self.belt_inputs.setVisible(False)
+        self.belt_extension.toggled.connect(self.belt_inputs.setVisible)
+        self.mode.currentIndexChanged.connect(lambda index: self.belt_extension.setChecked(index == 1))
+        right.addWidget(self.belt_inputs)
         note = QLabel('웨이퍼와 카메라를 고정하세요. 표에서 점을 고른 다음 홀더의 펜촉 위치를 해당 십자에 맞춰 기록합니다.')
         note.setWordWrap(True)
         right.addWidget(note)
@@ -530,6 +581,7 @@ class AlignmentWindow(QMainWindow):
             self.reference.binding, self.profile_camera_settings(), self.port.text().strip().upper(),
             self.reference.pose.tolist(), {names[row]: list(point) for row, point in self.work.items()},
             list(setup.origin[1]), setup.up, setup.down, list(setup.park), self.feed.value(),
+            self.reference.belt_rows,
         )
 
         def save():
@@ -557,7 +609,7 @@ class AlignmentWindow(QMainWindow):
             if profile.camera != camera.binding():
                 raise MotionError('저장한 카메라와 현재 영상 설정이 다릅니다. 영상 연결을 확인하세요.')
             pose = np.asarray(profile.pose)
-            reference = Reference(pose, profile.camera, transform(pose, list(POINTS.values())).tolist())
+            reference = Reference.from_pose(pose, profile.camera, profile.belt_rows)
             work = {index: profile.work[name] for index, name in enumerate(POINTS) if name in profile.work}
             calibration = self.calibration_for(reference, work, profile.wco)
             if not calibration.usable(profile.camera, profile.wco):
@@ -580,6 +632,10 @@ class AlignmentWindow(QMainWindow):
         def done(result):
             profile, self.reference, self.work, status, origin = result
             self.origin = self.height_origin = self.park_origin = origin
+            if profile.belt_rows is not None:
+                self.belt_extension.setChecked(True)
+                self.belt_top.setValue(profile.belt_rows[0])
+                self.belt_bottom.setValue(profile.belt_rows[1])
             self.heights = {'up': profile.up, 'down': profile.down}
             self.park = profile.park
             for key, height in self.heights.items():
@@ -614,6 +670,8 @@ class AlignmentWindow(QMainWindow):
         self.camera_button.setText('CAM2 연결 해제' if self.camera else 'CAM2 연결')
         self.plotter_button.setText('플로터 연결 해제' if self.plotter else '플로터 연결')
         self.measure.setEnabled(idle and self.camera is not None and not pending)
+        self.belt_extension.setEnabled(idle and not pending)
+        self.belt_inputs.setEnabled(idle and not pending)
         self.move.setEnabled(idle and ready and (self.simulated or self.clear.isChecked()))
         self.record.setEnabled(idle and ready and self.reference is not None and not pending)
         self.verify_pending.setVisible(pending)
@@ -636,7 +694,7 @@ class AlignmentWindow(QMainWindow):
                     and self.camera is not None and self.reference is not None and
                     (self.simulated or self.mark_clear.isChecked()))
         self.mark_button.setEnabled(can_mark and target is not None)
-        complete_points = all(i in self.work for i in range(CHECK_ROW)) or all(i in self.work for i in OUTER_ROWS)
+        complete_points = all(i in self.work for i in calibration_rows(self.reference, self.work))
         self.auto_mark_button.setEnabled(can_mark and complete_points and CHECK_ROW in self.work)
         standalone = self.standalone
         self.standalone_clear.setEnabled(idle and not self.simulated)
@@ -887,16 +945,21 @@ class AlignmentWindow(QMainWindow):
         ) != QMessageBox.StandardButton.Yes:
             return
         camera = self.camera
+        belt_rows = (self.belt_top.value(), self.belt_bottom.value()) if self.belt_extension.isChecked() else None
 
         def capture():
             _, _, detection = stable_capture(camera, timeout=5)
-            return Reference(detection.pose, camera.binding(), transform(detection.pose, list(POINTS.values())).tolist())
+            return Reference.from_pose(detection.pose, camera.binding(), belt_rows)
 
         def done(reference):
             self.reference = reference
             self.clear_records()
-            self.table.selectRow(0)
-            self.status.setText('다이 중심 4개를 찾았습니다. D1부터 홀더를 맞추고 G54를 기록하세요.')
+            if reference.belt_rows is None:
+                self.table.selectRow(0)
+                self.status.setText('다이 중심 4개를 찾았습니다. D1부터 홀더를 맞추고 G54를 기록하세요.')
+            else:
+                self.table.selectRow(OUTER_ROWS.start)
+                self.status.setText('다이 중심과 벨트 보정점 P1~P4를 표시했습니다. 네 점과 중앙 확인점의 G54를 기록하세요.')
 
         self.execute('고리와 검은 점을 찾는 중', capture, done)
 
@@ -1014,7 +1077,7 @@ class AlignmentWindow(QMainWindow):
 
     @staticmethod
     def calibration_for(reference, work, wco):
-        rows = OUTER_ROWS if all(i in work for i in OUTER_ROWS) else range(CHECK_ROW)
+        rows = calibration_rows(reference, work)
         if not all(i in work for i in rows) or CHECK_ROW not in work:
             raise MotionError('보정점 4개와 중앙 확인점을 기록하세요.')
         calibration = Calibration.fit([reference.pixels[i] for i in rows], [work[i] for i in rows],
@@ -1023,8 +1086,10 @@ class AlignmentWindow(QMainWindow):
         return calibration
 
     def update_validation(self):
-        if not (all(i in self.work for i in range(CHECK_ROW)) or all(i in self.work for i in OUTER_ROWS)):
-            self.validation.setText('다이 중심 또는 바깥 모서리 네 점을 먼저 기록하세요.')
+        if not all(i in self.work for i in calibration_rows(self.reference, self.work)):
+            self.validation.setText('확장한 P1~P4의 G54 좌표를 먼저 기록하세요.' if
+                                    self.reference and self.reference.belt_rows is not None else
+                                    '다이 중심 또는 바깥 모서리 네 점을 먼저 기록하세요.')
             return
         if CHECK_ROW not in self.work:
             self.validation.setText('네 점 기록 완료. 중앙 확인점을 기록하면 오차가 표시됩니다.')
@@ -1102,6 +1167,10 @@ class AlignmentWindow(QMainWindow):
             cv2.LUT(small, PREVIEW_TONE, dst=small)
             cv2.filter2D(small, -1, PREVIEW_SHARPEN, dst=small)
         if valid:
+            if self.reference.belt_rows is not None:
+                corners = np.asarray(self.reference.pixels[OUTER_ROWS.start:])
+                polygon = np.rint((corners - [x0, y0]) * scale).astype(np.int32)
+                cv2.polylines(small, [polygon], True, (189, 170, 47), 1, cv2.LINE_AA)
             for i, (name, point) in enumerate(zip(POINTS, self.reference.pixels)):
                 x, y = round((point[0]-x0)*scale), round((point[1]-y0)*scale)
                 color = (38, 212, 253) if selected == i else (189, 170, 47)

@@ -2,9 +2,11 @@ import json
 import time
 from unittest.mock import patch
 
+import numpy as np
 from PySide6.QtWidgets import QMessageBox
 
-from align_test import AlignmentWindow, POINTS
+from align_test import AlignmentWindow, CHECK_ROW, OUTER_ROWS, POINTS, Reference
+from r5.geometry import transform
 
 
 def run(app, folder):
@@ -258,6 +260,49 @@ def run(app, folder):
             wait_for(lambda: not window.busy)
             assert getattr(window, device) is not None and not window.standalone_clear.isChecked()
         result['standalone_safety_cleared_on_reconnect_and_profile_load'] = True
+
+        wait_for(lambda: window.camera.binding()['width'] > 0)
+        window.belt_extension.setChecked(True)
+        window.belt_top.setValue(120)
+        window.belt_bottom.setValue(680)
+        window.measure.click()
+        wait_for(lambda: not window.busy)
+        expanded = window.reference
+        assert expanded is not None and expanded.belt_rows == (120, 680), window.status.text()
+        original = Reference.from_pose(expanded.pose, expanded.binding)
+        assert expanded.pixels[:OUTER_ROWS.start] == original.pixels[:OUTER_ROWS.start]
+        corners = np.asarray(expanded.pixels)[OUTER_ROWS]
+        np.testing.assert_array_equal(corners[:, 1], [120., 120., 680., 680.])
+        old_corners = np.asarray(original.pixels)[OUTER_ROWS]
+        for a, b in ((0, 3), (1, 2)):
+            dx, dy = old_corners[b] - old_corners[a]
+            np.testing.assert_allclose((corners[[a, b], 0] - old_corners[a, 0]) * dy,
+                                       (corners[[a, b], 1] - old_corners[a, 1]) * dx)
+
+        window.origin = window.height_origin = window.park_origin = (window.plotter.epoch, [0., 0., 0.])
+        window.heights = {'up': 0., 'down': -.4}
+        window.park = window.plotter.xy[:]
+        window.work = {i: [x / 20., y / 20.] for i, (x, y) in enumerate(expanded.pixels[:OUTER_ROWS.start])}
+        window.refresh()
+        assert not window.save_profile_button.isEnabled()
+        window.work.update({i: [expanded.pixels[i][0] / 20., expanded.pixels[i][1] / 20.] for i in OUTER_ROWS})
+        window.refresh()
+        out_of_old_area = transform(expanded.pose, [(0., 13.)])
+        np.testing.assert_allclose(window.build_calibration().project(out_of_old_area), out_of_old_area / 20.,
+                                   atol=.001)
+        window.save_profile_button.click()
+        wait_for(lambda: not window.busy)
+        assert '설정을 저장했습니다' in window.status.text(), window.status.text()
+        window.camera.toggle_virtual_wafer()
+        hidden_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > hidden_at + .15)
+        window.belt_top.setValue(365)
+        window.load_profile_button.click()
+        wait_for(lambda: not window.busy)
+        assert '불러오기 완료' in window.status.text(), window.status.text()
+        assert window.reference.pixels == expanded.pixels and window.belt_top.value() == 120
+        assert not window.plotter.commands and CHECK_ROW in window.work
+        result['belt_extension_preserves_side_lines_and_restores_without_wafer'] = True
         (folder/'self_test.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
     finally:
         if window.standalone is not None:
