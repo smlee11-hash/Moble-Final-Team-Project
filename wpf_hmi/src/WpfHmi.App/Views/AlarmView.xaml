@@ -49,6 +49,9 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="{Binding Title}" Style="{StaticResource T.Base}" FontSize="17" FontWeight="Bold" TextWrapping="Wrap" />
+                                            <!-- R1-04: 확인했지만 원인이 남은 알람 (Line:R1StateV2일 때만) -->
+                                            <TextBlock Text="[확인됨] 원인이 남아 있어 목록에 있음" Style="{StaticResource T.Base}" FontSize="12" FontWeight="Bold"
+                                                       Foreground="{StaticResource B.Ok}" Visibility="{Binding IsAcknowledged, Converter={StaticResource BoolToVis}}" />
                                             <TextBlock Text="{Binding GroupText}" Style="{StaticResource T.Base}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource B.WarnText}"
                                                        Visibility="{Binding IsGrouped, Converter={StaticResource BoolToVis}}" />
                                             <TextBlock Text="{Binding Detail}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap" />

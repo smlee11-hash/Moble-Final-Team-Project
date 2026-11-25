@@ -62,11 +62,11 @@ public static class LineMapper
         }
         return topic switch
         {
-            C.LineTopics.State => new StateMessage(ToState(Read<C.LineStateInfo>(payload))),
+            C.LineTopics.State => new StateMessage(ToState(Read<C.LineStateInfo>(payload)), ToExtras(payload)),
             C.LineTopics.CommandAck => new AckMessage(ToAck(Read<C.CommandAck>(payload))),
             C.LineTopics.CommandResult => new ResultMessage(ToResult(Read<C.CommandResult>(payload))),
             C.LineTopics.Event => new EventMessage(ToEvent(payload)),
-            C.LineTopics.Alarms => new AlarmsMessage(Read<C.ActiveAlarm[]>(payload).Select(ToAlarm).ToList()),
+            C.LineTopics.Alarms => new AlarmsMessage(ToAlarms(payload)),
             "line/discs" => new DiscsMessage(ReadV02<List<DiscPosition>>(payload)),
             "line/counters" => new CountersMessage(ReadV02<LineCounters>(payload)),
             "line/pallets" => new PalletsMessage(ReadV02<PalletsInfo>(payload)),
@@ -103,8 +103,49 @@ public static class LineMapper
         => new(r.CmdId ?? throw new JsonException("cmdId 없음"), r.Found,
             r.Found && r.Status is { } s ? Enum<AckStatus>(s) : null, r.Reason);
 
-    private static ActiveAlarm ToAlarm(C.ActiveAlarm a)
-        => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "");
+    private static ActiveAlarm ToAlarm(C.ActiveAlarm a, bool acknowledged)
+        => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "", acknowledged);
+
+    /// <summary>line/alarm 배열. acknowledged는 공통 타입에 아직 없어 원본 JSON에서 같은 순서로 읽음 (R1-04).</summary>
+    private static List<ActiveAlarm> ToAlarms(ReadOnlySpan<byte> payload)
+    {
+        var list = Read<C.ActiveAlarm[]>(payload);
+        using var doc = JsonDocument.Parse(payload.ToArray());
+        var raw = doc.RootElement;
+        return list.Select((a, i) => ToAlarm(a,
+            raw.ValueKind == JsonValueKind.Array && i < raw.GetArrayLength() && Bool(raw[i], "acknowledged") == true)).ToList();
+    }
+
+    // ===================== R1 신규 line/state 필드 (A단계) =====================
+    // TODO(R1 #43 병합 뒤): contracts LineStateInfo에 필드가 생기면 여기만 공통 타입으로 바꾼다.
+
+    /// <summary>
+    /// line/state 원본 JSON → R1 신규 필드. 없는 필드·null·자료형이 다른 값은 모두 null(미확인).
+    /// 필드가 있는지로 새 R1인지 판단하지 않는다 — 화면에 쓸지는 설정 Line:R1StateV2가 정함.
+    /// </summary>
+    public static R1StateExtras ToExtras(ReadOnlySpan<byte> payload)
+    {
+        using var doc = JsonDocument.Parse(payload.ToArray());
+        var r = doc.RootElement;
+        if (r.ValueKind != JsonValueKind.Object) return R1StateExtras.Empty;
+        R1RestartRecovery? recovery = r.TryGetProperty("restartRecovery", out var rr) && rr.ValueKind == JsonValueKind.Object
+            ? new R1RestartRecovery(Str(rr, "id"), Int(rr, "unfinishedCount")) : null;
+        R1MesStorage? storage = r.TryGetProperty("mesStorage", out var ms) && ms.ValueKind == JsonValueKind.Object
+            ? new R1MesStorage(Int(ms, "pendingCount"), Int(ms, "conflictCount"), Bool(ms, "delayed"),
+                Bool(ms, "capacityWarning"), Bool(ms, "feedHold"), Str(ms, "feedHoldReason"))
+            : null;
+        return new R1StateExtras(Bool(r, "runHold"), Str(r, "runHoldReason"), recovery, storage, Bool(r, "drainCompleted"));
+    }
+
+    private static bool? Bool(JsonElement o, string name) => o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v)
+        ? v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } : null;
+
+    private static int? Int(JsonElement o, string name)
+        => o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
+
+    private static string? Str(JsonElement o, string name)
+        => o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+           && !string.IsNullOrWhiteSpace(v.GetString()) ? v.GetString() : null;
 
     private static LineEvent ToEvent(ReadOnlySpan<byte> payload)
     {

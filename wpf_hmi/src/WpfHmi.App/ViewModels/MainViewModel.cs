@@ -2,8 +2,10 @@ using System.ComponentModel;
 using System.Windows.Data;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
 using WpfHmi.Core.Models;
+using WpfHmi.Core.Options;
 using WpfHmi.Core.Store;
 
 namespace WpfHmi.App.ViewModels;
@@ -17,8 +19,9 @@ public sealed partial class MainViewModel : PageViewModel
     private readonly WaferViewModel? _wafer;
 
     public MainViewModel(LineStore store, CommandService commands, IDialogService dialog, WaferViewModel? wafer = null,
-        StartLotService? startLot = null) : base("운전")
+        StartLotService? startLot = null, IOptions<LineOptions>? lineOptions = null) : base("운전")
     {
+        R1Status = new R1StatusPanel(store, lineOptions?.Value.R1StateV2 == true);
         _wafer = wafer;
         _startLot = startLot;
         if (_startLot is not null)
@@ -233,6 +236,7 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.Counters): UpdateCounters(); break;
             case nameof(LineStore.Discs): UpdateDiscs(); break;
             case nameof(LineStore.Pallets): UpdatePallets(); break;
+            case nameof(LineStore.PalletsKnown): UpdateSpare(); break;
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
@@ -274,23 +278,34 @@ public sealed partial class MainViewModel : PageViewModel
         return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
     }
 
+    /// <summary>
+    /// 지표 8칸. R1 line/counters는 input·ok·ng·unknown만 보냄 (R1-09) → 본문에 없는 값(수율·처리량·OEE)은 0이 아니라 "미확인".
+    /// 로트 통계는 ⑤ 통계(MES HTTP)가 기준.
+    /// </summary>
     private void UpdateCounters()
     {
         var c = _store.Counters;
         if (c is null) return;
-        _input.Value = c.Input.ToString();
-        _ok.Value = c.Ok.ToString();
-        _ng.Value = c.Ng.ToString();
+        static string N(int? v) => v?.ToString() ?? DisplayText.UnknownText;
+        static string D(double? v, string f) => v?.ToString(f) ?? DisplayText.UnknownText;
+        _input.Value = N(c.Input);
+        _ok.Value = N(c.Ok);
+        _ng.Value = N(c.Ng);
         _ng.Tone = c.Ng > 0 ? Tone.Alarm : Tone.Neutral;
-        _unknown.Value = c.Unknown.ToString();
-        _yield.Value = c.YieldPct.ToString("0.0");
-        _tput.Value = c.ThroughputPerMin.ToString("0.0");
-        _oee.Value = c.OeePct.ToString("0");
+        _unknown.Value = N(c.Unknown);
+        _yield.Value = D(c.YieldPct, "0.0");
+        _tput.Value = D(c.ThroughputPerMin, "0.0");
+        _oee.Value = D(c.OeePct, "0");
     }
 
+    /// <summary>상태도 원판 (R1-09): 받은 목록 그대로 (빈 배열이면 비움). result 생략 = 결과 미정.</summary>
     private void UpdateDiscs()
         => DiscDots = _store.Discs.Select(d => { var (x, y) = DiagramLayout.Of(d); return new DiscDot(d.Disc, x, y, d.Result); }).ToList();
 
+    /// <summary>
+    /// 팔레트·수거함 (R1 line/pallets). slots의 null = 확인된 번호 없음, state LOADING 적재 중 / FULL 가득 / SWAPPING 교환 중.
+    /// spare = 교체용 빈 팔레트 (생략 = 미확인, 0 = 0개). bin·binMax 생략 = 미확인.
+    /// </summary>
     private void UpdatePallets()
     {
         var p = _store.Pallets;
@@ -304,12 +319,38 @@ public sealed partial class MainViewModel : PageViewModel
                     DiagramLayout.SlotX + s * DiagramLayout.SlotPitch, top));
         }
         Slots = cells;
-        string Text(PalletInfo x) => x.State == "SWAPPING" ? $"팔레트 {x.Dock} · 교환 중"
-            : $"팔레트 {x.Dock} {x.Slots.Count(s => s is not null)}/{x.Slots.Count}" + (x.State == "FULL" ? " 가득" : "");
-        if (p.Pallets.Count > 0) PalletAText = Text(p.Pallets[0]);
-        if (p.Pallets.Count > 1) PalletBText = Text(p.Pallets[1]);
-        BinText = $"{p.Bin} / {p.BinMax}";
+        if (p.Pallets.Count > 0) PalletAText = PalletText(p.Pallets[0]);
+        if (p.Pallets.Count > 1) PalletBText = PalletText(p.Pallets[1]);
+        BinText = p.Bin is int bin && p.BinMax is int max ? $"{bin} / {max}" : DisplayText.UnknownText;
+        UpdateSpare();
     }
+
+    /// <summary>
+    /// 교체용 빈 팔레트. R1 끊김·MQTT 끊김 동안은 마지막 값 대신 미확인, 재접속 뒤 line/pallets를 다시 받으면 그 값 (Codex 점검 ④).
+    /// </summary>
+    private void UpdateSpare()
+        => SpareText = _store.PalletsKnown && _store.Pallets?.Spare is int spare
+            ? $"교체용 빈 팔레트 {spare}개"
+            : $"교체용 빈 팔레트 {DisplayText.UnknownText}";
+
+    public static string PalletText(PalletInfo x)
+    {
+        var count = $"팔레트 {x.Dock} {x.Slots.Count(s => s is not null)}/{x.Slots.Count}";
+        return x.State switch
+        {
+            "SWAPPING" => $"팔레트 {x.Dock} · 교환 중",
+            "FULL" => $"{count} 가득",
+            "LOADING" => $"{count} · 적재 중",
+            _ => count,
+        };
+    }
+
+    /// <summary>교체용 빈 팔레트 (line/pallets.spare, R6 계산). 아직 못 받았으면 미확인.</summary>
+    [ObservableProperty] private string _spareText = $"교체용 빈 팔레트 {DisplayText.UnknownText}";
+
+    // ---------- R1 상태 (A단계, Line:R1StateV2 — 읽기 전용) ----------
+    /// <summary>운전 보류·재시작 복구·MES 저장. 스위치가 꺼져 있으면 Enabled=false로 칸을 숨김.</summary>
+    public R1StatusPanel R1Status { get; }
 
     private void UpdateInspection()
     {

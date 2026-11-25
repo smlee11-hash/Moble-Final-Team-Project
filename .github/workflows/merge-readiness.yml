@@ -24,8 +24,8 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: 검사 선택기 단위 시험
-        run: python3 -m unittest discover -s .github/scripts -p test_merge_ready.py
+      - name: 검사 선택기·협의 문서 검사 단위 시험
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py"
       - name: 검사 선택과 시험본 확인
         id: plan
         env:

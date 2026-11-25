@@ -32,6 +32,8 @@ public static class DisplayText
 
     // ---------- 주 벨트 (line/equip/mainbelt, PR 점검 11-20) ----------
     public const string UnknownStateText = "상태 미확인";
+    /// <summary>값이 오지 않음 (0과 구분).</summary>
+    public const string UnknownText = "미확인";
 
     /// <summary>
     /// 운전 화면의 주 벨트 문구. 연결이 끊겼거나 아직 못 받았으면 "상태 미확인"이 먼저.
@@ -49,6 +51,33 @@ public static class DisplayText
             _ => UnknownStateText,
         };
         return $"주 벨트 · {text}";
+    }
+
+    // ---------- R1 신규 상태 (A단계, Line:R1StateV2, 읽기 전용) ----------
+    // known = MQTT 연결 + R1 ● + 그 뒤 line/state를 받음 (LineStore.R1ExtrasKnown). 아니면 모두 미확인.
+
+    /// <summary>운전 보류 (R1-03): true → 운전 보류 · 사유, false → 보류 없음, 누락·null·모름 → 보류 상태 미확인.</summary>
+    public static (string Text, Tone Tone) RunHold(R1StateExtras x, bool known) => !known || x.RunHold is null
+        ? ("보류 상태 미확인", Tone.Neutral)
+        : x.RunHold == true ? ($"운전 보류 · {x.RunHoldReason ?? "사유 미확인"}", Tone.Warn) : ("보류 없음", Tone.Neutral);
+
+    /// <summary>재시작 복구 대기 (R1-02): 있으면 "재시작 복구 대기 N건", 없으면(null·생략·모름) 빈 문자열 = 숨김.</summary>
+    public static string RestartRecovery(R1StateExtras x, bool known)
+        => known && x.RestartRecovery is { } r ? $"재시작 복구 대기 {(r.UnfinishedCount is int n ? $"{n}건" : "(건수 미확인)")}" : "";
+
+    /// <summary>MES 저장 상태 (R1-06) 줄들. 객체가 없거나 모르면 "저장 상태 미확인" 한 줄.</summary>
+    public static IReadOnlyList<(string Text, Tone Tone)> MesStorage(R1StateExtras x, bool known)
+    {
+        if (!known || x.MesStorage is not { } s) return [("저장 상태 미확인", Tone.Neutral)];
+        var lines = new List<(string, Tone)>();
+        if (s.Delayed == true) lines.Add(($"MES 저장 지연 · 로컬 보관 {Count(s.PendingCount)}", Tone.Warn));
+        if (s.ConflictCount > 0) lines.Add(($"저장 충돌 {s.ConflictCount}건", Tone.Warn));
+        if (s.CapacityWarning == true) lines.Add(("로컬 보관 용량 경고", Tone.Warn));
+        if (s.FeedHold == true) lines.Add(($"신규 투입 보류 · {s.FeedHoldReason ?? "사유 미확인"}", Tone.Alarm));
+        if (lines.Count == 0)
+            lines.Add((s.PendingCount > 0 ? $"MES 저장 정상 · 확인 대기 {s.PendingCount}건" : "MES 저장 정상", Tone.Neutral));
+        return lines;
+        static string Count(int? n) => n is int v ? $"{v}건" : "건수 미확인";
     }
 
     // ---------- 로트 (11-19) ----------
