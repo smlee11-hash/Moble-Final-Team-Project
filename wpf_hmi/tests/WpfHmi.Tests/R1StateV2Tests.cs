@@ -361,7 +361,8 @@ public class R1StateV2Tests
         var noHold = (main.StartRunCommand.CanExecute(null), main.StartLotCommand.CanExecute(null));
         Push(HoldOn.Replace(",\"runHold\":true", ""));
         var missing = (main.StartRunCommand.CanExecute(null), main.StartLotCommand.CanExecute(null));
-        Assert.Equal((true, true), withHold);
+        // 스위치 켬이면 [착수]는 startLotAllowed로 판단 (B단계 일부) — 이 JSON에는 그 필드가 없어 잠금. runHold와는 여전히 무관.
+        Assert.Equal((true, !v2), withHold);
         Assert.Equal(withHold, noHold);
         Assert.Equal(withHold, missing);
     }

@@ -134,7 +134,8 @@ public static class LineMapper
             ? new R1MesStorage(Int(ms, "pendingCount"), Int(ms, "conflictCount"), Bool(ms, "delayed"),
                 Bool(ms, "capacityWarning"), Bool(ms, "feedHold"), Str(ms, "feedHoldReason"))
             : null;
-        return new R1StateExtras(Bool(r, "runHold"), Str(r, "runHoldReason"), recovery, storage, Bool(r, "drainCompleted"));
+        return new R1StateExtras(Bool(r, "runHold"), Str(r, "runHoldReason"), recovery, storage, Bool(r, "drainCompleted"),
+            Bool(r, "startLotAllowed"), Str(r, "startLotBlockReason"));
     }
 
     private static bool? Bool(JsonElement o, string name) => o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v)

@@ -95,6 +95,10 @@ public static class DisplayText
     public const string StartLotUnresolved = "착수 결과 미확인";
     public const string StartLotLockedNote = "착수 결과를 확인하지 못해 운전 시작이 잠겨 있습니다. 가짜 라인 시험 전용. 실제 연동 때 R1 복구 신호로 잠금 해제(후속).";
     public const string StartLotNotReady = "라인 컨트롤러 착수 기능 준비 전";
+    /// <summary>Line:R1StateV2 켬: R1 startLotAllowed를 못 받음(누락·R1 끊김·재접속 뒤 새 상태 전) → [착수] 잠금.</summary>
+    public const string StartLotGateUnknown = "착수 가능 여부 미확인";
+    /// <summary>Line:R1StateV2 켬: R1 startLotAllowed:false → [착수] 잠금 + 사유.</summary>
+    public static string StartLotBlocked(string? reason) => $"착수 보류 · {reason ?? "사유 미확인"}";
 
     public static Tone ToneOf(RunState s) => s switch
     {

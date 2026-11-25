@@ -44,6 +44,11 @@ public sealed class FakeOptions
     public string R1MesStorage { get; set; } = "";
     /// <summary>line/state drainCompleted를 보냄 (비우기 끝 IDLE에서 true, 다른 상태로 바뀌면 false).</summary>
     public bool R1DrainCompleted { get; set; }
+    /// <summary>
+    /// line/state startLotAllowed·startLotBlockReason: "" 생략(기본) / "auto" IDLE + 대기 로트면 true, 아니면 false + 사유 /
+    /// "block" false + 사유 / "block-noreason" false, 사유 없음. 문구는 시험용(실제 사유는 R1이 보냄).
+    /// </summary>
+    public string R1StartLot { get; set; } = "";
     /// <summary>line/pallets spare: "" 지금 예비 수(기본) / "zero" 0 / "omit" 생략.</summary>
     public string R1Spare { get; set; } = "";
     /// <summary>line/counters에 수율·처리량·OEE도 보냄 (false = R1처럼 input·ok·ng·unknown만).</summary>
