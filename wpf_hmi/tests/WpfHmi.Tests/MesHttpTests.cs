@@ -35,6 +35,15 @@ internal sealed class StubMes : HttpMessageHandler
         return this;
     }
 
+    /// <summary>/api/kpi 응답 사본의 lot.status만 바꿔서 (사본은 DONE으로 저장돼 있음, 운전 KPI는 RUN일 때만 표시).</summary>
+    public StubMes OnKpi(string file, string status = "RUN")
+    {
+        var body = Sample(file);
+        if (!body.Contains("\"status\":\"DONE\"")) throw new InvalidOperationException($"{file}: lot.status DONE 없음");
+        Routes["/api/kpi"] = (HttpStatusCode.OK, body.Replace("\"status\":\"DONE\"", $"\"status\":\"{status}\""));
+        return this;
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var key = request.RequestUri!.PathAndQuery;

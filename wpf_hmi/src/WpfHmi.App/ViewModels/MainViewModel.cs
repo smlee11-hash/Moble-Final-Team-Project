@@ -303,7 +303,6 @@ public sealed partial class MainViewModel : PageViewModel
         var c = _store.Counters;
         if (c is null) return;
         static string N(int? v) => v?.ToString() ?? DisplayText.UnknownText;
-        static string D(double? v, string f) => v?.ToString(f) ?? DisplayText.UnknownText;
         _input.Value = N(c.Input);
         _ok.Value = N(c.Ok);
         _ng.Value = N(c.Ng);
@@ -339,6 +338,9 @@ public sealed partial class MainViewModel : PageViewModel
         if (k.LotKey is null || match == LiveKpiMatch.NoLineLot) return ($"수율·처리량·OEE (MES): 진행 중 로트 없음 · {at}", Tone.Neutral);
         if (match == LiveKpiMatch.OtherLot)
             return ($"수율·처리량·OEE (MES): 미확인 · MES 로트 {k.LotNo} ≠ 라인 로트 {lineLot} · {at}", Tone.Warn);
+        if (match == LiveKpiMatch.MesLotDone) return ($"수율·처리량·OEE (MES): 미확인 · MES 로트 종료 · {at}", Tone.Warn);
+        if (match == LiveKpiMatch.MesLotPending) return ($"수율·처리량·OEE (MES): 미확인 · MES 로트 대기 · {at}", Tone.Warn);
+        if (match == LiveKpiMatch.MesLotUnknown) return ($"수율·처리량·OEE (MES): 미확인 · MES 로트 상태 미확인 · {at}", Tone.Warn);
         return ($"수율·처리량·OEE (MES, 로트 {k.LotNo}) · {at}", Tone.Neutral);
     }
 

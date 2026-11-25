@@ -153,7 +153,7 @@ public static class MesMapper
         if (k.Lot is null) return new LiveKpi(null, null, null, null, null);
         static double? Pct(double? v) => v is double x ? Math.Round(x * 100, 1) : null;
         return new LiveKpi(k.Lot.Id.ToString(), k.Lot.LotNo, Pct(k.Yield),
-            k.Uph is double uph ? Math.Round(uph / 60, 1) : null, Pct(k.Oee?.Oee));
+            k.Uph is double uph ? Math.Round(uph / 60, 1) : null, Pct(k.Oee?.Oee), k.Lot.Status);
     }
 
     public static KpiReport Kpi(MesKpi k, IReadOnlyList<MesHold> holds, LotSummary? lot)

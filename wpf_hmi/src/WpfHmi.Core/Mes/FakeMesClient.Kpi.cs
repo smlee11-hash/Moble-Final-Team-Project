@@ -111,7 +111,7 @@ public sealed partial class FakeMesClient
             var judged = _discs.Values.Where(d => d.Lot == _lot && d.Result is not null && d.Inspection is not null).ToList();
             double? yield = judged.Count == 0 ? null : Math.Round(100.0 * judged.Count(d => d.Result == InspectResult.Ok) / judged.Count, 1);
             var c = _lastCounters;
-            return Task.FromResult(new LiveKpi(_lot, _lot, yield, c?.ThroughputPerMin, c?.OeePct));
+            return Task.FromResult(new LiveKpi(_lot, _lot, yield, c?.ThroughputPerMin, c?.OeePct, "RUN"));   // 가짜: 라인 로트 = 진행 중
         }
     }
 

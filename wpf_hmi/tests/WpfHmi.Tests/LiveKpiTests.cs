@@ -58,11 +58,11 @@ public class LiveKpiTests
     [Fact]
     public async Task 정상_값은_kpi_한_번만_조회해_퍼센트와_장_분으로()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var stub = new StubMes().OnKpi("kpi.json");
         var svc = Service(Http(stub));
         await svc.RefreshAsync();
 
-        Assert.Equal(new LiveKpi("1", "AUTO-261118-114245", 53.3, 20.4, 50.6), svc.Current);   // 1221.9 장/시간 ÷ 60
+        Assert.Equal(new LiveKpi("1", "AUTO-261118-114245", 53.3, 20.4, 50.6, "RUN"), svc.Current);   // 1221.9 장/시간 ÷ 60
         Assert.Equal(Now, svc.UpdatedAt);
         Assert.Equal(["/api/kpi"], stub.Asked);                                                // 보류·로트 목록은 안 부름
     }
@@ -71,14 +71,14 @@ public class LiveKpiTests
     public void MES가_값을_안_주면_0이_아니라_null()
     {
         var k = MesMapper.LiveKpi(new MesKpi { Lot = new MesKpiLot(3, "L-3", "RUN", 10, "STD v1", null, 2) });
-        Assert.Equal(new LiveKpi("3", "L-3", null, null, null), k);
+        Assert.Equal(new LiveKpi("3", "L-3", null, null, null, "RUN"), k);
         Assert.Equal(new LiveKpi(null, null, null, null, null), MesMapper.LiveKpi(new MesKpi()));   // 진행 중 로트 없음
     }
 
     [Fact]
     public async Task 화면_칸에_MES_값과_마지막_갱신_시각()
     {
-        var svc = Service(Http(new StubMes().On("/api/kpi", "kpi.json")));
+        var svc = Service(Http(new StubMes().OnKpi("kpi.json")));
         var kit = new Kit(svc);
         Assert.Equal((U, U, U), (kit.Tiles["수율"], kit.Tiles["처리량"], kit.Tiles["OEE"]));      // 아직 못 받음
         Assert.Contains("갱신 기록 없음", kit.Main.KpiNote);
@@ -93,7 +93,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 수량_네_칸은_MQTT_counters_그대로이고_KPI는_MES만()
     {
-        var svc = Service(Http(new StubMes().On("/api/kpi", "kpi.json")));
+        var svc = Service(Http(new StubMes().OnKpi("kpi.json")));
         var kit = new Kit(svc);
         kit.Source.Push(new CountersMessage(new LineCounters(42, 31, 9, 2, 77.5, 2.7, 71)));   // 가짜 라인처럼 KPI까지 와도
         await svc.RefreshAsync();
@@ -110,7 +110,7 @@ public class LiveKpiTests
     [Fact]
     public async Task MES_끊김이면_미확인이고_마지막_갱신_시각은_남는다()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var stub = new StubMes().OnKpi("kpi.json");
         var t = Now;
         var svc = Service(Http(stub), clock: () => t);
         var kit = new Kit(svc);
@@ -135,7 +135,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 오류_응답과_깨진_JSON도_미확인()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var stub = new StubMes().OnKpi("kpi.json");
         var svc = Service(Http(stub));
         await svc.RefreshAsync();
         stub.Routes["/api/kpi"] = (System.Net.HttpStatusCode.InternalServerError, "{}");
@@ -150,7 +150,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 느린_응답은_시간_제한에서_끊고_미확인()
     {
-        var stub = new StubMes { Slow = TimeSpan.FromSeconds(5) }.On("/api/kpi", "kpi.json");
+        var stub = new StubMes { Slow = TimeSpan.FromSeconds(5) }.OnKpi("kpi.json");
         var svc = Service(Http(stub, timeoutSec: 3), timeoutSec: 0.2);   // 서비스 쪽 제한 0.2 s (HttpClient 3 s보다 먼저)
         var watch = Stopwatch.StartNew();
         await svc.RefreshAsync();
@@ -182,7 +182,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 로트가_끝나_라인_로트가_없으면_MES가_돌려준_종료_로트_KPI는_다시_뜨지_않는다()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");          // 실제 MES: 진행 중 로트가 없으면 마지막 로트(DONE)를 돌려줌
+        var stub = new StubMes().OnKpi("kpi.json");          // 실제 MES: 진행 중 로트가 없으면 마지막 로트(DONE)를 돌려줌
         var svc = Service(Http(stub));
         var kit = new Kit(svc);
         await svc.RefreshAsync();
@@ -199,7 +199,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 라인이_RUN_계열이_아니면_같은_로트여도_미확인()
     {
-        var svc = Service(Http(new StubMes().On("/api/kpi", "kpi.json")));
+        var svc = Service(Http(new StubMes().OnKpi("kpi.json")));
         var kit = new Kit(svc);
         await svc.RefreshAsync();
 
@@ -219,7 +219,7 @@ public class LiveKpiTests
     [Fact]
     public async Task MES_응답_로트가_라인_로트와_다르면_미확인과_두_로트_표시()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var stub = new StubMes().OnKpi("kpi.json");
         var svc = Service(Http(stub));
         var kit = new Kit(svc);
         kit.Lot("L-NEW");                                               // 라인은 새 로트, MES는 아직 앞 로트를 돌려줌
@@ -229,16 +229,57 @@ public class LiveKpiTests
         Assert.Equal(Tone.Warn, kit.Main.KpiNoteTone);
     }
 
+    [Theory]
+    [InlineData("DONE", "MES 로트 종료")]
+    [InlineData("PENDING", "MES 로트 대기")]
+    public async Task 라인이_같은_로트로_운전_중이어도_MES_로트가_RUN이_아니면_미확인과_사유(string status, string reason)
+    {
+        var stub = new StubMes().OnKpi("kpi.json");
+        var svc = Service(Http(stub));
+        var kit = new Kit(svc);                                         // R1: 같은 로트 번호로 RUNNING
+        await svc.RefreshAsync();
+        Assert.Equal(("53.3", "20.4", "51"), kit.Three);
+
+        stub.OnKpi("kpi.json", status);                                 // MES 웹이 로트를 먼저 종료(DONE)·대기(PENDING)
+        await svc.RefreshAsync();
+        Assert.Equal((U, U, U), kit.Three);                             // 예전에는 53.3·20.4·51이 남았음
+        Assert.Equal($"수율·처리량·OEE (MES): 미확인 · {reason} · 마지막 갱신 10:00:00", kit.Main.KpiNote);
+        Assert.Equal(Tone.Warn, kit.Main.KpiNoteTone);
+    }
+
+    [Fact]
+    public async Task MES_로트가_RUN이면_숫자_표시()
+    {
+        var svc = Service(Http(new StubMes().OnKpi("kpi.json", "RUN")));
+        var kit = new Kit(svc);
+        await svc.RefreshAsync();
+        Assert.Equal(("53.3", "20.4", "51"), kit.Three);
+        Assert.Equal($"수율·처리량·OEE (MES, 로트 {SampleLot}) · 마지막 갱신 10:00:00", kit.Main.KpiNote);
+    }
+
+    [Fact]
+    public async Task 저장된_실제_응답_사본_DONE_그대로면_미확인()
+    {
+        var svc = Service(Http(new StubMes().On("/api/kpi", "kpi.json")));   // 사본 원본 = DONE
+        var kit = new Kit(svc);
+        await svc.RefreshAsync();
+        Assert.Equal("DONE", svc.Current!.LotStatus);
+        Assert.Equal((U, U, U), kit.Three);
+    }
+
     [Fact]
     public void 대조_규칙()
     {
-        var k = new LiveKpi("1", "L-1", 90, 3, 80);
+        var k = new LiveKpi("1", "L-1", 90, 3, 80, "RUN");
         Assert.Equal(LiveKpiMatch.Shown, LiveKpi.Match(k, RunState.Running, " L-1 "));
         Assert.Equal(LiveKpiMatch.OtherLot, LiveKpi.Match(k, RunState.Running, "L-2"));
         Assert.Equal(LiveKpiMatch.NoLineLot, LiveKpi.Match(k, RunState.Running, null));
         Assert.Equal(LiveKpiMatch.NoLineLot, LiveKpi.Match(k, null, "L-1"));                       // line/state 아직 못 받음
         Assert.Equal(LiveKpiMatch.NoLineLot, LiveKpi.Match(new LiveKpi(null, null, null, null, null), RunState.Running, "L-1"));
         Assert.Equal(LiveKpiMatch.NotReceived, LiveKpi.Match(null, RunState.Running, "L-1"));
+        Assert.Equal(LiveKpiMatch.MesLotDone, LiveKpi.Match(k with { LotStatus = "DONE" }, RunState.Running, "L-1"));
+        Assert.Equal(LiveKpiMatch.MesLotPending, LiveKpi.Match(k with { LotStatus = "pending" }, RunState.Running, "L-1"));
+        Assert.Equal(LiveKpiMatch.MesLotUnknown, LiveKpi.Match(k with { LotStatus = null }, RunState.Running, "L-1"));
     }
 
     // ===================== 로트 바뀜 =====================
@@ -246,7 +287,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 로트가_바뀌면_앞_로트_값을_바로_지우고_새_로트_값으로()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var stub = new StubMes().OnKpi("kpi.json");
         var svc = Service(Http(stub));
         var kit = new Kit(svc);
         kit.Lot("AUTO-261118-114245");
@@ -256,7 +297,7 @@ public class LiveKpiTests
         kit.Lot("L-261118-135637");                                                               // R1이 다음 로트로
         Assert.Equal((U, U, U), (kit.Tiles["수율"], kit.Tiles["처리량"], kit.Tiles["OEE"]));    // 앞 로트 값이 남지 않음
 
-        stub.On("/api/kpi", "kpi_lot2.json");
+        stub.OnKpi("kpi_lot2.json");
         await svc.RefreshAsync();
         Assert.Equal(("53.3", "12.3", "31"), (kit.Tiles["수율"], kit.Tiles["처리량"], kit.Tiles["OEE"]));
         Assert.Contains("로트 L-261118-135637", kit.Main.KpiNote);
@@ -277,13 +318,13 @@ public class LiveKpiTests
 
         var old = svc.RefreshAsync();                                                             // 로트 1 조회 중
         kit.Lot("L-2");
-        mes.Reply(new LiveKpi("1", "L-1", 90, 3, 80));                                            // 앞 로트 응답이 늦게 옴
+        mes.Reply(new LiveKpi("1", "L-1", 90, 3, 80, "RUN"));                                            // 앞 로트 응답이 늦게 옴
         await old;
         Assert.Null(svc.Current);
         Assert.Equal(U, kit.Tiles["수율"]);
 
         var next = svc.RefreshAsync();
-        mes.Reply(new LiveKpi("2", "L-2", 70, 2, 60));
+        mes.Reply(new LiveKpi("2", "L-2", 70, 2, 60, "RUN"));
         await next;
         Assert.Equal("70.0", kit.Tiles["수율"]);
     }
@@ -293,7 +334,7 @@ public class LiveKpiTests
     [Fact]
     public async Task 설정한_주기마다_다시_조회한다()
     {
-        var stub = new StubMes().On("/api/kpi", "kpi.json");
+        var stub = new StubMes().OnKpi("kpi.json");
         using var svc = Service(Http(stub), pollSec: 0.2);
         svc.Start();
         var until = DateTime.UtcNow.AddSeconds(5);
