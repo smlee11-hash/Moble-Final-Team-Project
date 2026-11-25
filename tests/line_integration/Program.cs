@@ -501,6 +501,7 @@ try
     Console.WriteLine("PASS integrated MQTT: retained MES lot, no-lot RUN rejection, OK/NG before lot change, drain display through START_LOT and manual motion");
     Console.WriteLine("PASS integrated MQTT: reserved lot display, no RUN on reservation alone, current lot retained through cancellation");
     Console.WriteLine("PASS integrated MQTT: START_LOT waits for matched device and MES results, does not start the belt, blocks RUN after failure");
+    Console.WriteLine("PASS integrated MQTT: CAM1 occupancy, missing clearance, and reply timeout block START_LOT before any recipe is sent");
     Console.WriteLine("PASS integrated MQTT: dock permission correlates job and request IDs, blocks unknown resume and restores reservation on restart");
     Console.WriteLine("PASS integrated MQTT: matching AGV delay warns WPF without releasing the dock and clears after completion");
     Console.WriteLine("PASS integrated MQTT: independent two-wafer mode, healthy busy R3/R5, and drain waits for both wafers");
@@ -655,7 +656,7 @@ async Task VerifyOkLotChange() => await WithFreshLine("ok-lot-change", async dir
         "A lot change must not start a new run by itself");
 
     await SendReservation("LOT-D", "LOT-D-NEXT");
-    await Wait("line/state", j => Str(j, "nextLot") == "LOT-D-NEXT");
+    await WaitLotStartAllowed("LOT-D-NEXT");
     await Command("lot-after-drain", "START_LOT", "LOT-D-NEXT");
     foreach (string device in new[] { "r3", "r5" })
     {
@@ -1795,7 +1796,7 @@ async Task TestLotStart()
     Assert(Str(await WaitAck("W-lot-none", "ERR"), "reason") == "MES에서 다음 로트를 예약해 주세요.",
         "WPF must distinguish a missing reservation");
     await SendReservation("LOT-BOOT", "LOT-A");
-    await Wait("line/state", j => Str(j, "nextLot") == "LOT-A");
+    await WaitLotStartAllowed("LOT-A");
     await Command("W-lot-mismatch", "START_LOT", "LOT-B");
     Assert(Str(await WaitAck("W-lot-mismatch", "ERR"), "reason") == "화면의 다음 로트 번호를 확인해 주세요." &&
         !seen.Any(row => Str(row.Body, "cmd") == "APPLY_RECIPE"),
@@ -1804,6 +1805,8 @@ async Task TestLotStart()
     Assert(rejectedState.GetProperty("runHold").ValueKind == JsonValueKind.False &&
         !rejectedState.TryGetProperty("runHoldReason", out _),
         "A rejection before device application must not lock a reconnecting WPF");
+
+    await VerifyLotCam1Clearance();
 
     await Command("W-lot-fail", "START_LOT", "LOT-A");
     await WaitAck("W-lot-fail", "ACK");
@@ -1885,6 +1888,85 @@ async Task TestLotStart()
     await SendReservation("LOT-A", null);
 }
 
+async Task VerifyLotCam1Clearance()
+{
+    const string lot = "LOT-A";
+    const string cam1Command = "line/r3/cmd", cam1Reply = "line/r3/reply";
+    const string waitReason = "착수 전 CAM1 검사 구역 비움을 확인 중입니다.";
+    int firstMessage = seen.Count;
+    try
+    {
+        await Wait("line/state", IsStartAllowed);
+        cam1Responds = false;
+        var occupiedPoll = await Wait(cam1Command, j => Str(j, "cmd") == "STATE?");
+        await Send(cam1Reply, new { cmdId = Str(occupiedPoll, "cmdId"), healthy = true, ready = true, zoneEmpty = false,
+            sessionId = cursor, lastPassSeq = pass });
+        await Checkpoint("lot-cam1-occupied-state");
+        var blocked = (await ReadRetained("line/state"))["line/state"];
+        Assert(!IsStartAllowed(blocked) && Str(blocked, "startLotBlockReason")?.Contains("CAM1") == true,
+            "An occupied CAM1 must immediately disable the START_LOT button");
+        await Command("lot-cam1-occupied", "START_LOT", lot);
+        Assert(Str(await WaitAck("lot-cam1-occupied", "ERR"), "reason")?.Contains("CAM1") == true,
+            "START_LOT must independently reject known CAM1 occupancy");
+
+        cam1Responds = true;
+        await Wait("line/state", IsStartAllowed);
+        var fresh = await RequestWhileCam1Silent("lot-cam1-fresh-check");
+        await Send(cam1Reply, new { cmdId = "old-cam1-poll", healthy = true, ready = true, zoneEmpty = true,
+            sessionId = cursor, lastPassSeq = pass });
+        await Checkpoint("lot-cam1-old-reply");
+        Assert(!RecipesSent(), "An unrelated CAM1 response must not authorize START_LOT");
+        await Command("lot-cam1-run-while-checking", "RUN");
+        await WaitAck("lot-cam1-run-while-checking", "ERR");
+        await Send(cam1Reply, new { cmdId = fresh, healthy = true, ready = true, zoneEmpty = false,
+            sessionId = cursor, lastPassSeq = pass });
+        Assert(Str(await WaitAck("lot-cam1-fresh-check", "ERR"), "reason")?.Contains("CAM1 검사 구역 비움") == true &&
+            !RecipesSent(), "A new occupied reply must override the empty snapshot that enabled START_LOT");
+
+        cam1Responds = true;
+        await Wait("line/state", IsStartAllowed);
+        var unknown = await RequestWhileCam1Silent("lot-cam1-unknown");
+        await Send(cam1Reply, new { cmdId = unknown, healthy = true, ready = true, sessionId = cursor, lastPassSeq = pass });
+        Assert(Str(await WaitAck("lot-cam1-unknown", "ERR"), "reason")?.Contains("CAM1 검사 구역 비움") == true,
+            "The START_LOT query must explicitly confirm zoneEmpty");
+
+        cam1Responds = true;
+        await Wait("line/state", IsStartAllowed);
+        var unanswered = await RequestWhileCam1Silent("lot-cam1-timeout");
+        Assert(Str(await WaitAck("lot-cam1-timeout", "ERR"), "reason")?.Contains("응답을 확인하지 못했습니다") == true,
+            "An unanswered CAM1 query must time out before recipe application");
+        await Send(cam1Reply, new { cmdId = unanswered, healthy = true, ready = true, zoneEmpty = true,
+            sessionId = cursor, lastPassSeq = pass });
+        await Checkpoint("lot-cam1-late-reply");
+        var expired = (await ReadRetained("line/state"))["line/state"];
+        Assert(!IsStartAllowed(expired) && !RecipesSent() &&
+            !seen.Skip(firstMessage).Any(row => row.Topic == "line/mes/lot/activate") &&
+            LogOccurrenceCount(logDir, "\"kind\":\"r2-recipe-applied\"") == 0,
+            "Blocked START_LOT cases must send no R2, R3, or R5 recipe and must ignore late replies");
+    }
+    finally
+    {
+        cam1Responds = true;
+    }
+    await Wait("line/state", IsStartAllowed);
+    return;
+
+    bool IsStartAllowed(JsonElement body) => Str(body, "nextLot") == lot &&
+        body.GetProperty("startLotAllowed").GetBoolean();
+
+    bool RecipesSent() => seen.Skip(firstMessage).Any(row => Str(row.Body, "cmd") == "APPLY_RECIPE");
+
+    async Task<string> RequestWhileCam1Silent(string id)
+    {
+        cam1Responds = false;
+        int before = seen.Count;
+        await Command(id, "START_LOT", lot);
+        await WaitAck(id, "ACK");
+        await Wait("line/state", j => !IsStartAllowed(j) && Str(j, "startLotBlockReason") == waitReason);
+        return Str(seen.Skip(before).Last(row => row.Topic == cam1Command && Str(row.Body, "cmd") == "STATE?").Body, "cmdId")!;
+    }
+}
+
 async Task VerifyLotStartRestart()
 {
     const string trial = "lot-recipe-hold-restart";
@@ -1939,6 +2021,7 @@ async Task VerifyLotStartRestart()
 
     async Task ApplyDeviceRecipes(string id)
     {
+        await WaitLotStartAllowed(nextLot);
         await Command(id, "START_LOT", nextLot);
         await WaitAck(id, "ACK");
         foreach (string device in new[] { "r3", "r5" })
@@ -2011,6 +2094,7 @@ async Task VerifyLotRollback()
 
     async Task<(JsonElement Inspection, JsonElement Marking)> Begin(string id)
     {
+        await WaitLotStartAllowed(nextLot);
         await Command(id, "START_LOT", nextLot);
         await WaitAck(id, "ACK");
         return (await ApplyRequest("r3", nextLot), await ApplyRequest("r5", nextLot));
@@ -2057,7 +2141,7 @@ async Task VerifyLostLotActivation()
         await WithFreshLine(trial, async dir =>
         {
             await SendReservation(oldLot, nextLot);
-            await Wait("line/state", j => Str(j, "lot") == oldLot && Str(j, "nextLot") == nextLot);
+            await WaitLotStartAllowed(nextLot);
             await Command(id, "START_LOT", nextLot);
             await WaitAck(id, "ACK");
             foreach (string device in new[] { "r3", "r5" })
@@ -2140,7 +2224,7 @@ async Task VerifyFirstActivationRequestNotDelivered()
     await SendReservation(previous, target);
     await WithFreshLine(name, async dir =>
     {
-        await Wait("line/state", j => Str(j, "lot") == previous && Str(j, "nextLot") == target);
+        await WaitLotStartAllowed(target);
         await Command(id, "START_LOT", target);
         await WaitAck(id, "ACK");
         foreach (string device in new[] { "r3", "r5" })
@@ -2343,6 +2427,10 @@ Task Command(string cmdId, string cmd, string? lotNo = null) => Send("line/cmd",
     { cmdId, cmd, ts = DateTimeOffset.UtcNow, user = "test", args = lotNo is null ? null : new { lotNo } });
 Task ConfirmRecovery(string cmdId, string recoveryId) => Send("line/cmd", new
     { cmdId, cmd = "CONFIRM_RESTART_RECOVERY", ts = DateTimeOffset.UtcNow, user = "test", args = new { recoveryId } });
+// 실제 WPF처럼 대기 로트 표시와 착수 가능 여부가 함께 갱신된 뒤에 요청한다.
+Task<JsonElement> WaitLotStartAllowed(string lot) => Wait("line/state", j => Str(j, "nextLot") == lot &&
+    j.GetProperty("startLotAllowed").GetBoolean());
+
 Task<JsonElement> WaitAck(string id, string status) => Wait("line/cmd/ack", p => Str(p, "cmdId") == id && Str(p, "status") == status);
 Task<JsonElement> WaitMes(string id, string result) => Wait("line/mes/cmd/result", p => Str(p, "cmdId") == id && Str(p, "result") == result);
 async Task DockAccess(string jobId, string requestId, string dock, bool granted, string? position = null)

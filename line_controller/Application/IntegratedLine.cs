@@ -188,7 +188,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                     Start(id, token);
                     break;
                 case "START_LOT":
-                    StartLot(id, command.Args?.GetValueOrDefault("lotNo"), token);
+                    StartLot(id, command.Args?.GetValueOrDefault("lotNo"));
                     break;
                 case "DRAIN" when _state == RunState.Running && _discHold is null:
                     _sequence!.TryBeginDrain();
@@ -527,6 +527,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private void Poll(CancellationToken token)
     {
         ExpireSnapTest();
+        ExpireLotStartClearance();
         CheckLotStartTimeout();
         CheckPreviousRecipeRestoreTimeout();
         CheckActiveRecipeTimeout();
@@ -541,9 +542,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         PollActiveRecipe(token);
         foreach (string device in new[] { "r3", "r4", "r5", "mes" })
         {
-            string id = NewId();
-            _polls[device] = (id, Stopwatch.GetTimestamp());
-            Send($"line/{device}/cmd", new { cmdId = id, cmd = "STATE?" });
+            // 착수 전용 CAM1 조회는 답이 올 때까지 일반 주기 조회가 덮어쓰지 않는다.
+            if (device != "r3" || _lotStartClearance is null)
+                RequestDeviceState(device);
         }
         PollMesStorage(now);
         foreach (var pair in _swapStarted.ToArray())
@@ -553,6 +554,14 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             _swapStarted.Remove(pair.Key);
             log.Write("swap-unconfirmed", new { dock = pair.Key });
         }
+    }
+
+    private string RequestDeviceState(string device)
+    {
+        string id = NewId();
+        _polls[device] = (id, Stopwatch.GetTimestamp());
+        Send($"line/{device}/cmd", new { cmdId = id, cmd = "STATE?" });
+        return id;
     }
 
     private bool Ready(string device) =>
@@ -641,6 +650,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     {
         if (_restartRecovery is { } recovery)
             return $"재시작 전 미완료 {recovery.UnfinishedCount}건 · 원판의 위치를 현장에서 확인한 뒤 [복구 확인]을 누르세요.";
+        if (_lotStartClearance is not null)
+            return LotStartCheckingCam1;
         return _lotRecipeUnconfirmed ? LotRecoveryReason() : RecheckHoldReason() ?? ActiveRecipeHoldReason();
     }
 

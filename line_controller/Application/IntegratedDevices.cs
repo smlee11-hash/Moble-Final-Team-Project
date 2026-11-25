@@ -25,6 +25,8 @@ internal sealed partial class IntegratedLine
         {
             _polls.Remove(device);
             ReportReady(device, body, poll.Sent);
+            if (device == "r3")
+                ConfirmLotStartClearance(poll.Id, token);
             return;
         }
         if (topic == "mes/line/event/result")

@@ -199,7 +199,7 @@ internal sealed partial class IntegratedLine
         if (requested == _mode)
             return null;
         if (_state is not (RunState.Idle or RunState.Paused) || _pendingSnap is not null ||
-            _lotStart is not null || _lotRollback is { Failure: null } ||
+            _lotStartClearance is not null || _lotStart is not null || _lotRollback is { Failure: null } ||
             ActiveRecipeApplying || _discHold is not null ||
             HasActiveWafer || _unfinishedCycles.Count != 0 || _activeRobotCommand is not null)
             return "진행 중인 작업과 시험 원판을 정리한 뒤 모드를 변경하세요.";
