@@ -36,6 +36,7 @@ public sealed partial class ShellViewModel : ObservableObject
             if (e.PropertyName == nameof(CommandService.PauseInProgress)) OnPropertyChanged(nameof(RunStateText));
         };
         var line = lineOptions.Value;
+        _r1StateV2 = line.R1StateV2;
         OperatorName = string.IsNullOrWhiteSpace(line.Operator) ? "-" : line.Operator;
         IsFakeMode = line.IsFake;
         BrokerText = $"MQTT {line.BrokerHost}";
@@ -92,7 +93,17 @@ public sealed partial class ShellViewModel : ObservableObject
     /// 운전 상태 글자. R1은 일시정지를 받으면 DRAINING을 거쳐 PAUSED로 가므로,
     /// 내가 보낸 일시정지가 진행 중이면 "비우기 중" 대신 일시정지로 보여 준다 (R1 11-17 ②).
     /// </summary>
-    public string RunStateText => DisplayText.RunText(RunState, _commands.PauseInProgress, _store.DrainFinished);
+    public string RunStateText => DisplayText.RunText(RunState, _commands.PauseInProgress, DrainDone);
+
+    /// <summary>
+    /// 비우기 완료 판정. Line:R1StateV2 꺼짐 = W-9 방식(DRAIN_DONE 이벤트 + IDLE).
+    /// 켜짐 = 같은 line/state의 run=IDLE + drainCompleted=true만 따름 (R1-07, 이벤트는 이력에만). 모르면(R1 끊김 등) 일반 표시.
+    /// </summary>
+    private bool DrainDone => _r1StateV2
+        ? _store.R1ExtrasKnown && _store.R1Extras.DrainCompleted == true
+        : _store.DrainFinished;
+
+    private readonly bool _r1StateV2;
     public Tone RunTone => DisplayText.ToneOf(RunState);
 
     [ObservableProperty]
@@ -151,7 +162,8 @@ public sealed partial class ShellViewModel : ObservableObject
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)) UpdateState();
-        if (e.PropertyName == nameof(LineStore.DrainFinished)) OnPropertyChanged(nameof(RunStateText));
+        if (e.PropertyName is nameof(LineStore.DrainFinished) or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
+            OnPropertyChanged(nameof(RunStateText));
         if (e.PropertyName == nameof(LineStore.TopAlarm)) UpdateAlarms();
     }
 

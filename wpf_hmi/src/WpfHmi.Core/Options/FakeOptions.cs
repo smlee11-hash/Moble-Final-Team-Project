@@ -35,6 +35,22 @@ public sealed class FakeOptions
     /// </summary>
     public string StartLotMode { get; set; } = "StateFirst";
 
+    // ---- R1 신규 상태 시험 (A단계: WPF Line:R1StateV2 표시 확인용). 기본은 모두 끔 = 지금 가짜 라인 그대로 ----
+    /// <summary>line/state runHold: "" 생략(기본) / "on" 사유 있음 / "on-noreason" 사유 없음 / "off".</summary>
+    public string R1RunHold { get; set; } = "";
+    /// <summary>line/state restartRecovery 미완료 건수 (0 = 생략).</summary>
+    public int R1RestartRecovery { get; set; }
+    /// <summary>line/state mesStorage: "" 객체 없음(기본) / "normal" / "delayed"(128건·충돌 1) / "feedhold".</summary>
+    public string R1MesStorage { get; set; } = "";
+    /// <summary>line/state drainCompleted를 보냄 (비우기 끝 IDLE에서 true, 다른 상태로 바뀌면 false).</summary>
+    public bool R1DrainCompleted { get; set; }
+    /// <summary>line/pallets spare: "" 지금 예비 수(기본) / "zero" 0 / "omit" 생략.</summary>
+    public string R1Spare { get; set; } = "";
+    /// <summary>line/counters에 수율·처리량·OEE도 보냄 (false = R1처럼 input·ok·ng·unknown만).</summary>
+    public bool CountersKpi { get; set; } = true;
+    /// <summary>ALARM_ACK: 원인이 남아도 DONE + acknowledged:true로 목록에 둠 (R1-04 방식). false = 지금처럼 거부.</summary>
+    public bool R1AlarmAckKeeps { get; set; }
+
     // ---- 기구 (시작값) ----
     public double MainBeltMmPerSec { get; set; } = 50;
     public double MainBeltLengthMm { get; set; } = 500;  // 공급 → 게이트

@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
+using WpfHmi.Core.Options;
 using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Sources;
@@ -34,6 +36,19 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public int Count => Group.Count;
     public bool IsGrouped => Count > 1;
     public string LevelText => DisplayText.Of(Alarm.Level);
+
+    /// <summary>Line:R1StateV2일 때만 line/alarm의 acknowledged를 보여 줌 (A단계).</summary>
+    public bool ShowAcknowledged { get; init; }
+
+    /// <summary>
+    /// line/alarm을 끊긴 뒤 다시 받음 (LineStore.AlarmsKnown). R1 끊김·MQTT 끊김 동안은 false → [확인됨]을 숨김 (Codex 점검 ④).
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAcknowledged))]
+    private bool _alarmsKnown;
+
+    /// <summary>[확인됨] — 작업자가 확인했지만 원인이 남아 R1이 목록에 둔 알람 (R1-04). 묶음이면 모두 확인됐을 때.</summary>
+    public bool IsAcknowledged => ShowAcknowledged && AlarmsKnown && Group.Items.All(a => a.Acknowledged);
     public Tone Tone => Alarm.Level == AlarmLevel.Alarm ? Tone.Alarm : Tone.Warn;
     public string Time => $"{Alarm.Ts:HH:mm:ss}";
 
@@ -128,8 +143,9 @@ public sealed partial class AlarmViewModel : PageViewModel
     private bool _reloadQueued;
 
     public AlarmViewModel(LineStore store, CommandService commands, IDialogService dialog, IMesClient mes, IUiDispatcher ui,
-        WaferViewModel? wafer = null) : base("알람")
+        WaferViewModel? wafer = null, IOptions<LineOptions>? lineOptions = null) : base("알람")
     {
+        _showAcknowledged = lineOptions?.Value.R1StateV2 == true;
         _store = store;
         _commands = commands;
         _dialog = dialog;
@@ -137,6 +153,11 @@ public sealed partial class AlarmViewModel : PageViewModel
         _ui = ui;
         _wafer = wafer;
         _store.AlarmsChanged += SyncCards;
+        _store.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(LineStore.AlarmsKnown)) return;
+            foreach (var c in Cards) c.AlarmsKnown = _store.AlarmsKnown;
+        };
         _mes.Changed += QueueReload;
         SyncCards();
         _clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -145,6 +166,7 @@ public sealed partial class AlarmViewModel : PageViewModel
     }
 
     private readonly System.Windows.Threading.DispatcherTimer _clock;
+    private readonly bool _showAcknowledged;
 
     /// <summary>카드의 "○분째"를 갱신 (테스트에서는 시각을 넣어 직접 부름).</summary>
     public void Tick(DateTime now)
@@ -164,7 +186,12 @@ public sealed partial class AlarmViewModel : PageViewModel
         foreach (var g in AlarmGroup.Make(_store.ActiveAlarms))
         {
             if (byKey.TryGetValue(g.Key, out var card)) card.Update(g);
-            else { card = new AlarmCardViewModel(g, _commands, _dialog); card.UpdateElapsed(DateTime.Now); }
+            else
+            {
+                card = new AlarmCardViewModel(g, _commands, _dialog) { ShowAcknowledged = _showAcknowledged };
+                card.UpdateElapsed(DateTime.Now);
+            }
+            card.AlarmsKnown = _store.AlarmsKnown;
             next.Add(card);
         }
         if (next.SequenceEqual(Cards)) return;

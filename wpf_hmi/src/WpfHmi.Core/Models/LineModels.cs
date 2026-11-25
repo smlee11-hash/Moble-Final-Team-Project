@@ -52,19 +52,50 @@ public sealed record LineEvent(
     InspectionRecord? Inspection = null, string? To = null, string? Detail = null,
     AlarmLevel? Level = null, string? AlarmId = null, string? User = null);
 
-/// <summary>활성 알람·경고 한 건 (line/alarm 목록의 원소).</summary>
+/// <summary>
+/// 활성 알람·경고 한 건 (line/alarm 목록의 원소).
+/// Acknowledged = 작업자가 확인함 (R1-04: ALARM_ACK DONE 뒤 원인이 남아 있는 동안 line/alarm에 acknowledged:true).
+/// 공통 타입에 아직 없어 매퍼가 원본 JSON에서 읽는다.
+/// </summary>
 public sealed record ActiveAlarm(
-    string AlarmId, string Code, AlarmLevel Level, DateTime Ts, string Title, string Detail, int? Disc, string Fix);
+    string AlarmId, string Code, AlarmLevel Level, DateTime Ts, string Title, string Detail, int? Disc, string Fix,
+    bool Acknowledged = false);
 
-/// <summary>line/counters.</summary>
+/// <summary>
+/// line/counters. R1은 input·ok·ng·unknown 네 값만 보낸다 (R1-09) — 본문에 없는 값은 null(미확인), 0으로 보이지 않게.
+/// 수율·처리량·OEE는 MES HTTP 값이 기준이며 가짜 라인만 함께 보낸다.
+/// </summary>
 public sealed record LineCounters(
-    int Input, int Ok, int Ng, int Unknown, double YieldPct, double ThroughputPerMin,
-    double OeePct, double AvailPct, double PerfPct, double QualPct);
+    int? Input, int? Ok, int? Ng, int? Unknown, double? YieldPct = null, double? ThroughputPerMin = null,
+    double? OeePct = null, double? AvailPct = null, double? PerfPct = null, double? QualPct = null);
 
+/// <summary>팔레트 하나. Slots의 null = R1이 확인한 적재 번호 없음. State = LOADING / FULL / SWAPPING.</summary>
 public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string State);
 
-/// <summary>line/pallets.</summary>
-public sealed record PalletsInfo(IReadOnlyList<PalletInfo> Pallets, int Spare, int Bin, int BinMax);
+/// <summary>
+/// line/pallets. Spare = 교체용 빈 팔레트 수 (R6 계산, R1 전달) — 생략(null)이면 미확인, 0은 0개.
+/// Bin·BinMax 생략도 미확인 (수거함 확인 상태는 line/equip/bin).
+/// </summary>
+public sealed record PalletsInfo(IReadOnlyList<PalletInfo> Pallets, int? Spare, int? Bin, int? BinMax);
+
+// ---------- R1 신규 line/state 필드 (A단계: 읽기 전용, Line:R1StateV2) ----------
+// 공통 타입(contracts LineStateInfo)에 아직 없음 → LineMapper.ToExtras가 line/state 원본 JSON에서 직접 읽는다.
+// PR #43이 병합되면 매퍼 한 곳만 contracts 타입으로 바꾼다. 필드가 없으면 null = 미확인 (0/false와 구분).
+// 근거: 기획/받은자료/2026-11-21_R1_R7_통합점검_확인요청.md (R1-02·03·06·07)
+
+/// <summary>재시작 복구 대기 (R1-02). 있으면 이전 실행의 미완료 기록이 남음.</summary>
+public sealed record R1RestartRecovery(string? Id, int? UnfinishedCount);
+
+/// <summary>MES 저장 상태 (R1-06). 각 값이 없으면 null.</summary>
+public sealed record R1MesStorage(
+    int? PendingCount, int? ConflictCount, bool? Delayed, bool? CapacityWarning, bool? FeedHold, string? FeedHoldReason);
+
+/// <summary>line/state의 R1 신규 필드. 객체가 통째로 없으면 MesStorage·RestartRecovery = null.</summary>
+public sealed record R1StateExtras(
+    bool? RunHold, string? RunHoldReason, R1RestartRecovery? RestartRecovery, R1MesStorage? MesStorage, bool? DrainCompleted)
+{
+    public static R1StateExtras Empty { get; } = new(null, null, null, null, null);
+}
 
 /// <summary>
 /// line/link 한 줄 — 장치·프로그램 연결 상태 (R1 공통 타입 <c>LineLinkStatus</c>에서 변환). 주소는 실물이 정해지면 R1이 보냄.
@@ -83,7 +114,8 @@ public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status =
 
 // ---------- 받은 메시지 한 덩어리 (토픽 하나 = 종류 하나) ----------
 public abstract record LineMessage;
-public sealed record StateMessage(LineStateInfo State) : LineMessage;
+/// <summary>line/state. Extras = R1 신규 필드 (없으면 null — 가짜 라인 기본·예전 R1).</summary>
+public sealed record StateMessage(LineStateInfo State, R1StateExtras? Extras = null) : LineMessage;
 public sealed record EquipMessage(EquipStatus Equip) : LineMessage;
 public sealed record DiscsMessage(IReadOnlyList<DiscPosition> Discs) : LineMessage;
 public sealed record EventMessage(LineEvent Event) : LineMessage;

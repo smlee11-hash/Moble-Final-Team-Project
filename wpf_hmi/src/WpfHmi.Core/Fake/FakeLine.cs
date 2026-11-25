@@ -343,6 +343,8 @@ public sealed partial class FakeLine
                 return;
             }
             SetRun(RunState.Idle);
+            _drainCompleted = true;   // R1-07: 같은 line/state에 IDLE + drainCompleted
+            _stateDirty = true;
             Emit("DRAIN_DONE");
         }
     }
@@ -410,6 +412,7 @@ public sealed partial class FakeLine
     {
         if (Run == s) return;
         Run = s;
+        if (s != RunState.Idle) _drainCompleted = false;
         _stateDirty = true;
         Emit("RUN_STATE", detail: DisplayText.Of(s));
     }
@@ -424,7 +427,7 @@ public sealed partial class FakeLine
     {
         if (_stateDirty || Math.Floor(_t) != Math.Floor(_t - 1e-9) || _t - _lastCountersAt >= 1)
         {
-            _out.Add(new StateMessage(new LineStateInfo(Run, Mode, RecipeName, RecipeVersion, _lot, _runTime, _next?.Lot)));
+            _out.Add(new StateMessage(new LineStateInfo(Run, Mode, RecipeName, RecipeVersion, _lot, _runTime, _next?.Lot), R1Extras()));
             _stateDirty = false;
         }
         if (_t - _lastCountersAt >= 1)
@@ -473,12 +476,38 @@ public sealed partial class FakeLine
         var perf = Math.Min(1, tput / _o.TargetPerMin);
         var qual = inspected > 0 ? (double)(OkCount + NgCount) / inspected : 0;
         var yield = inspected > 0 ? 100.0 * OkCount / inspected : 0;
+        if (!_o.CountersKpi) return new LineCounters(Input, OkCount, NgCount, UnknownCount);   // R1처럼 네 값만
         return new LineCounters(Input, OkCount, NgCount, UnknownCount, Math.Round(yield, 1), Math.Round(tput, 1),
             Math.Round(100 * avail * perf * qual), Math.Round(100 * avail), Math.Round(100 * perf), Math.Round(100 * qual));
     }
 
     private PalletsInfo Pallets()
-        => new(Docks.Select(d => new PalletInfo(d.Name, d.Slots.ToArray(), d.State)).ToList(), Spare, Bin, _o.BinMax);
+        => new(Docks.Select(d => new PalletInfo(d.Name, d.Slots.ToArray(), d.State)).ToList(),
+            _o.R1Spare switch { "omit" => null, "zero" => 0, _ => Spare }, Bin, _o.BinMax);
+
+    // ---------- R1 신규 line/state 필드 (시험 선택, FakeOptions.R1*) ----------
+    private bool _drainCompleted;
+
+    /// <summary>시험 선택이 하나도 없으면 null (지금 가짜 라인 그대로). 값은 R1 확인요청서(11-21) 예시와 같게.</summary>
+    private R1StateExtras? R1Extras()
+    {
+        var o = _o;
+        if (o.R1RunHold == "" && o.R1RestartRecovery <= 0 && o.R1MesStorage == "" && !o.R1DrainCompleted) return null;
+        bool? hold = o.R1RunHold switch { "on" or "on-noreason" => true, "off" => false, _ => null };
+        var reason = o.R1RunHold == "on"
+            ? (o.R1RestartRecovery > 0 ? $"재시작 전 미완료 {o.R1RestartRecovery}건 · 원판의 위치를 현장에서 확인한 뒤 [복구 확인]을 누르세요."
+                                       : "새 로트의 장비 적용과 MES 활성화가 확인될 때까지 운전을 보류합니다.")
+            : null;
+        var recovery = o.R1RestartRecovery > 0 ? new R1RestartRecovery("recovery-01", o.R1RestartRecovery) : null;
+        var storage = o.R1MesStorage switch
+        {
+            "normal" => new R1MesStorage(0, 0, false, false, false, null),
+            "delayed" => new R1MesStorage(128, 1, true, false, false, null),
+            "feedhold" => new R1MesStorage(49900, 0, true, true, true, "로컬 저장 여유 부족으로 새 투입을 보류합니다."),
+            _ => null,
+        };
+        return new R1StateExtras(hold, reason, recovery, storage, o.R1DrainCompleted ? _drainCompleted && Run == RunState.Idle : null);
+    }
 
     // ===================== 안쪽 타입 =====================
 
