@@ -501,7 +501,7 @@ try
     Console.WriteLine("PASS integrated MQTT: retained MES lot, no-lot RUN rejection, OK/NG before lot change, drain display through START_LOT and manual motion");
     Console.WriteLine("PASS integrated MQTT: reserved lot display, no RUN on reservation alone, current lot retained through cancellation");
     Console.WriteLine("PASS integrated MQTT: START_LOT waits for matched device and MES results, does not start the belt, blocks RUN after failure");
-    Console.WriteLine("PASS integrated MQTT: CAM1 occupancy, missing clearance, and reply timeout block START_LOT before any recipe is sent");
+    Console.WriteLine("PASS integrated MQTT: camera occupancy and unconfirmed CAM1 clearance block START_LOT before any recipe is sent");
     Console.WriteLine("PASS integrated MQTT: dock permission correlates job and request IDs, blocks unknown resume and restores reservation on restart");
     Console.WriteLine("PASS integrated MQTT: matching AGV delay warns WPF without releasing the dock and clears after completion");
     Console.WriteLine("PASS integrated MQTT: independent two-wafer mode, healthy busy R3/R5, and drain waits for both wafers");
@@ -644,6 +644,7 @@ async Task VerifyOkLotChange() => await WithFreshLine("ok-lot-change", async dir
     await Wait("line/event", j => Str(j, "type") == "PLACED" && Str(j, "to") == "팔레트 A-1");
     await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "lotNo") == "LOT-C" &&
         j.GetProperty("recipeVersion").GetInt32() == 1);
+    await Send("line/r4/event", new { type = "STATION_EMPTY" });
     await WaitRobotPoll("lot-change-no-new-feed");
     var beforeDrain = await ReadRetained("line/state");
     Assert(Str(beforeDrain["line/state"], "lot") == "LOT-C" && Str(beforeDrain["line/state"], "run") == "RUNNING"
@@ -1064,7 +1065,7 @@ void SeedStorage(string trial, int count, DateTimeOffset now)
 
 async Task VerifyOperatorManual()
 {
-    await SendLot("LOT-MANUAL");
+    await SendReservation("LOT-MANUAL", null, fullActiveRecipe: true);
     await WithFreshLine("manual-operations", async dir =>
     {
         await WaitRobotPoll("manual-ready");
@@ -1077,20 +1078,28 @@ async Task VerifyOperatorManual()
         // WPF 검사를 우회해도 허용 범위 밖의 값과 잘못된 문자열이 R2에 전달되지 않아야 한다.
         foreach (var (id, value, reason) in new[]
         {
-            ("manual-speed-low", "31.9", "32 mm/s"),
-            ("manual-speed-high", "32.1", "32 mm/s"),
-            ("manual-speed-invalid", "NaN", "숫자로 입력"),
-            ("manual-speed-comma", "32,0", "숫자로 입력"),
-            ("manual-speed-valid", "32.0", "아직 연결되지 않았습니다"),
+            ("manual-speed-zero", "0", "10~60 mm/s"),
+            ("manual-speed-low", "9", "10~60 mm/s"),
+            ("manual-speed-high", "61", "10~60 mm/s"),
+            ("manual-speed-fraction", "12.5", "10~60 mm/s"),
+            ("manual-speed-invalid", "NaN", "10~60 mm/s"),
         })
         {
             await Send("line/cmd", new { cmdId = id, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test",
                 args = new { device = "mainbelt", action = "speed", value } });
             await WaitAck(id, "ACK");
             Assert(Str(await WaitAck(id, "ERR"), "reason")?.Contains(reason, StringComparison.Ordinal) == true,
-                "Manual speed must report an input error or correctly reach the pending R2 route");
+                "An invalid manual speed must report the permitted range");
         }
-        Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 0, "Manual speed must not reach R2 before the command is supported");
+        Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 0, "Invalid speeds must never reach R2");
+        foreach (string value in new[] { "10", "25", "60" })
+        {
+            var args = new { device = "mainbelt", action = "speed", value };
+            await Operate("manual-speed-" + value, "MANUAL", args: args);
+            await Operate("manual-speed-" + value, "MANUAL", args: args);
+        }
+        Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 3 && R2CommandCount(dir, "MAIN_RUN") == 0,
+            "Each valid manual speed must be sent once without starting the belt");
         await Operate("manual-robot", "MANUAL", "ERR", new { device = "robot", action = "home" });
         var snapArgs = new { device = "cam1", action = "snapTest" };
         const string snapId = "manual-cam1-snap";
@@ -1123,6 +1132,8 @@ async Task VerifyOperatorManual()
         Assert(Str(await WaitAck(failedSnap, "ERR"), "reason") == "NO_FIDUCIAL",
             "The CAM1 rejection must return to the matching WPF request");
         await Operate("manual-belt-on", "MANUAL", args: new { device = "mainbelt", action = "run" });
+        await Operate("manual-speed-running", "MANUAL", "ERR", new { device = "mainbelt", action = "speed", value = "25" });
+        Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 3, "Manual speed changes must never reach a running belt");
         await Operate("manual-feed", "MANUAL", args: new { device = "feeder", action = "feed" });
         string cycleId = Str(seen.Last(row => row.Topic == "line/event" &&
             Str(row.Body, "detail") == "수동 공급 시험 원판 · 주 벨트 확인 필요").Body, "cycleId")!;
@@ -1135,7 +1146,9 @@ async Task VerifyOperatorManual()
         await Operate("manual-auto", "SET_MODE", args: new { mode = "AUTO" });
         var state = (await ReadRetained("line/state"))["line/state"];
         Assert(Str(state, "mode") == "AUTO" && Str(state, "run") == "IDLE" &&
-            R2CommandCount(dir, "MAIN_RUN") == 1, "AUTO selection must keep the belt stopped");
+            R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            LogOccurrenceCount(dir, "\"kind\":\"r2-manual-speed-restored\"") == 1,
+            "AUTO selection must restore the active recipe and keep the belt stopped");
     }, start: false);
 }
 
@@ -1795,6 +1808,17 @@ async Task TestLotStart()
     await Command("W-lot-none", "START_LOT", "LOT-A");
     Assert(Str(await WaitAck("W-lot-none", "ERR"), "reason") == "MES에서 다음 로트를 예약해 주세요.",
         "WPF must distinguish a missing reservation");
+    foreach (var (lot, speed) in new[] { ("LOT-LOW", 9m), ("LOT-HIGH", 61m), ("LOT-FRACTION", 12.5m) })
+    {
+        await SendReservation("LOT-BOOT", lot, pendingBeltSpeed: speed);
+        await Wait("line/state", j => Str(j, "nextLot") == lot &&
+            !j.GetProperty("startLotAllowed").GetBoolean() && Str(j, "startLotBlockReason")?.Contains("10~60 mm/s") == true);
+        await Command("start-" + lot, "START_LOT", lot);
+        Assert(Str(await WaitAck("start-" + lot, "ERR"), "reason")?.Contains("10~60 mm/s") == true &&
+            !seen.Any(row => Str(row.Body, "cmd") == "APPLY_RECIPE") &&
+            LogOccurrenceCount(logDir, "\"kind\":\"r2-recipe-applied\"") == 0,
+            "An invalid belt speed must block START_LOT before applying any device recipe");
+    }
     await SendReservation("LOT-BOOT", "LOT-A");
     await WaitLotStartAllowed("LOT-A");
     await Command("W-lot-mismatch", "START_LOT", "LOT-B");
@@ -1911,6 +1935,37 @@ async Task VerifyLotCam1Clearance()
 
         cam1Responds = true;
         await Wait("line/state", IsStartAllowed);
+        foreach (var (camera, topic, occupied, empty) in new[]
+        {
+            ("CAM2", "line/r5/event", "AUX_AT_MARK", "AUX_EMPTY"),
+            ("CAM3", "line/r4/event", "STATION_ARRIVED", "STATION_EMPTY"),
+        })
+        {
+            string blockId = $"lot-{camera}-occupied", awaitingId = $"lot-{camera}-during-check";
+            var observation = new { type = occupied, arrivalId = blockId, discNo = 1 };
+            await Send(topic, observation);
+            await Checkpoint(blockId + "-display");
+            var occupiedState = (await ReadRetained("line/state"))["line/state"];
+            string? occupiedReason = Str(occupiedState, "startLotBlockReason");
+            Assert(!IsStartAllowed(occupiedState) && occupiedReason?.Contains(camera) == true,
+                $"{camera} occupancy must disable START_LOT even when CAM1 is empty");
+            await Command(blockId, "START_LOT", lot);
+            Assert(Str(await WaitAck(blockId, "ERR"), "reason") == occupiedReason,
+                $"{camera} occupancy must also reject a direct START_LOT request");
+
+            await Send(topic, new { type = empty });
+            await Wait("line/state", IsStartAllowed);
+            var pending = await RequestWhileCam1Silent(awaitingId);
+            await Send(topic, observation);
+            await Checkpoint(awaitingId + "-reported");
+            await Send(cam1Reply, new { cmdId = pending, healthy = true, ready = true, zoneEmpty = true,
+                sessionId = cursor, lastPassSeq = pass });
+            Assert(Str(await WaitAck(awaitingId, "ERR"), "reason") == occupiedReason && !RecipesSent(),
+                $"{camera} occupancy reported while CAM1 is being checked must prevent recipe application");
+            cam1Responds = true;
+            await Send(topic, new { type = empty });
+            await Wait("line/state", IsStartAllowed);
+        }
         var fresh = await RequestWhileCam1Silent("lot-cam1-fresh-check");
         await Send(cam1Reply, new { cmdId = "old-cam1-poll", healthy = true, ready = true, zoneEmpty = true,
             sessionId = cursor, lastPassSeq = pass });
@@ -2443,23 +2498,24 @@ async Task DockAccess(string jobId, string requestId, string dock, bool granted,
 }
 Task SendLot(string lot, string recipe = "STD", int version = 1) =>
     Send("mes/lot", new { lot_no = lot, status = "RUN", recipe = new { name = recipe, version } }, retain: true);
-Task SendReservation(string? lot, string? nextLot, int activeRecipeId = 1, string? legacyNextLot = null, bool fullActiveRecipe = false) =>
+Task SendReservation(string? lot, string? nextLot, int activeRecipeId = 1, string? legacyNextLot = null, bool fullActiveRecipe = false,
+    decimal pendingBeltSpeed = 35) =>
     Send("mes/lot", new
     {
         lot_no = lot, status = "RUN", recipe = fullActiveRecipe
             ? (object)new { id = activeRecipeId, name = "STD", version = 1, belt_speed_mm_s = 32,
                 @params = new { inspect = new { open_px = 5 }, marking = "OLD_DOT" } }
             : new { id = activeRecipeId, name = "STD", version = 1 },
-        next_lot = PendingLot(nextLot),
-        next = PendingLot(legacyNextLot),
+        next_lot = PendingLot(nextLot, pendingBeltSpeed),
+        next = PendingLot(legacyNextLot, pendingBeltSpeed),
     }, retain: true);
-static object? PendingLot(string? lotNo) => lotNo is null ? null : new
+static object? PendingLot(string? lotNo, decimal beltSpeed = 35) => lotNo is null ? null : new
         {
             lot_no = lotNo, status = "PENDING",
-            recipe = ReservationRecipe(),
+            recipe = ReservationRecipe(beltSpeed),
         };
-static object ReservationRecipe() => new
-    { id = 1, name = "STD", version = 1, belt_speed_mm_s = 35, @params = new { inspect = new { open_px = 7 }, marking = "DOT" } };
+static object ReservationRecipe(decimal beltSpeed = 35) => new
+    { id = 1, name = "STD", version = 1, belt_speed_mm_s = beltSpeed, @params = new { inspect = new { open_px = 7 }, marking = "DOT" } };
 
 async Task Send(string topic, object payload, bool retain = false) =>
     await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic).WithRetainFlag(retain)

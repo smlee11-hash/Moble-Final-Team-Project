@@ -283,6 +283,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                 Reply(id, AckStatus.Err, deviceReason);
                 return;
             }
+            if (RestoreActiveBeltSpeed(token) is { } restoreReason)
+            {
+                Reply(id, AckStatus.Err, restoreReason);
+                return;
+            }
             if (ActiveRecipeHoldReason() is { } changedRecipe)
             {
                 Reply(id, AckStatus.Err, changedRecipe);

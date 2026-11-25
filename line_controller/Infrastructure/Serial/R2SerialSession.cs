@@ -34,6 +34,9 @@ internal sealed class R2SerialSession(IR2SerialLink link, TimeSpan timeout)
     public R2Reply Execute(string cmdId, string command, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, command), cancellationToken);
 
+    public R2Reply SetMainBeltSpeed(string cmdId, int speedMmPerSecond, CancellationToken cancellationToken) =>
+        Exchange(new(cmdId, "MAIN_SET_SPEED", Params: new(speedMmPerSecond)), cancellationToken);
+
     public R2Reply ApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
         CancellationToken cancellationToken, TimeSpan? responseTimeout = null) =>
         Exchange(new(NewCommandId(), "APPLY_RECIPE", LotNo: lotNo, RecipeId: recipeId, RecipeVersion: recipeVersion,
