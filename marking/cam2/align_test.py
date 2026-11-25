@@ -30,12 +30,13 @@ from PySide6.QtWidgets import (
 from aligned_mark import mark_defects, mark_point, mark_wafer_map, scan_wafer_map
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
-from engine import BenchCamera, BenchPlotter, G54Plotter, manual_step, ready_session, work_xyz
+from engine import BenchCamera, BenchPlotter, G54Plotter, fresh_frame, manual_step, ready_session, work_xyz
 from r1_link import MarkSetup, R1Link
 from standalone_mark import StandaloneMarker
 from r5.camera import Camera
 from r5.geometry import Calibration, DIES, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, MAX_XY_FEED_MM_MIN, MIN_XY_FEED_MM_MIN, MotionError
+from r5.vision import detect
 from r5.workflow import stable_capture
 
 
@@ -544,8 +545,8 @@ class AlignmentWindow(QMainWindow):
         port = self.port.text().strip().upper()
         if not self.simulated and QMessageBox.question(
                 self, '저장한 마킹 설정 확인',
-                '플로터 원점 복귀가 완료됐나요? 카메라와 플로터가 저장할 때와 같은 위치에 고정되어 있고, '
-                '시험용 원판이 보정할 때와 같은 자리에 놓여 있는지 확인하세요.'
+                '플로터 원점 복귀가 끝났고 카메라·플로터의 설치 위치와 카메라 초점이 보정 당시와 같은지 확인하세요.\n'
+                '빈 벨트에서도 불러올 수 있습니다. 시험용 원판이 있다면 보정한 자리와 방향에 놓으세요.'
         ) != QMessageBox.StandardButton.Yes:
             return
 
@@ -561,11 +562,13 @@ class AlignmentWindow(QMainWindow):
             calibration = self.calibration_for(reference, work, profile.wco)
             if not calibration.usable(profile.camera, profile.wco):
                 raise MotionError('저장한 보정의 중앙 확인점 오차가 1 mm를 넘습니다.')
-            try:
-                stable_capture(camera, timeout=4, reference=pose, stop=plotter.cancel,
-                               newer_than=time.monotonic())
-            except MotionError as error:
-                raise MotionError('저장한 영상 기준점과 맞지 않습니다. 보정 당시 원판 위치와 카메라를 확인하세요.') from error
+            frame = fresh_frame(camera, plotter, newer_than=time.monotonic())
+            if detect(frame) is not None:
+                try:
+                    stable_capture(camera, timeout=4, reference=pose, stop=plotter.cancel,
+                                   newer_than=time.monotonic())
+                except MotionError as error:
+                    raise MotionError('저장한 영상 기준점과 맞지 않습니다. 보정 당시 원판 위치와 카메라를 확인하세요.') from error
             if camera.binding() != profile.camera:
                 raise MotionError('확인 중 카메라 영상 설정이 바뀌었습니다.')
             with ready_session(plotter, (plotter.epoch, profile.wco)) as (status, origin):
@@ -591,7 +594,7 @@ class AlignmentWindow(QMainWindow):
             self.status.setText('마킹 설정 불러오기 완료 · 펜 높이와 대기 경로를 실물로 확인하세요.')
 
         self.standalone_clear.setChecked(False)
-        self.execute('저장한 CAM2 기준점과 G54 확인 중', load, done)
+        self.execute('저장한 보정과 G54 확인 중', load, done)
 
     def update_r1(self):
         previous = self.r1.armed, self.r1.online, self.r1.task is not None

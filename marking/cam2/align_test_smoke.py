@@ -116,6 +116,9 @@ def run(app, folder):
         wait_for(lambda: window.camera is not None and window.camera.binding()['width'] > 0)
         window.plotter_button.click()
         wait_for(lambda: window.plotter is not None and not window.busy)
+        window.standalone_virtual_wafer.click()
+        hidden_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > hidden_at + .15)
         window.plotter.wco = [0., 0., .4]
         window.standalone_clear.setChecked(True)
         window.load_profile_button.click()
@@ -135,9 +138,13 @@ def run(app, folder):
         assert not window.r1.armed and not window.plotter.commands
         assert window.auto_mark_button.isEnabled()
         result['profile_survives_window_restart'] = True
+        result['profile_loads_without_wafer'] = True
         result['changed_wco_rejected_without_motion'] = True
 
         window.plotter.xy = park[:]
+        window.standalone_virtual_wafer.click()
+        shown_at = time.monotonic()
+        wait_for(lambda: window.camera.snapshot(False)[1] > shown_at + .15)
         window.standalone_button.click()
         wait_for(lambda: not window.busy)
         assert '빈 작업대에서 다시 시작' in window.status.text()
