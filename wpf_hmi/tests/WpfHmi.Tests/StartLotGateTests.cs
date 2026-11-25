@@ -10,8 +10,8 @@ namespace WpfHmi.Tests;
 
 /// <summary>
 /// B단계 일부: Line:R1StateV2 켬일 때만 [착수]를 R1 line/state의 startLotAllowed로 판단 (R1-03, PR #54 contracts).
-/// 근거: R1 통합점검 원문 "[착수] 재요청 조건"(기획/받은자료/2026-11-21_R1_R7_통합점검_확인요청.md),
-/// R7 회신 3절(기획/협의_보낼것/2026-11-24_R7_R1_착수재요청_회신.md) — 누락·R1 끊김 = 잠금, false = 사유 표시.
+/// 근거: contracts/messages/README.md "로트 표시와 착수" 절의 startLotAllowed·startLotBlockReason (PR #54)
+/// — false면 사유 표시, 필드가 없거나 R1 연결·최신 상태를 확인하기 어려우면 착수 가능 여부 미확인(잠금).
 /// [운전 시작] 잠금·[복구 확인]은 이번 범위가 아님.
 /// </summary>
 public class StartLotGateTests
