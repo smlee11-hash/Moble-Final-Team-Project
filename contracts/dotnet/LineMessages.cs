@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Moble.LineContracts;
@@ -23,11 +24,12 @@ public sealed record LineCommand(
     IReadOnlyDictionary<string, string>? Args = null);
 
 // ACK는 접수, DONE은 명령의 완료 조건 충족, ERR는 실패 또는 실행 불가를 뜻한다.
-public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null);
+public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null, JsonElement? Result = null);
 
 // WPF가 놓친 응답을 조회한다. Found가 false면 R1 실행 세션에 해당 명령 기록이 없다.
 public sealed record CommandResultRequest(string? CmdId);
-public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status = null, string? Reason = null);
+public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status = null, string? Reason = null,
+    JsonElement? Result = null);
 
 // WPF는 마지막 명령 응답과 별개로 이 메시지를 받아 운전 상태와 버튼을 갱신한다.
 public sealed record LineStateInfo(
@@ -37,7 +39,8 @@ public sealed record LineStateInfo(
     // 필드가 없는 이전 R1 메시지는 null로 읽는다. R1의 새 메시지는 보류 여부를 항상 보낸다.
     bool? RunHold = null, string? RunHoldReason = null, MesStorageStatus? MesStorage = null,
     // R1이 비우기 뒤 정지를 확인한 상태다. 필드가 없는 이전 메시지는 false로 읽는다.
-    bool DrainCompleted = false, RestartRecoveryStatus? RestartRecovery = null);
+    bool DrainCompleted = false, RestartRecoveryStatus? RestartRecovery = null,
+    bool? StartLotAllowed = null, string? StartLotBlockReason = null);
 
 // 재시작 전에 완료를 확인하지 못한 작업에만 표시한다. Id는 현재 R1이 표시한 복구 요청에만 쓴다.
 public sealed record RestartRecoveryStatus(string Id, int UnfinishedCount);

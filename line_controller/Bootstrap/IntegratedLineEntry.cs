@@ -27,13 +27,14 @@ internal static class IntegratedLineEntry
             using var pendingMes = new MesPendingStore(pendingDirectory, settings);
             using var link = port is null ? null : new R2SerialLink(port, RunSettings.ReadPositiveSetting("R1_R2_BAUD", 115200));
             var timeout = TimeSpan.FromMilliseconds(RunSettings.ReadPositiveSetting("R1_R2_TIMEOUT_MS", 15000));
-            // 모의 R2에만 시작 IR을 주입한다. 실물 USB에서는 STATE?의 감지값을 사용한다.
-            bool? simulatedLoadOccupied = bool.TryParse(Environment.GetEnvironmentVariable("R1_SIM_AUX_LOAD_OCCUPIED"), out bool occupied)
-                ? occupied : null;
+            // 모의 R2의 시작 IR은 기본 비움이다. 실물 USB에서는 STATE?의 감지값을 그대로 사용한다.
+            string? simAuxLoad = Environment.GetEnvironmentVariable("R1_SIM_AUX_LOAD_OCCUPIED");
+            string? ngExitFixture = settings.Host is ("localhost" or "127.0.0.1" or "::1")
+                ? Environment.GetEnvironmentVariable("R1_TEST_NG_EXIT_IR") : null;
             if (link is not null)
                 await Task.Delay(TimeSpan.FromSeconds(2), stop.Token);
             IIntegratedR2 r2 = link is null
-                ? new IntegratedMockR2(settings.R2Ready, settings.R2StartSucceeds, simulatedLoadOccupied)
+                ? new IntegratedMockR2(settings.R2Ready, settings.R2StartSucceeds, simAuxLoad, ngExitFixture)
                 : new IntegratedSerialR2(new R2SerialSession(link, timeout));
             // 기존 모의 시험 자료는 레시피 필드가 생기기 전 형식이다. 루프백에서 그 시험을 돌릴 때만 예외를 둔다.
             bool legacyFixture = link is null && settings.Host is ("localhost" or "127.0.0.1" or "::1") &&

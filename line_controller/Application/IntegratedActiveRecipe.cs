@@ -95,7 +95,7 @@ internal sealed partial class IntegratedLine
 
     private void PollActiveRecipe(CancellationToken token)
     {
-        if (!verifyActiveRecipes || _lotRecipeUnconfirmed || _appliedLot is not { } lot ||
+        if (!verifyActiveRecipes || _lotStartClearance is not null || _lotRecipeUnconfirmed || _appliedLot is not { } lot ||
             !_activeRecipeMesObserved || !SameLotRecipe(_latestMesLot, lot) || ReadDeviceRecipe(lot) is not { } recipe)
             return;
         if (_activeRecipeRepair is { } prior && !SameLotRecipe(prior.Lot, lot))

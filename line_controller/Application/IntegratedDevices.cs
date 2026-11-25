@@ -14,6 +14,8 @@ internal sealed partial class IntegratedLine
 
     private void ReportDevice(string topic, JsonElement body, long receivedAt, CancellationToken token)
     {
+        if (topic == "line/r3/reply" && ReportSnapTest(body))
+            return;
         if (ReportLotStart(topic, body))
             return;
         ReportClearanceObservation(topic, body, receivedAt);
@@ -23,6 +25,8 @@ internal sealed partial class IntegratedLine
         {
             _polls.Remove(device);
             ReportReady(device, body, poll.Sent);
+            if (device == "r3")
+                ConfirmLotStartClearance(poll.Id, token);
             return;
         }
         if (topic == "mes/line/event/result")
@@ -123,7 +127,6 @@ internal sealed partial class IntegratedLine
                 _plotterParked = ready && operational && body.IsTrue("penClear") &&
                     (!body.TryGetProperty("activeCmdId", out var activeMark) || activeMark.ValueKind == JsonValueKind.Null);
                 _penClear = operational && body.IsTrue("penClear");
-                _loadPositionClear = ready && operational && body.IsTrue("loadPositionClear");
                 if (requestTimestamp >= _markRequestedAt && MarkingWafer?.Reject?.ActiveMarkId is { } expectedMark &&
                     body.Str("activeCmdId") is { } reportedMark && expectedMark != reportedMark)
                 {
@@ -317,12 +320,12 @@ internal sealed partial class IntegratedLine
                 }
                 reject.ReportMarkVerification(id, observations);
                 break;
-            case "AUX_DISCHARGED" when arrivalId is not null:
-                // 현재는 R5가 같은 도착 ID로 수거를 보고한다. 이후 R2 IR도 이 확인 경로에 연결한다.
+            case "AUX_DISCHARGED" when arrivalId is not null && _ngExitWatch?.Wafer != wafer:
+                // 수거 IR 상태가 없는 기존 실행본은 R5의 도착 ID로 수거 확인을 받는다.
                 if (reject.ReportDischarge(arrivalId, binConfirmed: true))
                     RecordMes("AUX_DISCHARGED", wafer, new { });
                 break;
-            case "AUX_EMPTY" when arrivalId is not null:
+            case "AUX_EMPTY" when arrivalId is not null && _ngExitWatch?.Wafer != wafer:
                 reject.ReportDischarge(arrivalId, beltEmpty: true);
                 break;
         }
@@ -349,12 +352,14 @@ internal sealed partial class IntegratedLine
             Send("line/r4/cmd", new { pick.CmdId, cmd = "PICK_OK", pick.ArrivalId, pick.Slot, pick.TargetAngleDeg });
         }
 
+        // 로봇이 내려놓는 자리는 R2 시작 IR이 본다. R5는 펜이 대기 위치에 있음을 확인한다.
+        bool hasFreshAuxClearance = _r2Observed is { AuxLoadOccupied: false, AuxPulseOutput: false, Fault: null } &&
+            Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime;
         if (allowPickup && _auxiliaryWafer is null && CanRequestRobotPickup && Ready("r5") && wafer.Reject is null &&
-            _r2Observed?.AuxLoadOccupied != true &&
-            wafer.TryRequestRejectPickup(_state, !_auxOn, _loadPositionClear, _penClear) is { } rejectPick)
+            wafer.TryRequestRejectPickup(_state, !_auxOn && !_auxStopRequired, hasFreshAuxClearance, _plotterParked)
+                is { } rejectPick)
         {
-            rejectPick.EntryWasClear = _r2Observed?.AuxLoadOccupied == false &&
-                Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime;
+            rejectPick.EntryWasClear = true;
             BeforeWaferMotion();
             _cycleProgress = DateTimeOffset.UtcNow;
             SetRobotCommand(rejectPick.Pickup.CmdId);
@@ -364,7 +369,12 @@ internal sealed partial class IntegratedLine
             return;
 
         if (allowAuxTransfer && reject.TryStartTransfer(_penClear) is { } transfer)
+        {
+            // 판정 불가 원판은 마킹 정지 없이 이동한 벨트에서 바로 수거한다.
+            if (reject.Outcome == MarkOutcome.Skipped)
+                WatchNgExit(wafer, token);
             StepAux(wafer, reject, transfer, true, token);
+        }
         if (reject.TryStopAtMark() is { } stop)
             StepAux(wafer, reject, stop, false, token);
         if (reject.TryCheckDiscStopped() is { } check)
@@ -388,7 +398,11 @@ internal sealed partial class IntegratedLine
         if (_localMesWriteError is not null)
             return;
         if (allowDischarge && reject.TryStartDischarge() is { } discharge)
+        {
+            WatchNgExit(wafer, token);
             StepAux(wafer, reject, discharge, true, token);
+        }
+        ConfirmNgExit(wafer, reject);
         if (reject.TryStopAfterDischarge() is { } discharged)
             StepAux(wafer, reject, discharged, false, token);
     }
@@ -420,8 +434,7 @@ internal sealed partial class IntegratedLine
     private void RecordAuxEmpty(SingleWaferCycle completed)
     {
         // 수거 확인과 별도로, 같은 벨트에 투입된 다른 원판이 없을 때만 라인 단위로 비움을 기록한다.
-        if ((Wafer is { Completed: false, Reject.RobotHandoffComplete: true } && Wafer != completed) ||
-            (_auxiliaryWafer is { Completed: false, Reject.RobotHandoffComplete: true } && _auxiliaryWafer != completed))
+        if (HasOtherAuxiliaryWafer(completed))
             return;
         string eventId = $"{completed.CycleId}-AUX_EMPTY";
         StoreMesEvent(eventId, JsonSerializer.SerializeToElement(new
@@ -430,6 +443,10 @@ internal sealed partial class IntegratedLine
             recipeVersion = completed.Lot?.RecipeVersion, ts = DateTimeOffset.UtcNow,
         }, LineMessageJson.Options));
     }
+
+    private bool HasOtherAuxiliaryWafer(SingleWaferCycle wafer) =>
+        (Wafer is { Completed: false, Reject.RobotHandoffComplete: true } && Wafer != wafer) ||
+        (_auxiliaryWafer is { Completed: false, Reject.RobotHandoffComplete: true } && _auxiliaryWafer != wafer);
 
     private void RequestSwaps()
     {

@@ -171,8 +171,8 @@ internal sealed partial class IntegratedLine
             return "R4 로봇의 대기 자세를 확인하세요.";
         if (_r5ClearancePoll < _clearanceBoundary || !Ready("r5") || !_plotterParked)
             return "R5 마킹 종료와 펜 대기 위치를 확인하세요.";
-        if (_cam1ClearancePoll < _clearanceBoundary || !Ready("r3") || !_cam1ZoneEmpty)
-            return "CAM1 검사 구역 비움을 확인하세요.";
+        if (Cam1ClearanceHoldReason() is { } cam1Reason)
+            return cam1Reason;
         if (operatorChecking || _operatorConfirmedClear)
         {
             // 사각지대는 작업자가 확인한다. 장비가 보고한 점유는 현장 확인으로 덮지 않는다.
@@ -188,6 +188,10 @@ internal sealed partial class IntegratedLine
             return "관측 지점 사이에 원판이 남아 있는지 확인할 기록이 없습니다.";
         return null;
     }
+
+    private string? Cam1ClearanceHoldReason() =>
+        _cam1ClearancePoll >= _clearanceBoundary && Stopwatch.GetElapsedTime(_cam1ClearancePoll) < DeviceReplyLifetime &&
+        Ready("r3") && _cam1ZoneEmpty ? null : "CAM1 검사 구역 비움을 확인하세요.";
 
     private void UpdateLineClearance()
     {

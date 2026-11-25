@@ -82,7 +82,8 @@
       "recipeVersion": 2,
       "lot": "L-001",
       "nextLot": "L-002",
-      "uptimeSec": 225
+      "uptimeSec": 225,
+      "startLotAllowed": true
     }
   },
   "lotActivated": {
@@ -95,6 +96,51 @@
       "lot": "L-002",
       "nextLot": null,
       "uptimeSec": 240
+    }
+  },
+  "startLotBlockedState": {
+    "topic": "line/state",
+    "payload": {
+      "run": "IDLE",
+      "mode": "AUTO",
+      "recipe": "STD",
+      "recipeVersion": 1,
+      "lot": "L-001",
+      "nextLot": "L-002",
+      "uptimeSec": 44,
+      "runHold": true,
+      "startLotAllowed": false,
+      "startLotBlockReason": "MES 활성화 결과를 확인하고 있습니다."
+    }
+  },
+  "snapTestRequest": {
+    "topic": "line/cmd",
+    "payload": {
+      "cmdId": "W20261124T113000-ab12-1",
+      "ts": "2026-11-24T11:30:00+09:00",
+      "user": "시험 작업자",
+      "cmd": "MANUAL",
+      "args": {
+        "device": "cam1",
+        "action": "snapTest"
+      }
+    }
+  },
+  "snapTestDone": {
+    "topic": "line/cmd/ack",
+    "payload": {
+      "cmdId": "W20261124T113000-ab12-1",
+      "status": "DONE",
+      "result": {
+        "discNo": 4,
+        "verdict": "NG",
+        "dies": {
+          "D1": "NG",
+          "D2": "OK",
+          "D3": "OK",
+          "D4": "OK"
+        }
+      }
     }
   },
   "recoveryState": {

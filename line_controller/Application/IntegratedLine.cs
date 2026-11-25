@@ -30,7 +30,6 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private bool _mainStopRequired;
     private bool _auxOn;
     private bool _auxStopRequired;
-    private bool _loadPositionClear;
     private bool _penClear;
     private string? _cam1Session;
     private int _lastPassSeq = -1;
@@ -65,11 +64,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         get
         {
             string? reason = RunHoldReason();
+            string? startLotReason = StartLotBlockReason();
             return new(_state, _mode, _appliedLot?.RecipeName ?? "", _appliedLot?.RecipeVersion ?? 0,
                 _appliedLot?.Number ?? "", Math.Floor(processUptime.Elapsed.TotalSeconds), _nextLotNumber,
                 RunHold: reason is not null, RunHoldReason: reason, MesStorage: StorageStatus(),
                 DrainCompleted: _drainCompleted,
-                RestartRecovery: _restartRecovery ?? _lotRecovery?.OperatorClearanceRequest);
+                RestartRecovery: _restartRecovery ?? _lotRecovery?.OperatorClearanceRequest,
+                StartLotAllowed: startLotReason is null, StartLotBlockReason: startLotReason);
         }
     }
 
@@ -108,7 +109,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             if (body.Str("cmdId") is { } id)
             {
                 var previous = _replies.GetValueOrDefault(id);
-                Send(LineTopics.CommandResult, new CommandResult(id, previous is not null, previous?.Status, previous?.Reason));
+                Send(LineTopics.CommandResult, new CommandResult(id, previous is not null, previous?.Status,
+                    previous?.Reason, previous?.Result));
             }
         }
         else
@@ -186,7 +188,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                     Start(id, token);
                     break;
                 case "START_LOT":
-                    StartLot(id, command.Args?.GetValueOrDefault("lotNo"), token);
+                    StartLot(id, command.Args?.GetValueOrDefault("lotNo"));
                     break;
                 case "DRAIN" when _state == RunState.Running && _discHold is null:
                     _sequence!.TryBeginDrain();
@@ -432,6 +434,15 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         }
         if (completed.Reject is { Completed: true } reject)
         {
+            if (_ngExitWatch?.Wafer == completed)
+            {
+                _ngExitWatch = null;
+                if (!HasOtherAuxiliaryWafer(completed))
+                {
+                    _auxMarkOccupied = false;
+                    _auxEmptyAt = Stopwatch.GetTimestamp();
+                }
+            }
             RecordAuxEmpty(completed);
             _binEmptyReported = false;
             _binConfirmed = true;
@@ -515,6 +526,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void Poll(CancellationToken token)
     {
+        ExpireSnapTest();
+        ExpireLotStartClearance();
         CheckLotStartTimeout();
         CheckPreviousRecipeRestoreTimeout();
         CheckActiveRecipeTimeout();
@@ -529,9 +542,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         PollActiveRecipe(token);
         foreach (string device in new[] { "r3", "r4", "r5", "mes" })
         {
-            string id = NewId();
-            _polls[device] = (id, Stopwatch.GetTimestamp());
-            Send($"line/{device}/cmd", new { cmdId = id, cmd = "STATE?" });
+            // 착수 전용 CAM1 조회는 답이 올 때까지 일반 주기 조회가 덮어쓰지 않는다.
+            if (device != "r3" || _lotStartClearance is null)
+                RequestDeviceState(device);
         }
         PollMesStorage(now);
         foreach (var pair in _swapStarted.ToArray())
@@ -541,6 +554,14 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             _swapStarted.Remove(pair.Key);
             log.Write("swap-unconfirmed", new { dock = pair.Key });
         }
+    }
+
+    private string RequestDeviceState(string device)
+    {
+        string id = NewId();
+        _polls[device] = (id, Stopwatch.GetTimestamp());
+        Send($"line/{device}/cmd", new { cmdId = id, cmd = "STATE?" });
+        return id;
     }
 
     private bool Ready(string device) =>
@@ -629,6 +650,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     {
         if (_restartRecovery is { } recovery)
             return $"재시작 전 미완료 {recovery.UnfinishedCount}건 · 원판의 위치를 현장에서 확인한 뒤 [복구 확인]을 누르세요.";
+        if (_lotStartClearance is not null)
+            return LotStartCheckingCam1;
         return _lotRecipeUnconfirmed ? LotRecoveryReason() : RecheckHoldReason() ?? ActiveRecipeHoldReason();
     }
 
@@ -645,9 +668,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         _lastPublishedState = comparable;
     }
 
-    private void Reply(string id, AckStatus status, string? reason = null)
+    private void Reply(string id, AckStatus status, string? reason = null, JsonElement? result = null)
     {
-        var reply = new CommandAck(id, status, reason);
+        var reply = new CommandAck(id, status, reason, result);
         _replies[id] = reply;
         Send(LineTopics.CommandAck, reply);
     }
