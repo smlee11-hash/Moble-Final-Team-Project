@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "enabled": true,
+  "mode": "wrist-only",
+  "targetDirection": "screen-up",
+  "targetScreenAngleDeg": -90,
+  "physicalRotationCalibrationCompleted": false,
+  "operatorConfirmedWristOnlyScreenUp": true,
+  "TCPCompensationCalibrated": false,
+  "positionCompensationEnabled": false,
+  "status": "J6-only orientation; taught arm poses unchanged; wafer center compensation not applied"
+}

@@ -1,0 +1,55 @@
+{
+  "pallet": "B",
+  "slot": "1",
+  "events": [
+    {
+      "event": "READY"
+    },
+    {
+      "event": "AT_PICK_ABOVE",
+      "angles": [
+        112.32,
+        -5.97,
+        -74.97,
+        -12.39,
+        0.52,
+        61.34
+      ]
+    },
+    {
+      "event": "AT_CENTER",
+      "angles": [
+        165.05,
+        1.31,
+        -5.0,
+        -87.53,
+        -5.36,
+        38.84
+      ],
+      "moving": 0,
+      "gripper": 97
+    }
+  ],
+  "profileDigest": "0456ed7d2d46e2292ef0cf3c2fabb1a8e3dcf2d3ddbddd39e9c9c530786fe7b5",
+  "alignment": {
+    "notchAngleDeg": -27.697250971901294,
+    "cameraAxes": [
+      [
+        0.09110272330478209,
+        -0.9958415003435299
+      ],
+      [
+        -0.99584150034353,
+        -0.09110272330478136
+      ]
+    ]
+  },
+  "offset": [
+    -2.3593617745677022,
+    -3.8748869308325737
+  ],
+  "returnedToCenter": true,
+  "operatorPlacementConfirmed": true,
+  "utc": "2026-11-26T09:24:40.872775+00:00",
+  "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+}

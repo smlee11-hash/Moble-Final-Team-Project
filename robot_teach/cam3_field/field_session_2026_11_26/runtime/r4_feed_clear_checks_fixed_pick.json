@@ -1,0 +1,68 @@
+{
+  "profile": "4dab3956d49b72a7530e28455ed4972b554a5f14156a8c2926d5f11753145aff",
+  "slots": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "pickupRouteMeasuredFile": "r4_pick_raise_11mm_candidate.json",
+  "pickupDryRunSpeed": 40,
+  "pickupReturnedToCenter": true,
+  "pickupClearanceConfirmed": true,
+  "pickupClearanceConfirmedUtc": "2026-11-25T06:23:00.608833+00:00",
+  "previousPickupProfile": "897a9c018a2f873f7dd94e4815907dddccec9d04a9b5c40d1d26c5586b767a7e",
+  "pickupLastMeasuredCoords": [
+    -1.5,
+    181.5,
+    172.8,
+    178.02,
+    -1.88,
+    -37.86
+  ],
+  "palletTeachingFile": "r4_pallet_reteaching.json",
+  "palletRouteEvidence": [
+    "r4_direct_routes_dry_run.json"
+  ],
+  "palletClearanceConfirmed": true,
+  "palletClearanceConfirmedUtc": "2026-11-25T08:34:28.388950+00:00",
+  "palletTravelSpeed": 70,
+  "palletNearSpeed": 10,
+  "palletRegistration": "r4_relocated_registration.json",
+  "placementAdjustments": {
+    "relativeTo": "r4_feed_profile_relocated_A1_up10.json",
+    "slots": {
+      "1": {
+        "screenDirection": "up",
+        "screenDistanceMm": 10,
+        "dx": 9.986185770603736,
+        "dy": 0.5254462436743124,
+        "dz": 5
+      },
+      "2": {
+        "screenDirection": "up",
+        "screenDistanceMm": 10,
+        "dx": 9.993712925238741,
+        "dy": -0.3545447333075482,
+        "dz": 5
+      },
+      "3": {
+        "screenDirection": "left",
+        "screenDistanceMm": 10,
+        "dx": -2.167317741930675,
+        "dy": 9.762311908841703,
+        "dz": 5
+      },
+      "4": {
+        "screenDirection": "right",
+        "screenDistanceMm": 10,
+        "dx": 2.171793163132972,
+        "dy": -9.761317250072803,
+        "dz": 5
+      }
+    }
+  },
+  "gripperSpeed": 40,
+  "directTransfer": true,
+  "fastTransitions": true
+}

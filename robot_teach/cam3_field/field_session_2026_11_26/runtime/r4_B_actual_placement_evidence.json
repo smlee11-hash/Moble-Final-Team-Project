@@ -1,0 +1,60 @@
+{
+  "r4_B1_up5_live_result.json": {
+    "slot": "1",
+    "additionalScreenUpMm": 5,
+    "dry": false,
+    "returnedToCenter": true,
+    "angles": [
+      164.88,
+      1.49,
+      -5.0,
+      -87.53,
+      -5.27,
+      38.75
+    ],
+    "moving": 0
+  },
+  "r4_B2_up8_live_result.json": {
+    "slot": "2",
+    "additionalScreenUpMm": 8,
+    "dry": false,
+    "returnedToCenter": true,
+    "angles": [
+      165.05,
+      1.49,
+      -5.0,
+      -87.53,
+      -5.27,
+      38.75
+    ],
+    "moving": 0
+  },
+  "r4_B3_live_result.json": {
+    "slot": "3",
+    "dry": false,
+    "returnedToCenter": true,
+    "angles": [
+      164.97,
+      2.54,
+      -5.18,
+      -87.53,
+      -5.27,
+      38.75
+    ],
+    "moving": 0
+  },
+  "r4_B4_live_result.json": {
+    "slot": "4",
+    "dry": false,
+    "returnedToCenter": true,
+    "angles": [
+      164.88,
+      2.54,
+      -5.0,
+      -87.53,
+      -5.27,
+      38.75
+    ],
+    "moving": 0
+  }
+}

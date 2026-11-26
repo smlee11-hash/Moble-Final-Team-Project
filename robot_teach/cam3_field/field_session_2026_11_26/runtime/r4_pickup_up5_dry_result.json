@@ -1,0 +1,25 @@
+{
+  "dry": true,
+  "pickJoints": [
+    108.44,
+    -1.52,
+    -103.43,
+    16.15,
+    1.61,
+    56.23
+  ],
+  "aboveJoints": [
+    112.5,
+    -5.53,
+    -73.47,
+    -11.25,
+    -0.26,
+    62.13
+  ],
+  "returnedToCenter": true,
+  "speed": 10,
+  "sourceProfileDigest": "509911a4ef82deeb88c5d3dfb6c5dfa6e76c7bd907e82bddb77ecbe1041528a5",
+  "operatorNoContactConfirmed": true,
+  "utc": "2026-11-26T07:03:59.685038+00:00",
+  "confirmedUtc": "2026-11-26T07:04:40.029040+00:00"
+}

@@ -1,0 +1,119 @@
+{
+  "profile": "e3dc4cfbeab2f3c613e6985b2aa405cc0a83bc1fbad21a25a66cefb36eafb808",
+  "slots": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "pickupRouteMeasuredFile": "r4_pick_raise_11mm_candidate.json",
+  "pickupDryRunSpeed": 40,
+  "pickupReturnedToCenter": true,
+  "pickupClearanceConfirmed": true,
+  "pickupClearanceConfirmedUtc": "2026-11-26T07:42:36.590351+00:00",
+  "previousPickupProfile": "897a9c018a2f873f7dd94e4815907dddccec9d04a9b5c40d1d26c5586b767a7e",
+  "pickupLastMeasuredCoords": [
+    -1.5,
+    181.5,
+    172.8,
+    178.02,
+    -1.88,
+    -37.86
+  ],
+  "palletTeachingFile": "r4_pallet_reteaching.json",
+  "palletRouteEvidence": [
+    "r4_direct_routes_dry_run.json"
+  ],
+  "palletClearanceConfirmed": true,
+  "palletClearanceConfirmedUtc": "2026-11-25T08:34:28.388950+00:00",
+  "palletTravelSpeed": 70,
+  "palletNearSpeed": 10,
+  "palletRegistration": "r4_relocated_registration.json",
+  "placementAdjustments": {
+    "relativeTo": "r4_feed_profile_relocated_A1_up10.json",
+    "slots": {
+      "1": {
+        "screenDirection": "up",
+        "screenDistanceMm": 10,
+        "dx": 9.986185770603736,
+        "dy": 0.5254462436743124,
+        "dz": 5
+      },
+      "2": {
+        "screenDirection": "up",
+        "screenDistanceMm": 10,
+        "dx": 9.993712925238741,
+        "dy": -0.3545447333075482,
+        "dz": 5
+      },
+      "3": {
+        "screenDirection": "left",
+        "screenDistanceMm": 10,
+        "dx": -2.167317741930675,
+        "dy": 9.762311908841703,
+        "dz": 5
+      },
+      "4": {
+        "screenDirection": "right",
+        "screenDistanceMm": 10,
+        "dx": 2.171793163132972,
+        "dy": -9.761317250072803,
+        "dz": 5
+      }
+    }
+  },
+  "gripperSpeed": 40,
+  "directTransfer": true,
+  "fastTransitions": true,
+  "pickupDryRunEvidence": "r4_pickup_down10_dry_result.json",
+  "pickupAdjustment": "screen up 5mm; original ABOVE and pallet routes unchanged",
+  "centerReturnTrialSpeed": 65,
+  "palletNearSpeedPhysicalTrialCompleted": false,
+  "palletRoutesUnchanged": true,
+  "latestA1Route": {
+    "evidence": "outputs\\r4_a1_latest_dry_result.json",
+    "executedEmpty": true,
+    "returnedToCenter": true,
+    "offset": [
+      -0.5695746643447706,
+      -5.705342389487441
+    ],
+    "operatorNoContactConfirmed": true,
+    "unchangedSlotsInherited": [
+      "2",
+      "3",
+      "4"
+    ],
+    "previousProfile": "757b729655f0e2a5e7669a700d833a734174cc5e463aefcae767f499e5ff1b6c",
+    "utc": "2026-11-26T08:49:59.715547+00:00",
+    "operatorAcceptedUtc": "2026-11-26T08:50:17.151860+00:00"
+  },
+  "previousProfile": "26ffec9b1d62ac457438c44bd9cc7cd4971f04df0c7c32a11e5f78eb3cba073c",
+  "latestPerSlotCycles": [
+    {
+      "slot": "1",
+      "cycleEvidence": "outputs\\r4_A1_one_cycle_result.json",
+      "profileSnapshot": "outputs\\A2_place_before_right10_down5_20261126_180645.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    },
+    {
+      "slot": "2",
+      "cycleEvidence": "outputs\\r4_A2_one_cycle_result.json",
+      "profileSnapshot": "outputs\\A3_place_before_down10_20261126_180855.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    },
+    {
+      "slot": "3",
+      "cycleEvidence": "outputs\\r4_A3_one_cycle_result.json",
+      "profileSnapshot": "outputs\\A4_place_before_left3_down5_20261126_181058.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    },
+    {
+      "slot": "4",
+      "cycleEvidence": "outputs\\r4_A4_one_cycle_result.json",
+      "profileSnapshot": "C:\\Users\\parkl\\OneDrive\\\ubc14\ud0d5 \ud654\uba74\\R4_CAM3_AUTO_A_v6\\r4_feed_profile_relative.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    }
+  ],
+  "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+}
