@@ -1,6 +1,6 @@
 # WPF 운전 화면에 필요한 데이터 목록 — v0.2
 
-> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-16
+> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-26
 
 > 2026-11-12 · R7 이성민(WPF) → **R1 우지훈(`Contracts`·MQTT 토픽)**, **R6 조민경(MES REST)**, R3·R4·R5(카메라·검사 위치)
 > v0.1 초안(11-11)을 WPF 화면 6개를 가짜 라인으로 실제 만들어 보면서 고친 것. **이름·형식은 여전히 제안**이며 R1 `Contracts`가 나오면 그쪽이 기준이다.
@@ -86,7 +86,7 @@
 | device | action (value) |
 |---|---|
 | feeder | push · retract · feed |
-| mainbelt | run · stop · speed(mm/s) — 허용 범위 **R2** |
+| mainbelt | run · stop · speed(mm/s) — 허용 범위 10~60 mm/s 정수 ([결정사항](../../docs/결정사항.md) 11-25) |
 | gate | open · close |
 | auxbelt | toMark · toBin |
 | robot | home · gripper(열기/닫기 토글) · movePose(자세 이름) — 자세 목록 **R4** (지금은 dev/robot_teach poses.yaml 이름) |

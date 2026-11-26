@@ -34,6 +34,8 @@ public sealed partial class ManualViewModel : PageViewModel
         _commands = commands;
         _dialog = dialog;
         Poses = options.Value.RobotPoses;
+        SpeedMin = options.Value.MainBeltSpeedMin;
+        SpeedMax = options.Value.MainBeltSpeedMax;
         SelectedPose = Poses.FirstOrDefault();
         foreach (var card in CardOf.Values.Distinct()) Logs[card] = [];
         _store.PropertyChanged += OnStoreChanged;
@@ -151,15 +153,38 @@ public sealed partial class ManualViewModel : PageViewModel
     private void BeltToggle()
         => Send("mainbelt", _store.Equip.TryGetValue("mainbelt", out var b) && b.State == EquipState.Run ? "stop" : "run", null);
 
-    /// <summary>벨트 속도 입력 (mm/s). 허용 범위는 TODO(R2) — 지금은 0보다 큰 수만 거른다.</summary>
+    /// <summary>
+    /// 주 벨트 속도 입력 (mm/s). 결정사항 11-25: 10~60 mm/s 정수 (범위는 Line:MainBeltSpeedMin/Max).
+    /// 정수가 아니거나(소수·부호·빈칸) 범위 밖이면 [적용]이 꺼진다. 보내는 값(args.value)은 정수 문자열("25").
+    /// </summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ApplySpeedCommand))]
     private string _beltSpeedInput = "";
 
-    private bool CanApplySpeed() => IsManual && double.TryParse(BeltSpeedInput, out var v) && v > 0;
+    public int SpeedMin { get; }
+    public int SpeedMax { get; }
+
+    /// <summary>입력란 옆 안내 (예: "10~60 정수").</summary>
+    public string SpeedRangeText => $"{SpeedMin}~{SpeedMax} 정수";
+
+    /// <summary>입력이 허용 범위의 정수이면 그 값. 숫자만 받는다(소수점·부호·공백 사이 글자 없음).</summary>
+    public static int? ParseSpeed(string? text, int min, int max)
+    {
+        var t = text?.Trim() ?? "";
+        if (t.Length is 0 or > 6 || !t.All(char.IsAsciiDigit)) return null;
+        var v = int.Parse(t, System.Globalization.CultureInfo.InvariantCulture);
+        return v >= min && v <= max ? v : null;
+    }
+
+    private int? SpeedValue => ParseSpeed(BeltSpeedInput, SpeedMin, SpeedMax);
+
+    private bool CanApplySpeed() => IsManual && SpeedValue is not null;
 
     [RelayCommand(CanExecute = nameof(CanApplySpeed))]
-    private void ApplySpeed() => Send("mainbelt", "speed", BeltSpeedInput.Trim());
+    private void ApplySpeed()
+    {
+        if (SpeedValue is { } v) Send("mainbelt", "speed", v.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
 
     public IReadOnlyList<string> Poses { get; }
 
