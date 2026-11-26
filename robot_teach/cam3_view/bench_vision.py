@@ -131,6 +131,8 @@ class PalletAnchors:
     def check_view(self, frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         margin = ANCHOR_SEARCH_PX
+        if len(self.patches) != 4:
+            return False, "Four pallet corner references required"
         shifts = []
         for x, y, template, mask in self.patches:
             height, width = template.shape
@@ -141,17 +143,13 @@ class PalletAnchors:
             scores[~np.isfinite(scores)] = -1
             _, maximum, _, (dx, dy) = cv2.minMaxLoc(scores)
             if maximum < ANCHOR_MIN_SCORE:
-                continue
+                return False, "A pallet corner is obscured or unconfirmed"
             if math.hypot(dx-margin, dy-margin) > 3.0:
                 return False, "Pallet corner shifted"
             shifts.append((dx, dy))
-        # One weak corner can be obscured while three independently locate the tray.
-        count = f"{len(shifts)}/{len(self.patches)}"
-        if len(shifts) < 3:
-            return False, f"Pallet corners matched {count}; need 3"
         if np.any(np.ptp(shifts, axis=0) > 2):
             return False, "Pallet corners disagree"
-        return True, f"Pallet corners matched {count}"
+        return True, "Pallet corners matched 4/4"
 
     def matches(self, frame):
         return self.check_view(frame)[0]

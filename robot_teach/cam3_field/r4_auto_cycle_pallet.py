@@ -205,9 +205,10 @@ class Cycle:
         self.correct_pallet = getattr(field, "pallet_correction", None) is not None
         self.reserved_offset = None
 
-    def arm(self, ready):
+    def arm(self, ready, target_slot=None):
         if self.state not in ("IDLE", "DONE") or not ready:
             return
+        self.target_slot = target_slot
         self.state, self.message = "WAIT", "Waiting for a stable wafer and an empty A pocket"
 
     def next(self, ready):
@@ -238,6 +239,8 @@ class Cycle:
                 if scene.slot_states[self.next_index] != EMPTY:
                     self.message = f"A{slot} is not verified EMPTY; waiting"
                     return
+            elif getattr(self, "target_slot", None) is not None:
+                slot = self.target_slot if scene.slot_states[int(self.target_slot) - 1] == EMPTY else None
             else:
                 slot = next((str(i) for i, s in enumerate(scene.slot_states, 1) if s == EMPTY), None)
             if slot is not None:
@@ -318,7 +321,7 @@ class Cycle:
 
 
 class PiRobot:
-    def __init__(self, field, cancelled, serial_device, heartbeat=None):
+    def __init__(self, field, cancelled, serial_device, heartbeat=None, progress=None):
         from pymycobot import MyCobot280
         trial = runpy.run_path("16_box_to_pallet.py")
         helper = trial["load_helper"]()
@@ -329,6 +332,8 @@ class PiRobot:
             def error_check(self):
                 outer.check_cancel()
                 super().error_check()
+                if progress is not None:
+                    progress()
         self.bench = CheckedBench(MyCobot280(serial_device, 1000000))
         self.robot = self.bench.robot
         helper.GRIPPER_SPEED = field.gripper_speed
@@ -583,6 +588,16 @@ def pi_worker(serial_device):
     import fcntl
     cancel, inbox = threading.Event(), queue.Queue()
     heartbeat = [time.monotonic()]
+    worker_stdout = sys.stdout
+    last_progress = -math.inf
+
+    def report_progress():
+        nonlocal last_progress
+        now = time.monotonic()
+        if now - last_progress >= 0.5:
+            print('{"event":"HEALTH"}', file=worker_stdout, flush=True)
+            last_progress = now
+
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: cancel.set())
@@ -600,7 +615,8 @@ def pi_worker(serial_device):
             if not dry and not field.certified(start["checks"]):
                 raise RuntimeError("Clear-path checks for current profile are required on all four pockets.")
             with contextlib.redirect_stdout(sys.stderr):
-                robot = PiRobot(field, cancel, serial_device, None if dry else heartbeat)
+                progress = report_progress if start.get("lineMode") and not dry else None
+                robot = PiRobot(field, cancel, serial_device, None if dry else heartbeat, progress)
             emit("READY")
             state = "WAIT"
             ordered, next_index = start.get("ordered", False) and not dry, start.get("nextIndex", 0)
@@ -615,7 +631,13 @@ def pi_worker(serial_device):
                 if cmd is None:
                     break
                 action = cmd["action"]
-                if action == "pick" and state == "WAIT":
+                if action == "status":
+                    with contextlib.redirect_stdout(sys.stderr):
+                        robot.ready()
+                        at_standby = (state == "WAIT" and robot.robot.is_all_servo_enable() == 1
+                                      and robot.helper.delta(robot.bench.angles(), field.center) <= field.pose_deg)
+                    emit("STATUS", atStandby=at_standby)
+                elif action == "pick" and state == "WAIT":
                     if ordered and next_index >= len(SLOTS):
                         raise RuntimeError("Pallet sequence already complete.")
                     with contextlib.redirect_stdout(sys.stderr):
@@ -663,7 +685,8 @@ class Link:
         self.inbox = queue.Queue()
         self.process.stdin.write(base64.b64encode(Path(__file__).read_bytes()).decode("ascii") + "\n")
         self.send({"action": "init", "profile": data, "checks": checks, "dry": dry,
-                   "ordered": args.sequence, "nextIndex": getattr(args, "resume_index", 0)})
+                   "ordered": args.sequence, "nextIndex": getattr(args, "resume_index", 0),
+                   "lineMode": bool(args.mqtt_host)})
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -714,7 +737,13 @@ def fixed_pick_empty_distance(empty, sample):
         return float("inf")
     difference = current - reference
     lighting = float(np.median(difference))
-    return float(np.abs(difference - lighting).mean())
+    differences = np.abs(difference - lighting)
+    # A blocked patch can be missed by the whole-ROI mean. Every part of the
+    # saved empty tray needs to agree after the shared lighting correction.
+    if min(differences.shape[:2]) < 4:
+        return float("inf")
+    return max(float(tile.mean()) for row in np.array_split(differences, 4, axis=0)
+               for tile in np.array_split(row, 4, axis=1))
 
 
 def find_wafer(cv2, frame, box):
@@ -910,7 +939,7 @@ def track_relative_pallet(api, pallet, frame):
         scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED, mask=mask)
         scores[~np.isfinite(scores)] = -1
         _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
-        if score < .5 or not (0 < dx < 2*margin and 0 < dy < 2*margin):
+        if score < api.ANCHOR_MIN_SCORE or not (0 < dx < 2*margin and 0 < dy < 2*margin):
             return None
         center = (x+(w-1)/2, y+(h-1)/2)
         before.append(center)
@@ -1077,9 +1106,9 @@ class CamVision:
     def observe(self, frame, now, adjusted=None):
         api = self.bench_api
         adjusted = self.adjust(frame) if adjusted is None else adjusted
-        center = None
+        center = contour = None
         if "PICK" in self.regions:
-            center, _ = find_wafer(self.cv2, adjusted, self.regions["PICK"])
+            center, contour = find_wafer(self.cv2, adjusted, self.regions["PICK"])
         # Once corners are anchored only small fixed patches are needed per frame.
         pallet = self.bench.pallets.get("A")
         detection = None
@@ -1092,6 +1121,8 @@ class CamVision:
         if motion is not None:
             states = self.pallet_tracking.aligned_states(pallet, frame, motion, self.compare)
             state = api.Observation(slot_states=states, pallet_visible=True, view_note=f"Pallet tracked at {motion.corners} corners")
+        elif self.track_shift and pallet:
+            state = api.Observation(view_note="Pallet corner visibility unconfirmed")
         else:
             state = self.bench.observe("A", frame, {"A": detection}, compare=self.compare)
         pick_ref = self.references.get("PICK")
@@ -1106,7 +1137,7 @@ class CamVision:
         self.history.append((now, observation, pick_cleared and center is None, motion))
         if len(self.history) != 3 or now - self.history[0][0] > 1.0:
             reason = "Waiting for 3 fresh frames" if len(self.history) != 3 else "Frame gap: 3 samples exceeded 1 s"
-            return SimpleNamespace(pick_center=None, slot_states=(UNKNOWN,) * 4, pallet_visible=False,
+            return SimpleNamespace(pick_center=None, pick_contour=None, slot_states=(UNKNOWN,) * 4, pallet_visible=False,
                                    pick_cleared=False,
                                    diagnostic=reason, pallet_motion=None)
         stable = api.stable_observation([h[1] for h in self.history])
@@ -1136,7 +1167,7 @@ class CamVision:
                 notes.append("Slot still settling " + ",".join(unstable))
         if "PICK" in self.regions and detected_center is None:
             notes.append("Pickup unstable" if center is not None else "Pickup circle not found")
-        return SimpleNamespace(pick_center=detected_center, slot_states=stable.slot_states,
+        return SimpleNamespace(pick_center=detected_center, pick_contour=contour, slot_states=stable.slot_states,
                                pallet_visible=stable.pallet_visible, pick_cleared=all(h[2] for h in self.history),
                                diagnostic=" | ".join(notes), pallet_motion=motion)
 
@@ -1287,6 +1318,7 @@ def camera_window(args, field, checks):
     cam = cv2.VideoCapture(args.camera, getattr(cv2, "CAP_" + args.backend))
     expected = field.frame if field else (1920, 1080)
     link, cycle = None, None
+    line = None
     last_heartbeat = 0.0
     last_pallet_problem = ""
     pallet_seen = False
@@ -1303,6 +1335,11 @@ def camera_window(args, field, checks):
             print("CAMERA REFS LOAD FAILED:", str(exc), flush=True)
     slider = "Brightness (%)"
     try:
+        if args.mqtt_host:
+            from robot_teach.cam3_field.r1_link import Broker, DiscReader, LineTest
+
+            read_number = DiscReader(args.sticker_config, args.wafer_diameter_mm)
+            line = LineTest(Broker(args.mqtt_host, args.mqtt_port))
         cv2.namedWindow(title)
         cv2.createTrackbar(slider, title, vision.brightness, BRIGHTNESS_MAX, lambda _position: None)
         cv2.setTrackbarMin(slider, title, BRIGHTNESS_MIN)
@@ -1353,27 +1390,42 @@ def camera_window(args, field, checks):
                     last_pallet_problem = problem
                     if args.verbose:
                         print("CAM3 HOLD:", problem, flush=True)
+            event = None
             if link is not None:
-                event = None
                 try:
                     event = link.inbox.get_nowait()
                     # Drop frames from arm motion before making a new decision.
                     if event["event"] in ("AT_HOLD", "AT_PICK_ABOVE", "AT_CENTER"):
                         vision.history.clear()
+                        if line is not None:
+                            scene = SimpleNamespace(pick_center=None, pick_contour=None, pick_cleared=False,
+                                                    pallet_visible=False, slot_states=(UNKNOWN,)*4,
+                                                    pallet_motion=None, pallet_offsets=None,
+                                                    diagnostic="Waiting for post-motion frames")
                 except queue.Empty:
                     pass
-                cycle.tick(scene, event=event, now=now)
-                if cycle.state not in ("FAULT", "FULL") and now - last_heartbeat >= 0.5:
+                if line is None:
+                    cycle.tick(scene, event=event, now=now)
+                if ((line is None or not line.faulted) and cycle.state not in ("FAULT", "FULL")
+                        and now - last_heartbeat >= 0.5):
                     try:
                         link.send({"action": "heartbeat"})
                         last_heartbeat = now
                     except (OSError, ValueError):
-                        cycle.fault("Pi connection closed. Holding state retained.")
+                        if line is not None:
+                            line.fail("Pi connection closed. Holding state retained.")
+                        else:
+                            cycle.fault("Pi connection closed. Holding state retained.")
                 if args.sequence:
                     pending, commands = terminal_commands(pending)
                     for command in commands:
                         if command == "NEXT":
                             cycle.next(vision.ready())
+            if line is not None:
+                disc_no = None
+                if line.link is not None and line.job is None and scene.pick_contour is not None:
+                    disc_no = read_number(frame, vision.regions["PICK"], scene.pick_contour)
+                line.step(scene, event, now, vision.ready(), disc_no)
             detail = f"A {fullness(scene.slot_states)}   |   Pick: "
             detail += str(tuple(round(v, 1) for v in scene.pick_center)) if scene.pick_center else "--"
             detail += "   Slots: " + " ".join(f"{i}:{s}" for i, s in enumerate(scene.slot_states, 1))
@@ -1387,8 +1439,8 @@ def camera_window(args, field, checks):
             active = cycle is not None and (args.sequence or cycle.state not in ("IDLE", "DONE"))
             setup = vision.setup_status()
             extra_lines = (pallet_offset,) if not args.live or correct_pallet else ()
-            shown = paint(cv2, adjusted, vision, scene, cycle.message if cycle else guide,
-                          detail, setup, extra_lines)
+            message = line.message if line is not None else cycle.message if cycle else guide
+            shown = paint(cv2, adjusted, vision, scene, message, detail, setup, extra_lines)
             cv2.imshow(title, shown)
             code = cv2.waitKey(1) & 255
             if code in (ord("q"), 27):
@@ -1422,6 +1474,14 @@ def camera_window(args, field, checks):
                         guide = "Camera preview. Use --live only after field route checks."
                     elif not vision.ready():
                         guide = "Use the missing reference keys shown under PALLET REFS and AUTO REFS."
+                    elif line is not None:
+                        if link is None and line.broker.connected:
+                            link = Link(args, field.data, checks)
+                            link.wait("READY", 12)
+                            cycle = Cycle(field, link)
+                            line.attach(link, cycle)
+                        elif link is None:
+                            line.message = "Waiting for the configured R1 MQTT broker."
                     else:
                         if link is None:
                             args.resume_index = 0
@@ -1458,8 +1518,16 @@ def camera_window(args, field, checks):
     finally:
         cam.release()
         cv2.destroyAllWindows()
-        if link is not None:
-            link.close()
+        try:
+            if line is not None:
+                try:
+                    if line.job is not None:
+                        line.fail("CAM3 stopped before the cycle could be verified.")
+                finally:
+                    line.broker.close()
+        finally:
+            if link is not None:
+                link.close()
 
 
 def verify_route(args, field):
@@ -1654,15 +1722,26 @@ def main():
     parser.add_argument("--host", help="SSH host or configured alias for the Pi")
     parser.add_argument("--pi-folder", help="Pi folder containing the two bench helper scripts")
     parser.add_argument("--serial-device", help="serial device path on the Pi")
+    parser.add_argument("--mqtt-host", help="enable one-wafer R1 mode with this MQTT broker")
+    parser.add_argument("--mqtt-port", type=int, default=1883)
+    parser.add_argument("--sticker-config", default=str(
+        Path(__file__).resolve().parents[2] / "inspection/config/inspection.example.yaml")
+        if "__file__" in globals() else None)
+    parser.add_argument("--wafer-diameter-mm", type=float, default=40.0)
     args = parser.parse_args()
+    if args.mqtt_host and (not args.live or args.sequence or args.resume_sequence):
+        parser.error("R1 MQTT mode requires --live and uses R1 commands instead of --sequence")
+    if args.mqtt_host and (not 0 < args.mqtt_port <= 65535 or not math.isfinite(args.wafer_diameter_mm)
+                          or args.wafer_diameter_mm <= 0):
+        parser.error("Invalid MQTT port or wafer diameter")
     if (args.live or args.verify_route) and not all((args.host, args.pi_folder, args.serial_device)):
         parser.error("live and route checks require --host, --pi-folder and --serial-device")
     if args.pi and not args.serial_device:
         parser.error("Pi worker requires --serial-device")
     if args.profile is None:
-        args.profile = "r4_feed_profile.json" if args.sequence or args.setup_feed else "r4_field_profile.json"
+        args.profile = "r4_feed_profile.json" if args.sequence or args.setup_feed or args.mqtt_host else "r4_field_profile.json"
     if args.checks is None:
-        args.checks = "r4_feed_clear_checks.json" if args.sequence else "r4_clear_checks.json"
+        args.checks = "r4_feed_clear_checks.json" if args.sequence or args.mqtt_host else "r4_clear_checks.json"
     try:
         if args.pi:
             pi_worker(args.serial_device)

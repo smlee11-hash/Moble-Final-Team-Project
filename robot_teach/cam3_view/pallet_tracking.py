@@ -35,7 +35,7 @@ class PalletMotion:
 
 
 def track_pallet(pallet, frame, margin=12):
-    if pallet.anchors is None:
+    if pallet.anchors is None or len(pallet.anchors.patches) != 4:
         return None
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     before, after = [], []
@@ -52,7 +52,7 @@ def track_pallet(pallet, frame, margin=12):
         center = x + (w-1)/2, y + (h-1)/2
         before.append(center)
         after.append((center[0]+dx-margin, center[1]+dy-margin))
-    if len(before) < 3:
+    if len(before) != 4:
         return None
     before, after = np.float64(before), np.float64(after)
     matrix, _ = cv2.estimateAffinePartial2D(before, after, method=cv2.LMEDS)
