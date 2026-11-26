@@ -288,9 +288,3 @@ def stable_observation(samples):
                    for state, slot in zip(current.slot_states, zip(*(s.slot_states for s in samples))))
     return Observation(current.pick_center if steady else None,
                        current.pick_offset if steady else None, states, current.pallet_visible, current.view_note)
-
-
-
-
-
-

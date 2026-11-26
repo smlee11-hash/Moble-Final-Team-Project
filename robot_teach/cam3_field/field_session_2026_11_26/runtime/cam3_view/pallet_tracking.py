@@ -147,4 +147,3 @@ class PalletPlane:
         if np.max(np.linalg.norm(np.asarray(baseline)-self.pixels, axis=1)) > 3:
             raise ValueError("Teach the camera reference at the measured pallet position.")
         return self.map(current) - self.map(baseline)
-
