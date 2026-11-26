@@ -14,7 +14,7 @@ namespace WaferMes.Services;
 /// </summary>
 public sealed class MqttWorker(MesService mes, MqttOutbox outbox, MesOptions o, ILogger<MqttWorker> log) : BackgroundService
 {
-    private readonly Channel<(string Topic, string Payload)> _in = Channel.CreateUnbounded<(string, string)>();
+    private readonly Channel<(string Topic, string Payload, bool Retained)> _in = Channel.CreateUnbounded<(string, string, bool)>();
     private IMqttClient? _client;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -35,7 +35,8 @@ public sealed class MqttWorker(MesService mes, MqttOutbox outbox, MesOptions o, 
 
         _client.ApplicationMessageReceivedAsync += e =>
         {
-            _in.Writer.TryWrite((e.ApplicationMessage.Topic, e.ApplicationMessage.ConvertPayloadToString() ?? ""));
+            var message = e.ApplicationMessage;
+            _in.Writer.TryWrite((message.Topic, message.ConvertPayloadToString() ?? "", message.Retain));
             return Task.CompletedTask;
         };
         _client.DisconnectedAsync += _ =>
@@ -58,9 +59,9 @@ public sealed class MqttWorker(MesService mes, MqttOutbox outbox, MesOptions o, 
                 wait.CancelAfter(200);
                 try
                 {
-                    var (topic, payload) = await _in.Reader.ReadAsync(wait.Token);
+                    var (topic, payload, retained) = await _in.Reader.ReadAsync(wait.Token);
                     mes.Received++;
-                    await mes.HandleAsync(topic, payload);
+                    await mes.HandleAsync(topic, payload, retained);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* 0.2 s 동안 메시지 없음 */ }
 
