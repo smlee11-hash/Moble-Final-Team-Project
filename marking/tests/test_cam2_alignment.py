@@ -21,7 +21,7 @@ MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import WaferMap, mark_defects, mark_wafer_map, move_z
     from engine import BenchPlotter
-    from r1_link import MarkSetup
+    from r1_link import REPLY, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
 
 
@@ -62,6 +62,34 @@ class ModalZController(Emulator):
 
 
 class Cam2AlignmentTests(unittest.TestCase):
+    def test_recipe_replies_correlate_and_old_duplicates_do_not_reapply(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        link.publish = Mock()
+        link.available = Mock(return_value=True)
+        initial = dict(lotNo='L-OLD', recipeId=1, recipeVersion=2)
+        next_recipe = dict(lotNo='L-NEW', recipeId=3, recipeVersion=1)
+        previous = dict(cmd='APPLY_RECIPE', cmdId='old', params={'marking': 'DOT'}, **initial)
+        current = dict(previous, cmdId='new', **next_recipe)
+
+        link.handle(previous)
+        link.publish.assert_called_with(REPLY, dict(cmdId='old', status='DONE', **initial))
+        link.handle(current)
+        link.publish.assert_called_with(REPLY, dict(cmdId='new', status='DONE', **next_recipe))
+        link.handle(previous)
+        link.publish.assert_called_with(REPLY, dict(cmdId='old', status='DONE', **initial))
+        self.assertEqual(link.applied_recipe, next_recipe)
+
+        link.handle(dict(previous, recipeId=2))
+        link.publish.assert_called_with(REPLY, dict(cmdId='old', status='ERR', reason='CMD_ID_CONFLICT'))
+        link.handle(dict(previous, cmdId='invalid', recipeVersion=True))
+        link.publish.assert_called_with(REPLY, dict(cmdId='invalid', status='ERR', reason='INVALID_RECIPE'))
+        link.handle(dict(previous, cmdId='rollback'))
+        link.publish.assert_called_with(REPLY, dict(cmdId='rollback', status='DONE', **initial))
+        link.handle(dict(cmd='STATE?', cmdId='state'))
+        status = link.publish.call_args.args[1]
+        self.assertEqual({key: status[key] for key in initial}, initial)
+
     def test_saved_profile_restores_only_under_matching_work_offsets(self):
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run([sys.executable, str(MARKING / 'cam2/align_test.py'), '--self-test', folder],
