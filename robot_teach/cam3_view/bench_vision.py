@@ -128,24 +128,31 @@ class PalletAnchors:
                 patches.append((x, y, template.copy(), mask))
         return cls(tuple(patches)) if len(patches) >= 3 else None
 
-    def matches(self, frame):
+    def check_view(self, frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         margin = ANCHOR_SEARCH_PX
+        if len(self.patches) != 4:
+            return False, "Four pallet corner references required"
         shifts = []
         for x, y, template, mask in self.patches:
             height, width = template.shape
             search = gray[y-margin:y+height+margin, x-margin:x+width+margin]
             if search.shape != (height + 2 * margin, width + 2 * margin):
-                return False
+                return False, "Pallet corner outside frame"
             scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED, mask=mask)
             scores[~np.isfinite(scores)] = -1
             _, maximum, _, (dx, dy) = cv2.minMaxLoc(scores)
-            if maximum < ANCHOR_MIN_SCORE or math.hypot(dx-margin, dy-margin) > 3.0:
-                return False
+            if maximum < ANCHOR_MIN_SCORE:
+                return False, "A pallet corner is obscured or unconfirmed"
+            if math.hypot(dx-margin, dy-margin) > 3.0:
+                return False, "Pallet corner shifted"
             shifts.append((dx, dy))
-        # Subpixel motion or blur can move a peak by a pixel. Require independent
-        # corners to agree instead of comparing at exactly the same pixel.
-        return bool(np.all(np.ptp(shifts, axis=0) <= 2))
+        if np.any(np.ptp(shifts, axis=0) > 2):
+            return False, "Pallet corners disagree"
+        return True, "Pallet corners matched 4/4"
+
+    def matches(self, frame):
+        return self.check_view(frame)[0]
 
 
 @dataclass
@@ -179,13 +186,20 @@ class PalletReference:
     quad: object
     slots: list
     anchors: object = None
+    centers: object = None
+
+    def check_view(self, frame, result):
+        if self.anchors is not None:
+            return self.anchors.check_view(frame)
+        observed_quad = None if result is None else result.pallet
+        if self.quad is None or observed_quad is None:
+            return False, "Pallet outline missing"
+        if np.max(np.linalg.norm(observed_quad - self.quad, axis=1)) > MAX_PALLET_SHIFT_PX:
+            return False, "Pallet outline shifted"
+        return True, "Pallet outline matched"
 
     def matches_view(self, frame, result):
-        if self.anchors is not None:
-            return self.anchors.matches(frame)
-        observed_quad = None if result is None else result.pallet
-        return (self.quad is not None and observed_quad is not None
-                and np.max(np.linalg.norm(observed_quad - self.quad, axis=1)) <= MAX_PALLET_SHIFT_PX)
+        return self.check_view(frame, result)[0]
 
 
 @dataclass(frozen=True)
@@ -194,6 +208,7 @@ class Observation:
     pick_offset: object = None
     slot_states: tuple = (UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN)
     pallet_visible: bool = False
+    view_note: str = ""
 
 
 @dataclass
@@ -214,6 +229,7 @@ class BenchVision:
             if quad is None or result.state != "CANDIDATE" or len(result.circles) != 4:
                 raise ValueError("원형 받침 네 칸의 중심을 직접 지정하세요.")
             boxes = [slot_box(circle, frame.shape) for circle in result.circles]
+            centers = [circle.center for circle in result.circles]
         else:
             boxes = manual_slot_boxes(quad, centers, frame.shape)
         corners = quad_from_centers(centers) if quad is None else quad
@@ -221,9 +237,10 @@ class BenchVision:
         if quad is None and anchors is None:
             raise ValueError("팔레트 모서리 비교에 필요한 대비가 부족합니다. 조명을 맞추고 다시 지정하세요.")
         slots = [SlotReference(box, patch_at(frame, box)) for box in boxes]
-        self.pallets[name] = PalletReference(None if quad is None else quad.copy(), slots, anchors)
+        self.pallets[name] = PalletReference(None if quad is None else quad.copy(), slots, anchors,
+                                              tuple((float(x), float(y)) for x, y in centers))
 
-    def remember_occupied(self, name, slot_index, frame, result):
+    def remember_occupied(self, name, slot_index, frame, result, adjust=None):
         pallet = self.pallets.get(name)
         if pallet is None:
             raise ValueError("모든 칸이 비어 있을 때 먼저 빈 팔레트 기준을 저장하세요.")
@@ -231,11 +248,13 @@ class BenchVision:
             raise ValueError("팔레트 위치가 기준과 다르거나 가렸습니다.")
         slot = pallet.slots[slot_index]
         sample = patch_at(frame, slot.box)
-        feature = occupied_feature(slot.empty, sample)
+        empty_for_comparison = adjust(slot.empty) if adjust else slot.empty
+        occupied_for_comparison = adjust(sample) if adjust else sample
+        feature = occupied_feature(empty_for_comparison, occupied_for_comparison)
         slot.occupied = sample
         slot.feature = feature
 
-    def observe(self, name, frame, results):
+    def observe(self, name, frame, results, compare=None):
         center = offset = None
         disc = single_disc(results.get("PICK"))
         if disc is not None:
@@ -248,10 +267,11 @@ class BenchVision:
                 center = None
         pallet = self.pallets.get(name)
         states = (UNKNOWN,) * 4
-        visible = pallet is not None and pallet.matches_view(frame, results.get(name))
+        visible, note = pallet.check_view(frame, results.get(name)) if pallet else (False, "Pallet reference missing")
         if visible:
-            states = tuple(slot.state(patch_at(frame, slot.box)) for slot in pallet.slots)
-        return Observation(center, offset, states, visible)
+            compare = compare or SlotReference.state
+            states = tuple(compare(slot, patch_at(frame, slot.box)) for slot in pallet.slots)
+        return Observation(center, offset, states, visible, note)
 
 
 def stable_observation(samples):
@@ -265,4 +285,4 @@ def stable_observation(samples):
     states = tuple(state if all(v == state for v in slot) else UNKNOWN
                    for state, slot in zip(current.slot_states, zip(*(s.slot_states for s in samples))))
     return Observation(current.pick_center if steady else None,
-                       current.pick_offset if steady else None, states, current.pallet_visible)
+                       current.pick_offset if steady else None, states, current.pallet_visible, current.view_note)
