@@ -1,0 +1,234 @@
+{
+  "pickupMode": "fixed",
+  "frame": [
+    1920,
+    1080
+  ],
+  "pickup": {
+    "origin": [
+      null,
+      null
+    ],
+    "tolerancePx": [
+      8,
+      3
+    ]
+  },
+  "centerJoints": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+  ],
+  "aboveJoints": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+  ],
+  "pickJoints": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+  ],
+  "slots": {
+    "1": {
+      "above": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "place": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "2": {
+      "above": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "place": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "3": {
+      "above": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "place": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "4": {
+      "above": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "place": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  "travelSpeed": 70,
+  "nearSpeed": 10,
+  "poseToleranceMm": 2.5,
+  "poseToleranceDeg": 2.5,
+  "jawReferences": null,
+  "palletCorrection": {
+    "mode": "relative-taught",
+    "maxAxisOffsetMm": null,
+    "poses": {
+      "1": {
+        "above": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "place": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "2": {
+        "above": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "place": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "3": {
+        "above": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "place": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "4": {
+        "above": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "place": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      }
+    },
+    "plane": {
+      "frame": [
+        1920,
+        1080
+      ],
+      "referencePoints": [
+        [
+          null,
+          null,
+          null,
+          null
+        ],
+        [
+          null,
+          null,
+          null,
+          null
+        ],
+        [
+          null,
+          null,
+          null,
+          null
+        ],
+        [
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    }
+  },
+  "pickupSpeed": 40,
+  "gripperSpeed": 40,
+  "directTransfer": true,
+  "fastTransitions": true
+}
