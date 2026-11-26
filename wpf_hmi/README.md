@@ -1,8 +1,8 @@
 # WPF 운전 화면
 
-> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-18
+> 상태: 기준 · 담당: R7 이성민 · 최종 수정: 2026-11-26
 
-날짜별 기록: [docs/진행기록.md](docs/진행기록.md) (최근 2026-11-18)
+날짜별 기록: [docs/진행기록.md](docs/진행기록.md) (최근 2026-11-26)
 
 ## 무엇을 하나
 
@@ -26,6 +26,12 @@ dotnet test .\wpf_hmi\WpfHmi.sln                            # 테스트
 
 PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `appsettings.Local.json`에 작성합니다(Git 제외).
 
+### 현장 실행 방법 (실물 시험)
+
+- `.\wpf_hmi\run_hmi_field.bat`으로 실행하면 `appsettings.Field.json`(= `--environment=Field`)을 덮어 씁니다. `run_hmi.bat`·`run_hmi_fake.bat`에는 쓰이지 않습니다.
+- 현장 브로커·MES 주소는 `src/WpfHmi.App/appsettings.Local.json`의 `Line:BrokerHost`·`Line:BrokerPort`·`Mes:BaseUrl`에 넣거나, `run_hmi_field.bat --Line:BrokerHost=주소 --Line:BrokerPort=1883 --Mes:BaseUrl=http://주소:5000`처럼 넘깁니다. 자리표시("미정 / 담당 R6 확인")가 남아 있으면 무엇을 채울지 알리고 시작하지 않습니다.
+- `Line:StartLotEnabled=true`: MQTT에서도 [착수](START_LOT)를 켭니다. `Line:R1StateV2=true`: R1 신규 상태(운전 보류·재시작 복구·MES 저장 등)를 표시하고, [착수]를 R1 `line/state`의 `startLotAllowed`로 판단합니다.
+
 ## 지금 되는 것
 
 - 화면 6개(운전·웨이퍼 맵/이력·알람·수동 점검·통계/OEE·레시피/설비 연결)와 가짜 라인 시뮬레이션
@@ -35,6 +41,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - 위쪽 띠 라인 컨트롤러 ●/○/?: R1 `line/link` 기준. R1 비정상 종료(LWT) 때 다른 장비는 "알 수 없음"
 - R1 실제 프로그램과 첫 시험 3가지 통과 (11-17, 팀 브로커): 정상 시작 · 같은 번호 다시 보내기 · 준비 부족 거부
 - R6 MES REST로 ② 원판 목록·상세(한 문장 답·재투입 통과·이력)와 ③ 알람 이력 조회 (`Mes:Mode=http`, W-8 8-1). MES가 꺼지면 위쪽 "MES ○"와 "오래됨" 띠, 화면은 마지막 값 유지
+- ④ 수동 주 벨트 속도: 10~60 mm/s 정수만 [적용] ([결정사항](../docs/결정사항.md) 11-25, `Line:MainBeltSpeedMin/Max`)
 - R6 MES REST로 ⑤ 통계·OEE (W-8 8-2): 이번 로트 / 지난 로트, OEE 3요소·불량 종류·다이 위치별·구간 수율·설비 시간(로트 전체)·SPC, 지표(수율·UPH·택트·리드·정지·MTTR·MTBF·마킹 점 다이 안·노치 오차). 계산은 MES
 
 ## 아직 안 되는 것 · 남은 일
