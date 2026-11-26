@@ -44,6 +44,7 @@ internal static class IntegratedLineEntry
             line.RestoreDockReservation();
             line.RestoreLotRecipeHold();
             line.RestoreLineClearance();
+            line.LoadManualBeltSpeedState();
             line.InitializeMesStorage();
             try
             {

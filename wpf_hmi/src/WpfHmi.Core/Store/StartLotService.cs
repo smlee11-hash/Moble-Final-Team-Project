@@ -64,6 +64,7 @@ public sealed partial class StartLotService : ObservableObject
         _o = options.Value;
         _log = logger ?? NullLogger<StartLotService>.Instance;
         Enabled = _o.StartLotOn;
+        _v2 = _o.R1StateV2;
         if (!Enabled)
         {
             // 착수 기능 꺼짐 — 응답도 보지 않음 (보낸 착수가 없으므로)
@@ -104,8 +105,31 @@ public sealed partial class StartLotService : ObservableObject
 
     private bool Online => _store.Connection == ConnectionState.Connected;
 
-    /// <summary>[착수]: 연결됨 + IDLE + 대기 로트 있음 + 끝나지 않은 착수 없음 + 수동 모드 아님.</summary>
-    public bool CanStart => Enabled && Online && _store.State is { Run: RunState.Idle, NextLot: { } } s && s.Mode != ControlMode.Manual && !Unresolved;
+    /// <summary>
+    /// [착수]: 연결됨 + IDLE + 대기 로트 있음 + 끝나지 않은 착수 없음 + 수동 모드 아님 + R1 허용(Line:R1StateV2일 때만).
+    /// </summary>
+    public bool CanStart => Enabled && Online && _store.State is { Run: RunState.Idle, NextLot: { } } s && s.Mode != ControlMode.Manual && !Unresolved
+        && R1Allows;
+
+    /// <summary>
+    /// R1이 [착수]를 허용함 (B단계 일부, R1-03 · R7 착수 재요청 회신 3절). Line:R1StateV2가 꺼져 있으면 늘 true (지금 동작 그대로).
+    /// 켜져 있으면 MQTT 연결 + R1 ● + 그 뒤 받은 line/state의 startLotAllowed:true일 때만. 누락·R1 끊김·재접속 뒤 새 상태 전 = 잠금.
+    /// </summary>
+    public bool R1Allows => !_v2 || (_store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == true);
+
+    /// <summary>R1이 [착수]를 막은 이유 한 줄 (스위치 꺼짐·착수 기능 꺼짐·허용이면 빈 문자열).</summary>
+    public string GateText => !_v2 || !Enabled || R1Allows ? ""
+        : _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false ? DisplayText.StartLotBlocked(_store.R1Extras.StartLotBlockReason)
+        : DisplayText.StartLotGateUnknown;
+
+    /// <summary>
+    /// 화면 한 줄: 보낸 착수가 진행·거부·미확인이면 그 결과(Text)가 먼저, 아니면 R1이 막은 이유(GateText), 그것도 없으면 Text.
+    /// </summary>
+    public string ShownText => Phase is not (StartLotPhase.None or StartLotPhase.Completed) || GateText == "" ? Text : GateText;
+    public Tone ShownTone => Phase is not (StartLotPhase.None or StartLotPhase.Completed) || GateText == "" ? Tone
+        : _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false ? Tone.Warn : Tone.Neutral;
+
+    private readonly bool _v2;
 
     /// <summary>[결과 다시 확인]: 미확인일 때만 (조회만, 착수를 다시 보내지 않음).</summary>
     public bool CanRecheck => Enabled && Online && Phase == StartLotPhase.Unconfirmed;
@@ -319,7 +343,8 @@ public sealed partial class StartLotService : ObservableObject
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(LineStore.State)) TryComplete();
-        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection)) Notify();
+        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Connection)
+            or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown)) Notify();
     }
 
     private void Notify()
@@ -330,6 +355,10 @@ public sealed partial class StartLotService : ObservableObject
         OnPropertyChanged(nameof(CanStart));
         OnPropertyChanged(nameof(CanRecheck));
         OnPropertyChanged(nameof(ShowLockedNote));
+        OnPropertyChanged(nameof(R1Allows));
+        OnPropertyChanged(nameof(GateText));
+        OnPropertyChanged(nameof(ShownText));
+        OnPropertyChanged(nameof(ShownTone));
         Changed?.Invoke();
     }
 }

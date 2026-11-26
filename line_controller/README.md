@@ -40,7 +40,7 @@ dotnet run --project .\line_controller\LineController.csproj -- --line COM6
 dotnet run --project .\line_controller\LineController.csproj -- --line-multi
 ```
 
-통합 실행의 WPF 착수 버튼은 `line/state.startLotAllowed`와 `startLotBlockReason`으로 제어합니다. R1은 착수 요청 직후 CAM1 검사 구역을 다시 조회합니다. 같은 조회의 최신 응답에서 비움을 확인하고 R2가 정지·대기 상태를 보고한 뒤 장비에 레시피 적용을 요청합니다. CAM1 수동 촬영의 결과는 WPF 명령 응답으로 전달합니다. 수동 주 벨트 속도 입력은 현재 실물 확인 범위인 32 mm/s를 검증합니다. 속도 변경은 R2 수동 명령 연동 후 실행합니다. [WPF 메시지 규격](../contracts/messages/README.md)
+통합 실행의 WPF 착수 버튼은 `line/state.startLotAllowed`와 `startLotBlockReason`으로 제어합니다. R1은 착수 요청 직후 CAM1 검사 구역을 다시 조회합니다. CAM2 마킹 구역이나 CAM3 픽업 받침에 원판이 보고되면 화면 표시와 실제 착수를 함께 차단합니다. 같은 CAM1 조회의 최신 응답에서 비움을 확인하고 R2가 정지·대기 상태를 보고한 뒤 장비에 레시피 적용을 요청합니다. CAM1 수동 촬영의 결과는 WPF 명령 응답으로 전달합니다. 주 벨트 속도는 로트 레시피와 수동 점검에서 모두 10~60 mm/s의 정수로 검증합니다. 수동 속도는 주 벨트 정지와 공급 준비를 확인한 뒤 USB `MAIN_SET_SPEED`로 전달합니다. R2가 정지 상태와 적용값을 보고하면 완료로 응답하고, 자동 모드로 돌아갈 때 활성 로트 속도를 복원합니다. R2 실물 USB 연동 시험은 남아 있습니다. 픽업 받침의 원판 도착과 비움은 R4의 CAM3 보고를 사용합니다. [WPF 메시지 규격](../contracts/messages/README.md)
 
 자동 NG 이송은 R2의 최신 `STATE?`에서 시작 IR 비움과 보조 벨트 펄스 정지를 확인하고, R5의 펜 대기 상태를 대조한 뒤 허용합니다. 시작 IR은 로봇이 원판을 내려놓을 자리의 점유를 봅니다.
 

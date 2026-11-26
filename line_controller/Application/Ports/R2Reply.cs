@@ -7,7 +7,8 @@ internal sealed record R2Reply(
     bool? ExitPassed, bool? ExitBlocked, bool? PusherOutput, string? ReturnState,
     bool? MainPulseOutput, bool? AuxPulseOutput, string? ActiveCmdId, string? Fault,
     string? TargetCmdId, string? TargetStatus, string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null,
-    bool? AuxLoadOccupied = null, long? NgExitCount = null, bool? NgExitBlocked = null)
+    bool? AuxLoadOccupied = null, long? NgExitCount = null, bool? NgExitBlocked = null,
+    [property: JsonPropertyName("belt_speed_mm_s")] double? BeltSpeedMmPerSecond = null)
 {
     [JsonIgnore]
     public bool RecipeStatusReported { get; init; }

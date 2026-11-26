@@ -90,9 +90,13 @@ public sealed record R1RestartRecovery(string? Id, int? UnfinishedCount);
 public sealed record R1MesStorage(
     int? PendingCount, int? ConflictCount, bool? Delayed, bool? CapacityWarning, bool? FeedHold, string? FeedHoldReason);
 
-/// <summary>line/state의 R1 신규 필드. 객체가 통째로 없으면 MesStorage·RestartRecovery = null.</summary>
+/// <summary>
+/// line/state의 R1 신규 필드. 객체가 통째로 없으면 MesStorage·RestartRecovery = null.
+/// StartLotAllowed·StartLotBlockReason = R1이 판단한 [착수] 가능 여부와 사유 (R1-03, PR #54 contracts). 없으면 null(미확인).
+/// </summary>
 public sealed record R1StateExtras(
-    bool? RunHold, string? RunHoldReason, R1RestartRecovery? RestartRecovery, R1MesStorage? MesStorage, bool? DrainCompleted)
+    bool? RunHold, string? RunHoldReason, R1RestartRecovery? RestartRecovery, R1MesStorage? MesStorage, bool? DrainCompleted,
+    bool? StartLotAllowed = null, string? StartLotBlockReason = null)
 {
     public static R1StateExtras Empty { get; } = new(null, null, null, null, null);
 }

@@ -194,8 +194,8 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>[착수 · L-002] — 대기 로트가 없으면 [착수].</summary>
     public string StartLotButtonText => _store.State?.NextLot is { } n ? $"착수 · {n}" : "착수";
 
-    public string StartLotText => _startLot?.Text ?? "";
-    public Tone StartLotTone => _startLot?.Tone ?? Tone.Neutral;
+    public string StartLotText => _startLot?.ShownText ?? "";
+    public Tone StartLotTone => _startLot?.ShownTone ?? Tone.Neutral;
     public bool ShowRecheck => _startLot?.Phase == StartLotPhase.Unconfirmed;
     public bool ShowLockedNote => _startLot?.ShowLockedNote == true;
     public string LockedNote => DisplayText.StartLotLockedNote;
