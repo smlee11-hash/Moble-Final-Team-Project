@@ -492,7 +492,7 @@ public sealed partial class FakeLine
     private R1StateExtras? R1Extras()
     {
         var o = _o;
-        if (o.R1RunHold == "" && o.R1RestartRecovery <= 0 && o.R1MesStorage == "" && !o.R1DrainCompleted) return null;
+        if (o.R1RunHold == "" && o.R1RestartRecovery <= 0 && o.R1MesStorage == "" && !o.R1DrainCompleted && o.R1StartLot == "") return null;
         bool? hold = o.R1RunHold switch { "on" or "on-noreason" => true, "off" => false, _ => null };
         var reason = o.R1RunHold == "on"
             ? (o.R1RestartRecovery > 0 ? $"재시작 전 미완료 {o.R1RestartRecovery}건 · 원판의 위치를 현장에서 확인한 뒤 [복구 확인]을 누르세요."
@@ -506,8 +506,21 @@ public sealed partial class FakeLine
             "feedhold" => new R1MesStorage(49900, 0, true, true, true, "로컬 저장 여유 부족으로 새 투입을 보류합니다."),
             _ => null,
         };
-        return new R1StateExtras(hold, reason, recovery, storage, o.R1DrainCompleted ? _drainCompleted && Run == RunState.Idle : null);
+        var (allowed, blockReason) = StartLotGate(o.R1StartLot);
+        return new R1StateExtras(hold, reason, recovery, storage, o.R1DrainCompleted ? _drainCompleted && Run == RunState.Idle : null,
+            allowed, blockReason);
     }
+
+    /// <summary>R1이 보낼 [착수] 가능 여부 흉내 (시험용 문구). "auto"는 IDLE + 대기 로트만 본다 — 실제 R1은 비움·복구·MES 대조까지 판단.</summary>
+    private (bool? Allowed, string? Reason) StartLotGate(string mode) => mode switch
+    {
+        "auto" when Run != RunState.Idle => (false, "라인이 비고 정지한 IDLE에서만 착수할 수 있습니다."),
+        "auto" when _next is null => (false, "착수할 대기 로트가 없습니다."),
+        "auto" => (true, null),
+        "block" => (false, "이전 레시피를 복구하는 중이라 착수를 보류합니다. (가짜 라인 시험)"),
+        "block-noreason" => (false, null),
+        _ => (null, null),
+    };
 
     // ===================== 안쪽 타입 =====================
 

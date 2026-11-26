@@ -6,6 +6,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private bool _main;
     private bool _aux;
     private (string LotNo, int RecipeId, int Version)? _recipe;
+    private double? _beltSpeed;
     private long _ngExitCount = 4;
     private bool _ngExitBlocked;
     private int _ngExitPolls;
@@ -36,7 +37,8 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         new(null, "STATE", null, null, null, null, null, false, false,
             ready ? "ESTIMATED" : "UNKNOWN", _main, _aux || (_main && auxLoadScenario == "moving"), null, null, null, null,
             _recipe?.LotNo, _recipe?.RecipeId, _recipe?.Version, AuxLoadOccupied,
-            ngExitFixture is null ? null : _ngExitCount, ngExitFixture is null ? null : _ngExitBlocked)
+            ngExitFixture is null ? null : _ngExitCount, ngExitFixture is null ? null : _ngExitBlocked,
+            BeltSpeedMmPerSecond: _beltSpeed)
         { RecipeStatusReported = true };
 
     public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
@@ -47,7 +49,17 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         if (!ready || _main || _aux || !double.IsFinite(beltSpeedMmPerSecond) || beltSpeedMmPerSecond <= 0)
             return false;
         _recipe = (lotNo, recipeId, recipeVersion);
+        _beltSpeed = beltSpeedMmPerSecond;
         return true;
+    }
+
+    public R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!ready || _main)
+            throw new InvalidOperationException("모의 R2에서 주 벨트 정지와 공급 준비를 확인하지 못했습니다.");
+        _beltSpeed = speedMmPerSecond;
+        return Snapshot() with { CmdId = id, Type = null, Status = "DONE", Belt = "MAIN", PulseOutput = false };
     }
 
     public R2Reply Execute(string id, string command, CancellationToken token)

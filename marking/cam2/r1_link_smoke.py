@@ -68,11 +68,22 @@ def run(app, folder, broker):
         window.park = tuple(window.plotter.xy)
         window.heights = {'up': 0., 'down': -.4}
         window.height_origin = window.park_origin = window.origin
+        window.refresh()
+        window.save_profile_button.click()
+        wait(lambda: window.profile_path().is_file() and not window.busy, 'Saved alignment')
+        window.virtual_wafer.click()
+        hidden_at = time.monotonic()
+        wait(lambda: window.camera.snapshot(False)[1] > hidden_at + .15, 'Empty camera view')
+        window.load_profile_button.click()
+        wait(lambda: not window.busy and '불러오기 완료' in window.status.text(), 'Loaded with empty station')
         window.mqtt_port.setValue(port)
         window.mqtt_button.click()
         wait(lambda: window.r1.online, 'MQTT subscribed')
         window.feed.setValue(600)
         window.r1_button.click()
+        wait(window.r1.available, 'Ready before wafer arrival')
+        assert not window.plotter.commands and not any(item.get('type') == 'AUX_AT_MARK' for item in received)
+        window.virtual_wafer.click()
         wait(lambda: any(item.get('type') == 'AUX_AT_MARK' for item in received), 'Arrival observed')
         arrival = next(item['arrivalId'] for item in received if item.get('type') == 'AUX_AT_MARK')
         command = dict(arrivalId=arrival, discNo=6, markFrame='sticker-v0.2',
@@ -94,7 +105,7 @@ def run(app, folder, broker):
         xy_moves = [command for command in motion if command.startswith('$J=')]
         assert len(xy_moves) == 2 and all(command.endswith(' F600.00') for command in xy_moves), motion
         assert motion[-3:-1] == ['G53 G1 Z-0.400 F100', 'G53 G1 Z0.000 F100'], motion
-        assert window.plotter.z == 0 and tuple(window.plotter.xy) == window.park
+        assert window.plotter.z == 0 and tuple(window.plotter.xy) == tuple(window.park)
 
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
         send('MARK', 'mark', **command)

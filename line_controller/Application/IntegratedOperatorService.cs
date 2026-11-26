@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using Moble.LineContracts;
 
 namespace LineController;
@@ -10,16 +11,14 @@ internal sealed partial class IntegratedLine
     private bool _binEmptyReported;
     private string? _manualFeedCycle;
     private long _alarmRaisedAt;
-
-    // R2가 실물에서 확인한 주 벨트 속도는 현재 32 mm/s 한 점이다. WPF 수동 점검에도 같은 기준을 전달한다.
-    private const decimal VerifiedManualBeltSpeed = 32m;
+    private const string ManualBeltSpeedState = "manual-belt-speed";
+    private bool _manualBeltSpeedNeedsRestore;
 
     // 현재 WPF의 버튼 전체와 맞춘다. 실물 완료 신호가 없는 항목은 각각 명시적으로 거절한다.
     private static readonly Dictionary<(string Device, string Action), string> PendingManualActions = new()
     {
         [("feeder", "push")] = "R2 밀대 전진",
         [("feeder", "retract")] = "R2 밀대 복귀",
-        [("mainbelt", "speed")] = "R2 수동 속도 설정과 활성 레시피 복원",
         [("gate", "open")] = "R2 게이트 열기",
         [("gate", "close")] = "R2 게이트 닫기",
         [("auxbelt", "toMark")] = "R2·R5 마킹 위치 정지",
@@ -205,6 +204,8 @@ internal sealed partial class IntegratedLine
             return "진행 중인 작업과 시험 원판을 정리한 뒤 모드를 변경하세요.";
         if (StoppedDeviceHoldReason(token) is { } reason)
             return reason;
+        if (requested == ControlMode.Auto && RestoreActiveBeltSpeed(token) is { } restoreReason)
+            return restoreReason;
 
         _mode = requested.Value;
         PublishState();
@@ -219,12 +220,14 @@ internal sealed partial class IntegratedLine
         var action = (Argument(command, "device") ?? "", Argument(command, "action") ?? "");
         if (_pendingSnap is not null && action != ("mainbelt", "stop"))
             return "CAM1 시험 촬영이 끝난 뒤 장비를 움직이세요.";
-        if (action == ("mainbelt", "speed") &&
-            ManualBeltSpeedError(Argument(command, "value")) is { } speedError)
-            return speedError;
         if (PendingManualActions.TryGetValue(action, out var pending))
             return $"{pending}의 실물 명령과 완료 신호가 아직 연결되지 않았습니다.";
-        if (action == ("mainbelt", "stop"))
+        if (action == ("mainbelt", "speed"))
+        {
+            if (SetManualBeltSpeed(command, token) is { } speedError)
+                return speedError;
+        }
+        else if (action == ("mainbelt", "stop"))
             Belt("MAIN", false, command.CmdId!, token);
         else if (action == ("mainbelt", "run"))
         {
@@ -259,14 +262,51 @@ internal sealed partial class IntegratedLine
         return null;
     }
 
-    private static string? ManualBeltSpeedError(string? input)
+    public void LoadManualBeltSpeedState() =>
+        _manualBeltSpeedNeedsRestore = pendingMes.ReadLineState(ManualBeltSpeedState) is not null;
+
+    private string? SetManualBeltSpeed(LineCommand command, CancellationToken token)
     {
-        // WPF의 args.value는 문자열이다. PC 언어와 관계없이 같은 소수점 규칙을 적용한다.
-        const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
-        if (!decimal.TryParse(input?.Trim(), style, CultureInfo.InvariantCulture, out decimal speed))
-            return "주 벨트 속도를 mm/s 숫자로 입력하세요. 소수점은 점(.)을 사용하세요.";
-        if (speed != VerifiedManualBeltSpeed)
-            return $"현재 수동 점검에서 허용하는 주 벨트 속도는 {VerifiedManualBeltSpeed} mm/s입니다.";
+        // WPF의 수동 점검 요청은 속도를 문자열로 보낸다. R1도 범위와 정수 입력을 확인한다.
+        if (!int.TryParse(Argument(command, "value")?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int speed) ||
+            !IsSupportedMainBeltSpeed(speed))
+            return MainBeltSpeedInputReason;
+        if (_mainOn || _mainStopRequired || ObserveR2(token) is not { MainPulseOutput: false, FeederReady: true })
+            return "수동 속도를 변경하려면 주 벨트를 정지하고 공급 동작을 끝내세요.";
+
+        // R2가 속도를 적용한 뒤 응답이 유실되거나 R1이 종료될 수 있어, 전송 전에 복원 필요 상태를 기록한다.
+        if (!_manualBeltSpeedNeedsRestore)
+        {
+            pendingMes.SaveLineState(ManualBeltSpeedState, JsonSerializer.SerializeToElement(true));
+            _manualBeltSpeedNeedsRestore = true;
+        }
+        string id = command.CmdId!;
+        log.Write("r2-request", new { id, command = "MAIN_SET_SPEED", beltSpeed = speed });
+        var reply = r2.SetMainBeltSpeed(id, speed, token);
+        log.Write("r2-reply", reply);
+        if (reply is not { Status: "DONE", Belt: "MAIN", PulseOutput: false } || reply.BeltSpeedMmPerSecond != speed)
+            return "R2의 주 벨트 정지와 요청한 속도 적용값을 확인하지 못했습니다.";
+        return null;
+    }
+
+    private string? RestoreActiveBeltSpeed(CancellationToken token)
+    {
+        if (!_manualBeltSpeedNeedsRestore || _appliedLot is not { } lot)
+            return null;
+        if (_lotRecipeUnconfirmed || !_activeRecipeMesObserved || !SameLotRecipe(_latestMesLot, lot) ||
+            ReadDeviceRecipe(lot) is not { } recipe)
+            return "주 벨트 속도를 복원할 MES 활성 로트의 레시피를 확인하세요.";
+
+        // 자동 운전에 수동 설정을 물려주지 않는다. R2에 레시피를 다시 적용하고 새 상태에서 속도까지 대조한다.
+        if (!TryApplyR2Recipe(lot, recipe, token, RecipeRestoreTimeout) ||
+            ObserveR2(token) is not { MainPulseOutput: false, AuxPulseOutput: false, FeederReady: true } observed ||
+            observed.LotNo != lot.Number || observed.RecipeId != recipe.Id ||
+            observed.RecipeVersion != lot.RecipeVersion || observed.BeltSpeedMmPerSecond != recipe.BeltSpeed)
+            return "자동 운전용 주 벨트 속도의 복원을 R2에서 확인하지 못했습니다.";
+
+        pendingMes.ClearLineState(ManualBeltSpeedState);
+        _manualBeltSpeedNeedsRestore = false;
+        log.Write("r2-manual-speed-restored", new { lotNo = lot.Number, beltSpeed = recipe.BeltSpeed });
         return null;
     }
 }

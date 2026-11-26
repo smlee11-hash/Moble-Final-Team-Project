@@ -27,6 +27,7 @@ class AlignmentProfile:
     down: float
     park: list
     feed: int
+    belt_rows: tuple[int, int] | None = None
 
     @classmethod
     def load(cls, path: Path, point_names):
@@ -50,6 +51,12 @@ class AlignmentProfile:
             vector(profile.park, 2)
             vector(profile.wco, 3)
             vector([profile.up, profile.down], 2)
+            if profile.belt_rows is not None:
+                rows = profile.belt_rows
+                if (not isinstance(rows, list) or len(rows) != 2 or
+                        any(type(row) is not int for row in rows) or not 0 <= rows[0] < rows[1]):
+                    raise ValueError('저장한 벨트 경계의 픽셀 값이 올바르지 않습니다.')
+                profile.belt_rows = tuple(rows)
             if (abs(profile.up - profile.down) < .05 or type(profile.feed) is not int
                     or not MIN_XY_FEED_MM_MIN <= profile.feed <= MAX_XY_FEED_MM_MIN):
                 raise ValueError('저장한 Z 높이 또는 이동 속도가 올바르지 않습니다.')
@@ -61,7 +68,10 @@ class AlignmentProfile:
 
     def save(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        content = json.dumps({'schema': 'cam2-alignment-v1', **asdict(self)}, ensure_ascii=False,
+        data = asdict(self)
+        if self.belt_rows is None:
+            del data['belt_rows']
+        content = json.dumps({'schema': 'cam2-alignment-v1', **data}, ensure_ascii=False,
                              indent=2, allow_nan=False)
         temporary = None
         try:

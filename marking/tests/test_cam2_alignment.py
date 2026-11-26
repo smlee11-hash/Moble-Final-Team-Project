@@ -68,6 +68,8 @@ class Cam2AlignmentTests(unittest.TestCase):
                            cwd=MARKING, check=True, timeout=50)
             result = json.loads((Path(folder) / 'self_test.json').read_text(encoding='utf-8'))
             self.assertTrue(result['profile_survives_window_restart'])
+            self.assertTrue(result['profile_loads_without_wafer'])
+            self.assertTrue(result['belt_extension_preserves_side_lines_and_restores_without_wafer'])
             self.assertTrue(result['changed_wco_rejected_without_motion'])
             self.assertTrue(result['automatic_detect_mark_raise_park_and_verify'])
 

@@ -9,6 +9,10 @@ internal sealed partial class IntegratedLine
     private const string MesLotActivateTopic = "line/mes/lot/activate";
     private const string MesLotActivateResultTopic = "mes/line/lot/activate/result";
     private const string LotRecipeHoldState = "lot-recipe-hold";
+    private const int MinimumMainBeltSpeed = 10;
+    private const int MaximumMainBeltSpeed = 60;
+    private static readonly string MainBeltSpeedInputReason =
+        $"주 벨트 속도는 {MinimumMainBeltSpeed}~{MaximumMainBeltSpeed} mm/s 범위의 정수로 입력하세요.";
     private static readonly TimeSpan LotStartTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MesActivationTimeout = TimeSpan.FromSeconds(10);
     private const string LotStartCheckingCam1 = "착수 전 CAM1 검사 구역 비움을 확인 중입니다.";
@@ -74,8 +78,15 @@ internal sealed partial class IntegratedLine
             return "MES에서 다음 로트를 예약해 주세요.";
         if (_reservedLot is not { } lot)
             return "MES에 예약된 다음 로트의 레시피를 확인해 주세요.";
+        if (ReadMainBeltSpeed(lot) is null)
+            return MainBeltSpeedInputReason;
         if (ReadDeviceRecipe(lot) is null)
             return "대기 로트의 벨트 속도·검사·마킹 설정을 확인하세요.";
+        // CAM2·CAM3가 보고한 원판도 비워야 한다. 화면 표시와 레시피 적용 직전에 같은 조건을 확인한다.
+        if (_auxMarkOccupied)
+            return "CAM2 마킹 구역에 원판이 남아 있습니다.";
+        if (_stationOccupied)
+            return "CAM3 픽업 받침에 원판이 남아 있습니다.";
         if (Cam1ClearanceHoldReason() is { } cam1Reason)
             return cam1Reason;
         if (includeR2 && (Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||
@@ -169,12 +180,19 @@ internal sealed partial class IntegratedLine
             ApplyCameraRecipes(lot, recipe, r3Id, r5Id);
     }
 
-    private sealed record DeviceRecipe(int Id, double BeltSpeed, JsonElement Inspect, string Marking);
+    private sealed record DeviceRecipe(int Id, int BeltSpeed, JsonElement Inspect, string Marking);
+
+    private static bool IsSupportedMainBeltSpeed(decimal speed) =>
+        speed is >= MinimumMainBeltSpeed and <= MaximumMainBeltSpeed && speed == decimal.Truncate(speed);
+
+    // MES 레시피는 JSON 숫자를 보낸다. 32.0처럼 정수와 같은 값은 보존하고 32.5는 거절한다.
+    private static int? ReadMainBeltSpeed(MesLot lot) =>
+        lot.Recipe.TryGetProperty("belt_speed_mm_s", out var speed) && speed.ValueKind == JsonValueKind.Number &&
+        speed.TryGetDecimal(out decimal value) && IsSupportedMainBeltSpeed(value) ? (int)value : null;
 
     private static DeviceRecipe? ReadDeviceRecipe(MesLot lot) =>
         lot.Recipe.Int("id") is int id && id > 0 &&
-        lot.Recipe.TryGetProperty("belt_speed_mm_s", out var speed) && speed.ValueKind == JsonValueKind.Number &&
-        speed.TryGetDouble(out double beltSpeed) && double.IsFinite(beltSpeed) && beltSpeed > 0 &&
+        ReadMainBeltSpeed(lot) is int beltSpeed &&
         lot.Recipe.TryGetProperty("params", out var parameters) && parameters.ValueKind == JsonValueKind.Object &&
         parameters.TryGetProperty("inspect", out var inspect) && inspect.ValueKind == JsonValueKind.Object &&
         parameters.Str("marking") is { Length: > 0 } marking
