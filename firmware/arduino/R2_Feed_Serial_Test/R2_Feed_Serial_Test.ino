@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <avr/interrupt.h>
 #include <ArduinoJson.h>
+#include <string.h>
 
 constexpr byte MAIN_PULSE_PIN = 2;
 constexpr byte MAIN_DIR_PIN = 3;
@@ -10,10 +11,16 @@ constexpr byte AUX_IB_PIN = 6;
 constexpr byte ACT_IN1_PIN = 9;
 constexpr byte ACT_IN2_PIN = 11;
 constexpr unsigned long SENSOR_FILTER_MS = 5;
-constexpr unsigned int MAIN_HALF_PERIOD_US = 248;
-constexpr unsigned long MAIN_BENCH_LIMIT_MS = 3000;
-constexpr unsigned long FEED_MAIN_LIMIT_MS = 8000;
-constexpr unsigned long PUSHER_TRAVEL_MS = 2000;
+constexpr byte MAX_ID_BYTES = 64;
+constexpr byte MAX_LOT_BYTES = 48;
+constexpr float MIN_SPEED_MM_S = 10.0f;
+constexpr float MAX_SPEED_MM_S = 60.0f;
+constexpr float BASE_SPEED_MM_S = 25.0f;
+constexpr float FAST_REFERENCE_MM_S = 32.0f;
+constexpr float BASE_HALF_US = 248.0f;
+constexpr float FAST_HALF_US = 186.0f;
+constexpr unsigned long PUSHER_EXTEND_MS = 2000;
+constexpr unsigned long PUSHER_RETRACT_MS = 2200;
 constexpr unsigned long PUSHER_DWELL_MS = 300;
 constexpr unsigned long EXIT_WAIT_MS = 2000;
 
@@ -24,17 +31,21 @@ bool discardLine = false;
 bool rawExitBlocked = false;
 bool exitBlocked = false;
 unsigned long exitChangedAt = 0;
-unsigned long mainStartedAt = 0;
-unsigned long mainRunLimitMs = MAIN_BENCH_LIMIT_MS;
+char appliedLot[MAX_LOT_BYTES + 1] = {};
+long appliedRecipeId = 0;
+long appliedRecipeVersion = 0;
+byte appliedSpeed = 0;
 
 enum class FeedPhase : byte { Idle, Extending, Dwelling, Retracting, WaitingForExit };
 FeedPhase feedPhase = FeedPhase::Idle;
 unsigned long phaseStartedAt = 0;
-bool feedArmed = false;
-bool returnEstimated = false;
+// The operator places the pusher at its starting position before powering the line.
+// With no home sensor this is an estimate. An interrupted return invalidates it.
+bool returnEstimated = true;
 bool sawExitBlocked = false;
 bool exitPassed = false;
-char feedId[33] = {};
+char feedId[MAX_ID_BYTES + 1] = {};
+bool feedResultPending = false;
 const char* feedError = nullptr;
 const char* feedFault = nullptr;
 
@@ -49,8 +60,6 @@ bool mainPulseOutput() {
 void startMain() {
   if (mainPulseOutput()) return;
 
-  mainStartedAt = millis();
-  mainRunLimitMs = MAIN_BENCH_LIMIT_MS;
   noInterrupts();
   TCNT1 = 0;
   TIFR1 = _BV(OCF1A);
@@ -87,13 +96,33 @@ void checkExitSensor() {
   }
 }
 
-bool validId(const char* value) {
-  return value && value[0] != '\0' && strlen(value) <= 32;
+bool validText(JsonString value, byte maximumBytes) {
+  const char* text = value.c_str();
+  return text && value.size() > 0 && value.size() <= maximumBytes &&
+    strlen(text) == value.size();
 }
 
+void checkFeed();
+
+struct SerialReplyWriter {
+  size_t write(uint8_t value) {
+    while (Serial.availableForWrite() == 0) {
+      checkExitSensor();
+      checkFeed();
+    }
+    return Serial.write(value);
+  }
+
+  size_t write(const uint8_t* values, size_t count) {
+    for (size_t i = 0; i < count; ++i) write(values[i]);
+    return count;
+  }
+};
+
 void writeReply(const JsonDocument& reply) {
-  serializeJson(reply, Serial);
-  Serial.write('\n');
+  SerialReplyWriter writer;
+  serializeJson(reply, writer);
+  writer.write('\n');
 }
 
 void replyError(const char* id, const char* reason) {
@@ -124,13 +153,6 @@ void drivePusher(bool extend) {
   digitalWrite(extend ? ACT_IN2_PIN : ACT_IN1_PIN, HIGH);
 }
 
-void replyDone(const char* id) {
-  StaticJsonDocument<JSON_OBJECT_SIZE(2)> reply;
-  reply["cmdId"] = id;
-  reply["status"] = "DONE";
-  writeReply(reply);
-}
-
 void replyFeedResult() {
   if (feedError) {
     replyError(feedId, feedError);
@@ -138,7 +160,7 @@ void replyFeedResult() {
   }
 
   StaticJsonDocument<JSON_OBJECT_SIZE(5)> reply;
-  reply["cmdId"] = feedId;
+  reply["cmdId"] = static_cast<const char*>(feedId);
   reply["status"] = "DONE";
   reply["exitPassed"] = exitPassed;
   reply["pusherOutput"] = false;
@@ -151,7 +173,7 @@ void finishFeed(const char* error) {
   feedPhase = FeedPhase::Idle;
   feedError = error;
   feedFault = error;
-  replyFeedResult();
+  feedResultPending = true;
 }
 
 void cancelFeed() {
@@ -172,7 +194,7 @@ void checkFeed() {
   const unsigned long elapsed = now - phaseStartedAt;
   switch (feedPhase) {
     case FeedPhase::Extending:
-      if (elapsed >= PUSHER_TRAVEL_MS) {
+      if (elapsed >= PUSHER_EXTEND_MS) {
         stopPusher();
         feedPhase = FeedPhase::Dwelling;
         phaseStartedAt = millis();
@@ -186,7 +208,7 @@ void checkFeed() {
       }
       break;
     case FeedPhase::Retracting:
-      if (elapsed >= PUSHER_TRAVEL_MS) {
+      if (elapsed >= PUSHER_RETRACT_MS) {
         stopPusher();
         returnEstimated = true;
         feedPhase = FeedPhase::WaitingForExit;
@@ -206,98 +228,155 @@ void checkFeed() {
   }
 }
 
-void armBench(const char* id) {
-  if (feedRunning() || mainPulseOutput() || exitBlocked || rawExitBlocked) {
-    replyError(id, "NOT_READY");
-    return;
-  }
-
-  // The operator has checked the starting position before invoking the bench.
-  // There is no home sensor, so report that reference as an estimate.
-  feedArmed = true;
-  returnEstimated = true;
-  feedFault = nullptr;
-  replyAck(id);
-  replyDone(id);
-}
-
 void handleFeed(const char* id) {
   if (strcmp(id, feedId) == 0) {
     replyAck(id);
     if (!feedRunning()) replyFeedResult();
     return;
   }
-  if (!feedArmed || feedRunning() || !returnEstimated || feedFault ||
+  if (appliedLot[0] == '\0' || feedRunning() || !returnEstimated || feedFault ||
       !mainPulseOutput() || exitBlocked || rawExitBlocked) {
     replyError(id, "NOT_READY");
     return;
   }
 
   strcpy(feedId, id);
-  feedArmed = false;
   sawExitBlocked = false;
   exitPassed = false;
   returnEstimated = false;
   feedError = nullptr;
 
   replyAck(feedId);
-  mainStartedAt = millis();
-  mainRunLimitMs = FEED_MAIN_LIMIT_MS;
   drivePusher(true);
   feedPhase = FeedPhase::Extending;
   phaseStartedAt = millis();
 }
 
-void handleMainBelt(const char* id, bool run) {
-  StaticJsonDocument<JSON_OBJECT_SIZE(4)> reply;
-  reply["cmdId"] = id;
-  reply["status"] = "ACK";
-  writeReply(reply);
-
-  if (run) {
-    startMain();
-  } else {
+void handleBelt(const char* id, bool mainBelt, bool run) {
+  if (mainBelt && !run) {
     stopMain();
     cancelFeed();
+  } else if (!mainBelt) {
+    digitalWrite(AUX_IA_PIN, LOW);
+    digitalWrite(AUX_IB_PIN, LOW);
   }
+
+  replyAck(id);
+  if (run) startMain();
+
+  StaticJsonDocument<JSON_OBJECT_SIZE(4)> reply;
+  reply["cmdId"] = id;
   reply["status"] = "DONE";
-  reply["belt"] = "MAIN";
-  reply["pulseOutput"] = mainPulseOutput();
+  reply["belt"] = mainBelt ? "MAIN" : "AUX";
+  reply["pulseOutput"] = mainBelt && mainPulseOutput();
+  writeReply(reply);
+}
+
+uint16_t speedToCompare(float speed) {
+  float halfUs = BASE_HALF_US * BASE_SPEED_MM_S / speed;
+  if (speed >= FAST_REFERENCE_MM_S) {
+    halfUs = FAST_HALF_US * FAST_REFERENCE_MM_S / speed;
+  } else if (speed > BASE_SPEED_MM_S) {
+    // Pulse frequency and belt speed are approximately proportional.
+    const float fraction = (speed - BASE_SPEED_MM_S) / (FAST_REFERENCE_MM_S - BASE_SPEED_MM_S);
+    const float reciprocalHalfUs =
+        (1.0f - fraction) / BASE_HALF_US + fraction / FAST_HALF_US;
+    halfUs = 1.0f / reciprocalHalfUs;
+  }
+
+  // Prescaler 8 on a 16 MHz UNO gives 0.5 microseconds per Timer1 tick.
+  return static_cast<uint16_t>(halfUs * 2.0f + 0.5f) - 1;
+}
+
+void addRecipe(JsonDocument& reply) {
+  if (appliedLot[0] != '\0') {
+    reply["lotNo"] = static_cast<const char*>(appliedLot);
+    reply["recipeId"] = appliedRecipeId;
+    reply["recipeVersion"] = appliedRecipeVersion;
+    reply["belt_speed_mm_s"] = appliedSpeed;
+  } else {
+    reply["lotNo"] = nullptr;
+    reply["recipeId"] = nullptr;
+    reply["recipeVersion"] = nullptr;
+    reply["belt_speed_mm_s"] = nullptr;
+  }
+}
+
+void handleRecipe(const char* id, const JsonDocument& request) {
+  if (mainPulseOutput() || feedRunning()) {
+    replyError(id, "BELT_RUNNING");
+    return;
+  }
+
+  const JsonString lot = request["lotNo"].as<JsonString>();
+  const JsonVariantConst recipeId = request["recipeId"];
+  const JsonVariantConst version = request["recipeVersion"];
+  const JsonVariantConst speed = request["params"]["belt_speed_mm_s"];
+  if (!validText(lot, MAX_LOT_BYTES) || !recipeId.is<long>() || recipeId.as<long>() <= 0 ||
+      !version.is<long>() || version.as<long>() <= 0 || !speed.is<float>()) {
+    replyError(id, "INVALID_RECIPE");
+    return;
+  }
+
+  const float speedMmS = speed.as<float>();
+  if (!(speedMmS >= MIN_SPEED_MM_S && speedMmS <= MAX_SPEED_MM_S) ||
+      speedMmS != static_cast<byte>(speedMmS)) {
+    replyError(id, "SPEED_OUT_OF_RANGE");
+    return;
+  }
+
+  replyAck(id);
+  strcpy(appliedLot, lot.c_str());
+  appliedRecipeId = recipeId.as<long>();
+  appliedRecipeVersion = version.as<long>();
+  appliedSpeed = static_cast<byte>(speedMmS);
+  OCR1A = speedToCompare(speedMmS);
+
+  StaticJsonDocument<JSON_OBJECT_SIZE(8)> reply;
+  reply["cmdId"] = id;
+  reply["status"] = "DONE";
+  addRecipe(reply);
+  reply["mainPulseOutput"] = false;
+  reply["auxPulseOutput"] = false;
   writeReply(reply);
 }
 
 void handleRequest() {
-  StaticJsonDocument<192> request;
+  StaticJsonDocument<JSON_OBJECT_SIZE(8) + JSON_OBJECT_SIZE(2)> request;
   if (deserializeJson(request, inputLine, inputLength, DeserializationOption::NestingLimit(3)) ||
       !request.is<JsonObject>()) {
     replyError(nullptr, "INVALID_JSON");
     return;
   }
 
-  const char* id = request["cmdId"];
-  const char* command = request["cmd"];
-  if (!validId(id) || !command || command[0] == '\0') {
-    replyError(validId(id) ? id : nullptr, "INVALID_REQUEST");
+  const JsonString requestId = request["cmdId"].as<JsonString>();
+  const char* id = requestId.c_str();
+  const JsonString commandValue = request["cmd"].as<JsonString>();
+  if (!validText(requestId, MAX_ID_BYTES) || !validText(commandValue, 16)) {
+    replyError(validText(requestId, MAX_ID_BYTES) ? id : nullptr, "INVALID_REQUEST");
     return;
   }
+  const char* command = commandValue.c_str();
   const bool run = strcmp(command, "MAIN_RUN") == 0;
-  if (run || strcmp(command, "MAIN_STOP") == 0) {
+  const bool auxStop = strcmp(command, "AUX_STOP") == 0;
+  if (run || auxStop || strcmp(command, "MAIN_STOP") == 0) {
     if (request.size() != 2) {
       replyError(id, "INVALID_REQUEST");
     } else {
-      handleMainBelt(id, run);
+      handleBelt(id, !auxStop, run);
     }
     return;
   }
-  const bool feed = strcmp(command, "FEED") == 0;
-  if (feed || strcmp(command, "BENCH_ARM") == 0) {
-    if (request.size() != 2) {
-      replyError(id, "INVALID_REQUEST");
-    } else if (feed) {
+  if (strcmp(command, "FEED") == 0) {
+    if (request.size() == 2) {
       handleFeed(id);
     } else {
-      armBench(id);
+      replyError(id, "INVALID_REQUEST");
     }
+    return;
+  }
+  if (strcmp(command, "APPLY_RECIPE") == 0) {
+    handleRecipe(id, request);
     return;
   }
   if (strcmp(command, "STATE?") != 0) {
@@ -305,13 +384,14 @@ void handleRequest() {
     return;
   }
 
-  const char* target = request["targetCmdId"];
-  if (request.containsKey("targetCmdId") && !validId(target)) {
+  const JsonString targetId = request["targetCmdId"].as<JsonString>();
+  const char* target = targetId.c_str();
+  if (request.containsKey("targetCmdId") && !validText(targetId, MAX_ID_BYTES)) {
     replyError(id, "INVALID_REQUEST");
     return;
   }
 
-  StaticJsonDocument<JSON_OBJECT_SIZE(12)> reply;
+  StaticJsonDocument<JSON_OBJECT_SIZE(16)> reply;
   reply["cmdId"] = id;
   reply["type"] = "STATE";
   reply["exitBlocked"] = exitBlocked;
@@ -319,8 +399,9 @@ void handleRequest() {
   reply["auxPulseOutput"] = false;
   reply["pusherOutput"] = pusherOutput();
   reply["returnState"] = returnEstimated ? "ESTIMATED" : "UNKNOWN";
-  reply["activeCmdId"] = feedRunning() ? feedId : nullptr;
+  reply["activeCmdId"] = feedRunning() ? static_cast<const char*>(feedId) : nullptr;
   reply["fault"] = feedFault;
+  addRecipe(reply);
   if (target) {
     reply["targetCmdId"] = target;
     if (strcmp(target, feedId) != 0) {
@@ -350,7 +431,7 @@ void setup() {
   TCCR1A = 0;
   TCCR1B = 0;
   TCNT1 = 0;
-  OCR1A = MAIN_HALF_PERIOD_US * 2UL - 1;
+  OCR1A = speedToCompare(BASE_SPEED_MM_S);
   TCCR1B = _BV(WGM12) | _BV(CS11);
   interrupts();
 
@@ -361,12 +442,12 @@ void setup() {
 }
 
 void loop() {
-  if (mainPulseOutput() && millis() - mainStartedAt >= mainRunLimitMs) {
-    stopMain();
-    cancelFeed();
-  }
   checkExitSensor();
   checkFeed();
+  if (feedResultPending) {
+    feedResultPending = false;
+    replyFeedResult();
+  }
   if (Serial.available() == 0) return;
 
   const char value = Serial.read();

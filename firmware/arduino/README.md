@@ -1,6 +1,6 @@
 # 공급·이송 아두이노 펌웨어
 
-> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-11-25
+> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-11-26
 
 Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB를 통해 상태 조회·주 벨트 가동 및 정지·한 장 공급을 시험합니다.
 
@@ -9,7 +9,7 @@ Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB�
 | 스케치 | 용도 |
 |---|---|
 | [R2_Main_Speed_MmS_Test](R2_Main_Speed_MmS_Test/R2_Main_Speed_MmS_Test.ino) | 수동 통합 시험. 목표 속도 10~60 mm/s 입력과 밀대 자동 왕복 |
-| [R2_Feed_Serial_Test](R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino) | R1 USB JSON 시험. `STATE?`, `MAIN_RUN`, `MAIN_STOP`, `FEED` |
+| [R2_Feed_Serial_Test](R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino) | R1 한 장 자동 실행본. `STATE?`, `APPLY_RECIPE`, `FEED`, 주 벨트 가동과 양쪽 벨트 정지 |
 | [R2_NG_Exit_IR_Test](R2_NG_Exit_IR_Test/R2_NG_Exit_IR_Test.ino) | NG 수거함 입구 D12 감지·해제와 통과 횟수 점검 |
 | [R2_D7_Sensor_Only_Test](R2_D7_Sensor_Only_Test/R2_D7_Sensor_Only_Test.ino) | CAM1 암실 입구 D7 단독 점검 |
 | [R2_Actuator_Time_Test](R2_Actuator_Time_Test/R2_Actuator_Time_Test.ino) | 밀대 자리 보정. `t100` 설정 후 `r`을 보내면 0.1초 당김 |
@@ -54,19 +54,23 @@ L298N의 5V-EN 점퍼를 꽂은 기존 12V 구성에서는 모듈의 5V 단자�
 
 기본 목표 25 mm/s는 펄스 반주기 248 µs에 대응합니다. 10~60 mm/s는 시험 입력 범위입니다. 주 카메라 판별을 확인한 최고 설정값은 60 mm/s이며, 설정별 실제 선속도와 원판 이송 안정성은 별도 확인합니다.
 
-## R1 USB 시험
+## R1 한 장 자동 운전
 
-`R2_Feed_Serial_Test`를 빌드하려면 Arduino IDE 라이브러리 관리자에서 **ArduinoJson 6.21.5**를 설치합니다. 시리얼은 115200 baud이며 메시지는 LF로 끝나는 JSON 한 줄입니다. R1 시험기는 .NET 8을 사용합니다. Arduino IDE 시리얼 모니터를 닫고 실제 UNO 포트 이름을 사용합니다.
+`R2_Feed_Serial_Test`를 빌드하려면 Arduino IDE 라이브러리 관리자에서 **ArduinoJson 6.21.5**를 설치합니다. R1 실행기는 .NET 8을 사용합니다. UNO의 시리얼은 115200 baud, LF로 끝나는 USB JSON 한 줄입니다.
+
+1. 모터 외부 전원을 끄고, 밀대를 뒤쪽 시작 위치에 두고 D4 감지부·벨트·픽업 받침이 비었는지 확인합니다. 원점 센서가 없으므로 전원을 켜거나 UNO를 재시작하기 전에 밀대 위치를 작업자가 확인합니다.
+2. Arduino UNO에 스케치를 올리고, Arduino IDE 시리얼 모니터를 닫습니다. 투입기에 원판 한 장을 넣고 구동부에서 손을 뗀 뒤 주 벨트와 밀대 외부 전원을 켭니다.
+3. 저장소 루트에서 실제 UNO 포트로 R1을 실행합니다. 현장 브로커 설정은 [R1 실행 안내](../../line_controller/README.md)를 따릅니다.
 
 ```powershell
-dotnet run --project line_controller -- --r2-status COMx
-dotnet run --project line_controller -- --r2-main-belt COMx
-.\firmware\arduino\R2_Feed_Serial_Test\Invoke-R2FeedBench.ps1 -Port COMx
+dotnet run --project line_controller -- --line COMx
 ```
 
-주 벨트 시험은 빈 벨트를 약 1초 가동한 뒤 정지합니다. 한 장 공급 시험은 밀대가 뒤쪽 시작 위치에 있고 D4와 벨트가 빈 것을 확인한 뒤, 투입기에 원판을 한 장만 넣고 주 벨트와 밀대 외부 전원을 켠 상태에서 실행합니다. 시험 실행기는 R1 시험기의 임시 사본에서 같은 USB 연결로 `BENCH_ARM`을 한 번 보내고 기존 R1의 `FEED` 흐름을 실행합니다. 준비 명령은 실물 시험에만 사용합니다.
+R1이 정지 상태에서 `APPLY_RECIPE`를 보내면 UNO가 로트 번호·레시피 ID·버전과 정수 10~60 mm/s를 반영합니다. 같은 값은 `DONE`과 이후 `STATE?`에서 읽을 수 있습니다. 실물 시험에는 R1과 대조한 레시피 속도를 사용합니다.
 
-공급 시험에서 사용한 밀대 시간은 전진 2초, 대기 0.3초, 복귀 2초입니다. D4 감지 후 해제, 밀대 출력 꺼짐, 시간 기반 복귀 `ESTIMATED`를 충족하면 `DONE`을 보냅니다. D4 통과를 확인하지 못하면 `EXIT_TIMEOUT`을 보냅니다. R1이 공급 완료 확인 후 벨트를 정지합니다.
+레시피 적용과 `MAIN_RUN` 후 R1의 일반 `FEED`로 한 장을 공급합니다. 실제 R1의 `GUID-1-feed`처럼 긴 명령 ID를 포함해 최대 64바이트를 받습니다. D4 감지→해제, 밀대 출력 꺼짐, 시간 기반 복귀 `ESTIMATED`를 확인해 `DONE`을 보냅니다. 공급 중에는 `activeCmdId`가 표시되며, 최근 공급 결과는 같은 ID의 `FEED` 재요청이나 `STATE?`의 `targetCmdId`로 확인할 수 있습니다.
+
+밀대 왕복은 전진 2초, 대기 0.3초, 복귀 2.2초입니다. D4 통과를 확인하지 못하면 벨트를 정지하고 `EXIT_TIMEOUT`을 표시합니다. 정상 공급 후 벨트는 픽업 받침까지 계속 원판을 이송하고 R1의 `MAIN_STOP`에서 정지합니다. `AUX_STOP`으로 보조 벨트 정지 응답을 확인할 수 있습니다.
 
 ## 지금 되는 것
 
@@ -77,6 +81,6 @@ dotnet run --project line_controller -- --r2-main-belt COMx
 
 - 밀대 복귀 위치 반복성과 원점 감지 방식, D7에서 CAM1 검사 시작으로 이어지는 실물 연동, CAM3 픽업 상태 연동을 확인합니다.
 - NG 투하부 D10과 수거함 D12의 감지 및 NG 벨트 구동을 실물로 확인합니다. 수거 시험 스케치는 D12를 감지 시 HIGH로 설정합니다.
-- R1·WPF 자동 운전용 펌웨어 통합과 레시피 속도 적용을 이어갑니다. 수동 속도와 레시피 복원 논의는 [R2 회신안](../../docs/협의/2026-11-24_수동점검/회신_R2.md)을 참고합니다.
+- 변경된 자동 스케치로 R1 USB 실물 1:1 시험과 한 장 통합 리허설을 진행합니다. 레시피 정수 범위는 [수동점검 R1 최종 회신](../../docs/협의/2026-11-24_수동점검/회신_R1_2026-11-25.md)을 따릅니다.
 
 날짜별 결과는 [진행기록](docs/진행기록.md)에 남깁니다.
