@@ -657,7 +657,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return $"재시작 전 미완료 {recovery.UnfinishedCount}건 · 원판의 위치를 현장에서 확인한 뒤 [복구 확인]을 누르세요.";
         if (_lotStartClearance is not null)
             return LotStartCheckingCam1;
-        return _lotRecipeUnconfirmed ? LotRecoveryReason() : RecheckHoldReason() ?? ActiveRecipeHoldReason();
+        if (_lotRecipeUnconfirmed)
+            return LotCameraOccupancyReason() ?? LotRecoveryReason();
+        return RecheckHoldReason() ?? ActiveRecipeHoldReason();
     }
 
     private void PublishState()

@@ -82,11 +82,8 @@ internal sealed partial class IntegratedLine
             return MainBeltSpeedInputReason;
         if (ReadDeviceRecipe(lot) is null)
             return "대기 로트의 벨트 속도·검사·마킹 설정을 확인하세요.";
-        // CAM2·CAM3가 보고한 원판도 비워야 한다. 화면 표시와 레시피 적용 직전에 같은 조건을 확인한다.
-        if (_auxMarkOccupied)
-            return "CAM2 마킹 구역에 원판이 남아 있습니다.";
-        if (_stationOccupied)
-            return "CAM3 픽업 받침에 원판이 남아 있습니다.";
+        if (LotCameraOccupancyReason() is { } occupancyReason)
+            return occupancyReason;
         if (Cam1ClearanceHoldReason() is { } cam1Reason)
             return cam1Reason;
         if (includeR2 && (Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||

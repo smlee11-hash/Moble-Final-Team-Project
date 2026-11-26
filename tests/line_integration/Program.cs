@@ -466,6 +466,7 @@ try
     await VerifyConcurrentMarking();
     await VerifyConcurrentNgQueue();
     await VerifyLotStartRestart();
+    await VerifyLateLotOccupancy();
     await VerifyLostLotActivation();
     await VerifyFirstLotClearanceRecovery();
     await VerifyNgExitSensor();
@@ -502,6 +503,7 @@ try
     Console.WriteLine("PASS integrated MQTT: reserved lot display, no RUN on reservation alone, current lot retained through cancellation");
     Console.WriteLine("PASS integrated MQTT: START_LOT waits for matched device and MES results, does not start the belt, blocks RUN after failure");
     Console.WriteLine("PASS integrated MQTT: camera occupancy and unconfirmed CAM1 clearance block START_LOT before any recipe is sent");
+    Console.WriteLine("PASS integrated MQTT: late CAM2/CAM3 occupancy rejects START_LOT, blocks RUN, and preserves MES recovery");
     Console.WriteLine("PASS integrated MQTT: dock permission correlates job and request IDs, blocks unknown resume and restores reservation on restart");
     Console.WriteLine("PASS integrated MQTT: matching AGV delay warns WPF without releasing the dock and clears after completion");
     Console.WriteLine("PASS integrated MQTT: independent two-wafer mode, healthy busy R3/R5, and drain waits for both wafers");
@@ -2020,6 +2022,87 @@ async Task VerifyLotCam1Clearance()
         await Wait("line/state", j => !IsStartAllowed(j) && Str(j, "startLotBlockReason") == waitReason);
         return Str(seen.Skip(before).Last(row => row.Topic == cam1Command && Str(row.Body, "cmd") == "STATE?").Body, "cmdId")!;
     }
+}
+
+async Task VerifyLateLotOccupancy()
+{
+    foreach (var (camera, topic, occupied, empty, sentToMes) in new[]
+    {
+        ("CAM2", "line/r5/event", "AUX_AT_MARK", "AUX_EMPTY", false),
+        ("CAM3", "line/r4/event", "STATION_ARRIVED", "STATION_EMPTY", false),
+        ("CAM3", "line/r4/event", "STATION_ARRIVED", "STATION_EMPTY", true),
+    })
+    {
+        string suffix = $"{camera}-{(sentToMes ? "mes" : "recipe")}";
+        string oldLot = $"LOT-OLD-{suffix}", newLot = $"LOT-NEXT-{suffix}", startId = $"start-{suffix}";
+        await SendReservation(oldLot, newLot, fullActiveRecipe: true);
+        try
+        {
+            await WithFreshLine(suffix, async dir =>
+            {
+                int firstMessage = seen.Count;
+                await WaitLotStartAllowed(newLot);
+                await Command(startId, "START_LOT", newLot);
+                await WaitAck(startId, "ACK");
+                var inspection = await Wait("line/r3/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+                var marking = await Wait("line/r5/cmd", j => Str(j, "cmd") == "APPLY_RECIPE");
+                await SendApplied("r3", inspection, newLot);
+
+                if (sentToMes)
+                {
+                    await SendApplied("r5", marking, newLot);
+                    await WaitLotActivation(startId, newLot);
+                }
+                await Send(topic, new { type = occupied, arrivalId = suffix, discNo = 1 });
+                await Checkpoint($"occupied-{suffix}");
+                Assert(seen.Skip(firstMessage).Any(row => row.Topic == "line/cmd/ack" && Str(row.Body, "cmdId") == startId &&
+                    Str(row.Body, "status") == "ERR" && Str(row.Body, "reason")?.Contains(camera) == true),
+                    $"Late {camera} occupancy must reject START_LOT immediately ({suffix})");
+
+                if (sentToMes)
+                {
+                    recoveryInspectionLot = recoveryMarkingLot = newLot;
+                    await SendLotActivated(startId, newLot);
+                    await SendReservation(newLot, null);
+                    await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+                    await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+                }
+                else
+                    await SendApplied("r5", marking, newLot);
+
+                await Command($"run-occupied-{suffix}", "RUN");
+                await WaitAck($"run-occupied-{suffix}", "ERR");
+                var state = (await ReadRetained("line/state"))["line/state"];
+                Assert(Str(state, "lot") == oldLot && Str(state, "run") == "IDLE" && state.GetProperty("runHold").GetBoolean() &&
+                    !seen.Skip(firstMessage).Any(row => row.Topic == "line/cmd/ack" && Str(row.Body, "cmdId") == startId &&
+                        Str(row.Body, "status") == "DONE") && R2CommandCount(dir, "MAIN_RUN") == 0,
+                    "Late DONE must not complete the rejected START_LOT or start the belt while occupied");
+
+                if (!sentToMes)
+                {
+                    Assert(!seen.Skip(firstMessage).Any(row => row.Topic == "line/mes/lot/activate"),
+                        "Occupancy before device DONE must prevent MES activation");
+                    recoveryInspectionLot = recoveryMarkingLot = oldLot;
+                }
+
+                await Send(topic, new { type = empty, arrivalId = suffix });
+                await Wait("line/state", j => Str(j, "lot") == (sentToMes ? newLot : oldLot) &&
+                    Str(j, "run") == "IDLE" && !j.GetProperty("runHold").GetBoolean());
+                if (!sentToMes)
+                    Assert(LogOccurrenceCount(dir, "\"kind\":\"lot-recipe-restored\"") == 1,
+                        "Devices must confirm the previous recipe before releasing the RUN hold");
+                Assert(R2CommandCount(dir, "MAIN_RUN") == 0, "Clearance and recipe recovery must not start the belt");
+            }, start: false);
+            await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+        }
+        finally
+        {
+            recoveryInspectionLot = recoveryMarkingLot = null;
+        }
+    }
+
+    Task SendApplied(string device, JsonElement request, string lot) => Send($"line/{device}/reply",
+        new { cmdId = Str(request, "cmdId"), status = "DONE", lotNo = lot, recipeId = 1, recipeVersion = 1 });
 }
 
 async Task VerifyLotStartRestart()
