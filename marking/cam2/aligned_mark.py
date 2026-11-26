@@ -137,7 +137,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     fresh_frame(camera, plotter)
                 expected_position = (target['work_mm'], up) if verify_before_approach else None
                 move_z(plotter, down, wco, before_send=interlock, expected_position=expected_position)
-                plotter.pause(.15)
+                plotter.pause(1.)
                 move_z(plotter, up, wco)
                 if plotter.simulated:
                     camera.add_ink(target['sticker_mm'])
