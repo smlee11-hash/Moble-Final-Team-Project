@@ -37,6 +37,7 @@ class R3Coordinator:
         self.last_frame_at: str | None = None
         self._last_frame_monotonic: float | None = None
         self._last_zone_frame_monotonic: float | None = None
+        self.latest_capture_zone: tuple[float, bool] | None = None
         self.on_final_event = on_final_event
         self.results_dir = resolve(cfg["output"]["results_dir"])
 
@@ -64,11 +65,13 @@ class R3Coordinator:
 
     def on_inspection_frame(self, result: InspectionResult, *, now: float | None = None,
                             complete: bool | None = None, retry: bool = False,
-                            capture_index: int | None = None) -> dict | None:
+                            capture_index: int | None = None, camera_track: int | None = None,
+                            input_gap: bool = False) -> dict | None:
         """CAM1 한 프레임의 검사 결과를 반영하고, 끝났다면 최종 이벤트를 반환한다."""
         mono = time.monotonic() if now is None else float(now)
         self.observe_frame(now=mono)
-        event = self.aggregator.add(result, complete=complete, retry=retry, capture_index=capture_index, capture_time=mono)
+        event = self.aggregator.add(result, complete=complete, retry=retry, capture_index=capture_index, capture_time=mono,
+                                    camera_track=camera_track, input_gap=input_gap)
         return self._publish_final(event) if event is not None else None
 
     def observe_frame(self, *, now: float) -> None:
@@ -85,11 +88,16 @@ class R3Coordinator:
     def reset_zone(self) -> None:
         self.zone_occupied = False
         self._last_zone_frame_monotonic = None
+        self.latest_capture_zone = None
 
     def zone_empty(self, *, now: float | None = None) -> bool:
         observed_at = self._last_zone_frame_monotonic
         if observed_at is None or self.zone_occupied or self.aggregator.active:
             return False
+        if self.latest_capture_zone is not None:
+            captured_at, occupied = self.latest_capture_zone
+            if occupied and captured_at >= observed_at:
+                return False
         now = time.monotonic() if now is None else now
         return now - observed_at <= self.stale_timeout_s
 

@@ -4,6 +4,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import csv
+import cv2
 import json
 import shutil
 import time
@@ -144,5 +145,38 @@ def test_camera_keeps_short_pass_and_saves_unread_code(app, tmp_path, monkeypatc
         assert len(list((tmp_path / "c").rglob("*_debug.png"))) == 1
         event_file, = (tmp_path / "r").glob("r3_pass_events_*.jsonl")
         assert json.loads(event_file.read_text(encoding="utf-8")) == audit["finalEvent"]
+    finally:
+        window.close()
+
+
+
+def test_camera_saves_centered_frame_used_in_final_result(app, tmp_path, monkeypatch):
+    from inspection.ui.test_app import TestWindow
+
+    cfg = with_overrides(load_config(CONFIG_DIR / "inspection.example.yaml"),
+                         output={"results_dir": str(tmp_path / "r"), "captures_dir": str(tmp_path / "c")})
+    centers = (550, 700, 860, 960, 1040, 1160, 1340)
+    images = [render_frame(15, {}, Conditions(center_px=(x, 600)))[0] for x in centers]
+    start = time.monotonic() - 0.5
+    def open_camera(source):
+        for index, image in enumerate(images):
+            source._store(Frame(image, start + index / 30, index))
+
+    monkeypatch.setattr(CameraSource, "open", open_camera)
+    window = TestWindow(cfg)
+    try:
+        window.show()
+        window.start()
+        assert _wait_until(lambda: 15 in window.records)
+        audit = window.r3.aggregator.last_audit
+        assert audit["finalEvent"]["verdict"] == "OK"
+        selected = [f["cameraFrame"] for f in audit["frames"] if f["selected"]]
+        expected = min(selected, key=lambda index: abs(960 - centers[index]))
+        assert expected != len(images) - 1
+        saved = window.records[15]["row"]["사진"]
+        picture = cv2.imdecode(np.fromfile(saved, np.uint8), cv2.IMREAD_COLOR)
+        assert np.array_equal(picture, images[expected])
+        with window.csv_path.open(encoding="utf-8-sig", newline="") as stream:
+            assert [row["판정"] for row in csv.DictReader(stream)] == ["OK"]
     finally:
         window.close()

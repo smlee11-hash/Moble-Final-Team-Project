@@ -10,6 +10,16 @@ from dataclasses import dataclass
 import numpy as np
 
 
+@dataclass(frozen=True)
+class CameraObservation:
+    """원본 수신 스레드에서 본 원판 외곽과 연속 추적 번호."""
+
+    centers: tuple[tuple[float, float], ...]
+    edge: bool
+    mm_per_px: float
+    track_id: int | None = None
+
+
 @dataclass
 class Frame:
     image: np.ndarray        # BGR
@@ -18,6 +28,8 @@ class Frame:
     truth: dict | None = None  # sim 만: 화면에 있는 원판의 정답. 판정 코드는 쓰지 않음(시험 전용)
     name: str = ""           # folder: 파일 이름
     sequence_gap: bool = False  # 순서대로 읽던 중 버퍼가 가득 차 중간 영상을 건너뜀
+    camera_observation: CameraObservation | None = None
+    capture_drops: int = 0
 
 
 class FrameSource(ABC):

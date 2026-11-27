@@ -16,7 +16,8 @@ import os
 import threading
 import time
 from collections import Counter, deque
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -27,11 +28,13 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QPushButton, QSlider,
                                QPlainTextEdit, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from ..core.align import overlay_shapes
+from ..core.align import overlay_shapes, sticker_fits
 from ..core.geometry import STATE_LABELS
 from ..core.pipeline import Inspector, debug_image
 from ..output.writer import imwrite
+from ..r3.audit import append_capture_log
 from ..r3.camera_run import CameraInspection
+from ..r3.pass_aggregator import MIN_PATTERN_SCORE, score_frame
 from ..r3.service import R3Coordinator
 from ..settings import CONFIG_DIR, config_path, load_config, resolve, update_values, with_overrides
 from ..sources.base import Frame
@@ -48,7 +51,8 @@ PASS_REASONS = {
     "LOW_FRAME_QUALITY": "판정 가능한 프레임 부족",
     "UNSTABLE_RESULT": "다이 판정 불일치",
     "OTHER_REVIEW_REQUIRED": "기타 불량 검토 필요",
-    "CAPTURE_TIMEOUT": "목표 장수 수집 전 이탈 또는 시간 초과",
+    "CAPTURE_TIMEOUT": "판정에 필요한 프레임 수집 부족",
+    "STICKER_CLIPPED": "스티커 전체가 촬영 범위에 들어오지 않음",
     "CAM1_STALE": "카메라 영상 수신 중단",
 }
 STABLE_N = 3
@@ -74,8 +78,7 @@ class Provider:
 class CameraProvider(Provider):
     def __init__(self, cfg, index):
         from ..sources.camera import CameraSource
-        self.src = CameraSource(cfg, index=index, pass_buffer=True)
-        self.ordered = False
+        self.src = CameraSource(cfg, index=index, pass_buffer=True, track_frames=True)
         self.name = f"카메라 {index}번"
 
     def open(self):
@@ -91,7 +94,7 @@ class CameraProvider(Provider):
             self.name += f" · 노출 적용 미확인 (요청 {a['exposure_requested']:g}, 읽은 값 {a['exposure_reported']:g})"
 
     def read(self):
-        return self.src.read(ordered=self.ordered)
+        return self.src.read(ordered=True)
 
     def close(self):
         self.src.close()
@@ -127,7 +130,7 @@ class JudgeWorker(QThread):
         super().__init__()
         self._lock = threading.Lock()
         self.cfg = cfg
-        self.inspector = Inspector(cfg)
+        self.inspector = Inspector(cfg, parallel_dies=True)
         self.provider: Provider | None = None
         self.paused = False
         self.judge = True
@@ -138,9 +141,11 @@ class JudgeWorker(QThread):
         self.last_res = None
 
     def set_cfg(self, cfg):
-        ins = Inspector(cfg)
+        ins = Inspector(cfg, parallel_dies=True)
         with self._lock:
             self.cfg, self.inspector = cfg, ins
+            if isinstance(self.provider, CameraProvider):
+                self.provider.src.set_measurement_scale(float(cfg["camera"]["mm_per_px"]))
 
     def set_provider(self, p: Provider | None):
         with self._lock:
@@ -268,6 +273,8 @@ class LiveView(QWidget):
 # ------------------------------------------------------------------ 메인 창
 
 class TestWindow(QMainWindow):
+    save_finished = Signal(object, object)
+
     SLIDERS = [  # (설정 키, 이름, 최소, 최대, 단계, 소수 자리, 설명)
         ("open_px", "잡음 제거 (px)", 1, 15, 1, 0, "크게 = 가장자리 번짐 무시 (정상을 불량으로 볼 때 올림). 너무 크면 작은 불량을 놓침"),
         ("min_defect_area_mm2", "최소 불량 넓이 (mm²)", 0.02, 0.60, 0.01, 2, "이보다 작은 차이는 불량 아님. 불량을 놓치면 내림"),
@@ -277,16 +284,23 @@ class TestWindow(QMainWindow):
     def __init__(self, cfg: dict, save_path: Path | None = None, *, cpp_pass: bool = False):
         super().__init__()
         self.cfg = cfg
-        self.save_path = Path(save_path) if save_path else CONFIG_DIR / "inspection.yaml"
+        self.save_path = config_path(save_path, for_write=True)
         engine_label = "C++" if cpp_pass else "Python"
         self.setWindowTitle(f"다이 검사 — 카메라 시험 프로그램 · 검사 순서 {engine_label}")
         self.resize(1700, 980)
         self.history = deque(maxlen=STABLE_N)
+        self._last_preview_number: int | None = None
         self.r3 = R3Coordinator(cfg, on_final_event=self._show_pass_event)
         self.camera_inspection = CameraInspection(cfg, self.r3, cpp_pass=cpp_pass)
         self.records: dict = {}          # 원판 번호 → 마지막 기록
         self.last_p = None
-        self._diagnostic_frames = {}
+        self._pass_images = {}
+        self._recent_images = deque(maxlen=max(3, self.r3.aggregator.min_consensus_frames))
+        self._save_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cam1-save")
+        self._save_slots = threading.BoundedSemaphore(16)
+        self._record_pending = {}
+        self._record_generation = 0
+        self.save_finished.connect(self._save_done, Qt.ConnectionType.QueuedConnection)
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -366,7 +380,7 @@ class TestWindow(QMainWindow):
         self.lbl_debug = QLabel()
         self.lbl_debug.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_debug.setMinimumHeight(150)
-        self.lbl_debug.setToolTip("왼쪽: 펴진 스티커 / 오른쪽: 다이별 차이 (빨강 = 잉크 빠짐, 파랑 = 잉크 추가)")
+        self.lbl_debug.setToolTip("왼쪽: 펴진 스티커 / 오른쪽: 다이별 검출 결함 (빨강 = 끊김·패드누락, 파랑 = 브리지)")
         l1.addWidget(self.lbl_debug)
         side.addWidget(g1)
 
@@ -533,8 +547,10 @@ class TestWindow(QMainWindow):
             QMessageBox.warning(self, "입력을 열 수 없음", str(e))
             return
         self.history.clear()
+        self._last_preview_number = None
         self.camera_inspection.reset_source()
-        self._diagnostic_frames.clear()
+        self._pass_images.clear()
+        self._recent_images.clear()
         self.worker.set_provider(p)
         self.lbl_src.setText(p.name)
         self.btn_start.setText("다시 시작")
@@ -616,36 +632,64 @@ class TestWindow(QMainWindow):
 
     def _observe_pass(self, p):
         agg = self.r3.aggregator
-        seen, _ = agg.progress
-        if not agg.active:
-            self._diagnostic_frames.clear()
+        previous_id = agg.inspection_id
+        if previous_id is None:
+            self._pass_images.clear()
+        self._recent_images.append(p)
         event = self.camera_inspection.on_frame(p["frame"], auto=self.chk_entry_auto.isChecked(), inspected=p["res"],
                                                 mm_per_px=p["mpp"])
-        completed_frames = agg.last_audit["frames"] if event is not None else ()
-        if agg.progress[0] > seen or (completed_frames and completed_frames[-1]["cameraFrame"] == p["frame"].index):
-            self._diagnostic_frames["last"] = p
-            if not p["res"].ok:
-                self._diagnostic_frames["fiducial"] = p
-            elif p["res"].disc_no is None:
-                self._diagnostic_frames["number"] = p
+        if agg.active and agg.inspection_id != previous_id:
+            if event is not None:
+                self._save_pass_image(event)
+                event = None
+            self._pass_images = {sample["frame"].index: sample for sample in self._recent_images}
+        elif agg.last_capture_index == p["frame"].index:
+            self._pass_images[p["frame"].index] = p
+            if len(self._pass_images) > self.camera_inspection.max_frames + self._recent_images.maxlen:
+                self._pass_images.pop(next(iter(self._pass_images)))
         if event is not None:
             self._save_pass_image(event)
         self._update_pass_status()
 
+    @staticmethod
+    def _complete_sticker(sample):
+        result = sample["res"]
+        return (result is not None and result.ok and result.fiducial is not None
+                and sticker_fits(result.fiducial, sample["frame"].image.shape))
+
+    @staticmethod
+    def _distance_to_center(sample):
+        x, y = sample["res"].fiducial.center
+        h, w = sample["frame"].image.shape[:2]
+        return (x - w / 2) ** 2 + (y - h / 2) ** 2
+
     def _save_pass_image(self, event):
-        reason = event.get("reason")
-        if reason is None or not self._diagnostic_frames:
+        audit = self.r3.aggregator.last_audit
+        if audit is None or audit["inspectionId"] != event["inspectionId"]:
             return
-        preferred = {
-            "NO_FIDUCIAL": "fiducial", "LOW_FRAME_QUALITY": "fiducial",
-            "NO_DISC_ID": "number", "UNSTABLE_DISC_ID": "number",
-        }.get(reason, "last")
-        sample = self._diagnostic_frames.get(preferred, self._diagnostic_frames["last"])
-        folder = self._dir("captures_dir") / "카메라검출" / f"{datetime.now():%Y-%m-%d}"
-        stem = f"{event['inspectionId']}_frame{sample['frame'].index}"
-        imwrite(folder / f"{stem}.png", sample["frame"].image)
-        if sample["debug"] is not None:
-            imwrite(folder / f"{stem}_debug.png", sample["debug"])
+        available = {sample["frame"].index: sample for sample in self._recent_images} | self._pass_images
+        samples = [(frame, available[frame["cameraFrame"]]) for frame in audit["frames"]
+                   if frame["cameraFrame"] in available]
+        usable = [(frame, sample) for frame, sample in samples if self._complete_sticker(sample)
+                  and frame["quality"]["score"] >= audit["frameSummary"]["minQuality"]
+                  and frame["quality"]["pattern"] >= MIN_PATTERN_SCORE]
+        if event["type"] == "INSPECTED":
+            candidates = [sample for frame, sample in usable if frame["selected"] and frame["discNo"] == event["discNo"]
+                          and isinstance(sample["provider"], CameraProvider)]
+            if candidates and self.chk_auto.isChecked():
+                states = {defect["die"]: defect["type"] for defect in event["defects"]}
+                agreeing = [sample for sample in candidates
+                            if all(die.state == states.get(f"D{die.id}", "OK") for die in sample["res"].dies)]
+                self._record_sample(min(agreeing or candidates, key=self._distance_to_center), event=event)
+        elif samples:
+            sample = min((sample for _, sample in usable), key=self._distance_to_center) if usable else samples[-1][1]
+            folder = self._dir("captures_dir") / "카메라검출" / f"{datetime.now():%Y-%m-%d}" / "보류"
+            observed = {frame["discNo"] for frame in audit["frames"] if frame["discNo"] is not None}
+            number = event["discNo"] if event["discNo"] is not None else next(iter(observed)) if len(observed) == 1 else None
+            prefix = f"{number:02d}번_" if number is not None else ""
+            stem = f"{prefix}{event['inspectionId']}_frame{sample['frame'].index}"
+            self._enqueue_save(self._write_capture, folder / f"{stem}.png", sample["frame"].image,
+                               sample["debug"] if usable else None)
 
     def _check_pass_timeout(self, provider, now):
         if provider is not self.worker.provider or self.worker.paused or not self.chk_judge.isChecked():
@@ -682,10 +726,15 @@ class TestWindow(QMainWindow):
         try:
             self._display_result(p)
             provider = p["provider"]
-            if isinstance(provider, CameraProvider):
-                provider.ordered = self.r3.aggregator.active or self.camera_inspection.handled
+            if isinstance(provider, CameraProvider) and provider is self.worker.provider:
+                self._save_capture_log(provider)
         finally:
             self.worker.result_observed.set()
+
+    def _save_capture_log(self, provider):
+        records = provider.src.drain_capture_log()
+        if records:
+            self._enqueue_save(append_capture_log, self.r3.results_dir, self.r3.aggregator.session_id, records)
 
     def _display_result(self, p):
         if p["provider"] is not self.worker.provider:
@@ -699,9 +748,11 @@ class TestWindow(QMainWindow):
             self.lbl_big.setText("판정 꺼짐")
             return
         self._observe_pass(p)
-        if not res.ok:
+        if not self._complete_sticker(p) or score_frame(res).pattern < MIN_PATTERN_SCORE:
             self.history.append(None)
-            self.lbl_big.setText("기준 마크를 못 찾음")
+            self._last_preview_number = None
+            self.lbl_big.setText("스티커 범위 또는 정렬 확인 필요" if res.ok else "기준 마크를 못 찾음")
+            self.lbl_debug.clear()
             self.lbl_big.setStyleSheet(f"background:{ORANGE.name()};color:white;border-radius:6px;")
             for d, c in self.cells.items():
                 c.setText(f"D{d}\n–")
@@ -727,40 +778,104 @@ class TestWindow(QMainWindow):
             pm = _np_to_qimage(p["debug"])
             from PySide6.QtGui import QPixmap
             self.lbl_debug.setPixmap(QPixmap.fromImage(pm).scaledToWidth(440, Qt.TransformationMode.SmoothTransformation))
-        if stable and self.chk_auto.isChecked() and res.disc_no is not None:
-            if self.records.get(res.disc_no, {}).get("key") != key:
-                self.record()
+        if stable and res.disc_no is not None:
+            if isinstance(p["provider"], CameraProvider):
+                if self._last_preview_number != res.disc_no:
+                    self._save_preview_number(p)
+            elif self.chk_auto.isChecked() and self.records.get(res.disc_no, {}).get("key") != key:
+                if self._record_pending.get(res.disc_no) != key:
+                    self.record()
+
+    def _save_preview_number(self, p):
+        frame = p["frame"]
+        observation = frame.camera_observation
+        number = p["res"].disc_no
+        captured_at = datetime.now().astimezone() - timedelta(seconds=max(0.0, time.monotonic() - frame.t))
+        record = {"type": "CAM1_NUMBER_SEEN", "cameraFrame": frame.index, "discNo": number,
+                  "trackId": observation.track_id if observation is not None else None,
+                  "droppedFrames": frame.capture_drops, "capturedAt": captured_at.isoformat(timespec="milliseconds")}
+        if self._enqueue_save(append_capture_log, self.r3.results_dir, self.r3.aggregator.session_id, [record]):
+            self._last_preview_number = number
 
     def record(self):
-        p = self.last_p
-        if not p or p["res"] is None or not p["res"].ok:
-            return self.statusBar().showMessage("기록할 판정 결과가 없습니다", 3000)
+        if self.last_p is None or not self._complete_sticker(self.last_p):
+            return self.statusBar().showMessage("스티커 전체가 보이는 판정 사진이 필요합니다", 3000)
+        self._record_sample(self.last_p)
+
+    def _record_sample(self, p, *, event=None):
         res = p["res"]
-        key = (res.disc_no, tuple(d.state for d in res.dies))
+        if event is None:
+            number, verdict = res.disc_no, _frame_verdict(res)
+            states = {f"D{die.id}": die.state for die in res.dies}
+        else:
+            number, verdict = event["discNo"], event["verdict"]
+            states = dict.fromkeys(("D1", "D2", "D3", "D4"), "OK")
+            states.update((defect["die"], defect["type"]) for defect in event["defects"])
+        key = (number, tuple(states.values()))
         stamp = datetime.now()
         img_dir = self._dir("captures_dir") / "카메라검출" / f"{stamp:%Y-%m-%d}"
-        name = f"{stamp:%H%M%S}_{res.disc_no if res.disc_no is not None else 'xx'}"
-        imwrite(img_dir / f"{name}.png", p["frame"].image)
-        if p.get("debug") is not None:
-            imwrite(img_dir / f"{name}_debug.png", p["debug"])
+        name = f"{stamp:%H%M%S}_{number if number is not None else 'xx'}"
+        if event is not None:
+            name += f"_{event['inspectionId']}"
         j = self.cfg["judge"]
         row = {
-            "시각": stamp.isoformat(timespec="seconds"), "원판": res.disc_no if res.disc_no is not None else "",
-            "판정": _frame_verdict(res),
-            **{f"D{d.id}": d.label for d in res.dies},
+            "시각": stamp.isoformat(timespec="seconds"), "원판": number if number is not None else "",
+            "판정": verdict,
+            **{die: STATE_LABELS[state] for die, state in states.items()},
             "각도": round(res.fiducial.angle_deg, 2), "잰_mm_per_px": round(res.mm_per_px_measured, 5),
             "설정_mm_per_px": self.cfg["camera"]["mm_per_px"], "open_px": j["open_px"],
             "min_defect_area_mm2": j["min_defect_area_mm2"], "diff_threshold": j["diff_threshold"],
             "사진": str(img_dir / f"{name}.png"),
         }
-        self._append_csv(row)
-        self.records[res.disc_no] = {"key": key, "row": row}
-        self._refresh_table()
-        no = f"{res.disc_no:02d}번" if res.disc_no is not None else "번호 미인식"
-        self.statusBar().showMessage(f"기록: {no} {VERDICT_LABELS[row['판정']]}", 3000)
+        csv_path = self._dir("results_dir") / f"카메라검출_{stamp:%Y%m%d}.csv"
+        generation = self._record_generation
 
-    def _append_csv(self, row):
-        p = self._dir("results_dir") / f"카메라검출_{datetime.now():%Y%m%d}.csv"
+        def finished(error):
+            if generation != self._record_generation:
+                return
+            if self._record_pending.get(number) == key:
+                self._record_pending.pop(number, None)
+            if error is None:
+                self.csv_path = csv_path
+                self.records[number] = {"key": key, "row": row}
+                self._refresh_table()
+                no = f"{number:02d}번" if number is not None else "번호 미인식"
+                self.statusBar().showMessage(f"기록: {no} {VERDICT_LABELS[row['판정']]}", 3000)
+
+        picture = p.get("debug") if event is None else debug_image(res, final_states=states)
+        if self._enqueue_save(self._write_record, csv_path, row, p["frame"].image, picture, done=finished):
+            self._record_pending[number] = key
+
+    def _enqueue_save(self, save, *args, done=None) -> bool:
+        if not self._save_slots.acquire(blocking=False):
+            self.statusBar().showMessage("사진 저장 대기열이 가득 찼습니다", 5000)
+            return False
+        future = self._save_pool.submit(save, *args)
+
+        def finished(job):
+            self._save_slots.release()
+            error = job.exception()
+            self.save_finished.emit(done, error)
+
+        future.add_done_callback(finished)
+        return True
+
+    def _save_done(self, done, error):
+        if done is not None:
+            done(error)
+        if error is not None:
+            self.statusBar().showMessage(f"사진 기록 실패: {error}", 5000)
+
+    @staticmethod
+    def _write_capture(path, image, debug):
+        if not imwrite(path, image):
+            raise OSError(f"원본 저장 실패: {path.name}")
+        if debug is not None and not imwrite(path.with_name(f"{path.stem}_debug.png"), debug):
+            raise OSError(f"차이 이미지 저장 실패: {path.name}")
+
+    @classmethod
+    def _write_record(cls, p, row, image, debug):
+        cls._write_capture(Path(row["사진"]), image, debug)
         cols = ["시각", "원판", "판정", "D1", "D2", "D3", "D4", "각도",
                 "잰_mm_per_px", "설정_mm_per_px", "open_px", "min_defect_area_mm2", "diff_threshold", "사진"]
         new = not p.exists()
@@ -769,7 +884,6 @@ class TestWindow(QMainWindow):
             if new:
                 w.writeheader()
             w.writerow(row)
-        self.csv_path = p
 
     def _refresh_table(self):
         self.table.setRowCount(0)
@@ -792,6 +906,8 @@ class TestWindow(QMainWindow):
         self.lbl_record_count.setText(summary + (f" · 검토 {review_count}" if review_count else ""))
 
     def clear_records(self):
+        self._record_generation += 1
+        self._record_pending.clear()
         self.records.clear()
         self._refresh_table()
 
@@ -865,6 +981,9 @@ class TestWindow(QMainWindow):
     def closeEvent(self, e):
         self.worker.stop()
         self.worker.wait(3000)
+        if isinstance(self.worker.provider, CameraProvider):
+            self._save_capture_log(self.worker.provider)
+        self._save_pool.shutdown(wait=True)
         super().closeEvent(e)
 
 

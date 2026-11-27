@@ -6,6 +6,8 @@ sim / camera / folder 어떤 입력이든 이 함수 하나로 판정한다.
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from dataclasses import dataclass, field
 
 import cv2
@@ -16,6 +18,9 @@ from .align import Rectified, mm_to_image_affine
 from .disc_id import DiscIdResult, ink_levels, read_disc_id
 from .fiducials import FiducialMatch, find_fiducials, to_gray
 from .judge import DieResult, Reference, judge_die
+
+
+_DIE_WORKERS = ThreadPoolExecutor(max_workers=len(G.DIE_CENTERS), thread_name_prefix="cam1-die")
 
 
 @dataclass
@@ -34,8 +39,9 @@ class InspectionResult:
 
 
 class Inspector:
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, *, parallel_dies: bool = False):
         self.cfg = cfg
+        self.parallel_dies = parallel_dies
         self.ppm = float(cfg["rectify"]["px_per_mm"])
         self.ref = Reference(cfg, self.ppm)
 
@@ -67,13 +73,12 @@ class Inspector:
 
         belt_dir = rect.image_dir_in_rect(self.cfg["camera"].get("belt_direction_deg", 0))
         margin = self.cfg["judge"]["shift_search_px"]
-        dies, dbg = [], {}
-        for d, (x, y) in G.DIE_CENTERS.items():
-            crop = rect.crop_mm(x, y, G.DIE_MM, margin)
-            res, dd = judge_die(d, crop, self.ref, self.cfg, belt_dir)
-            dies.append(res)
-            if keep_debug:
-                dbg[d] = dd
+        crops = [rect.crop_mm(x, y, G.DIE_MM, margin) for x, y in G.DIE_CENTERS.values()]
+        judge = partial(judge_die, ref=self.ref, cfg=self.cfg, belt_dir_rect=belt_dir, keep_defect_regions=keep_debug)
+        run = _DIE_WORKERS.map if self.parallel_dies else map
+        results = list(run(judge, G.DIE_CENTERS, crops))
+        dies = [result for result, _ in results]
+        dbg = {result.id: detail for result, detail in results} if keep_debug else {}
         # 점 코드 띠(x 약 -1 ~ 5.6 mm)는 D4(x -5.25)와 D3(x +5.25) 아래 → 두 다이의 어긋남을 x 위치로 섞어서 씀
         d3, d4 = dies[2], dies[3]
         w = (G.ID_BIT_X0 + 2.5 * G.ID_BIT_PITCH + G.DIE_HALF_PITCH) / (2 * G.DIE_HALF_PITCH)
@@ -91,21 +96,22 @@ class Inspector:
         return out
 
 
-def debug_image(res: InspectionResult) -> np.ndarray | None:
-    """펴진 스티커 + 다이별 차이(빨강 = 잉크 빠짐, 파랑 = 잉크 추가) 한 장."""
+def debug_image(res: InspectionResult, *, final_states: dict[str, str] | None = None) -> np.ndarray | None:
+    """펴진 스티커와 검출된 결함 위치를 표시한다. 확정 사진은 최종 판정을 따른다."""
     if not res.debug:
         return None
     rect = cv2.cvtColor(res.debug["rectified"], cv2.COLOR_GRAY2BGR)
     tiles = []
     for d in (1, 2, 3, 4):
         dd = res.debug["dies"][d]
-        diff = dd["diff"]
         base = np.clip(255 - dd["aligned_ink"] * 200, 0, 255).astype(np.uint8)
         t = cv2.cvtColor(base, cv2.COLOR_GRAY2BGR)
-        t[diff < -0.4] = (40, 40, 230)
-        t[diff > 0.4] = (230, 120, 30)
         dr = res.dies[d - 1]
-        cv2.putText(t, f"D{d} {dr.state} c={dr.correlation:.2f}", (3, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
+        state = dr.state if final_states is None else final_states[f"D{d}"]
+        for kind, region in dd["defect_regions"].items():
+            if final_states is None or kind == state:
+                t[region] = (230, 120, 30) if kind == "BRIDGE" else (40, 40, 230)
+        cv2.putText(t, f"D{d} {state} c={dr.correlation:.2f}", (3, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
         tiles.append(t)
     grid = np.vstack([np.hstack(tiles[:2]), np.hstack([tiles[3], tiles[2]])])  # D1 D2 / D4 D3
     h = rect.shape[0]

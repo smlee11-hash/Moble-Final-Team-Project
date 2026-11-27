@@ -97,7 +97,7 @@ class Reference:
                 r = cv2.filter2D(r, -1, ker / max(ker.sum(), 1e-6), borderType=cv2.BORDER_REPLICATE)
             if sigma > 0:
                 r = cv2.GaussianBlur(r, (0, 0), sigma)
-            self._cache[key] = r
+            return self._cache.setdefault(key, r)
         return self._cache[key]
 
 
@@ -182,7 +182,7 @@ def _bridges_nets(blob: np.ndarray, ref: Reference, observed_ink: np.ndarray) ->
 
 
 def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
-              belt_dir_rect: tuple[float, float] = (1.0, 0.0)) -> tuple[DieResult, dict]:
+              belt_dir_rect: tuple[float, float] = (1.0, 0.0), *, keep_defect_regions: bool = False) -> tuple[DieResult, dict]:
     """crop: 다이 + 사방 shift_search_px 여유 (회색조). 반환: (판정, 디버그용 영상들)"""
     j = cfg["judge"]
     n, m = ref.n, j["shift_search_px"]
@@ -232,6 +232,9 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
         missing_pad_area |= pad
         defects.append(Defect("MISSING_PAD", len(xs) / ref.ppm ** 2,
                               (cx_mm + (xs.mean() - n / 2) / ref.ppm, cy_mm + (n / 2 - ys.mean()) / ref.ppm)))
+    defect_regions: dict[str, np.ndarray] = {}
+    if keep_defect_regions and defects:
+        defect_regions["MISSING_PAD"] = missing_pad_area & absent_ink
     for polarity, mask in (("missing", diff < -th), ("extra", diff > th)):
         mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, kernel)
         cnt, lab, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
@@ -248,6 +251,12 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
                     continue
             else:
                 kind = "BRIDGE" if _bridges_nets(blob, ref, observed_ink) else "OTHER"
+            if keep_defect_regions and kind in ("OPEN", "BRIDGE"):
+                region = blob & ~missing_pad_area if kind == "OPEN" else blob
+                if kind in defect_regions:
+                    defect_regions[kind] |= region
+                else:
+                    defect_regions[kind] = region
             u, v = cents[k]
             defects.append(Defect(kind, area / ref.ppm ** 2,
                                   (cx_mm + (u - n / 2) / ref.ppm, cy_mm + (n / 2 - v) / ref.ppm)))
@@ -259,4 +268,6 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
         state = next((d.kind for d in defects if d.kind != "OTHER"), "OTHER" if defects else "OK")
     result = DieResult(die_id, state, G.STATE_LABELS[state], float(corr), float(sum(d.area_mm2 for d in defects)),
                        (cx_mm, cy_mm), defects, sigma, motion, (sx - m, sy - m))
-    return result, {"aligned_ink": ink, "reference": r, "diff": diff}
+    if state == "OTHER":
+        defect_regions.clear()
+    return result, {"aligned_ink": ink, "reference": r, "diff": diff, "defect_regions": defect_regions}

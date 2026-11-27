@@ -20,6 +20,9 @@ import numpy as np
 from ..core.pipeline import InspectionResult
 
 
+MIN_PATTERN_SCORE = 0.55
+
+
 @dataclass(frozen=True)
 class FrameQuality:
     """한 검사 프레임을 최종 투표에 얼마나 신뢰할지 나타내는 점수."""
@@ -47,7 +50,8 @@ def score_frame(result: InspectionResult, id_threshold: float = 0.6) -> FrameQua
     결과 중 반사·흔들림·번호 애매함이 적은 프레임을 고르는 용도다.
     """
     if not result.ok:
-        return FrameQuality(0.0, 0.0, 0.0, 0.0, ("NO_FIDUCIAL",))
+        reason = "STICKER_CLIPPED" if result.reason == "STICKER_CLIPPED" else "NO_FIDUCIAL"
+        return FrameQuality(0.0, 0.0, 0.0, 0.0, (reason,))
 
     warnings: list[str] = []
     fid = getattr(result, "fiducial", None)
@@ -59,7 +63,7 @@ def score_frame(result: InspectionResult, id_threshold: float = 0.6) -> FrameQua
 
     correlations = [float(getattr(d, "correlation", 1.0)) for d in getattr(result, "dies", [])]
     pattern_score = float(np.clip(np.mean(correlations) if correlations else 0.0, 0.0, 1.0))
-    if pattern_score < 0.55:
+    if pattern_score < MIN_PATTERN_SCORE:
         warnings.append("PATTERN_WEAK")
 
     disc = getattr(result, "disc_id", None)
@@ -91,6 +95,8 @@ class _Candidate:
     number: int
     capture_index: int | None
     capture_time: float | None
+    camera_track: int | None
+    input_gap: bool
 
 
 @dataclass
@@ -100,6 +106,7 @@ class _Pass:
     trigger: dict
     frames_seen: int = 0
     candidates: list[_Candidate] = field(default_factory=list)
+    discarded_camera_frames: list[int] = field(default_factory=list)
 
 
 class PassAggregator:
@@ -135,6 +142,10 @@ class PassAggregator:
         return (self._active.frames_seen, self.frames_per_pass) if self._active else (0, self.frames_per_pass)
 
     @property
+    def last_capture_index(self) -> int | None:
+        return self._active.candidates[-1].capture_index if self._active and self._active.candidates else None
+
+    @property
     def inspection_id(self) -> str | None:
         return self._active.inspection_id if self._active else None
 
@@ -157,13 +168,15 @@ class PassAggregator:
         return {"inspectionId": inspection_id, "sessionId": self.session_id, "passSeq": self.last_pass_seq}
 
     def add(self, result: InspectionResult, *, complete: bool | None = None, retry: bool = False,
-            capture_index: int | None = None, capture_time: float | None = None) -> dict | None:
+            capture_index: int | None = None, capture_time: float | None = None,
+            camera_track: int | None = None, input_gap: bool = False) -> dict | None:
         """검사 프레임을 모아 수집이 끝나면 최종 이벤트를 반환한다."""
         if self._active is None:
             return None
         self._active.frames_seen += 1
         quality = score_frame(result, self.id_threshold)
-        self._active.candidates.append(_Candidate(result, quality, self._active.frames_seen, capture_index, capture_time))
+        self._active.candidates.append(_Candidate(result, quality, self._active.frames_seen, capture_index, capture_time,
+                                                  camera_track, input_gap))
         if complete is None:
             complete = self._active.frames_seen >= self.frames_per_pass
         if complete:
@@ -173,6 +186,15 @@ class PassAggregator:
             if event["type"] == "INSPECTED":
                 return self._finish(self._active, selected, event)
         return None
+
+    def restart_capture(self) -> None:
+        """회차는 유지하고 단절 전 영상은 판정에서 제외한다."""
+        current = self._active
+        if current is None:
+            raise RuntimeError("다시 수집할 검사 건이 없습니다")
+        current.discarded_camera_frames.extend(c.capture_index for c in current.candidates if c.capture_index is not None)
+        current.candidates.clear()
+        current.frames_seen = 0
 
     def finalize(self, *, failure_reason: str | None = None) -> dict:
         """현재 원판을 확정한다. 합의가 부족하면 안전하게 UNKNOWN으로 끝낸다."""
@@ -202,9 +224,13 @@ class PassAggregator:
         usable = sorted((c for c in fiducial_ok if c.quality.score >= self.min_frame_quality),
                         key=lambda c: c.quality.score, reverse=True)
         selected = usable[:self.max_selected_frames]
-        if not fiducial_ok:
-            return [], self._event(current, reason="NO_FIDUCIAL")
         if len(selected) < self.min_consensus_frames:
+            clipped_numbers = [c.result.disc_no for c in current.candidates if c.result.reason == "STICKER_CLIPPED"]
+            number, _ = _majority(clipped_numbers, self.min_consensus_frames)
+            if number is not None:
+                return selected, self._event(current, reason="STICKER_CLIPPED", disc_no=number)
+            if not fiducial_ok:
+                return selected, self._event(current, reason="NO_FIDUCIAL")
             return selected, self._event(current, reason="LOW_FRAME_QUALITY")
 
         numbers = [c.result.disc_no for c in usable if c.result.disc_no is not None]
@@ -265,6 +291,8 @@ class PassAggregator:
                 {
                     "frame": c.number,
                     "cameraFrame": c.capture_index,
+                    "cameraTrackId": c.camera_track,
+                    "inputGap": c.input_gap,
                     "captureOffsetMs": (round(1000 * (c.capture_time - first_time), 1)
                                         if first_time is not None and c.capture_time is not None else None),
                     "selected": c.number in selected_numbers,
@@ -277,6 +305,8 @@ class PassAggregator:
             ],
             "finalEvent": event,
         }
+        if current.discarded_camera_frames:
+            self.last_audit["discardedCameraFrames"] = current.discarded_camera_frames
         return event
 
 

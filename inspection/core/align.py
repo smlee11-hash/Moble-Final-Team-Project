@@ -23,6 +23,14 @@ def project_mm(M_mm2img: np.ndarray, pts_mm) -> np.ndarray:
     return p @ M_mm2img[:, :2].T + M_mm2img[:, 2]
 
 
+def sticker_fits(match: FiducialMatch, shape: tuple[int, ...]) -> bool:
+    """실물 스티커의 네 모서리가 원본 영상 안에 있는지 확인한다."""
+    half = G.STICKER_MM / 2
+    corners = project_mm(mm_to_image_affine(match), [(-half, half), (half, half), (half, -half), (-half, -half)])
+    height, width = shape[:2]
+    return all(0 <= x <= width - 1 and 0 <= y <= height - 1 for x, y in corners)
+
+
 def overlay_shapes(m: FiducialMatch) -> dict:
     """화면 표시용: 스티커 테두리와 다이 4칸의 꼭짓점 (영상 px)"""
     M = mm_to_image_affine(m)
