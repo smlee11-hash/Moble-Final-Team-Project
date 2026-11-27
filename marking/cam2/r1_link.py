@@ -14,7 +14,7 @@ from aligned_mark import mark_detected
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
-from r5.preview import PreviewDetector
+from r5.preview import PreviewDetector, detect_preview
 from r5.vision import pose_drift_mm
 from r5.workflow import stable_capture
 
@@ -365,10 +365,31 @@ class R1Link:
         elif not self.available():
             reason = 'PLOTTER_NOT_READY'
         else:
-            # DOT is the station's existing pen-down / pen-up marking mode.
-            self.applied_recipe = identity
-            return {'cmdId': cmd_id, 'status': 'DONE', **identity}
+            reason = self.recipe_zone_error()
+            if reason is None:
+                # DOT is the station's existing pen-down / pen-up marking mode.
+                self.applied_recipe = identity
+                return {'cmdId': cmd_id, 'status': 'DONE', **identity}
         return {'cmdId': cmd_id, 'status': 'ERR', 'reason': reason}
+
+    def recipe_zone_error(self):
+        # MQTT commands are drained before observe() handles pending camera results.
+        frame, stamp = self.camera_frame()
+        if frame is None:
+            return 'ZONE_UNCONFIRMED'
+        try:
+            if detect_preview(frame) is not None:
+                return 'ZONE_BUSY'
+        except Exception:
+            return 'ZONE_UNCONFIRMED'
+
+        latest = self.detector.latest() if self.detector else None
+        now = time.monotonic()
+        if latest and now - latest[0] <= .65 and latest[1] is not None:
+            return 'ZONE_BUSY'
+        if now - stamp > .65 or self.camera_frame()[0] is None:
+            return 'ZONE_UNCONFIRMED'
+        return None
 
     def check_stop(self, body):
         arrival = self.arrival

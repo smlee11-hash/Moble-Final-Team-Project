@@ -5,6 +5,7 @@ import socket
 import subprocess
 import time
 import uuid
+from unittest.mock import patch
 
 from paho.mqtt import client as mqtt
 
@@ -96,7 +97,20 @@ def run(app, folder, broker):
                status='ERR', reason='CMD_ID_CONFLICT')
         expect(send('STATE?', 'rejected-recipe'), **identity)
         assert not window.plotter.commands and not any(item.get('type') == 'AUX_AT_MARK' for item in received)
-        window.virtual_wafer.click()
+        with patch.object(window.r1, 'observe'):
+            window.virtual_wafer.click()
+            shown_at = time.monotonic()
+            wait(lambda: window.camera.snapshot(False)[1] > shown_at + .15, 'Occupied camera frame')
+            frame, stamp = window.camera.snapshot(False)
+            window.r1.detector.submit(frame, stamp)
+            wait(lambda: (latest := window.r1.detector.latest()) and latest[0] == stamp and latest[1] is not None,
+                 'Occupied result pending')
+            assert window.r1.arrival is None
+            expect(send('APPLY_RECIPE', 'occupied-before-observe',
+                        **{**recipe, 'lotNo': 'L-OTHER', 'recipeVersion': 2}),
+                   status='ERR', reason='ZONE_BUSY')
+            expect(send('STATE?', 'occupied-recipe-unchanged'), **identity)
+            assert not window.plotter.commands
         wait(lambda: any(item.get('type') == 'AUX_AT_MARK' for item in received), 'Arrival observed')
         arrival = next(item['arrivalId'] for item in received if item.get('type') == 'AUX_AT_MARK')
         expect(send('APPLY_RECIPE', 'occupied', **{**recipe, 'lotNo': 'L-OTHER'}),
