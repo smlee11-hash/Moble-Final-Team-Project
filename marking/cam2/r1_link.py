@@ -14,7 +14,7 @@ from aligned_mark import mark_detected
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
-from r5.preview import PreviewDetector
+from r5.preview import PreviewDetector, detect_preview
 from r5.vision import pose_drift_mm
 from r5.workflow import stable_capture
 
@@ -92,6 +92,9 @@ class R1Link:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R1-mark')
         self.task = self.arrival = self.last_position = None
         self.last_poll = self.last_submit = self.last_detection = self.last_false = 0.
+        self.recipe_connection = None
+        self.applied_recipe = dict(lotNo=None, recipeId=None, recipeVersion=None)
+        self.recipe_replies = {}
 
     @property
     def armed(self):
@@ -120,6 +123,10 @@ class R1Link:
             self.db = self.client = None
             db.close()
             raise
+        if self.recipe_connection != key:
+            self.recipe_connection = key
+            self.applied_recipe = dict(lotNo=None, recipeId=None, recipeVersion=None)
+            self.recipe_replies.clear()
         self.show_state(f'MQTT 연결 중 · {host}:{port}')
 
     def on_connect(self, client, _userdata, _flags, reason, _properties):
@@ -311,6 +318,7 @@ class R1Link:
             idle_parked = bool(healthy and not active and self.last_position
                                and time.monotonic() - self.last_poll <= 2.5)
             self.publish(REPLY, {'cmdId': cmd_id, 'healthy': healthy, 'ready': idle_parked,
+                                 **self.applied_recipe,
                                  'acceptsMark': idle_parked and not (self.task and self.task[0] == 'check') and
                                  bool(self.arrival and self.arrival.stop_pose is not None
                                                                     and time.monotonic() <= self.arrival.stop_until),
@@ -322,6 +330,66 @@ class R1Link:
             self.check_stop(body)
         elif action == 'MARK':
             self.accept_mark(body)
+        elif action == 'APPLY_RECIPE':
+            self.handle_recipe(cmd_id, body)
+
+    def handle_recipe(self, cmd_id, body):
+        try:
+            signature = json.dumps(body, sort_keys=True, allow_nan=False)
+        except (ValueError, RecursionError):
+            self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ERR', 'reason': 'INVALID_RECIPE'})
+            return
+        previous = self.recipe_replies.get(cmd_id)
+        if previous is None:
+            reply = self.apply_recipe(cmd_id, body)
+            self.recipe_replies[cmd_id] = (signature, reply)
+        elif signature == previous[0]:
+            reply = previous[1]
+        else:
+            reply = {'cmdId': cmd_id, 'status': 'ERR', 'reason': 'CMD_ID_CONFLICT'}
+        self.publish(REPLY, reply)
+        detail = reply.get('reason') or reply['lotNo']
+        self.log(f"응답 · APPLY_RECIPE {reply['status']} · {cmd_id} · {detail}")
+
+    def apply_recipe(self, cmd_id, body):
+        identity = {key: body.get(key) for key in ('lotNo', 'recipeId', 'recipeVersion')}
+        params = body.get('params')
+        if (not valid_id(identity['lotNo']) or
+                any(type(identity[key]) is not int or not 0 < identity[key] <= 2_147_483_647
+                    for key in ('recipeId', 'recipeVersion')) or not isinstance(params, dict)):
+            reason = 'INVALID_RECIPE'
+        elif params.get('marking') != 'DOT':
+            reason = 'UNSUPPORTED_MARKING'
+        elif self.arrival is not None or (self.task and self.task[0] in ('check', 'mark')):
+            reason = 'ZONE_BUSY'
+        elif not self.available():
+            reason = 'PLOTTER_NOT_READY'
+        else:
+            reason = self.recipe_zone_error()
+            if reason is None:
+                # DOT is the station's existing pen-down / pen-up marking mode.
+                self.applied_recipe = identity
+                return {'cmdId': cmd_id, 'status': 'DONE', **identity}
+        return {'cmdId': cmd_id, 'status': 'ERR', 'reason': reason}
+
+    def recipe_zone_error(self):
+        # MQTT commands are drained before observe() handles pending camera results.
+        frame, stamp = self.camera_frame()
+        if frame is None:
+            return 'ZONE_UNCONFIRMED'
+        try:
+            if detect_preview(frame) is not None:
+                return 'ZONE_BUSY'
+        except Exception:
+            return 'ZONE_UNCONFIRMED'
+
+        latest = self.detector.latest() if self.detector else None
+        now = time.monotonic()
+        if latest and now - latest[0] <= .65 and latest[1] is not None:
+            return 'ZONE_BUSY'
+        if now - stamp > .65 or self.camera_frame()[0] is None:
+            return 'ZONE_UNCONFIRMED'
+        return None
 
     def check_stop(self, body):
         arrival = self.arrival

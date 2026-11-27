@@ -5,6 +5,7 @@ import socket
 import subprocess
 import time
 import uuid
+from unittest.mock import patch
 
 from paho.mqtt import client as mqtt
 
@@ -79,13 +80,41 @@ def run(app, folder, broker):
         window.mqtt_port.setValue(port)
         window.mqtt_button.click()
         wait(lambda: window.r1.online, 'MQTT subscribed')
+        unapplied = dict(lotNo=None, recipeId=None, recipeVersion=None)
+        state = expect(send('STATE?', 'unapplied'), ready=False, penClear=False)
+        assert all(state[key] is None for key in unapplied)
+        recipe = dict(lotNo='L-TEST32', recipeId=3, recipeVersion=1, params={'marking': 'DOT'})
+        identity = {key: recipe[key] for key in unapplied}
+        expect(send('APPLY_RECIPE', 'unarmed', **recipe), status='ERR', reason='PLOTTER_NOT_READY')
         window.feed.setValue(600)
         window.r1_button.click()
         wait(window.r1.available, 'Ready before wafer arrival')
+        expect(send('APPLY_RECIPE', 'recipe', **recipe), status='DONE', **identity)
+        expect(send('STATE?', 'applied'), ready=True, penClear=True, **identity)
+        expect(send('APPLY_RECIPE', 'unsupported', **{**recipe, 'params': {'marking': 'CIRCLE'}}),
+               status='ERR', reason='UNSUPPORTED_MARKING')
+        expect(send('APPLY_RECIPE', 'recipe', **{**recipe, 'recipeVersion': 2}),
+               status='ERR', reason='CMD_ID_CONFLICT')
+        expect(send('STATE?', 'rejected-recipe'), **identity)
         assert not window.plotter.commands and not any(item.get('type') == 'AUX_AT_MARK' for item in received)
-        window.virtual_wafer.click()
+        with patch.object(window.r1, 'observe'):
+            window.virtual_wafer.click()
+            shown_at = time.monotonic()
+            wait(lambda: window.camera.snapshot(False)[1] > shown_at + .15, 'Occupied camera frame')
+            frame, stamp = window.camera.snapshot(False)
+            window.r1.detector.submit(frame, stamp)
+            wait(lambda: (latest := window.r1.detector.latest()) and latest[0] == stamp and latest[1] is not None,
+                 'Occupied result pending')
+            assert window.r1.arrival is None
+            expect(send('APPLY_RECIPE', 'occupied-before-observe',
+                        **{**recipe, 'lotNo': 'L-OTHER', 'recipeVersion': 2}),
+                   status='ERR', reason='ZONE_BUSY')
+            expect(send('STATE?', 'occupied-recipe-unchanged'), **identity)
+            assert not window.plotter.commands
         wait(lambda: any(item.get('type') == 'AUX_AT_MARK' for item in received), 'Arrival observed')
         arrival = next(item['arrivalId'] for item in received if item.get('type') == 'AUX_AT_MARK')
+        expect(send('APPLY_RECIPE', 'occupied', **{**recipe, 'lotNo': 'L-OTHER'}),
+               status='ERR', reason='ZONE_BUSY')
         command = dict(arrivalId=arrival, discNo=6, markFrame='sticker-v0.2',
                        targets=[{'die': 'D1', 'markMm': {'x': -5.25, 'y': 5.25}}])
         expect(send('MARK', 'before-stop', **command), status='ERR')
@@ -97,7 +126,8 @@ def run(app, folder, broker):
 
         command_id = send('MARK', 'mark', **command)
         expect(command_id, status='ACK')
-        expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False)
+        expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False,
+               **identity)
         expect(command_id, status='DONE')
         expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
         expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
@@ -122,6 +152,7 @@ def run(app, folder, broker):
         window.mqtt_button.click()
         window.mqtt_button.click()
         wait(lambda: window.r1.online, 'Reconnected')
+        expect(send('STATE?', 'reconnected-recipe'), ready=False, **identity)
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
         send('MARK', 'mark', **command)
         wait(lambda: sum(item.get('cmdId') == command_id and item.get('status') == 'DONE'
