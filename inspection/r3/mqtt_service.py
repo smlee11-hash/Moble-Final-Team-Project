@@ -13,6 +13,7 @@ import cv2
 
 from ..settings import load_config
 from ..sources.base import Frame, SourceError, make_source
+from .audit import append_capture_log
 from .camera_run import CameraInspection
 from .service import R3Coordinator
 
@@ -212,19 +213,25 @@ class R3Mqtt:
         if latest is not None:
             self.coordinator.observe_frame(now=latest)
         frame = source.read(ordered=self._snap_test is None and (
-            self.coordinator.aggregator.active or self.camera.handled or self._snap_holds_zone
+            getattr(source, "track_frames", False) or self.coordinator.aggregator.active
+            or self.coordinator.zone_occupied or self._snap_holds_zone
         ))
         if frame is not None:
             if self._snap_test is not None:
                 self._on_snap_frame(frame, self._snap_test)
             else:
                 # C++ 운전은 실물 시험 화면과 같은 전체 프레임 판정을 사용한다.
-                inspected = self.camera.inspector.inspect(frame.image) if self.coordinator.pass_engine == "cpp" else None
+                inspected = (self.camera.inspector.inspect(frame.image)
+                             if self.coordinator.pass_engine == "cpp" else None)
                 self.camera.on_frame(frame, auto=not self._snap_holds_zone, inspected=inspected)
                 self._snap_holds_zone &= self.coordinator.zone_occupied
         else:
             self.camera.expire()
         self._expire_snap_test()
+        if getattr(source, "track_frames", False):
+            self.coordinator.latest_capture_zone = source.latest_zone_observation
+            append_capture_log(self.coordinator.results_dir, self.coordinator.aggregator.session_id,
+                               source.drain_capture_log())
         # 현재 영상의 점유 판정을 끝낸 다음 R1 조회와 레시피 명령을 처리한다.
         self.drain()
 
@@ -252,7 +259,7 @@ def main(argv=None) -> int:
         if user := os.environ.get("R3_MQTT_USER"):
             client.username_pw_set(user, os.environ.get("R3_MQTT_PASSWORD"))
         service = R3Mqtt(client, cfg, cpp_pass=args.cpp_pass)
-        with make_source(cfg, "camera", index=args.camera, pass_buffer=True) as source:
+        with make_source(cfg, "camera", index=args.camera, pass_buffer=True, track_frames=True) as source:
             client.connect(args.mqtt_host, args.mqtt_port, keepalive=30)
             client.loop_start()
             try:

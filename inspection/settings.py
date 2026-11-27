@@ -15,11 +15,14 @@ CONFIG_DIR = PKG_DIR / "config"
 ROOT_DIR = PKG_DIR.parent  # team repository root
 
 
-def config_path(path: str | Path | None = None) -> Path:
-    if path:
-        return Path(path)
+def config_path(path: str | Path | None = None, *, for_write: bool = False) -> Path:
     real = CONFIG_DIR / "inspection.yaml"
-    return real if real.exists() else CONFIG_DIR / "inspection.example.yaml"
+    if path:
+        explicit = Path(path)
+        previous_camera_profile = CONFIG_DIR / "inspection.cam1-wide-test.yaml"
+        if explicit.resolve() != previous_camera_profile.resolve():
+            return explicit
+    return real if for_write or real.exists() else CONFIG_DIR / "inspection.example.yaml"
 
 
 def load_config(path: str | Path | None = None) -> dict:
@@ -50,7 +53,7 @@ def update_values(changes: dict[tuple[str, str], object], path: str | Path | Non
     """
     import re
     import shutil
-    p = Path(path) if path else CONFIG_DIR / "inspection.yaml"
+    p = config_path(path, for_write=True)
     if not p.exists():
         shutil.copy(CONFIG_DIR / "inspection.example.yaml", p)
     lines = p.read_text(encoding="utf-8").splitlines(keepends=True)

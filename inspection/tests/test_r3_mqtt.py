@@ -275,7 +275,7 @@ def test_recipe_busy_and_failed_apply_keep_previous_inspector(tmp_path, monkeypa
     service.coordinator.zone_occupied = False
     _confirm_empty_zone(service)
 
-    def missing_reference(cfg):
+    def missing_reference(cfg, *, parallel_dies=False):
         raise FileNotFoundError("reference")
 
     monkeypatch.setattr("inspection.r3.camera_run.Inspector", missing_reference)
@@ -483,3 +483,17 @@ def test_snap_test_reports_camera_loss_or_missing_marker(tmp_path, monkeypatch, 
     assert client.sent[-1] == (REPLY_TOPIC, {"cmdId": "snap-empty", "status": "ERR", "reason": reason})
     assert _state(service, client, "after-test")["lastPassSeq"] == 0
     assert all(topic != EVENT_TOPIC for topic, _ in client.sent)
+
+
+
+def test_newer_raw_occupancy_prevents_false_empty_status(tmp_path):
+    service, _ = _service(tmp_path)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True, track_frames=True)
+    disc, _ = render_frame(4, dict(load_samples())[4], Conditions())
+    now = time.monotonic()
+    source._store(Frame(np.zeros_like(disc), now - 0.04, 1))
+    source._store(Frame(disc, now - 0.01, 2))
+    service.step(source)
+    state = service.coordinator.handle_command({"cmd": "STATE?", "cmdId": "queued"})
+    assert state["ready"] and not state["zoneEmpty"]
+    assert service.coordinator.aggregator.last_pass_seq == 0

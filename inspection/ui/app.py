@@ -204,7 +204,7 @@ class SidePanel(QWidget):
         self.lbl_debug = QLabel()
         self.lbl_debug.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_debug.setMinimumHeight(120)
-        self.lbl_debug.setToolTip("왼쪽: 펴진 스티커 / 오른쪽: 다이별 차이 (빨강 = 잉크 빠짐, 파랑 = 잉크 추가)")
+        self.lbl_debug.setToolTip("왼쪽: 펴진 스티커 / 오른쪽: 다이별 검출 결함 (빨강 = 끊김·패드누락, 파랑 = 브리지)")
         l1.addWidget(self.lbl_debug)
         v.addWidget(g1)
 

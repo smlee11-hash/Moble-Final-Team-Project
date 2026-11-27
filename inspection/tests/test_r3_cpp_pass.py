@@ -11,7 +11,8 @@ from inspection.r3.service import R3Coordinator
 from inspection.settings import CONFIG_DIR, load_config, with_overrides
 from inspection.sim.samples import load_samples
 from inspection.sim.scene import Conditions, render_frame
-from inspection.sources.base import Frame
+from inspection.sources.base import CameraObservation, Frame
+from inspection.sources.camera import CameraSource
 
 
 @pytest.mark.skipif(os.name != "nt" or not _DLL.is_file(), reason="build the optional CAM1 C++ DLL first")
@@ -125,3 +126,145 @@ def test_camera_collects_entire_sticker_on_clipped_disc(tmp_path, cpp_pass):
     assert coordinator.aggregator.last_audit["frameSummary"]["received"] == 7
     assert camera.on_frame(Frame(image, 10.3, 8)) is None
     assert events == [event]
+
+
+@pytest.mark.parametrize("cpp_pass", [False, True])
+def test_short_passes_and_new_numbers_without_empty_frames(tmp_path, cpp_pass):
+    if cpp_pass and (os.name != "nt" or not _DLL.is_file()):
+        pytest.skip("build the optional CAM1 C++ DLL first")
+    cfg = with_overrides(load_config(CONFIG_DIR / "inspection.example.yaml"),
+                         output={"results_dir": str(tmp_path)})
+    completed = []
+    coordinator = R3Coordinator(cfg)
+    coordinator.on_final_event = lambda event: completed.append((event, coordinator.aggregator.last_audit))
+    camera = CameraInspection(cfg, coordinator, cpp_pass=cpp_pass)
+    first, _ = render_frame(10, {}, Conditions())
+    second, _ = render_frame(11, {2: "브리지"}, Conditions())
+    clipped, _ = render_frame(12, {}, Conditions(center_px=(250, 600)))
+    empty = np.zeros_like(first)
+    first_res, second_res, clipped_res, empty_res = (camera.inspector.inspect(image)
+                                                     for image in (first, second, clipped, empty))
+    assert (first_res.disc_no, second_res.disc_no, clipped_res.disc_no) == (10, 11, 12)
+    # Two different readings alone cannot split the first pass.
+    sequence = ([(first, first_res)] * 4 + [(second, second_res)] * 2 + [(first, first_res)]
+                + [(second, second_res)] * 5 + [(clipped, clipped_res)] * 4)
+    for index, (image, result) in enumerate(sequence):
+        camera.on_frame(Frame(image, 10 + index / 30, index), inspected=result)
+        assert not coordinator.zone_empty(now=10 + index / 30)
+    for index in range(len(sequence), len(sequence) + camera.exit_frames):
+        camera.on_frame(Frame(empty, 10 + index / 30, index), inspected=empty_res)
+
+    assert [(e["discNo"], e["verdict"], e.get("reason")) for e, _ in completed] == [
+        (10, "OK", None), (11, "NG", None), (12, "UNKNOWN", "STICKER_CLIPPED"),
+    ]
+    assert [[frame["discNo"] for frame in audit["frames"]] for _, audit in completed] == [
+        [10] * 5, [11] * 5, [12] * 3,
+    ]
+    assert [audit["frameSummary"]["qualityAccepted"] for _, audit in completed] == [5, 5, 0]
+    assert coordinator.zone_empty(now=10 + index / 30)
+
+
+@pytest.mark.parametrize("cpp_pass", [False, True])
+def test_short_pass_without_enough_consensus_is_held(tmp_path, cpp_pass):
+    if cpp_pass and (os.name != "nt" or not _DLL.is_file()):
+        pytest.skip("build the optional CAM1 C++ DLL first")
+    cfg = with_overrides(load_config(CONFIG_DIR / "inspection.example.yaml"),
+                         output={"results_dir": str(tmp_path)})
+    coordinator = R3Coordinator(cfg)
+    camera = CameraInspection(cfg, coordinator, cpp_pass=cpp_pass)
+    disc, _ = render_frame(10, {}, Conditions())
+    good = camera.inspector.inspect(disc)
+    bad = InspectionResult(False, "UNKNOWN")
+    for index, result in enumerate((good, bad, good, bad)):
+        assert camera.on_frame(Frame(disc, 10 + index / 30, index), inspected=result) is None
+    empty = np.zeros_like(disc)
+    for index in range(4, 4 + camera.exit_frames):
+        event = camera.on_frame(Frame(empty, 10 + index / 30, index), inspected=bad)
+    assert event["type"] == "INSPECT_FAIL" and event["reason"] == "LOW_FRAME_QUALITY"
+    assert coordinator.aggregator.last_audit["frameSummary"]["qualityAccepted"] == 2
+
+
+@pytest.mark.parametrize("cpp_pass", [False, True])
+def test_capture_tracks_recover_pass_after_processing_queue_overrun(tmp_path, cpp_pass):
+    if cpp_pass and (os.name != "nt" or not _DLL.is_file()):
+        pytest.skip("build the optional CAM1 C++ DLL first")
+    cfg = with_overrides(load_config(CONFIG_DIR / "inspection.example.yaml"),
+                         output={"results_dir": str(tmp_path)})
+    completed = []
+    coordinator = R3Coordinator(cfg, on_final_event=completed.append)
+    camera = CameraInspection(cfg, coordinator, cpp_pass=cpp_pass)
+    source = CameraSource(cfg, pass_buffer=True, track_frames=True)
+    first, _ = render_frame(10, {}, Conditions(center_px=(490, 600)))
+    second, _ = render_frame(11, {2: "브리지"}, Conditions(center_px=(1390, 600)))
+    empty = np.zeros_like(first)
+    first_res, second_res = (camera.inspector.inspect(image) for image in (first, second))
+    assert (first_res.disc_no, second_res.disc_no) == (10, 11)
+    for index in range(7):
+        source._store(Frame(first, 10 + index / 30, index))
+        camera.on_frame(source.read(ordered=True), inspected=first_res)
+    assert completed[-1]["discNo"] == 10
+
+    # Producer sees all originals. Only alternate images survive a full consumer queue.
+    source._capacity = 1
+    tracks = []
+    for index in range(7, 17, 2):
+        source._store(Frame(second, 10 + index / 30, index))
+        source._store(Frame(second, 10 + (index + 1) / 30, index + 1))
+        frame = source.read(ordered=True)
+        assert frame.index == index
+        tracks.append(frame.camera_observation.track_id)
+        camera.on_frame(frame, inspected=second_res)
+    for index in range(17, 22):
+        source._store(Frame(empty, 10 + index / 30, index))
+        camera.on_frame(source.read(ordered=True))
+
+    assert [(e["discNo"], e["verdict"]) for e in completed] == [(10, "OK"), (11, "NG")]
+    assert tracks[0] is not None and len(set(tracks)) == 1
+    audit = coordinator.aggregator.last_audit
+    assert [frame["cameraFrame"] for frame in audit["frames"]] == list(range(7, 17, 2))
+    assert sum(frame["inputGap"] for frame in audit["frames"]) == 4
+    assert {r["type"] for r in source.drain_capture_log()} == {
+        "CAM1_TRACK_STARTED", "CAM1_BUFFER_FULL", "CAM1_BUFFER_RESUMED",
+    }
+
+
+
+def test_repeated_background_does_not_fill_capture_queue_or_mark_a_gap():
+    cfg = load_config(CONFIG_DIR / "inspection.example.yaml")
+    source = CameraSource(cfg, pass_buffer=True, track_frames=True)
+    full, _ = render_frame(11, {2: "브리지"}, Conditions())
+    backgrounds = [np.full_like(full, level) for level in (30, 70, 120)]
+    for index in range(120):
+        source._store(Frame(backgrounds[index % 3], 10 + index / 30, index))
+    for index in range(120, 127):
+        source._store(Frame(full, 10 + index / 30, index))
+    queue = [source.read(ordered=True) for _ in range(2 * source._background_keep + 7)]
+    assert [frame.index for frame in queue[-12:]] == list(range(115, 127))
+    assert all(not frame.sequence_gap for frame in queue)
+    assert source.info()["dropped_frames"] == 0
+
+
+@pytest.mark.parametrize("cpp_pass", [False, True])
+def test_capture_restarts_same_disc_after_untrusted_gap(tmp_path, cpp_pass):
+    if cpp_pass and (os.name != "nt" or not _DLL.is_file()):
+        pytest.skip("build the optional CAM1 C++ DLL first")
+    cfg = with_overrides(load_config(CONFIG_DIR / "inspection.example.yaml"),
+                         output={"results_dir": str(tmp_path)})
+    coordinator = R3Coordinator(cfg)
+    camera = CameraInspection(cfg, coordinator, cpp_pass=cpp_pass)
+    disc, _ = render_frame(15, {}, Conditions())
+    result = camera.inspector.inspect(disc)
+    assert result.disc_no == 15
+    for index in range(2):
+        assert camera.on_frame(Frame(disc, 10 + index / 30, index), inspected=result) is None
+    track = CameraObservation(((960, 600),), False, cfg["camera"]["mm_per_px"], 1)
+    for index in range(3, 7):
+        assert camera.on_frame(Frame(disc, 10 + index / 30, index, sequence_gap=index == 3,
+                                     camera_observation=track), inspected=result) is None
+    empty = np.zeros_like(disc)
+    for index in range(7, 7 + camera.exit_frames):
+        event = camera.on_frame(Frame(empty, 10 + index / 30, index))
+    assert (event["passSeq"], event["discNo"], event["verdict"]) == (1, 15, "OK")
+    audit = coordinator.aggregator.last_audit
+    assert audit["discardedCameraFrames"] == [0, 1]
+    assert [f["cameraFrame"] for f in audit["frames"]] == [3, 4, 5, 6]

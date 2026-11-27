@@ -5,6 +5,7 @@ import random
 import numpy as np
 import pytest
 
+from inspection.core.pipeline import debug_image
 from inspection.output.events import to_event, to_json_line
 from inspection.settings import with_overrides
 from inspection.sim.samples import load_samples, truth_states
@@ -35,6 +36,28 @@ def test_synthetic_28(inspector, no, defects):
     res = inspector.inspect(img)
     _check(res, no, defects)
     assert abs(res.fiducial.angle_deg - truth["angle_deg"]) < 0.3
+
+
+def test_debug_image_marks_only_detected_defects(inspector):
+    defects = {1: "끊김", 2: "브리지", 3: "패드누락"}
+    image, _ = render_frame(6, defects, _base(6))
+    result = inspector.inspect(image, keep_debug=True)
+    _check(result, 6, defects)
+    # A large raw difference on a normal die must not appear as a bridge.
+    result.debug["dies"][4]["diff"][20:40, 20:40] = 1.0
+    comparison = debug_image(result)
+    height, width = result.debug["rectified"].shape
+    half_h, half_w = height // 2, width // 2
+    tiles = (comparison[:half_h, width:width + half_w], comparison[:half_h, width + half_w:],
+             comparison[half_h:, width + half_w:], comparison[half_h:, width:width + half_w])
+    red, blue = (40, 40, 230), (230, 120, 30)
+    for tile, color in zip(tiles[:3], (red, blue, red)):
+        assert np.any(np.all(tile == color, axis=2))
+    assert np.all(tiles[3][:, :, 0] == tiles[3][:, :, 2])
+
+    final = debug_image(result, final_states={"D1": "OPEN", "D2": "OK", "D3": "MISSING_PAD", "D4": "OK"})
+    assert np.any(np.all(final == red, axis=2))
+    assert not np.any(np.all(final == blue, axis=2))
 
 
 def test_printed_sheet_28(inspector):

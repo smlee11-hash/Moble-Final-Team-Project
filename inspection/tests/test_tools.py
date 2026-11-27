@@ -3,6 +3,7 @@ import shutil
 
 import pytest
 
+from inspection import settings
 from inspection.settings import CONFIG_DIR, load_config
 from inspection.sim.samples import load_samples
 from inspection.sim.scene import Conditions, render_frame
@@ -26,3 +27,20 @@ def test_save_keeps_comments(tmp_path):
     assert "mm_per_px: 0.0612" in text and "# 다이 검사 설정" in text
     assert load_config(p)["camera"]["mm_per_px"] == pytest.approx(0.0612)
     assert load_config(p)["judge"]["min_defect_area_mm2"] == 0.12   # 다른 값은 그대로
+
+
+
+def test_previous_camera_argument_reads_and_saves_the_default_profile(tmp_path, monkeypatch):
+    default = tmp_path / "inspection.yaml"
+    previous = tmp_path / "inspection.cam1-wide-test.yaml"
+    custom = tmp_path / "other.yaml"
+    for path in (default, previous, custom):
+        shutil.copy(CONFIG_DIR / "inspection.example.yaml", path)
+    monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path)
+    legacy_contents = previous.read_bytes()
+    settings.update_values({("camera", "width"): 1600}, previous)
+    assert settings.config_path(previous) == default
+    assert load_config()["camera"]["width"] == load_config(previous)["camera"]["width"] == 1600
+    assert previous.read_bytes() == legacy_contents
+    assert settings.config_path(custom) == custom
+    assert load_config(custom)["camera"]["width"] == 1920
