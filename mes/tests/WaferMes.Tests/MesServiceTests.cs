@@ -244,14 +244,22 @@ public sealed class MesServiceTests : IDisposable
         Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
     }
 
-    [Fact]
-    public async Task R1_disconnect_stops_productive_time()   // R6-13
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task R1_disconnect_stops_productive_time_with_replayed_run_state(bool offlineFirst)
     {
         await OkDisc(1);
         var started = _t;
-        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");
+        const string running = """{"run":"RUNNING","mode":"AUTO"}""";
+        const string offline = """[{"device":"R1","owner":"R1","connected":false}]""";
+        const string online = """[{"device":"R1","owner":"R1","connected":true}]""";
+        await _mes.HandleAsync("line/state", running);
         Adv(10);
-        await _mes.HandleAsync("line/link", """[{"device":"R1","owner":"R1","connected":false}]""");   // R1 Last Will
+        if (offlineFirst) await _mes.HandleAsync("line/link", offline);
+        await _mes.HandleAsync("line/state", running, retained: true);
+        if (!offlineFirst) await _mes.HandleAsync("line/link", offline);
+        await _mes.HandleAsync("line/state", running);
         Adv(20);
         Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
         using (var t = T())
@@ -260,7 +268,11 @@ public sealed class MesServiceTests : IDisposable
             Assert.Equal(["RUNNING", "COMM_LOST"], spans.Select(s => s.State));
             Assert.Equal(started.AddSeconds(10), spans[1].StartedAt);
         }
-        await _mes.HandleAsync("line/state", """{"run":"RUNNING","mode":"AUTO"}""");   // R1 복귀
+        await _mes.HandleAsync("line/link", online);
+        await _mes.HandleAsync("line/state", running, retained: true);
+        Adv(2);
+        Assert.Equal(10.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
+        await _mes.HandleAsync("line/state", running);
         Adv(5);
         Assert.Equal(15.0, JsonNode.Parse(Json.Ser(_mes.Kpi()))!["oee"]!.AsObject().Dbl("run_time_s"));
     }

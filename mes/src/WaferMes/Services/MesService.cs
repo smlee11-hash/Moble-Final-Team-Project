@@ -38,6 +38,8 @@ public sealed partial class MesService
     private bool _reconcile = true;                          // 다음 Tick에 반출된 팔레트의 원판 상태를 맞춤 (시작·재연결 때)
     private readonly List<(string Topic, object Body)> _after = [];   // 커밋이 끝난 뒤 보낼 응답·명령
 
+    private bool _r1Offline;
+
     public bool MqttConnected { get; set; }
     public long Received { get; set; }
     public Dictionary<string, DateTime> LastSeen { get; } = [];
@@ -124,8 +126,10 @@ public sealed partial class MesService
 
     // ───────────────────────── 입구 ─────────────────────────
     /// <summary>MQTT 메시지 1개 처리</summary>
-    public async Task HandleAsync(string topic, string raw)
+    public async Task HandleAsync(string topic, string raw, bool retained = false)
     {
+        // 구독 시 재생되는 이전 상태로 가동 구간을 열지 않는다. R1은 현재 상태를 주기적으로 발행한다.
+        if (topic == Topics.LineRunState && retained) return;
         JsonObject p;
         try
         {
@@ -198,7 +202,7 @@ public sealed partial class MesService
                 var name = (p.Str("name") ?? "").ToUpperInvariant().Replace("E,", "");
                 if (Record(t, topic, equip, name, p, now)) OnLineEvent(t, equip, name, p, now);
             }
-            else if (topic == Topics.LineRunState)
+            else if (topic == Topics.LineRunState && !_r1Offline)
             {
                 LastSeen["line"] = Now;
                 var run = p.Str("run")?.ToUpperInvariant();
@@ -966,9 +970,11 @@ public sealed partial class MesService
     private async Task HandleLinkAsync(JsonArray links)
     {
         var r1 = links.OfType<JsonObject>().FirstOrDefault(x => string.Equals(x.Str("owner"), "R1", StringComparison.OrdinalIgnoreCase));
-        if (r1 == null || r1.Bool("connected") != false) return;   // 연결됨: R1이 다시 보내는 line/state로 구간 시작
+        if (r1?.Bool("connected") is not { } connected) return;
         await Locked(() =>
         {
+            _r1Offline = !connected;
+            if (connected) return 0;   // 복귀 뒤 새 line/state에서 구간을 시작
             using var t = Db.BeginWrite();
             LineCommLost(t, Now);
             t.Commit();
@@ -1388,7 +1394,7 @@ public sealed partial class MesService
     {
         var connected = MqttConnected;
         if (_mqttWasConnected && !connected)
-        {   // MES가 브로커에서 끊김 → R1 상태를 못 받으므로 가동 구간을 여기서 끊음. 다시 붙으면 유지된 line/state로 새 구간
+        {   // MES가 브로커에서 끊김 → 가동 구간을 닫고, 복귀 뒤 새 line/state를 기다림
             await Locked(() =>
             {
                 using var t = Db.BeginWrite();
