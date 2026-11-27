@@ -60,6 +60,13 @@ public sealed class LineOptions
     /// <summary>실제로 착수를 쓰는지 (StartLotEnabled, 없으면 가짜 라인이면 true).</summary>
     public bool StartLotOn => StartLotEnabled ?? IsFake;
 
+    /// <summary>
+    /// 수동 점검 주 벨트 속도 허용 범위 (mm/s, 정수). 결정사항 11-25 "주 벨트 속도 허용 범위": 10~60 mm/s 정수
+    /// (H-001 R1 재회신 #63). WPF는 입력에서 거르고, R1은 명령에서, R2는 적용 직전에 다시 검증한다.
+    /// </summary>
+    public int MainBeltSpeedMin { get; set; } = 10;
+    public int MainBeltSpeedMax { get; set; } = 60;
+
     public double DoneTimeoutFor(string cmd) =>
         DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 5;
 

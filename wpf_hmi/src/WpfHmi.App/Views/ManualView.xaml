@@ -95,8 +95,9 @@
                         <TextBox Style="{StaticResource Input}" Width="80" Text="{Binding BeltSpeedInput, UpdateSourceTrigger=PropertyChanged}"
                                  IsEnabled="{Binding IsManual}" />
                         <TextBlock Text="mm/s" Style="{StaticResource T.Unit}" Margin="6,0,8,0" />
-                        <Button Content="적용" Style="{StaticResource Btn}" MinWidth="64" Command="{Binding ApplySpeedCommand}"
-                                ToolTip="허용 범위는 R2와 정할 것 — TODO(R2)" ToolTipService.ShowOnDisabled="True" />
+                        <TextBlock Text="{Binding SpeedRangeText, Mode=OneTime}" Style="{StaticResource T.Unit}" Margin="0,0,8,0"
+                                   ToolTip="결정사항 11-25: 수동·레시피 모두 이 범위의 정수만. 범위 밖·소수·빈칸이면 [적용]이 꺼집니다" />
+                        <Button Content="적용" Style="{StaticResource Btn}" MinWidth="64" Command="{Binding ApplySpeedCommand}" />
                     </StackPanel>
                     <TextBlock Style="{StaticResource State}"><Run Text="공급:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[feeder].DisplayStatus, Mode=OneWay}" /></TextBlock>
                     <TextBlock Style="{StaticResource State}"><Run Text="주 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[mainbelt].DisplayStatus, Mode=OneWay}" /></TextBlock>

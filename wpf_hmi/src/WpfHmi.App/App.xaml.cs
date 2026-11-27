@@ -57,9 +57,8 @@ public partial class App : Application
             Args = args,
             ContentRootPath = AppContext.BaseDirectory,
         });
-        // 설정 우선순위: appsettings.json < appsettings.Local.json(이 PC 전용, git 제외) < 명령줄(--Line:Mode=fake)
-        builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
-        builder.Configuration.AddCommandLine(args);
+        // 설정 우선순위: appsettings.json < appsettings.{환경}.json(--environment=Field = 현장) < appsettings.Local.json(이 PC 전용, git 제외) < 명령줄
+        AppSettings.Add(builder, args);
 
         var logDir = builder.Configuration[$"{LogOptions.Section}:Dir"];
         _fileLog = new FileLoggerProvider(string.IsNullOrWhiteSpace(logDir) ? Path.Combine(AppContext.BaseDirectory, "logs") : logDir);
@@ -126,7 +125,8 @@ public partial class App : Application
         await _host.StartAsync();
 
         var line = _host.Services.GetRequiredService<IOptions<LineOptions>>().Value;
-        _log.LogInformation("시작: 모드 {Mode}, 작업자 {Operator}, 로그 {Log}", line.Mode, line.Operator, _fileLog.CurrentPath);
+        _log.LogInformation("시작: 모드 {Mode}, 작업자 {Operator}, 설정 {Env}, 착수 {StartLot}, R1StateV2 {V2}, 로그 {Log}",
+            line.Mode, line.Operator, builder.Environment.EnvironmentName, line.StartLotOn, line.R1StateV2, _fileLog.CurrentPath);
         if (!line.IsFake)
             _log.LogInformation("MQTT 브로커 {Host}:{Port}, 실행 {RunId}", line.BrokerHost, line.BrokerPort, AppRun.Id);
         var mes = _host.Services.GetRequiredService<IOptions<MesOptions>>().Value;
