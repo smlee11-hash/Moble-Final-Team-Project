@@ -156,7 +156,19 @@ internal sealed partial class IntegratedLine
                 InvalidateFirstLotClearance();
                 break;
         }
+
+        // 착수 중 CAM2·CAM3 점유 보고를 받으면 즉시 실패로 확정한다. 뒤늦은 DONE으로 착수를 완료할 수 없다.
+        // MES에 이미 요청했다면 FailLotStart가 기존 조회 정보를 남겨 실제 활성 로트를 대조할 수 있게 한다.
+        if (_lotStart is not null && LotCameraOccupancyReason() is { } reason)
+            FailLotStart(reason);
     }
+
+    private string? LotCameraOccupancyReason() => (_auxMarkOccupied, _stationOccupied) switch
+    {
+        (true, _) => "CAM2 마킹 구역에 원판이 남아 있습니다.",
+        (_, true) => "CAM3 픽업 받침에 원판이 남아 있습니다.",
+        _ => null,
+    };
 
     private string? LineClearanceHoldReason(bool operatorChecking = false)
     {

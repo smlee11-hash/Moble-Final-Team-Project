@@ -68,7 +68,7 @@ dotnet run --project .\line_controller\LineController.csproj -- --r2-feed COM6
 
 착수 때 실물 R2에 `APPLY_RECIPE`를 보내고 같은 명령의 로트·레시피 버전이 일치하는 `DONE`을 확인한다. R3·R5의 `healthy`는 장애 판단에, `ready`는 새 작업 허가에 사용한다. `healthy`를 아직 보내지 않는 실행본은 기존 `ready` 기준으로 판단한다.
 
-대기 로트는 `mes/lot.next_lot`에서 읽는다. R2·R3·R5가 레시피 적용을 확인하면 `line/mes/lot/activate`에 `ACTIVATE_LOT`를 보내고, `mes/line/lot/activate/result`의 같은 `cmdId`의 `DONE`과 활성 로트 번호·레시피 ID·버전이 일치하는지 확인한다. 둘 다 확인한 뒤 WPF에 새 현재 로트와 착수 완료를 알린다.
+대기 로트는 `mes/lot.next_lot`에서 읽는다. R2·R3·R5가 레시피 적용을 확인하면 `line/mes/lot/activate`에 `ACTIVATE_LOT`를 보내고, `mes/line/lot/activate/result`의 같은 `cmdId`의 `DONE`과 활성 로트 번호·레시피 ID·버전이 일치하는지 확인한다. 둘 다 확인한 뒤 WPF에 새 현재 로트와 착수 완료를 알린다. 이 과정에서 CAM2 마킹 구역이나 CAM3 픽업 받침이 점유되면 착수를 실패로 응답한다. 구역 비움과 레시피 상태를 확인할 때까지 운전을 보류한다.
 
 착수 시작부터 최대 20초, 그 안의 MES 활성화 확인은 최대 10초를 기다린다. 확정된 실패는 라인 비움·정지와 MES 활성 로트를 확인한 뒤 이전 레시피를 재적용한다. 응답 유실은 같은 요청으로 조회한다. 재시작 후에도 운전 보류를 유지하고, 장비 적용값과 활성 로트를 확인한다. 확인되지 않은 미완료 원판이 남으면 WPF의 [복구 확인]을 받는다. 가동은 별도 `RUN`으로 시작한다.
 

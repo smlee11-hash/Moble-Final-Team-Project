@@ -38,9 +38,10 @@ internal sealed partial class IntegratedLine
             log.Write("lot-recipe-restore-unavailable", new { failedLotNo, previousLotNo = _appliedLot?.Number });
     }
 
+    // 착수 실패 복구도 CAM2·CAM3에서 감지한 원판이 없어야 레시피 적용을 확정할 수 있다.
     private bool LineStoppedForRecipe() => _state == RunState.Idle && _mode == ControlMode.Auto &&
         !_mainOn && !_auxOn && !_mainStopRequired && !_auxStopRequired && _activeRobotCommand is null &&
-        !HasActiveWafer && _unfinishedCycles.Count == 0 && _r2Observed is
+        !HasActiveWafer && _unfinishedCycles.Count == 0 && LotCameraOccupancyReason() is null && _r2Observed is
             { MainPulseOutput: false, AuxPulseOutput: false, FeederReady: true, Fault: null };
 
     private void CheckPreviousRecipeRestoreTimeout()

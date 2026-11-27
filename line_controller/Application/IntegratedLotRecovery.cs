@@ -92,7 +92,7 @@ internal sealed partial class IntegratedLine
 
     private bool CanReplayPendingLot(LotRecovery recovery) =>
         MesStillHasPendingActivation(recovery.Activation.Lot) && Ready("mes") && LineStoppedForRecipe() &&
-        _dockReservation?.GrantedRequestId is null && !_stationOccupied && !_auxMarkOccupied &&
+        _dockReservation?.GrantedRequestId is null &&
         _r2Observed?.AuxLoadOccupied != true &&
         LineClearanceHoldReason(operatorChecking: recovery.OperatorConfirmedEmpty && NeedsFirstLotClearance(recovery)) is null &&
         RecoveryRecipesMatch(recovery.Activation.Lot, recovery.StartedAt);
