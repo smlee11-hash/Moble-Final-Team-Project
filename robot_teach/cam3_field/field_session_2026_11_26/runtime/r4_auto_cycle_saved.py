@@ -18,7 +18,7 @@ import time
 from types import SimpleNamespace
 
 EMPTY, OCCUPIED, UNKNOWN = "EMPTY", "OCCUPIED", "UNKNOWN"
-PI_FOLDER = "/home/er/test/field_p1_retry_RXDa2t"
+PI_FOLDER = "./test/field_p1_retry_RXDa2t"
 SLOTS = ("1", "2", "3", "4")
 
 

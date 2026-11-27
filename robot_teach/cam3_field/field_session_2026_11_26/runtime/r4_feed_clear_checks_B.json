@@ -18,7 +18,7 @@
       "angles": [
         164.88,
         1.49,
-        -5.0,
+        -5,
         -87.53,
         -5.27,
         38.75
@@ -33,7 +33,7 @@
       "angles": [
         165.05,
         1.49,
-        -5.0,
+        -5,
         -87.53,
         -5.27,
         38.75
@@ -61,7 +61,7 @@
       "angles": [
         164.88,
         2.54,
-        -5.0,
+        -5,
         -87.53,
         -5.27,
         38.75
@@ -109,7 +109,7 @@
     {
       "slot": "4",
       "cycleEvidence": "outputs\\r4_B4_one_cycle_result.json",
-      "profileSnapshot": "C:\\Users\\parkl\\OneDrive\\\ubc14\ud0d5 \ud654\uba74\\R4_CAM3_AUTO_A_v6\\r4_feed_profile_B.json",
+      "profileSnapshot": "<LOCAL_WORKSPACE>",
       "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
     }
   ],

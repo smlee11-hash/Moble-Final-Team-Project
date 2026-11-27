@@ -111,7 +111,7 @@
     {
       "slot": "4",
       "cycleEvidence": "outputs\\r4_A4_one_cycle_result.json",
-      "profileSnapshot": "C:\\Users\\parkl\\OneDrive\\\ubc14\ud0d5 \ud654\uba74\\R4_CAM3_AUTO_A_v6\\r4_feed_profile_relative.json",
+      "profileSnapshot": "<LOCAL_WORKSPACE>",
       "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
     }
   ],
