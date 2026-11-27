@@ -1,0 +1,407 @@
+[
+  {
+    "record": "outputs/r4_a1_placement_revision.json",
+    "oldCoords": [
+      185.0,
+      185.8,
+      172.1,
+      -178.51,
+      1.43,
+      -44.29
+    ],
+    "targetCoords": [
+      189.66671061951962,
+      191.11242053998578,
+      172.1,
+      -178.51,
+      1.43,
+      -44.29
+    ],
+    "newCoords": [
+      189.6,
+      191.0,
+      172.1,
+      -178.49,
+      1.42,
+      -44.28
+    ],
+    "newJoints": [
+      58.66,
+      -54.77,
+      -27.89,
+      -5.55,
+      1.05,
+      12.98
+    ],
+    "armMoved": false,
+    "screenRightMm": -5,
+    "screenDownMm": -5,
+    "robotDeltaXY": [
+      4.666710619519628,
+      5.312420539985776
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\A1_place_before_left5_up5_20261126_180415.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_a1_right5_down10_result.json",
+    "oldCoords": [
+      198.8,
+      179.5,
+      172.2,
+      -178.59,
+      1.48,
+      -44.31
+    ],
+    "targetCoords": [
+      189.14372380072768,
+      173.86472449978115,
+      172.2,
+      -178.59,
+      1.48,
+      -44.31
+    ],
+    "newCoords": [
+      189.1,
+      173.7,
+      172.2,
+      -178.58,
+      1.47,
+      -44.3
+    ],
+    "newJoints": [
+      56.66,
+      -44.1,
+      -47.75,
+      3.52,
+      1.18,
+      11.0
+    ],
+    "armMoved": false,
+    "screenRightMm": 5,
+    "screenDownMm": 10,
+    "robotDeltaXY": [
+      -9.65627619927233,
+      -5.6352755002188495
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\A1_place_before_right5_down10_20261126_174237.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_a2_placement_revision.json",
+    "oldCoords": [
+      191.9,
+      140.8,
+      170.0,
+      -177.67,
+      -0.01,
+      -44.37
+    ],
+    "targetCoords": [
+      187.55614434071344,
+      130.49801388026154,
+      170.0,
+      -177.67,
+      -0.01,
+      -44.37
+    ],
+    "newCoords": [
+      187.4,
+      130.3,
+      170.0,
+      -177.66,
+      0.0,
+      -44.36
+    ],
+    "newJoints": [
+      50.98,
+      -26.89,
+      -78.42,
+      17.63,
+      -0.22,
+      5.34
+    ],
+    "armMoved": false,
+    "screenRightMm": 10,
+    "screenDownMm": 5,
+    "robotDeltaXY": [
+      -4.343855659286552,
+      -10.301986119738478
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\A2_place_before_right10_down5_20261126_180645.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_a3_placement_revision.json",
+    "oldCoords": [
+      132.7,
+      190.2,
+      171.3,
+      -179.63,
+      -1.01,
+      -41.66
+    ],
+    "targetCoords": [
+      122.72086884049457,
+      189.55429007953384,
+      171.3,
+      -179.63,
+      -1.01,
+      -41.66
+    ],
+    "newCoords": [
+      122.7,
+      189.4,
+      171.3,
+      -179.63,
+      -1.01,
+      -41.66
+    ],
+    "newJoints": [
+      73.61,
+      -25.75,
+      -77.4,
+      13.05,
+      -1.07,
+      25.27
+    ],
+    "armMoved": false,
+    "screenRightMm": 0,
+    "screenDownMm": 10,
+    "robotDeltaXY": [
+      -9.979131159505407,
+      -0.6457099204661464
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\A3_place_before_down10_20261126_180855.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_a4_placement_revision.json",
+    "oldCoords": [
+      134.6,
+      127.1,
+      168.0,
+      179.41,
+      3.08,
+      -44.53
+    ],
+    "targetCoords": [
+      139.5895655797527,
+      127.42285496023307,
+      168.0,
+      179.41,
+      3.08,
+      -44.53
+    ],
+    "newCoords": [
+      139.5,
+      127.3,
+      168.0,
+      179.41,
+      3.07,
+      -44.52
+    ],
+    "newJoints": [
+      61.21,
+      -7.52,
+      -104.3,
+      22.09,
+      3.12,
+      15.73
+    ],
+    "armMoved": false,
+    "screenRightMm": 0,
+    "screenDownMm": -5,
+    "robotDeltaXY": [
+      4.989565579752703,
+      0.3228549602330732
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\A4_place_before_up5_20261126_181444.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_b1_placement_revision.json",
+    "oldCoords": [
+      198.5,
+      40.3,
+      167.6,
+      179.15,
+      -1.32,
+      -40.81
+    ],
+    "targetCoords": [
+      197.8622809368665,
+      47.27089050240471,
+      167.6,
+      179.15,
+      -1.32,
+      -40.81
+    ],
+    "newCoords": [
+      197.8,
+      47.1,
+      167.6,
+      179.16,
+      -1.32,
+      -40.81
+    ],
+    "newJoints": [
+      31.94,
+      -14.57,
+      -95.23,
+      19.39,
+      -1.51,
+      -17.23
+    ],
+    "armMoved": false,
+    "screenRightMm": -7,
+    "screenDownMm": 0,
+    "robotDeltaXY": [
+      -0.6377190631334746,
+      6.9708905024047105
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\B1_place_before_left7_20261126_182355.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_b2_placement_revision.json",
+    "oldCoords": [
+      215.8,
+      -12.6,
+      167.7,
+      179.17,
+      -1.34,
+      -40.8
+    ],
+    "targetCoords": [
+      213.08578366888378,
+      -15.860832670944934,
+      167.7,
+      179.17,
+      -1.34,
+      -40.8
+    ],
+    "newCoords": [
+      212.9,
+      -15.8,
+      167.7,
+      179.18,
+      -1.34,
+      -40.8
+    ],
+    "newJoints": [
+      13.37,
+      -19.74,
+      -88.58,
+      18.44,
+      -1.57,
+      -35.82
+    ],
+    "armMoved": false,
+    "screenRightMm": 3,
+    "screenDownMm": 3,
+    "robotDeltaXY": [
+      -2.7142163311162437,
+      -3.260832670944934
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\B2_place_before_right3_down3_20261126_182600.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_b3_placement_revision.json",
+    "oldCoords": [
+      152.7,
+      33.0,
+      167.6,
+      179.15,
+      -1.36,
+      -40.78
+    ],
+    "targetCoords": [
+      152.24448638347607,
+      37.97920750171765,
+      167.6,
+      179.15,
+      -1.36,
+      -40.78
+    ],
+    "newCoords": [
+      152.2,
+      37.8,
+      167.5,
+      179.14,
+      -1.35,
+      -40.79
+    ],
+    "newJoints": [
+      38.3,
+      11.23,
+      -121.83,
+      20.02,
+      -1.49,
+      -10.9
+    ],
+    "armMoved": false,
+    "screenRightMm": -5,
+    "screenDownMm": 0,
+    "robotDeltaXY": [
+      -0.4555136165239104,
+      4.97920750171765
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\B3_place_before_left5_20261126_183044.json",
+    "physicalRouteVerified": false
+  },
+  {
+    "record": "outputs/r4_b4_placement_revision.json",
+    "oldCoords": [
+      161.4,
+      -20.8,
+      167.6,
+      179.15,
+      -1.36,
+      -40.78
+    ],
+    "targetCoords": [
+      158.41247549896943,
+      -21.073308169914345,
+      167.6,
+      179.15,
+      -1.36,
+      -40.78
+    ],
+    "newCoords": [
+      158.4,
+      -21.0,
+      167.5,
+      179.13,
+      -1.34,
+      -40.79
+    ],
+    "newJoints": [
+      16.32,
+      9.53,
+      -121.01,
+      21.5,
+      -1.6,
+      -32.88
+    ],
+    "armMoved": false,
+    "screenRightMm": 0,
+    "screenDownMm": 3,
+    "robotDeltaXY": [
+      -2.98752450103059,
+      -0.2733081699143441
+    ],
+    "aboveChanged": false,
+    "backup": "outputs\\B4_place_before_down3_20261126_183237.json",
+    "physicalRouteVerified": false
+  }
+]

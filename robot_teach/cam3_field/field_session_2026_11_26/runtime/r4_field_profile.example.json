@@ -1,0 +1,27 @@
+{
+  "frame": [1920, 1080],
+  "pickup": {
+    "samples": [
+      [244.0, 976.5, -20.6, 178.4],
+      [null, null, null, null],
+      [null, null, null, null]
+    ],
+    "check": [null, null, null, null],
+    "yTolerancePx": null,
+    "maxErrorMm": null,
+    "maxOffsetMm": null
+  },
+  "pickCoords": [-20.6, 178.4, 174.2, -177.66, -4.17, -43.75],
+  "liftMm": null,
+  "centerJoints": null,
+  "aboveJoints": null,
+  "slots": {
+    "1": {"above": null, "place": null},
+    "2": {"above": null, "place": null},
+    "3": {"above": null, "place": null},
+    "4": {"above": null, "place": null}
+  },
+  "poseToleranceMm": null,
+  "poseToleranceDeg": null,
+  "jawReferences": [null, null]
+}

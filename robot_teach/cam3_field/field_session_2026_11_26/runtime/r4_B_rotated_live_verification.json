@@ -1,0 +1,46 @@
+{
+  "pallet": "B",
+  "verification": "operator ran installed B live camera-corrected cycle on rotated pallet",
+  "operatorReport": "rotated pallet and all wafers placed successfully",
+  "cameraRotationDegAtCompletion": 7.6,
+  "cameraOffsetsMmAtCompletion": [
+    [
+      6.1,
+      -10.2
+    ],
+    [
+      -1.5,
+      -8.5
+    ],
+    [
+      6.8,
+      -1.6
+    ],
+    [
+      -0.9,
+      -1.7
+    ]
+  ],
+  "completionOffsetsAreNotPerCommandTelemetry": true,
+  "slotsVerifiedAtCenter": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "finalProgramMessage": "PALLET B FULL: four slots verified at CENTER.",
+  "robotStoppedFeedback": {
+    "angles": [
+      165.05,
+      2.54,
+      -5.0,
+      -87.53,
+      -5.36,
+      38.75
+    ],
+    "moving": 0,
+    "servos": 1
+  },
+  "full30Degree30mmEnvelopeVerified": false,
+  "verifiedAtUtc": "2026-11-26T03:07:38.881330+00:00"
+}

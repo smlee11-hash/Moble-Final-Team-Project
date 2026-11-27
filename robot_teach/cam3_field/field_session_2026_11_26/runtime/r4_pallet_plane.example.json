@@ -1,0 +1,39 @@
+{
+  "frame": [
+    1920,
+    1080
+  ],
+  "referencePoints": [
+    [
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      null,
+      null,
+      null,
+      null
+    ]
+  ],
+  "check": [
+    null,
+    null,
+    null,
+    null
+  ],
+  "maxErrorMm": null
+}

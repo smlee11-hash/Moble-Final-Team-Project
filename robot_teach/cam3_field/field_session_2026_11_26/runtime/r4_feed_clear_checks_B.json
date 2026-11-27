@@ -1,0 +1,117 @@
+{
+  "profile": "8764a19d8b82266f84cc53bb2d617bd456ed6e0b99de8a46f1b923829b140c7e",
+  "slots": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "palletName": "B",
+  "nominalRoutesVerified": true,
+  "verificationMethod": "actual wafer placement on all four current nominal routes; CENTER stopped feedback and camera OCCUPIED observation",
+  "livePlacementEvidence": {
+    "r4_B1_up5_live_result.json": {
+      "slot": "1",
+      "additionalScreenUpMm": 5,
+      "dry": false,
+      "returnedToCenter": true,
+      "angles": [
+        164.88,
+        1.49,
+        -5,
+        -87.53,
+        -5.27,
+        38.75
+      ],
+      "moving": 0
+    },
+    "r4_B2_up8_live_result.json": {
+      "slot": "2",
+      "additionalScreenUpMm": 8,
+      "dry": false,
+      "returnedToCenter": true,
+      "angles": [
+        165.05,
+        1.49,
+        -5,
+        -87.53,
+        -5.27,
+        38.75
+      ],
+      "moving": 0
+    },
+    "r4_B3_live_result.json": {
+      "slot": "3",
+      "dry": false,
+      "returnedToCenter": true,
+      "angles": [
+        164.97,
+        2.54,
+        -5.18,
+        -87.53,
+        -5.27,
+        38.75
+      ],
+      "moving": 0
+    },
+    "r4_B4_live_result.json": {
+      "slot": "4",
+      "dry": false,
+      "returnedToCenter": true,
+      "angles": [
+        164.88,
+        2.54,
+        -5,
+        -87.53,
+        -5.27,
+        38.75
+      ],
+      "moving": 0
+    }
+  },
+  "nominalCameraOccupancy": [
+    "OCCUPIED",
+    "OCCUPIED",
+    "OCCUPIED",
+    "OCCUPIED"
+  ],
+  "relocatedPalletPhysicalTestCompleted": true,
+  "verifiedAtUtc": "2026-11-26T02:47:12.351568+00:00",
+  "relocatedPalletTestEvidence": "r4_B_rotated_live_verification.json",
+  "pickupClearanceConfirmed": true,
+  "pickupClearanceConfirmedUtc": "2026-11-26T07:42:36.590351+00:00",
+  "pickupDryRunEvidence": "r4_pickup_down10_dry_result.json",
+  "pickupAdjustment": "screen up 5mm; original ABOVE and pallet routes unchanged",
+  "pickupDryRunSpeed": 40,
+  "centerReturnTrialSpeed": 65,
+  "palletNearSpeedPhysicalTrialCompleted": false,
+  "palletRoutesUnchanged": true,
+  "previousProfile": "9df3c9a5a91b93750a26c29ea84468a48389bcc065d53659c55ea937014a681b",
+  "latestPerSlotCycles": [
+    {
+      "slot": "1",
+      "cycleEvidence": "outputs\\r4_B1_one_cycle_result.json",
+      "profileSnapshot": "outputs\\B2_place_before_right3_down3_20261126_182600.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    },
+    {
+      "slot": "2",
+      "cycleEvidence": "outputs\\r4_B2_one_cycle_result.json",
+      "profileSnapshot": "outputs\\B3_place_before_left5_20261126_183044.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    },
+    {
+      "slot": "3",
+      "cycleEvidence": "outputs\\r4_B3_one_cycle_result.json",
+      "profileSnapshot": "outputs\\B4_place_before_down3_20261126_183237.json",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    },
+    {
+      "slot": "4",
+      "cycleEvidence": "outputs\\r4_B4_one_cycle_result.json",
+      "profileSnapshot": "<LOCAL_WORKSPACE>",
+      "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+    }
+  ],
+  "operatorAcceptedUtc": "2026-11-26T09:36:21.033699+00:00"
+}
