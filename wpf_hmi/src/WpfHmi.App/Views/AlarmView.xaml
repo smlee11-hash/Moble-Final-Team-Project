@@ -76,6 +76,11 @@
                                             <Button Content="{Binding DiscRemovedLabel}" Style="{StaticResource Btn.Danger}" Margin="0,0,8,0"
                                                     Command="{Binding DiscRemovedCommand}" ToolTip="손으로 뺀 원판을 대기열에서 지움 (확인 창)"
                                                     Visibility="{Binding HasDiscRemoved, Converter={StaticResource BoolToVis}}" />
+                                            <!-- R2 FEED 실패 뒤 현장 조치 완료: ALARM_ACK → DISC_REMOVED(cycleId) (확인 창) -->
+                                            <Button Content="현장 조치 완료" Style="{StaticResource Btn.Danger}" Margin="0,0,8,0"
+                                                    Command="{Binding FieldFixDoneCommand}"
+                                                    ToolTip="원인을 고치고 원판을 치운 뒤 누름 — 알람 확인 + 원판 제거 보고. 장비 정지·준비가 확인되면 라인 컨트롤러가 알람을 풂. 운전은 따로 [운전]"
+                                                    Visibility="{Binding HasFieldFixDone, Converter={StaticResource BoolToVis}}" />
                                             <Button Content="원판 이력" Style="{StaticResource Btn}" Margin="0,0,8,0"
                                                     Command="{Binding DataContext.ShowDiscCommand, ElementName=root}" CommandParameter="{Binding}"
                                                     Visibility="{Binding Alarm.Disc, Converter={StaticResource NotEmptyToVis}}" />

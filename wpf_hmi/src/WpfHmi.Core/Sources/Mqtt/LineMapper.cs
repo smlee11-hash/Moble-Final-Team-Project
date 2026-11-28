@@ -104,7 +104,7 @@ public static class LineMapper
             r.Found && r.Status is { } s ? Enum<AckStatus>(s) : null, r.Reason);
 
     private static ActiveAlarm ToAlarm(C.ActiveAlarm a, bool acknowledged)
-        => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "", acknowledged);
+        => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "", acknowledged, a.CycleId);
 
     /// <summary>line/alarm 배열. acknowledged는 공통 타입에 아직 없어 원본 JSON에서 같은 순서로 읽음 (R1-04).</summary>
     private static List<ActiveAlarm> ToAlarms(ReadOnlySpan<byte> payload)

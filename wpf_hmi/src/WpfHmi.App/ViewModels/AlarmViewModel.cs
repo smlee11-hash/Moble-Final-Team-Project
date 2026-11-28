@@ -107,6 +107,40 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         Result = _commands.Send(Cmds.DiscRemoved, new Dictionary<string, string> { ["disc"] = n.ToString() });
     }
 
+    // ---------- R2 FEED 실패 뒤 현장 조치 완료 (11-28 현장 시험) ----------
+    // R1(IntegratedOperatorService): ALARM_ACK(alarmId) + DISC_REMOVED(cycleId 또는 disc)로 미완료 건이 닫히고
+    // 장비 정지·준비가 확인되면 R1이 알람을 스스로 풂(TryClearOperatorAlarm) → IDLE. 운전 시작은 따로 RUN.
+    public const string FeedFaultCode = "R2_FEED_FAULT";
+
+    /// <summary>[현장 조치 완료] 보임 = R2 FEED 실패 알람 한 건.</summary>
+    public bool HasFieldFixDone => Alarm.Code == FeedFaultCode && !IsGrouped;
+
+    private bool _fieldFixBusy;
+
+    /// <summary>확인창 예 → ALARM_ACK → (DONE이면) DISC_REMOVED. 거부면 거기서 멈추고 reason을 그대로 표시.</summary>
+    [RelayCommand]
+    private void FieldFixDone()
+    {
+        if (_fieldFixBusy || !HasFieldFixDone) return;
+        if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
+        var alarm = Alarm;
+        var removeArgs = alarm.CycleId is { Length: > 0 } c ? new Dictionary<string, string> { ["cycleId"] = c }
+            : alarm.Disc is int n ? new Dictionary<string, string> { ["disc"] = n.ToString() } : null;
+        _fieldFixBusy = true;
+        var ack = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = alarm.AlarmId });
+        Result = ack;
+        var handled = false;
+        ack.PropertyChanged += (_, e) =>
+        {
+            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !ack.IsFinal) return;
+            handled = true;
+            if (!ack.Done || removeArgs is null) { _fieldFixBusy = false; return; }
+            var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
+            Result = remove;
+            remove.PropertyChanged += (_, e2) => { if (e2.PropertyName == nameof(SentCommand.IsFinal) && remove.IsFinal) _fieldFixBusy = false; };
+        };
+    }
+
     internal void Update(AlarmGroup g)
     {
         if (g.Items.SequenceEqual(Group.Items)) return;

@@ -59,7 +59,7 @@ public sealed record LineEvent(
 /// </summary>
 public sealed record ActiveAlarm(
     string AlarmId, string Code, AlarmLevel Level, DateTime Ts, string Title, string Detail, int? Disc, string Fix,
-    bool Acknowledged = false);
+    bool Acknowledged = false, string? CycleId = null);
 
 /// <summary>
 /// line/counters. R1은 input·ok·ng·unknown 네 값만 보낸다 (R1-09) — 본문에 없는 값은 null(미확인), 0으로 보이지 않게.
