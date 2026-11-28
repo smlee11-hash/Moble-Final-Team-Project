@@ -127,6 +127,7 @@ public static class DisplayText
         Cmds.SetMode => "모드 변경",
         Cmds.Manual => "수동 조작",
         Cmds.StartLot => "착수",
+        Cmds.ConfirmRestartRecovery => "복구 확인",
         _ => cmd,
     };
 

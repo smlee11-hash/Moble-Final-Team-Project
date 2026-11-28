@@ -147,4 +147,7 @@ public static class Cmds
 
     /// <summary>대기 로트 착수 (11-19 R1·R7). args.lotNo = line/state.nextLot. 운전 시작은 따로 RUN.</summary>
     public const string StartLot = "START_LOT";
+
+    /// <summary>재시작 복구 확인 (contracts/messages/README.md). args.recoveryId = line/state.restartRecovery.id. 운전 시작은 따로 RUN.</summary>
+    public const string ConfirmRestartRecovery = "CONFIRM_RESTART_RECOVERY";
 }

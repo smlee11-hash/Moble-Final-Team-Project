@@ -25,6 +25,7 @@ public sealed partial class MainViewModel : PageViewModel
         _liveKpi = liveKpi;
         if (_liveKpi is not null) _liveKpi.Changed += UpdateLiveKpi;
         R1Status = new R1StatusPanel(store, lineOptions?.Value.R1StateV2 == true);
+        _r1StateV2 = lineOptions?.Value.R1StateV2 == true;
         _wafer = wafer;
         _startLot = startLot;
         if (_startLot is not null)
@@ -252,6 +253,7 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
+        if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)) UpdateRecovery();
     }
 
     private void UpdateState()
@@ -393,6 +395,55 @@ public sealed partial class MainViewModel : PageViewModel
 
     /// <summary>교체용 빈 팔레트 (line/pallets.spare, R6 계산). 아직 못 받았으면 미확인.</summary>
     [ObservableProperty] private string _spareText = $"교체용 빈 팔레트 {DisplayText.UnknownText}";
+
+    // ---------- 재시작 복구 확인 (contracts/messages/README.md, Line:R1StateV2일 때만) ----------
+    private readonly bool _r1StateV2;
+    private SentCommand? _recoveryCmd;
+
+    /// <summary>R1이 보낸 restartRecovery (id가 있을 때만). R1 끊김·재접속 뒤 새 상태 전이면 null.</summary>
+    private R1RestartRecovery? Recovery => _r1StateV2 && _store.R1ExtrasKnown
+        && _store.R1Extras.RestartRecovery is { Id: { Length: > 0 } } r ? r : null;
+
+    /// <summary>[복구 확인] 버튼 보임 = line/state에 restartRecovery가 있음.</summary>
+    public bool ShowRecoveryConfirm => Recovery is not null;
+
+    private bool CanConfirmRecovery() => Online && Recovery is not null && _recoveryCmd is not { IsFinal: false };
+
+    /// <summary>확인창 예 → CONFIRM_RESTART_RECOVERY + args.recoveryId(화면이 받은 id). 운전 시작은 따로 [운전].</summary>
+    [RelayCommand(CanExecute = nameof(CanConfirmRecovery))]
+    private void ConfirmRecovery()
+    {
+        if (Recovery is not { } r) return;
+        var count = r.UnfinishedCount is int n ? $"{n}건" : "(건수 미확인)";
+        if (!_dialog.Confirm("복구 확인", $"미완료 원판 {count}의 위치를 현장에서 확인했고 원판을 치웠습니까?")) return;
+        var id = r.Id!;
+        var sent = _commands.Send(Cmds.ConfirmRestartRecovery, new Dictionary<string, string> { ["recoveryId"] = id });
+        _recoveryCmd = sent;
+        _store.AddNote("명령", $"복구 확인 보냄 · {sent.CmdId} · recoveryId {id}", Tone.Neutral);
+        // 이벤트 기록: 받음(ACK) 한 번 + 끝(완료·거부+reason·응답 없음·결과 미확인) 한 번
+        bool ackLogged = false, finalLogged = false;
+        sent.PropertyChanged += (_, e) =>
+        {
+            if (!finalLogged && sent.IsFinal)
+            {
+                finalLogged = true;
+                _store.AddNote("명령", $"{sent.Text} ({sent.CmdId})", sent.Tone);
+                ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+            }
+            else if (!ackLogged && !sent.IsFinal && e.PropertyName == nameof(SentCommand.Status) && sent.Status.StartsWith("받음"))
+            {
+                ackLogged = true;
+                _store.AddNote("명령", $"{sent.Text} ({sent.CmdId})", sent.Tone);
+            }
+        };
+        ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+    }
+
+    private void UpdateRecovery()
+    {
+        OnPropertyChanged(nameof(ShowRecoveryConfirm));
+        ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+    }
 
     // ---------- R1 상태 (A단계, Line:R1StateV2 — 읽기 전용) ----------
     /// <summary>운전 보류·재시작 복구·MES 저장. 스위치가 꺼져 있으면 Enabled=false로 칸을 숨김.</summary>
