@@ -439,13 +439,17 @@ def paint(cv2, frame, records, selected, message, order="AB"):
     scale = min(960/shown.shape[1], 540/shown.shape[0])
     shown = cv2.resize(shown, None, fx=scale, fy=scale)
     mode = "".join(order)
-    for value,label,(x,y,w,h) in MODE_BUTTONS:
-        color = (40,150,40) if value == mode else (35,35,35)
-        cv2.rectangle(shown,(x,y),(x+w,y+h),color,-1)
-        cv2.rectangle(shown,(x,y),(x+w,y+h),(210,210,210),1)
-        cv2.putText(shown,label,(x+13,y+22),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1,cv2.LINE_AA)
-    cv2.rectangle(shown,(365,6),(665,38),(20,20,20),-1)
-    cv2.putText(shown,"MODE " + ("A -> B" if mode == "AB" else mode) + " | N: START / NEXT",(373,28),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
+    if mode == "R1":
+        cv2.rectangle(shown,(8,6),(420,38),(20,20,20),-1)
+        cv2.putText(shown,"R1 | G: CHECK CENTER | Q: STOP",(16,28),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1,cv2.LINE_AA)
+    else:
+        for value,label,(x,y,w,h) in MODE_BUTTONS:
+            color = (40,150,40) if value == mode else (35,35,35)
+            cv2.rectangle(shown,(x,y),(x+w,y+h),color,-1)
+            cv2.rectangle(shown,(x,y),(x+w,y+h),(210,210,210),1)
+            cv2.putText(shown,label,(x+13,y+22),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1,cv2.LINE_AA)
+        cv2.rectangle(shown,(365,6),(665,38),(20,20,20),-1)
+        cv2.putText(shown,"MODE " + ("A -> B" if mode == "AB" else mode) + " | N: START / NEXT",(373,28),cv2.FONT_HERSHEY_SIMPLEX,.45,(255,255,255),1,cv2.LINE_AA)
     rendered=[]
     for line in lines:
         words = line.split(); rows = []; row = ""
@@ -466,9 +470,8 @@ def paint(cv2, frame, records, selected, message, order="AB"):
     return shown
 
 
-def camera_window(args):
+def load_records(args):
     import cv2
-    cv2.setNumThreads(2)
     config_path = Path(args.config).resolve()
     config = read_json(config_path)
     if not config or config.get("schema") != 1 or set(config.get("pallets", {})) != {"A", "B"}:
@@ -476,16 +479,19 @@ def camera_window(args):
     folder = config_path.parent
     a_data = read_json(folder / config["pallets"]["A"]["profile"])
     frame_size = core.Field(a_data).frame
-    def load_records():
-        for key in ('profile','checks','references'):
-            if (folder/config['pallets']['A'][key]).resolve()==(folder/config['pallets']['B'][key]).resolve():
-                raise ValueError('A and B must use separate '+key+' files.')
-        loaded = {name:PalletRecord(name,spec,folder,cv2,args,frame_size) for name,spec in config["pallets"].items()}
-        if loaded["A"].references_path == loaded["B"].references_path:
-            raise ValueError("A and B camera reference files must be separate.")
-        inherit_pickup(loaded)
-        return loaded
-    records = load_records()
+    for key in ('profile','checks','references'):
+        if (folder/config['pallets']['A'][key]).resolve()==(folder/config['pallets']['B'][key]).resolve():
+            raise ValueError('A and B must use separate '+key+' files.')
+    records = {name:PalletRecord(name,spec,folder,cv2,args,frame_size) for name,spec in config["pallets"].items()}
+    inherit_pickup(records)
+    return folder, frame_size, records
+
+
+def camera_window(args):
+    import cv2
+    cv2.setNumThreads(2)
+    folder, frame_size, records = load_records(args)
+    a_data = records["A"].field.data
     from r4_ng_conveyor import NGController, clicked as ng_clicked, paint as ng_paint
     ng = NGController(args,folder,a_data)
     ng_mode = False
@@ -499,9 +505,12 @@ def camera_window(args):
         session.completed.add("A")
         selected = "B"
         session.message = "Recovered A completed. N: start B with live camera correction"
-    title = "CAM3 PALLETS A+B | TAB setup | G arm | N next | Q stop"
+    line = None
+    r1_mode = getattr(args, "mqtt_host", None) is not None
+    title = ("CAM3 R1 A/B/NG | G check CENTER | Q stop" if r1_mode
+             else "CAM3 PALLETS A+B | TAB setup | G arm | N next | Q stop")
     camera = cv2.VideoCapture(args.camera, getattr(cv2,"CAP_"+args.backend))
-    heartbeat_relay=CameraHeartbeatRelay(lambda:(session.link,ng.link))
+    heartbeat_relay=CameraHeartbeatRelay(lambda:(line.link,) if line else (session.link,ng.link))
     try:
         camera.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*"MJPG"))
         camera.set(cv2.CAP_PROP_FRAME_WIDTH,frame_size[0]);camera.set(cv2.CAP_PROP_FRAME_HEIGHT,frame_size[1])
@@ -510,6 +519,11 @@ def camera_window(args):
         if focus is not None and not camera.set(cv2.CAP_PROP_FOCUS,focus):
             raise RuntimeError("Saved USB camera focus could not be restored.")
         for record in records.values():record.vision.focus=camera.get(cv2.CAP_PROP_FOCUS)
+        if r1_mode:
+            from r1_session import R1Session
+            from robot_teach.cam3_field.r1_link import Broker, DiscReader
+            reader = DiscReader(args.sticker_config, 40)
+            line = R1Session(args, records, ng.data, Broker(args.mqtt_host, args.mqtt_port), reader)
         cv2.namedWindow(title)
         def mode_click(event, x, y, flags, userdata):
             nonlocal selected, ng_mode, ng, reset_confirm, reset_active
@@ -565,7 +579,8 @@ def camera_window(args):
                     except (OSError,ValueError,RuntimeError) as exc:
                         session.message = str(exc)
                     break
-        cv2.setMouseCallback(title,mode_click)
+        if not r1_mode:
+            cv2.setMouseCallback(title,mode_click)
         while True:
             ok,frame=camera.read()
             if not ok or frame is None:raise RuntimeError("USB camera frame unavailable.")
@@ -573,6 +588,20 @@ def camera_window(args):
             heartbeat_relay.frame_received()
             now=time.monotonic()
             for record in records.values():record.observe(frame,now)
+            if line:
+                line.tick(frame, now)
+                if line.job and line.job.slot:
+                    selected = line.job.slot[0]
+                cv2.imshow(title, paint(cv2, frame, records, selected, line.message, "R1"))
+                code = cv2.waitKey(1) & 255
+                if code in (27, ord("q"), ord("Q")):
+                    break
+                if code in (ord("g"), ord("G")):
+                    try:
+                        line.arm()
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        line.message = str(exc)
+                continue
             if reset_active:
                 ng.tick(records['A'].scene)
                 session.message=ng.message
@@ -616,7 +645,7 @@ def camera_window(args):
                 editable=session.link is None and not ng_mode and not reset_active
                 if editable and code==9:selected='B' if selected=='A' else 'A'
                 if editable and code==ord('r'):
-                    records=load_records();session.records=records;session.message='Reloaded A/B profiles and references'
+                    _, _, records=load_records(args);session.records=records;session.message='Reloaded A/B profiles and references'
                 if editable and code==ord('a'):
                     box=core.select_roi(cv2,records[selected].vision.adjust(frame),selected)
                     if box is not None:
@@ -639,7 +668,12 @@ def camera_window(args):
             except (ValueError,KeyError,OSError,RuntimeError) as exc:
                 session.message=str(exc);print('SETUP:',exc,flush=True)
     finally:
-        heartbeat_relay.close();ng.close();session.close();camera.release();cv2.destroyAllWindows()
+        heartbeat_relay.close()
+        try:
+            if line:
+                line.close()
+        finally:
+            ng.close();session.close();camera.release();cv2.destroyAllWindows()
 
 
 def main(argv=None):
@@ -654,7 +688,14 @@ def main(argv=None):
     parser.add_argument('--brightness',type=int,default=85)
     parser.add_argument('--host',default='r4-pi')
     parser.add_argument('--pi-folder',default=core.PI_FOLDER)
+    parser.add_argument('--serial-device', help='Pi serial device for the R1 field launcher')
+    parser.add_argument('--mqtt-host', help='enable R1-controlled A/B/NG')
+    parser.add_argument('--mqtt-port', type=int, default=1883)
+    parser.add_argument('--sticker-config', type=Path)
     args=parser.parse_args(argv)
+    if args.mqtt_host and (not args.live or not args.sticker_config or not args.serial_device
+                           or args.sequence or args.resume_pallet or args.pallets != "AB"):
+        parser.error("R1 uses --live with AB, --sticker-config and --serial-device.")
     try:camera_window(args)
     except (Exception,KeyboardInterrupt) as exc:
         print('STOP:',str(exc) or 'interrupted',flush=True);return 1

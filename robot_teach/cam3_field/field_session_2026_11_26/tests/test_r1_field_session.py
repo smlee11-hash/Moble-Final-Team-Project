@@ -1,0 +1,228 @@
+"""Exercise R1 against the final runtime with an in-memory broker and Pi link."""
+from collections import deque
+from pathlib import Path
+import queue
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from robot_teach.cam3_field import r1_trial
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
+import r4_auto_cycle_pallet as core
+from r4_pallets_ab import load_records, read_json
+from r1_session import R1Session
+
+
+class Broker:
+    def __init__(self):
+        self.commands = queue.Queue()
+        self.generation = 1
+        self.connected = True
+        self.messages = []
+
+    def publish(self, topic, body):
+        self.messages.append((topic, body))
+
+
+class Link:
+    def __init__(self, _args, profile, checks, line_routes):
+        self.inbox = queue.Queue()
+        self.sent = []
+        self.stopped = False
+        self.field = core.Field(profile)
+        assert self.field.certified(checks)
+        self.routes = line_routes
+
+    def send(self, command):
+        self.sent.append(command)
+        if command["action"] == "status":
+            self.inbox.put({"event": "STATUS", "atStandby": True})
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def station(monkeypatch):
+    args = r1_trial.parser().parse_args(["--field-session"])
+    r1_trial.field_session_checks(args)
+    folder, _, records = load_records(args)
+    alignment = {"notchAngleDeg": 20, "cameraAxes": [[1, 0], [0, 1]]}
+    for record in records.values():
+        record.scene = SimpleNamespace(
+            pick_center=(300, 947), pick_cleared=False, pallet_visible=True,
+            slot_states=(core.EMPTY,) * 4, pallet_offsets=[[21, -16]] * 4,
+            wafer_alignment=alignment, wafer_alignment_enabled=True,
+        )
+        record.vision.history = deque(["old frame"])
+    monkeypatch.setattr(core, "find_wafer", lambda *_: ((300, 947), object()))
+    for record in records.values():
+        monkeypatch.setattr(record.vision, "adjust", lambda frame: frame)
+    broker = Broker()
+    session = R1Session(args, records, read_json(folder / "r4_ng_conveyor_teaching.json"),
+                        broker, lambda *_: 7, link_factory=Link)
+    session.arm()
+    for now in (0.0, 0.01, 0.17, 0.34):
+        session.tick(None, now)
+    arrival = session.station.arrival
+    assert arrival["discNo"] == 7 and not any(cmd["action"] == "pick" for cmd in session.link.sent)
+    return session, arrival["arrivalId"]
+
+
+def command(session, now, body):
+    session.broker.commands.put((session.broker.generation, body))
+    session.tick(None, now)
+
+
+def event(session, now, name):
+    session.link.inbox.put({"event": name})
+    session.tick(None, now)
+
+
+def messages(session, cmd_id):
+    return [body.get("status") or body["type"] for _, body in session.broker.messages
+            if body.get("cmdId") == cmd_id]
+
+
+@pytest.mark.parametrize("slot", [dock + slot for dock in ("A", "B") for slot in core.SLOTS])
+def test_exact_pocket_final_offset_wrist_and_fresh_result(station, slot):
+    session, arrival_id = station
+    move = {"cmdId": "place", "cmd": "PICK_OK", "arrivalId": arrival_id,
+            "slot": slot, "targetAngleDeg": 0}
+    command(session, 0.5, move)
+    command(session, 0.55, move)
+    picks = [cmd for cmd in session.link.sent if cmd["action"] == "pick"]
+    assert len(picks) == 1
+    assert picks[0]["lineDock"] == slot[0] and picks[0]["plannedSlot"] == slot[1]
+    assert picks[0]["plannedOffset"] == [21, -16]
+    assert picks[0]["waferAlignment"]["notchAngleDeg"] == 20
+    dock = session.records[slot[0]]
+    dock.scene.pick_cleared = True
+    event(session, 10.0, "AT_PICK_ABOVE")
+    assert not any(cmd["action"] == "place" for cmd in session.link.sent)
+    assert not dock.vision.history
+    session.tick(None, 10.1)
+    assert session.link.sent[-1] == {"action": "place", "slot": slot[1], "offset": [21, -16]}
+    states = list(dock.scene.slot_states)
+    states[int(slot[1])-1] = core.OCCUPIED
+    dock.scene.slot_states = tuple(states)
+    session.broker.commands.put((1, {"cmd": "STATE?", "cmdId": "question"}))
+    event(session, 20, "AT_CENTER")
+    assert messages(session, "place") == ["ACK", "ACK", "DONE"]
+    session.tick(None, 20.1)
+    assert messages(session, "place")[-1] == "SLOT_VERIFIED"
+    result = next(body for _, body in session.broker.messages if body.get("type") == "SLOT_VERIFIED")
+    assert (result["slot"], result["state"], result["angleResult"]) == (slot, "OCCUPIED", "UNKNOWN")
+
+
+def test_ng_uses_taught_route_and_waits_for_confirmed_center(station):
+    session, arrival_id = station
+    assert session.link.routes["NG"] == session.ng_data["poses"]
+    command(session, 0.5, {"cmdId": "reject", "cmd": "PICK_NG", "arrivalId": arrival_id})
+    assert session.link.sent[-1]["action"] == "ng_pick"
+    event(session, 8.0, "AT_PICK_ABOVE")
+    assert messages(session, "reject") == ["ACK"]
+    session.records["A"].scene.pick_cleared = True
+    session.tick(None, 8.1)
+    assert session.link.sent[-1] == {"action": "ng_place"}
+    event(session, 14.0, "NG_RELEASED")
+    assert messages(session, "reject") == ["ACK", "RELEASED"]
+    event(session, 18.0, "AT_CENTER")
+    assert messages(session, "reject") == ["ACK", "RELEASED", "CLEAR_AUX", "DONE"]
+
+
+def test_guard_rejects_stale_arrival_large_offset_or_occupied_slot(station):
+    session, arrival_id = station
+    request = {"cmd": "PICK_OK", "slot": "B1", "targetAngleDeg": 0}
+    command(session, 0.4, dict(request, cmdId="stale", arrivalId="wrong"))
+    scene = session.records["B"].scene
+    scene.pallet_offsets = [[30.1, 0]] * 4
+    command(session, 0.45, dict(request, cmdId="offset", arrivalId=arrival_id))
+    scene.pallet_offsets = [[0, 0]] * 4
+    scene.slot_states = (core.OCCUPIED,) + (core.EMPTY,) * 3
+    command(session, 0.5, dict(request, cmdId="occupied", arrivalId=arrival_id))
+    assert all(messages(session, cmd_id) == ["ERR"] for cmd_id in ("stale", "offset", "occupied"))
+    assert not any(cmd["action"] == "pick" for cmd in session.link.sent)
+
+
+def test_reconnect_after_ng_release_holds_without_clear(station):
+    session, arrival_id = station
+    command(session, 0.5, {"cmdId": "reject", "cmd": "PICK_NG", "arrivalId": arrival_id})
+    event(session, 3.0, "AT_PICK_ABOVE")
+    session.records["A"].scene.pick_cleared = True
+    session.tick(None, 3.1)
+    event(session, 4.0, "NG_RELEASED")
+    session.broker.generation += 1
+    session.link.inbox.put({"event": "AT_CENTER"})
+    session.tick(None, 5.0)
+    assert session.link.stopped
+    assert messages(session, "reject") == ["ACK", "RELEASED", "ERR"]
+
+
+def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_path, capsys):
+    session, _ = station
+    link = session.link
+    history = []
+
+    class Robot:
+        def __init__(self, field, _cancel, _heartbeat, serial_device, _progress):
+            history.append(("open", serial_device))
+            self.field = field
+            self.helper = SimpleNamespace(validate_pose=lambda _: None)
+
+        def at_line_standby(self):
+            return True
+
+        def shifted_joints(self, seed, _offset):
+            return seed
+
+        def aligned_wrist(self, _seed, alignment):
+            history.append(("notch", alignment["notchAngleDeg"]))
+
+        def pick(self, pixel, dry=False):
+            history.append(("pick", self.field.data.get("palletName", "A"), pixel))
+
+        def place(self, slot, _dry, offset):
+            history.append(("place", self.field.slots[slot][1], offset))
+
+        def place_ng(self, above, drop, released):
+            history.append(("ng", above, drop))
+            released()
+
+        def stop(self):
+            return True
+
+    a = session.records["A"]
+    commands = [
+        {"action": "init", "profile": a.field.data, "checks": a.checks, "dry": False,
+         "lineRoutes": link.routes},
+        {"action": "status"},
+        {"action": "pick", "pixel": [300, 947], "lineDock": "B", "plannedSlot": "4",
+         "plannedOffset": [15, 20], "waferAlignment": {"notchAngleDeg": 20}},
+        {"action": "place", "slot": "4", "offset": [18, 21]},
+        {"action": "ng_pick", "pixel": [300, 947]},
+        {"action": "ng_place"},
+        None,
+    ]
+    def load_commands(inbox, *_):
+        for cmd in commands:
+            inbox.put(cmd)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=lambda *_: None))
+    monkeypatch.setattr(core.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(core, "read_commands", load_commands)
+    monkeypatch.setattr(core, "PiRobot", Robot)
+    core.pi_worker("/dev/test-serial")
+    b4 = session.records["B"].field.slots["4"][1]
+    ng = session.ng_data["poses"]
+    assert history == [
+        ("open", "/dev/test-serial"), ("notch", 20), ("notch", 20),
+        ("pick", "B", [300, 947]), ("place", b4, [18, 21]),
+        ("pick", "A", [300, 947]), ("ng", ng["ABOVE"], ng["PLACE"]),
+    ]
+    assert [core.json.loads(row)["event"] for row in capsys.readouterr().out.splitlines()] == [
+        "READY", "STATUS", "AT_PICK_ABOVE", "AT_CENTER", "AT_PICK_ABOVE", "NG_RELEASED", "AT_CENTER",
+    ]

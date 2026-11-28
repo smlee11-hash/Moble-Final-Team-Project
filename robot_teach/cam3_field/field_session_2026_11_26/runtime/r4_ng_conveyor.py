@@ -102,11 +102,7 @@ with Path('.cam3_pallet_a_cycle.lock').open('a') as lock:
      robot.pick([0,0],dry=action=='dry')
      emit('AT_PICK_ABOVE')
      robot.field.travel_speed=65
-     robot.move(above)
-     robot.move(place,near=True)
-     if action=='load':robot.gripper(False)
-     robot.move(above,near=True)
-     robot.move(robot.field.center)
+     robot.place_ng(above,place,dry=action=='dry')
      event=('DRY_DONE' if action=='dry' else 'LOAD_DONE',{'angles':robot.bench.angles(),'moving':robot.robot.is_moving()})
     elif action=='reset':
      idle()

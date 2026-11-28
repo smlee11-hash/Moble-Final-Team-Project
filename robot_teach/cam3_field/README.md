@@ -6,7 +6,27 @@ USB CAM3와 myCobot 280-Pi로 픽업 받침의 웨이퍼를 감지해 팔레트 
 
 ## 11월 26일 현장 A/B·NG 실행본
 
-[최종 실행 코드·실제 티칭 각도·보정 이력·칸별 실물 시험 기록](field_session_2026_11_26/README.md)을 별도로 보관합니다. A/B 각 4칸·NG·J6 홈 방향 정렬을 구현했으며, 회전 중심 보정과 최종 통합 연속 운전은 남아 있습니다. 기존 R1 연동 시험 코드는 이 현장 스냅샷과 별개입니다.
+[최종 실행 코드·실제 티칭 각도·보정 이력·칸별 실물 시험 기록](field_session_2026_11_26/README.md)을 보관합니다. 현장 티칭과 A/B 각 4칸·NG·J6 홈 방향 정렬을 쓰는 R1 모드를 `r1_trial --field-session`으로 선택할 수 있습니다.
+
+## 최종 티칭으로 R1 연동
+
+저장소 루트에서 필수 패키지를 설치하고 아래 순서로 점검합니다. 접속값은 현장 환경에 맞춥니다.
+
+```powershell
+py -3.11 -m pip install -r robot_teach/cam3_field/requirements.txt
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session
+$r1Link = @('--mqtt-host', $mqttHost, '--host', $piHost, '--pi-folder', $piFolder, '--serial-device', $serialDevice)
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --network @r1Link
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --live @r1Link
+```
+
+파일 점검에서 `FILE_CHECK_OK`와 이동 65·픽업 40·놓기 50·집게 40을 확인합니다. USB 카메라 번호가 다르면 해당 번호와 일치하는 A/B 기준 파일 세트에 `--field-config`를 지정하고 세 명령에 같은 `--camera` 값을 사용합니다. `--field-config`는 로컬 `r4_pallets_ab.json` 경로입니다. 최종 경로 기록과 티칭 파일을 같은 세트로 사용합니다.
+
+현장에서 작업 범위, CENTER와 빈 집게를 확인하고 `G`를 누르면 R1 명령을 대기합니다. CAM3는 원판 번호와 A/B 칸 상태를 보고합니다. R1이 `PICK_OK`로 예약한 A1~A4 또는 B1~B4에 적재합니다. 각 축 ±30 mm와 회전 추적 최대 30°는 저장된 현장 설정을 따르며, 최신 영상과 경로 검사가 통과한 경우에만 반영합니다. `targetAngleDeg=0`에 CAM3 화면 위쪽 홈을 목표로 J6를 제어합니다. 놓은 뒤 각도 실측과 회전 중심 보정은 별도 과제여서 `SLOT_VERIFIED.angleResult`는 `UNKNOWN`입니다.
+
+`PICK_NG`는 기존 NG 티칭 경로를 사용합니다. 집게 개방 확인 후 `RELEASED`, CENTER 복귀 확인 후 `CLEAR_AUX`와 `DONE`을 같은 cmdId로 보냅니다. 두 경로 모두 받침의 원판 번호가 도착 기록과 일치해야 시작합니다. 저장된 모의·파일 검사를 통과했으며 R1과 실제 A/B·NG 이송은 현장 확인이 필요합니다.
+
+아래의 기존 A1 한 장 시험 절차는 상위 #65를 사용하는 `r1_trial` 기본 모드입니다.
 
 ## 설치와 모의 시험
 

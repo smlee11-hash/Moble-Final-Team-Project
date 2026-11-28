@@ -23,6 +23,10 @@ def parser():
                         help="open the existing R1 camera program; G still requires the operator")
     result.add_argument("--network", action="store_true",
                         help="also check TCP and SSH helper availability, without robot commands")
+    result.add_argument("--field-session", action="store_true",
+                        help="use the final CAM3 A/B/NG runtime with R1")
+    result.add_argument("--field-config", type=Path,
+                        help="local copy of the final A/B setup with matching camera references")
     result.add_argument("--profile", type=Path, default=RUNTIME / "r4_feed_profile_fixed_pick.json")
     result.add_argument("--checks", type=Path, default=RUNTIME / "r4_feed_clear_checks_fixed_pick.json")
     result.add_argument("--references", type=Path, default=RUNTIME / "r4_camera_references.npz")
@@ -75,6 +79,41 @@ def file_checks(args):
     return field, vision.brightness
 
 
+def field_session_checks(args):
+    """Load the same A/B/NG files the live window will use, without opening devices."""
+    if any(getattr(args, name) != RUNTIME / filename for name, filename in (
+        ("profile", "r4_feed_profile_fixed_pick.json"),
+        ("checks", "r4_feed_clear_checks_fixed_pick.json"),
+        ("references", "r4_camera_references.npz"),
+    )):
+        raise ValueError("Use --field-config for the final A/B setup.")
+    if not args.sticker_config.is_file():
+        raise ValueError("Missing sticker configuration.")
+    args.config = args.field_config or RUNTIME / "r4_pallets_ab.json"
+    args.pallets, args.sequence, args.resume_pallet = "AB", False, None
+    sys.path.insert(0, str(RUNTIME))
+    from r4_pallets_ab import camera_window, load_records, read_json
+    from r4_ng_conveyor import validate_route
+
+    folder, frame_size, records = load_records(args)
+    for name, record in records.items():
+        if record.readiness() != "READY":
+            raise ValueError(f"{name}: {record.readiness()}")
+        if (not record.field.fixed_pick or not record.field.direct_transfer or record.mapping is None
+                or record.camera_axes is None
+                or record.alignment_config.get("targetDirection") != "screen-up"):
+            raise ValueError(f"{name}: fixed pickup, direct transfer, pallet mapping and screen-up notch setup are required.")
+        pallet = record.vision.bench.pallets["A"]
+        centers = record.vision.pallet_tracking.reference_centers(pallet)
+        record.mapping.offsets(centers, centers, frame_size)
+    a, b = (records[name].field for name in ("A", "B"))
+    shared = ("center", "above", "pick_joints", "jaw_references", "gripper_speed")
+    if any(getattr(a, key) != getattr(b, key) for key in shared):
+        raise ValueError("The A/B profiles must share CENTER, PICK and gripper settings.")
+    validate_route(a.data, read_json(folder / "r4_ng_conveyor_teaching.json", {}))
+    return camera_window, a, records["A"].vision.brightness
+
+
 def network_checks(args):
     if not all((args.mqtt_host, args.host, args.pi_folder, args.serial_device)):
         raise ValueError("Network/live checks need --mqtt-host, --host, --pi-folder and --serial-device.")
@@ -123,8 +162,14 @@ def live_command(args):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        field, saved_brightness = file_checks(args)
-        print("FILE_CHECK_OK: matching profile/checks, camera references and pallet mapping.")
+        if args.field_config and not args.field_session:
+            raise ValueError("--field-config requires --field-session.")
+        if args.field_session:
+            window, field, saved_brightness = field_session_checks(args)
+            print("FILE_CHECK_OK: final A/B profiles, camera references and NG teaching.")
+        else:
+            field, saved_brightness = file_checks(args)
+            print("FILE_CHECK_OK: matching profile/checks, camera references and pallet mapping.")
         print(f"SDK speeds: travel={field.travel_speed}, pickup={field.pickup_speed}, "
               f"pallet={field.near_speed}, gripper={field.gripper_speed}")
         print(f"Saved camera brightness={saved_brightness}; this saved value is restored at launch.")
@@ -136,13 +181,17 @@ def main(argv=None):
         if args.network or args.live:
             network_checks(args)
         if args.live:
+            if args.field_session:
+                print("R1 A/B/NG: verify CENTER and the empty gripper, then press G.", flush=True)
+                window(args)
+                return 0
             print("R1 A1 trial: verify actual setup, CENTER, empty gripper and A1; "
                   "G arms the R1 command receiver. No standalone N/sequence.", flush=True)
             return subprocess.call(live_command(args), cwd=ROOT)
         print("No camera, MQTT client or robot motion started. "
               "Site alignment, gripper empty and live R1 messages remain unverified.")
         return 0
-    except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError, subprocess.SubprocessError) as exc:
         print("PRECHECK_FAILED:", str(exc), file=sys.stderr)
         return 1
 
