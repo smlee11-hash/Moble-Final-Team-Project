@@ -197,7 +197,7 @@ def announce_full():
 
 class Cycle:
     """Require separate observations for transfer completion and actual placement."""
-    def __init__(self, field, link, ordered=False, notify=announce_full):
+    def __init__(self, field, link, ordered=False, notify=announce_full, require_pick_clear=False):
         self.field, self.link = field, link
         self.ordered, self.notify = ordered, notify
         self.state, self.message = "IDLE", "Press G to arm one cycle"
@@ -205,10 +205,15 @@ class Cycle:
         self.next_index = 0
         self.correct_pallet = getattr(field, "pallet_correction", None) is not None
         self.reserved_offset = None
+        self.target_slot = None
+        self.require_pick_clear = require_pick_clear
 
-    def arm(self, ready):
+    def arm(self, ready, target_slot=None):
         if self.state not in ("IDLE", "DONE") or not ready:
             return
+        if target_slot is not None and (self.ordered or target_slot not in SLOTS):
+            raise ValueError("Invalid line pocket.")
+        self.target_slot = target_slot
         self.state, self.message = "WAIT", "Waiting for a stable wafer and an empty A pocket"
 
     def next(self, ready):
@@ -239,6 +244,8 @@ class Cycle:
                 if scene.slot_states[self.next_index] != EMPTY:
                     self.message = f"A{slot} is not verified EMPTY; waiting"
                     return
+            elif self.target_slot is not None:
+                slot = self.target_slot if scene.slot_states[int(self.target_slot)-1] == EMPTY else None
             else:
                 slot = next((str(i) for i, s in enumerate(scene.slot_states, 1) if s == EMPTY), None)
             if slot is not None:
@@ -275,7 +282,8 @@ class Cycle:
                 self.fault("Stable pallet or empty target not verified. Holding state retained."
                            if getattr(self.field, "direct_transfer", False)
                            else "Clear pickup tray or empty target not verified. Holding state retained.")
-            elif ((getattr(self.field, "direct_transfer", False) or scene.pick_cleared)
+            elif ((scene.pick_cleared or
+                   (getattr(self.field, "direct_transfer", False) and not self.require_pick_clear))
                   and scene.pallet_visible
                   and scene.slot_states[int(self.slot)-1] == EMPTY):
                 command = {"action": "place", "slot": self.slot}
@@ -325,7 +333,7 @@ class Cycle:
 
 
 class PiRobot:
-    def __init__(self, field, cancelled, heartbeat=None):
+    def __init__(self, field, cancelled, heartbeat=None, serial_device="/dev/ttyAMA0", progress=None):
         from pymycobot import MyCobot280
         trial = runpy.run_path("16_box_to_pallet.py")
         helper = trial["load_helper"]()
@@ -336,7 +344,9 @@ class PiRobot:
             def error_check(self):
                 outer.check_cancel()
                 super().error_check()
-        self.bench = CheckedBench(MyCobot280("/dev/ttyAMA0", 1000000))
+                if progress is not None:
+                    progress()
+        self.bench = CheckedBench(MyCobot280(serial_device, 1000000))
         self.robot = self.bench.robot
         helper.GRIPPER_SPEED = field.gripper_speed
         self.engaged = False
@@ -357,6 +367,13 @@ class PiRobot:
         self.bench.ready()
         if self.robot.is_moving() != 0:
             raise RuntimeError("Idle feedback unavailable.")
+
+    def at_line_standby(self):
+        self.ready()
+        if (self.robot.is_all_servo_enable() != 1
+                or self.helper.delta(self.bench.angles(), self.field.center) > self.field.pose_deg):
+            return False
+        return self.jaw_references is not None and abs(self.jaw_value() - self.jaw_references[1]) <= 5
 
     def prepare(self):
         self.ready()
@@ -591,6 +608,15 @@ class PiRobot:
             self.move(above, near=True)
         self.move(self.field.center)
 
+    def place_ng(self, above, drop, dry=False, released=lambda: None):
+        self.move(above)
+        self.move(drop, near=True)
+        if not dry:
+            self.gripper(False)
+            released()
+        self.move(above, near=True)
+        self.move(self.field.center)
+
     def stop(self):
         if self.engaged:
             confirmed = self.robot.stop() == 1
@@ -600,8 +626,8 @@ class PiRobot:
         return True
 
 
-def emit(event, **fields):
-    print(json.dumps({"event": event, **fields}), flush=True)
+def emit(event, *, output=None, **fields):
+    print(json.dumps({"event": event, **fields}), file=output, flush=True)
 
 
 def read_commands(inbox, cancel, heartbeat):
@@ -619,11 +645,19 @@ def read_commands(inbox, cancel, heartbeat):
         inbox.put(None)
 
 
-def pi_worker():
+def pi_worker(serial_device="/dev/ttyAMA0"):
     import contextlib
     import fcntl
     cancel, inbox = threading.Event(), queue.Queue()
     heartbeat = [time.monotonic()]
+    worker_output, last_progress = sys.stdout, -math.inf
+
+    def progress():
+        nonlocal last_progress
+        now = time.monotonic()
+        if now - last_progress >= 0.5:
+            emit("HEALTH", output=worker_output)
+            last_progress = now
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: cancel.set())
@@ -640,11 +674,29 @@ def pi_worker():
             dry = start["dry"]
             if not dry and not field.certified(start["checks"]):
                 raise RuntimeError("Clear-path checks for current profile are required on all four pockets.")
+            line_routes = start.get("lineRoutes")
             with contextlib.redirect_stdout(sys.stderr):
-                robot = PiRobot(field, cancel, None if dry else heartbeat)
+                robot = PiRobot(field, cancel, None if dry else heartbeat, serial_device,
+                                progress if line_routes is not None else None)
+            fields = {"A": field}
+            ng_route = None
+            if line_routes is not None:
+                if dry or start.get("ordered") or set(line_routes) != {"B", "NG"}:
+                    raise ValueError("Invalid R1 route configuration.")
+                other = Field(line_routes["B"]["profile"])
+                if not other.certified(line_routes["B"]["checks"]):
+                    raise ValueError("Verified B routes are required.")
+                if (other.center, other.above, other.pick_joints, other.jaw_references, other.gripper_speed) != (
+                        field.center, field.above, field.pick_joints, field.jaw_references, field.gripper_speed):
+                    raise ValueError("R1 routes must share CENTER, PICK and gripper settings.")
+                ng_route = tuple(vector(line_routes["NG"][key], 6) for key in ("ABOVE", "PLACE"))
+                for pose in (*ng_route, *(pose for route in other.slots.values() for pose in route)):
+                    robot.helper.validate_pose(pose)
+                fields["B"] = other
             heartbeat[0] = time.monotonic()  # Serial initialization precedes live camera heartbeats.
             emit("READY")
             state = "WAIT"
+            planned_slot = None
             ordered, next_index = start.get("ordered", False) and not dry, start.get("nextIndex", 0)
             if type(next_index) is not int or not 0 <= next_index < len(SLOTS):
                 raise ValueError("Invalid resumed sequence index.")
@@ -653,16 +705,45 @@ def pi_worker():
                     cmd = inbox.get(timeout=0.2)
                 except queue.Empty:
                     robot.check_cancel()
+                    if line_routes is not None and state in ("HOLD", "NG_HOLD"):
+                        with contextlib.redirect_stdout(sys.stderr):
+                            robot.ready()
                     continue
                 if cmd is None:
                     break
                 action = cmd["action"]
-                if action == "pick" and state == "WAIT":
+                if action == "status" and state == "WAIT" and line_routes is not None:
+                    with contextlib.redirect_stdout(sys.stderr):
+                        standby = robot.at_line_standby()
+                    emit("STATUS", atStandby=standby)
+                elif action == "ng_pick" and state == "WAIT" and ng_route is not None:
+                    field = robot.field = fields["A"]
+                    with contextlib.redirect_stdout(sys.stderr):
+                        if not robot.at_line_standby():
+                            raise RuntimeError("Recheck CENTER and empty open gripper.")
+                        robot.pick(cmd["pixel"])
+                    state = "NG_HOLD"
+                    emit("AT_PICK_ABOVE")
+                elif action == "ng_place" and state == "NG_HOLD":
+                    event_output = sys.stdout
+                    with contextlib.redirect_stdout(sys.stderr):
+                        robot.place_ng(*ng_route, released=lambda: emit("NG_RELEASED", output=event_output))
+                    if not robot.stop():
+                        raise RuntimeError("NG CENTER reached; robot stop not confirmed.")
+                    state = "WAIT"
+                    emit("AT_CENTER")
+                elif action == "pick" and state == "WAIT":
                     if ordered and next_index >= len(SLOTS):
                         raise RuntimeError("Pallet sequence already complete.")
                     with contextlib.redirect_stdout(sys.stderr):
+                        if line_routes is not None:
+                            field = robot.field = fields[cmd["lineDock"]]
+                            if not robot.at_line_standby():
+                                raise RuntimeError("Recheck CENTER and empty open gripper.")
+                            if cmd.get("plannedSlot") not in SLOTS or cmd.get("waferAlignment") is None:
+                                raise ValueError("R1 pallet transfer needs a reserved slot and measured notch.")
+                        planned_slot = cmd.get("plannedSlot")
                         if field.pallet_correction is not None and not dry:
-                            planned_slot = cmd["plannedSlot"]
                             if planned_slot not in SLOTS or (ordered and planned_slot != SLOTS[next_index]):
                                 raise ValueError("Invalid planned pallet slot.")
                             planned_offset = cmd["plannedOffset"]
@@ -680,6 +761,8 @@ def pi_worker():
                 elif action == "place" and state == "HOLD":
                     if ordered and cmd["slot"] != SLOTS[next_index]:
                         raise RuntimeError("The requested pocket is out of sequence.")
+                    if line_routes is not None and cmd["slot"] != planned_slot:
+                        raise RuntimeError("The requested pocket differs from the R1 reservation.")
                     with contextlib.redirect_stdout(sys.stderr):
                         robot.place(cmd["slot"], dry, cmd.get("offset"))
                     if not robot.stop():
@@ -700,18 +783,26 @@ def pi_worker():
 
 
 class Link:
-    def __init__(self, args, data, checks, dry=False):
+    def __init__(self, args, data, checks, dry=False, line_routes=None):
         worker = "import base64,sys;exec(base64.b64decode(sys.stdin.buffer.readline()),{'__name__':'__main__'})"
-        remote = "cd " + shlex.quote(args.pi_folder) + " && " + shlex.join(
-            ["python3", "-B", "-u", "-c", worker, "--pi"])
+        command = ["python3", "-B", "-u", "-c", worker, "--pi"]
+        serial_device = getattr(args, "serial_device", None)
+        if serial_device:
+            command += ["--serial-device", serial_device]
+        remote = "cd " + shlex.quote(args.pi_folder) + " && " + shlex.join(command)
         self.process = subprocess.Popen(
             ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", args.host, remote],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.inbox = queue.Queue()
         self.send_lock = threading.Lock()
-        self.process.stdin.write(base64.b64encode(Path(__file__).read_bytes()).decode("ascii") + "\n")
-        self.send({"action": "init", "profile": data, "checks": checks, "dry": dry,
-                   "ordered": args.sequence, "nextIndex": getattr(args, "resume_index", 0)})
+        try:
+            self.process.stdin.write(base64.b64encode(Path(__file__).read_bytes()).decode("ascii") + "\n")
+            self.send({"action": "init", "profile": data, "checks": checks, "dry": dry,
+                       "ordered": args.sequence, "nextIndex": getattr(args, "resume_index", 0),
+                       "lineRoutes": line_routes})
+        except (OSError, ValueError):
+            self.close()
+            raise
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -1728,6 +1819,7 @@ def main():
     parser.add_argument("--checks")
     parser.add_argument("--host", default="r4-pi")
     parser.add_argument("--pi-folder", default=PI_FOLDER)
+    parser.add_argument("--serial-device", default="/dev/ttyAMA0", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.profile is None:
         args.profile = "r4_feed_profile.json" if args.sequence or args.setup_feed else "r4_field_profile.json"
@@ -1735,7 +1827,7 @@ def main():
         args.checks = "r4_feed_clear_checks.json" if args.sequence else "r4_clear_checks.json"
     try:
         if args.pi:
-            pi_worker()
+            pi_worker(args.serial_device)
         elif args.demo:
             demo(args.sequence)
         elif args.setup_feed:

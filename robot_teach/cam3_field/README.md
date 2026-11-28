@@ -1,12 +1,32 @@
 # CAM3 현장 자동 적재
 
-> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-11-26
+> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-11-28
 
 USB CAM3와 myCobot 280-Pi로 픽업 받침의 웨이퍼를 감지해 팔레트 A에 한 장씩 적재하는 단독 시험 프로그램입니다. 픽업은 고정 티칭 자세를 사용하고, 팔레트의 영상 모서리와 칸 중심을 바탕으로 적재 좌표를 보정합니다.
 
 ## 11월 26일 현장 A/B·NG 실행본
 
-[최종 실행 코드·실제 티칭 각도·보정 이력·칸별 실물 시험 기록](field_session_2026_11_26/README.md)을 별도로 보관합니다. A/B 각 4칸·NG·J6 홈 방향 정렬을 구현했으며, 회전 중심 보정과 최종 통합 연속 운전은 남아 있습니다. 기존 R1 연동 시험 코드는 이 현장 스냅샷과 별개입니다.
+[최종 실행 코드·실제 티칭 각도·보정 이력·칸별 실물 시험 기록](field_session_2026_11_26/README.md)을 보관합니다. 현장 티칭과 A/B 각 4칸·NG·J6 홈 방향 정렬을 쓰는 R1 모드를 `r1_trial --field-session`으로 선택할 수 있습니다.
+
+## 최종 티칭으로 R1 연동
+
+저장소 루트에서 필수 패키지를 설치하고 아래 순서로 점검합니다. 접속값은 현장 환경에 맞춥니다.
+
+```powershell
+py -3.11 -m pip install -r robot_teach/cam3_field/requirements.txt
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session
+$r1Link = @('--mqtt-host', $mqttHost, '--host', $piHost, '--pi-folder', $piFolder, '--serial-device', $serialDevice)
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --network @r1Link
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --live @r1Link
+```
+
+파일 점검에서 `FILE_CHECK_OK`와 이동 65·픽업 40·놓기 50·집게 40을 확인합니다. USB 카메라 번호가 다르면 해당 번호와 일치하는 A/B 기준 파일 세트에 `--field-config`를 지정하고 세 명령에 같은 `--camera` 값을 사용합니다. `--field-config`는 로컬 `r4_pallets_ab.json` 경로입니다. 최종 경로 기록과 티칭 파일을 같은 세트로 사용합니다.
+
+현장에서 작업 범위, CENTER와 빈 집게를 확인하고 `G`를 누르면 R1 명령을 대기합니다. CAM3는 원판 번호와 A/B 칸 상태를 보고합니다. R1이 `PICK_OK`로 예약한 A1~A4 또는 B1~B4에 적재합니다. 각 축 ±30 mm와 회전 추적 최대 30°는 저장된 현장 설정을 따르며, 최신 영상과 경로 검사가 통과한 경우에만 반영합니다. `targetAngleDeg=0`에 CAM3 화면 위쪽 홈을 목표로 J6를 제어합니다. 놓은 뒤 각도 실측과 회전 중심 보정은 별도 과제여서 `SLOT_VERIFIED.angleResult`는 `UNKNOWN`입니다.
+
+`PICK_NG`는 기존 NG 티칭 경로를 사용합니다. 집게 개방 확인 후 `RELEASED`, CENTER 복귀 확인 후 `CLEAR_AUX`와 `DONE`을 같은 cmdId로 보냅니다. 두 경로 모두 받침의 원판 번호가 도착 기록과 일치해야 시작합니다. 저장된 모의·파일 검사를 통과했으며 R1과 실제 A/B·NG 이송은 현장 확인이 필요합니다.
+
+아래의 기존 A1 한 장 시험 절차는 상위 #65를 사용하는 `r1_trial` 기본 모드입니다.
 
 ## 설치와 모의 시험
 
@@ -50,6 +70,50 @@ py -3.11 -m robot_teach.cam3_field.r4_auto_cycle_pallet --sequence --live `
 - `STATE?`는 새 로봇 피드백에 근거해 `healthy`·`ready`·`busy`·`atStandby`·`activeCmdId`로 답합니다. `PICK_OK` 수신 후 같은 `cmdId`로 `ACK`, 대기 자세 복귀 후 `DONE`, 그 뒤 새 CAM3 영상으로 A1 점유를 확인한 후 `SLOT_VERIFIED`를 발행합니다. 이 시험은 티칭한 A1 방향을 사용하며 별도 방향 판정은 `UNKNOWN`으로 보냅니다.
 
 R1 명령과 메시지 순서는 장비 없는 시험으로 검증합니다. 실물 CAM3 번호 판독, MQTT 왕복과 원판 한 장 통과는 현장에서 R1 로그와 함께 확인합니다.
+
+
+## H-006 · 다른 PC에서 11월 28일 R1 한 장 시험 준비
+
+Git에서 받은 저장소 안에 티칭 각도·카메라 기준이 포함되어 있습니다. 같은 현장 설치를 사용한다면 새 PC라는 이유로 다시 티칭하지 않습니다. 저장소 위치는 새 PC의 경로이고, `--pi-folder`는 로봇 Pi 안의 기존 폴더입니다. SSH 별칭은 PC별 설정이므로 새 PC에도 준비하거나 직접 접속 주소를 지정합니다. PC 전용 주소와 인증 설정은 커밋하지 않습니다.
+
+현장 PC의 Python 3.11 환경에서, 저장소 루트 기준으로 준비합니다.
+
+```powershell
+py -3.11 -m pip install -r robot_teach/cam3_field/requirements.txt
+py -3.11 -m robot_teach.cam3_field.r1_trial
+```
+
+두 번째 명령은 장비를 열지 않고 프로필·경로 확인 해시, NPZ의 카메라 번호·백엔드·해상도, 네 모서리와 네 칸의 등록, 상대 보정의 기준점 일치를 검사합니다. 기본 파일은 `runtime/r4_feed_profile_fixed_pick.json`, `r4_feed_clear_checks_fixed_pick.json`, `r4_camera_references.npz`입니다. 보관된 이 조합의 이동 70·픽업 40·근접 10·집게 40은 SDK 설정값이며, 오늘 첫 로봇 속도 확정이나 현재 설치의 경로 확인을 대신하지 않습니다. 인증 해시를 새로 만들어 검사를 우회하지 않습니다.
+
+현장 공유 주소와 Pi 접속값은 아래 변수에만 입력합니다.
+
+```powershell
+$mqttHost = Read-Host '현장 브로커 주소'
+$piHost = Read-Host '이 PC의 Pi SSH 별칭 또는 사용자@주소'
+$piFolder = Read-Host 'Pi 안의 기존 시험 폴더'
+$serialDevice = Read-Host 'Pi의 로봇 직렬 장치 경로'
+
+py -3.11 -m robot_teach.cam3_field.r1_trial --network `
+  --mqtt-host $mqttHost --mqtt-port 1883 `
+  --host $piHost --pi-folder $piFolder --serial-device $serialDevice
+```
+
+`--network`는 브로커 TCP 연결, 비대화형 SSH, Pi Python·pymycobot·보조 파일·직렬 장치 존재를 읽기 전용으로 확인합니다. 카메라·MQTT 클라이언트·로봇 직렬 포트를 열지 않습니다. TCP 성공은 실제 R1 메시지 왕복 성공과 구분합니다.
+
+현장 책임자와 속도·현재 설치·CENTER·집게 비움·A1 비움을 확인한 뒤 실행합니다.
+
+```powershell
+py -3.11 -m robot_teach.cam3_field.r1_trial --live `
+  --mqtt-host $mqttHost --mqtt-port 1883 `
+  --host $piHost --pi-folder $piFolder --serial-device $serialDevice
+```
+
+이 명령은 #65의 상위 `robot_teach.cam3_field.r4_auto_cycle_pallet`을 R1 모드로 실행합니다. #70의 A/B·NG 단독 프로그램을 실행하지 않습니다. `--sequence`를 넣지 않습니다. 화면과 현장을 확인하고 `G`를 누른 뒤 R1의 A1·각도 0 요청을 기다립니다.
+
+- 기본 `_fixed_pick`에는 `palletCorrection.plane`이 들어 있어 live에서 별도 `--pallet-plane` 파일을 읽지 않습니다. 외부 평면 옵션은 미리보기용입니다. 기본 `r4_feed_profile.json`은 고정 경로이고 팔레트 위치 보정이 없습니다. `_cam3` 짝은 현재 인증이 맞지 않아 사용하지 않습니다.
+- 카메라 번호가 달라지면 `--camera`로 지정할 수 있지만 저장 NPZ의 번호·백엔드가 다르면 사전 검사에서 중단합니다. 동일 USB 카메라인지와 설치 위치를 확인한 후 해당 PC의 카메라 기준을 준비합니다. 번호만 바꿔 좌표를 자동 보정하지 않습니다.
+- 최종 통과는 현장 R1과 `STATION_EMPTY`·A1 `SLOT_STATE`·`STATE?` 확인, 번호가 맞는 `STATION_ARRIVED`, 동일 cmdId의 `ACK → DONE → SLOT_VERIFIED` 왕복입니다. 방향 결과는 `UNKNOWN`입니다.
+- 시험 순서·결과 기록은 [요청 PR #75](https://github.com/smlee11-hash/Moble-Final-Team-Project/pull/75)의 H-006-R4-1을 따릅니다. 실제 R1 한 장 통합 시험 결과는 현장에서 R7이 모읍니다.
 
 ## 검증 범위
 
