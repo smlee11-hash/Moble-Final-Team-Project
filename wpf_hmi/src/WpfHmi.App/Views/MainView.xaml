@@ -207,6 +207,11 @@
                                 </Button.ContextMenu>
                             </Button>
                         </UniformGrid>
+                        <!-- 재시작 복구 확인: line/state에 restartRecovery가 있을 때만 (Line:R1StateV2). 복구 뒤 운전은 따로 [운전] -->
+                        <Button Content="복구 확인" Style="{StaticResource Btn}" Margin="0,8,0,0" Command="{Binding ConfirmRecoveryCommand}"
+                                Visibility="{Binding ShowRecoveryConfirm, Converter={StaticResource BoolToVis}}"
+                                ToolTip="재시작 전 미완료 원판의 위치를 현장에서 확인하고 치운 뒤 누름 (CONFIRM_RESTART_RECOVERY). 운전은 복구 완료 뒤 [운전]"
+                                ToolTipService.ShowOnDisabled="True" />
                         <!-- 로트 착수 (11-19): 대기 로트가 있고 IDLE일 때만. 착수 완료 뒤 운전은 따로 [운전] -->
                         <DockPanel Margin="0,8,0,0">
                             <Button DockPanel.Dock="Right" Content="결과 다시 확인" Style="{StaticResource Btn}" Margin="8,0,0,0"

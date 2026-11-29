@@ -59,7 +59,7 @@ public sealed record LineEvent(
 /// </summary>
 public sealed record ActiveAlarm(
     string AlarmId, string Code, AlarmLevel Level, DateTime Ts, string Title, string Detail, int? Disc, string Fix,
-    bool Acknowledged = false);
+    bool Acknowledged = false, string? CycleId = null);
 
 /// <summary>
 /// line/counters. R1은 input·ok·ng·unknown 네 값만 보낸다 (R1-09) — 본문에 없는 값은 null(미확인), 0으로 보이지 않게.
@@ -147,4 +147,7 @@ public static class Cmds
 
     /// <summary>대기 로트 착수 (11-19 R1·R7). args.lotNo = line/state.nextLot. 운전 시작은 따로 RUN.</summary>
     public const string StartLot = "START_LOT";
+
+    /// <summary>재시작 복구 확인 (contracts/messages/README.md). args.recoveryId = line/state.restartRecovery.id. 운전 시작은 따로 RUN.</summary>
+    public const string ConfirmRestartRecovery = "CONFIRM_RESTART_RECOVERY";
 }
