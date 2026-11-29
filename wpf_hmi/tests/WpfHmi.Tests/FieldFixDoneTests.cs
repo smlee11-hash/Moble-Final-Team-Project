@@ -78,8 +78,111 @@ public class FieldFixDoneTests
         Assert.Equal("현장 조치 완료 · 원판 제거 · 거부: 벨트·공급기 정지, 로봇 대기와 펜 대기 위치를 확인하세요.", card.Result!.Text);
         Assert.Equal(Tone.Warn, card.Result.Tone);
 
-        card.FieldFixDoneCommand.Execute(null);                           // 거부 뒤 다시 누를 수 있음
-        Assert.Equal(Cmds.AlarmAck, rig.Source.Sent.Last().Cmd);
+        Assert.False(card.FieldFixCompleted);
+        card.FieldFixDoneCommand.Execute(null);                           // 거부 뒤 다시 누를 수 있음 — 알람은 이미 확인됨 → 원판 제거만
+        Assert.Equal(Cmds.DiscRemoved, rig.Source.Sent.Last().Cmd);
+        Assert.Single(rig.Source.Sent, c => c.Cmd == Cmds.AlarmAck);
+    }
+
+    [Fact]
+    public void 둘_다_DONE이면_잠그고_결과를_고정하고_다시_보내지_않는다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault);
+        var card = Card(rig);
+        card.FieldFixDoneCommand.Execute(null);
+        rig.Source.Push(new AckMessage(new CommandAck(rig.Source.Sent[0].CmdId, AckStatus.Done)));
+        rig.Source.Push(new AckMessage(new CommandAck(rig.Source.Sent[1].CmdId, AckStatus.Done)));
+
+        Assert.True(card.FieldFixCompleted);
+        Assert.False(card.ShowResult);                                    // 일반 결과 줄 대신 고정 문구
+        Assert.Equal("원판 제거 확인됨 · 알람은 R1이 남은 조건을 확인하면 자동 해제", AlarmCardViewModel.FieldFixDoneText);
+        Assert.False(card.FieldFixDoneCommand.CanExecute(null));
+        Assert.False(card.AckCommand.CanExecute(null));
+        Assert.Equal("확인됨 · 원인 처리 대기", card.AckButtonText);
+
+        card.FieldFixDoneCommand.Execute(null);                           // 눌러도(직접 불러도) 보내지 않음
+        card.AckCommand.Execute(null);
+        Assert.Equal(2, rig.Source.Sent.Count);
+        Assert.Equal(1, rig.Dialog.Asked);
+
+        rig.Json("line/alarm", FeedFault.Replace("\"acknowledged\":false", "\"acknowledged\":true"));   // 알람 남아 있음 (R1 조건 미충족)
+        Assert.True(Card(rig).FieldFixCompleted);
+        Assert.Equal(2, rig.Source.Sent.Count);
+    }
+
+    [Fact]
+    public void 확인_대기_중_중복_전송하지_않는다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault);
+        var card = Card(rig);
+        card.FieldFixDoneCommand.Execute(null);
+        card.FieldFixDoneCommand.Execute(null);
+        card.AckCommand.Execute(null);
+        Assert.Single(rig.Source.Sent);
+        Assert.Equal(1, rig.Dialog.Asked);
+    }
+
+    [Theory]
+    [InlineData(EquipState.Down, "■ 공급 오류", true)]
+    [InlineData(EquipState.Idle, "공급 대기", false)]
+    [InlineData(EquipState.Down, "■ 매거진 비어 있음", false)]
+    public void 공급_오류가_남아_있으면_잠금_안내를_보인다(EquipState state, string sub, bool shown)
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault);
+        Assert.False(Card(rig).ShowFeedLockNote);                         // 공급 칸 받기 전
+        rig.Source.Push(new EquipMessage(new EquipStatus("feeder", state, sub)));
+        Assert.Equal(shown, Card(rig).ShowFeedLockNote);
+        Assert.Contains("H-007", AlarmCardViewModel.FeedLockNote);
+    }
+
+    [Fact]
+    public void 다른_알람에는_공급_잠금_안내가_없다()
+    {
+        var rig = new Rig();
+        rig.Source.Push(new EquipMessage(new EquipStatus("feeder", EquipState.Down, "■ 공급 오류")));
+        rig.Json("line/alarm", FeedFault.Replace("R2_FEED_FAULT", "BIN_FULL"));
+        Assert.False(Card(rig).ShowFeedLockNote);
+    }
+
+    [Fact]
+    public void 알람_확인은_대기_중_한_번만_DONE_뒤_확인됨으로_잠긴다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault.Replace("R2_FEED_FAULT", "BIN_FULL"));
+        var card = Card(rig);
+        Assert.Equal("확인", card.AckButtonText);
+        card.AckCommand.Execute(null);
+        Assert.Equal("확인 보내는 중", card.AckButtonText);
+        Assert.False(card.AckCommand.CanExecute(null));
+        card.AckCommand.Execute(null);
+        Assert.Single(rig.Source.Sent);
+        rig.Source.Push(new AckMessage(new CommandAck(rig.Source.Sent[0].CmdId, AckStatus.Done)));
+        Assert.Equal("확인됨 · 원인 처리 대기", card.AckButtonText);
+        Assert.False(card.AckCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void 알람_확인_ERR면_다시_누를_수_있다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault.Replace("R2_FEED_FAULT", "BIN_FULL"));
+        var card = Card(rig);
+        card.AckCommand.Execute(null);
+        rig.Source.Push(new AckMessage(new CommandAck(rig.Source.Sent[0].CmdId, AckStatus.Err, "현재 활성 알람의 번호를 확인하세요.")));
+        Assert.True(card.AckCommand.CanExecute(null));
+        Assert.Equal("알람 확인 · 거부: 현재 활성 알람의 번호를 확인하세요.", card.Result!.Text);
+    }
+
+    [Fact]
+    public void R1이_acknowledged로_보내면_확인됨()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault.Replace("\"acknowledged\":false", "\"acknowledged\":true"));
+        Assert.False(Card(rig).AckCommand.CanExecute(null));
+        Assert.Equal("확인됨 · 원인 처리 대기", Card(rig).AckButtonText);
     }
 
     [Fact]

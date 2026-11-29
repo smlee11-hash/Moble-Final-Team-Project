@@ -57,10 +57,19 @@
                                             <TextBlock Text="{Binding Detail}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap" />
                                             <!-- 이 카드에서 보낸 명령 결과 (거부되면 이유) -->
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}"
-                                                       Visibility="{Binding Result, Converter={StaticResource NotEmptyToVis}}"
+                                                       Visibility="{Binding ShowResult, Converter={StaticResource BoolToVis}}"
                                                        Foreground="{Binding Result.Tone, Converter={StaticResource FgBrush}}">
                                                 <Run Text="→" /> <Run Text="{Binding Result.Text, Mode=OneWay}" FontWeight="Bold" />
                                             </TextBlock>
+                                            <!-- 현장 조치 완료가 끝난 알람: 결과 줄 고정 (뒤에 거부 문구가 덮지 않게) -->
+                                            <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                                       Foreground="{StaticResource B.Ok}" Visibility="{Binding FieldFixCompleted, Converter={StaticResource BoolToVis}}">
+                                                <Run Text="→" /> <Run Text="{x:Static vm:AlarmCardViewModel.FieldFixDoneText}" />
+                                            </TextBlock>
+                                            <!-- FEED 실패 알람 + 공급 칸 "공급 오류": WPF로 못 푸는 R2 잠금 안내 -->
+                                            <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                                       Foreground="{StaticResource B.WarnText}" Visibility="{Binding ShowFeedLockNote, Converter={StaticResource BoolToVis}}"
+                                                       Text="{x:Static vm:AlarmCardViewModel.FeedLockNote}" />
                                         </StackPanel>
                                         <!-- 조치 -->
                                         <Border Grid.Column="4" Background="{StaticResource B.White}" CornerRadius="4" Padding="10,6" VerticalAlignment="Top">
@@ -84,9 +93,9 @@
                                             <Button Content="원판 이력" Style="{StaticResource Btn}" Margin="0,0,8,0"
                                                     Command="{Binding DataContext.ShowDiscCommand, ElementName=root}" CommandParameter="{Binding}"
                                                     Visibility="{Binding Alarm.Disc, Converter={StaticResource NotEmptyToVis}}" />
-                                            <Button Content="확인" Style="{StaticResource Btn}" FontWeight="Bold" BorderThickness="2"
-                                                    BorderBrush="{StaticResource B.Text}" Command="{Binding AckCommand}"
-                                                    ToolTip="ALARM_ACK — 원인이 남아 있으면 라인 컨트롤러가 거부하고 이유를 알려 줌" />
+                                            <Button Content="{Binding AckButtonText}" Style="{StaticResource Btn}" FontWeight="Bold" BorderThickness="2"
+                                                    BorderBrush="{StaticResource B.Text}" Command="{Binding AckCommand}" ToolTipService.ShowOnDisabled="True"
+                                                    ToolTip="ALARM_ACK — 확인 표시만 함. 원인이 처리되면 라인 컨트롤러가 알람을 풂. 확인 대기 중·확인됨이면 잠김" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>

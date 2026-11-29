@@ -83,13 +83,56 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// <summary>이 카드에서 마지막으로 보낸 명령 (거부 이유 표시).</summary>
     [ObservableProperty] private SentCommand? _result;
 
-    /// <summary>[확인]: 묶음이면 묶인 것 모두 ALARM_ACK (알람 번호마다 하나씩 — 라인 약속은 그대로).</summary>
-    [RelayCommand]
+    // ---------- [확인] 중복 전송 막기 (11-28 현장: 같은 알람 ALARM_ACK 9번) ----------
+
+    /// <summary>ALARM_ACK가 DONE으로 끝난 알람 번호. 화면(AlarmViewModel)이 같이 들고 있어 카드가 새로 만들어져도 유지.</summary>
+    public ISet<string> AckedIds { get; init; } = new HashSet<string>();
+
+    private int _ackPending;
+
+    /// <summary>확인됨 = R1 acknowledged 또는 이 화면이 보낸 ALARM_ACK DONE (묶음이면 모두).</summary>
+    public bool AckDone => Group.Items.All(a => a.Acknowledged || AckedIds.Contains(a.AlarmId));
+    public bool AckPending => _ackPending > 0;
+    public string AckButtonText => AckDone ? "확인됨 · 원인 처리 대기" : AckPending ? "확인 보내는 중" : "확인";
+    private bool CanAck() => !AckDone && !AckPending;
+
+    /// <summary>[확인]: 묶음이면 묶인 것 모두 ALARM_ACK (알람 번호마다 하나씩 — 라인 약속은 그대로). 확인 대기 중·확인됨이면 잠금.</summary>
+    [RelayCommand(CanExecute = nameof(CanAck))]
     private void Ack()
     {
-        foreach (var a in Group.Items)
-            Result = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = a.AlarmId },
+        if (!CanAck()) return;
+        foreach (var a in Group.Items.Where(a => !a.Acknowledged && !AckedIds.Contains(a.AlarmId)))
+        {
+            var sent = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = a.AlarmId },
                 IsGrouped ? $"경고 {Count}건 확인" : null);
+            Result = sent;
+            TrackAck(sent, a.AlarmId);
+        }
+    }
+
+    /// <summary>ALARM_ACK 하나를 지켜봄: 끝날 때까지 [확인] 잠금, DONE이면 확인됨으로 기억.</summary>
+    private void TrackAck(SentCommand sent, string alarmId)
+    {
+        _ackPending++;
+        var handled = false;
+        sent.PropertyChanged += (_, e) =>
+        {
+            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !sent.IsFinal) return;
+            handled = true;
+            _ackPending--;
+            if (sent.Done) AckedIds.Add(alarmId);
+            NotifyAck();
+        };
+        NotifyAck();
+    }
+
+    private void NotifyAck()
+    {
+        OnPropertyChanged(nameof(AckDone));
+        OnPropertyChanged(nameof(AckPending));
+        OnPropertyChanged(nameof(AckButtonText));
+        AckCommand.NotifyCanExecuteChanged();
+        FieldFixDoneCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand]
@@ -115,37 +158,95 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// <summary>[현장 조치 완료] 보임 = R2 FEED 실패 알람 한 건.</summary>
     public bool HasFieldFixDone => Alarm.Code == FeedFaultCode && !IsGrouped;
 
+    public const string FieldFixDoneText = "원판 제거 확인됨 · 알람은 R1이 남은 조건을 확인하면 자동 해제";
+    public const string FeedLockNote = "R2 공급 실패 잠금이 남아 있음 — 지금은 R1 재시작(UNO 재시작) 뒤 [복구 확인]으로 해제 (H-007에서 개선 예정)";
+
+    /// <summary>ALARM_ACK·DISC_REMOVED가 모두 DONE인 알람 번호 (화면이 같이 들고 있어 카드가 새로 만들어져도 유지).</summary>
+    public ISet<string> FieldFixCompletedIds { get; init; } = new HashSet<string>();
+
     private bool _fieldFixBusy;
 
-    /// <summary>확인창 예 → ALARM_ACK → (DONE이면) DISC_REMOVED. 거부면 거기서 멈추고 reason을 그대로 표시.</summary>
-    [RelayCommand]
+    /// <summary>이 알람은 현장 조치 완료가 끝남 → 버튼 잠금, 결과 줄 고정, 다시 보내지 않음 (11-28: 지운 뒤 또 눌러 거부 문구가 성공을 덮음).</summary>
+    public bool FieldFixCompleted => FieldFixCompletedIds.Contains(Alarm.AlarmId);
+
+    /// <summary>카드 결과 줄: 현장 조치 완료가 끝났으면 고정 문구 대신 이 줄을 보이고 일반 결과 줄은 숨김.</summary>
+    public bool ShowResult => Result is not null && !FieldFixCompleted;
+
+    private bool CanFieldFixDone() => HasFieldFixDone && !_fieldFixBusy && !FieldFixCompleted && !AckPending;
+
+    /// <summary>공급 칸(line/equip/feeder) — 공급 실패 잠금 안내용. AlarmViewModel이 넣어 줌.</summary>
+    public EquipItem? Feeder
+    {
+        get => _feeder;
+        init
+        {
+            _feeder = value;
+            if (value is not null) value.PropertyChanged += (_, _) => OnPropertyChanged(nameof(ShowFeedLockNote));
+        }
+    }
+    private readonly EquipItem? _feeder;
+
+    /// <summary>FEED 실패 알람이 남아 있고 공급 칸이 "공급 오류"(R1: R2 fault) → 안내 한 줄. WPF로는 못 푸는 잠금.</summary>
+    public bool ShowFeedLockNote => Alarm.Code == FeedFaultCode && _feeder is { Received: true, State: EquipState.Down } f
+                                    && f.Status.Contains("공급 오류");
+
+    /// <summary>확인창 예 → ALARM_ACK(이미 확인됐으면 생략) → DISC_REMOVED. 거부면 거기서 멈추고 reason을 그대로 표시.</summary>
+    [RelayCommand(CanExecute = nameof(CanFieldFixDone))]
     private void FieldFixDone()
     {
-        if (_fieldFixBusy || !HasFieldFixDone) return;
+        if (!CanFieldFixDone()) return;
         if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
         var alarm = Alarm;
         var removeArgs = alarm.CycleId is { Length: > 0 } c ? new Dictionary<string, string> { ["cycleId"] = c }
             : alarm.Disc is int n ? new Dictionary<string, string> { ["disc"] = n.ToString() } : null;
-        _fieldFixBusy = true;
+        SetFieldFixBusy(true);
+        if (AckDone) { SendRemoval(alarm.AlarmId, removeArgs); return; }
+
         var ack = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = alarm.AlarmId });
         Result = ack;
+        TrackAck(ack, alarm.AlarmId);
         var handled = false;
         ack.PropertyChanged += (_, e) =>
         {
             if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !ack.IsFinal) return;
             handled = true;
-            if (!ack.Done || removeArgs is null) { _fieldFixBusy = false; return; }
-            var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
-            Result = remove;
-            remove.PropertyChanged += (_, e2) => { if (e2.PropertyName == nameof(SentCommand.IsFinal) && remove.IsFinal) _fieldFixBusy = false; };
+            if (ack.Done) SendRemoval(alarm.AlarmId, removeArgs);
+            else SetFieldFixBusy(false);
         };
     }
+
+    private void SendRemoval(string alarmId, Dictionary<string, string>? removeArgs)
+    {
+        if (removeArgs is null) { SetFieldFixBusy(false); return; }   // cycleId·원판 번호 모두 없음 → 알람 확인까지만
+        var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
+        Result = remove;
+        var handled = false;
+        remove.PropertyChanged += (_, e) =>
+        {
+            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !remove.IsFinal) return;
+            handled = true;
+            if (remove.Done) FieldFixCompletedIds.Add(alarmId);
+            SetFieldFixBusy(false);
+        };
+    }
+
+    private void SetFieldFixBusy(bool busy)
+    {
+        _fieldFixBusy = busy;
+        OnPropertyChanged(nameof(FieldFixCompleted));
+        OnPropertyChanged(nameof(ShowResult));
+        FieldFixDoneCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnResultChanged(SentCommand? value) => OnPropertyChanged(nameof(ShowResult));
 
     internal void Update(AlarmGroup g)
     {
         if (g.Items.SequenceEqual(Group.Items)) return;
         Group = g;
         OnPropertyChanged(string.Empty);
+        AckCommand.NotifyCanExecuteChanged();
+        FieldFixDoneCommand.NotifyCanExecuteChanged();
     }
 }
 
@@ -212,6 +313,10 @@ public sealed partial class AlarmViewModel : PageViewModel
     public ObservableCollection<AlarmCardViewModel> Cards { get; } = [];
     public bool HasNoActive => Cards.Count == 0;
 
+    /// <summary>알람 확인 DONE · 현장 조치 완료 DONE 알람 번호 (카드가 다시 만들어져도 중복 전송 안 함).</summary>
+    private readonly HashSet<string> _ackedIds = [];
+    private readonly HashSet<string> _fieldFixCompletedIds = [];
+
     /// <summary>활성 목록이 바뀌어도 같은 알람·같은 경고 묶음의 카드(와 그 결과 줄)는 그대로 둔다.</summary>
     private void SyncCards()
     {
@@ -222,7 +327,11 @@ public sealed partial class AlarmViewModel : PageViewModel
             if (byKey.TryGetValue(g.Key, out var card)) card.Update(g);
             else
             {
-                card = new AlarmCardViewModel(g, _commands, _dialog) { ShowAcknowledged = _showAcknowledged };
+                card = new AlarmCardViewModel(g, _commands, _dialog)
+                {
+                    ShowAcknowledged = _showAcknowledged, AckedIds = _ackedIds, FieldFixCompletedIds = _fieldFixCompletedIds,
+                    Feeder = _store.Equip.TryGetValue("feeder", out var feeder) ? feeder : null,
+                };
                 card.UpdateElapsed(DateTime.Now);
             }
             card.AlarmsKnown = _store.AlarmsKnown;
