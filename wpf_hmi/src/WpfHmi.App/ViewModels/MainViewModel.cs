@@ -413,7 +413,7 @@ public sealed partial class MainViewModel : PageViewModel
     [RelayCommand(CanExecute = nameof(CanConfirmRecovery))]
     private void ConfirmRecovery()
     {
-        if (Recovery is not { } r) return;
+        if (!CanConfirmRecovery() || Recovery is not { } r) return;   // 결과 기다리는 중 다시 눌러도 보내지 않음
         var count = r.UnfinishedCount is int n ? $"{n}건" : "(건수 미확인)";
         if (!_dialog.Confirm("복구 확인", $"미완료 원판 {count}의 위치를 현장에서 확인했고 원판을 치웠습니까?")) return;
         var id = r.Id!;

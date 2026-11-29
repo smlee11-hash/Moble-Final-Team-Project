@@ -71,6 +71,18 @@ public class RecoveryConfirmTests
     }
 
     [Fact]
+    public void 결과_기다리는_중_다시_눌러도_한_번만_보낸다()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/state", Recovery);
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        Assert.Single(rig.Source.Sent, c => c.Cmd == Cmds.ConfirmRestartRecovery);
+        Assert.Equal(1, rig.Dialog.Asked);                                  // 확인창도 한 번만
+    }
+
+    [Fact]
     public void ERR면_reason을_그대로_보이고_이벤트에_남긴다()
     {
         var rig = new Rig(r1StateV2: true);
