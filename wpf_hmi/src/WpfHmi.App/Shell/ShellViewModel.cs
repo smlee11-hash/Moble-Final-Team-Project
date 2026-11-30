@@ -192,6 +192,22 @@ public sealed partial class ShellViewModel : ObservableObject
     // ---------- 공정 흐름 띠 + 알람 요약 ----------
     public IReadOnlyList<FlowNodeViewModel> FlowNodes { get; }
 
+    /// <summary>W3: 누른 공정 칸 (아래 상세). 같은 칸을 다시 누르거나 [닫기]면 null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFlowDetail))]
+    private FlowNodeViewModel? _selectedFlowNode;
+    public bool HasFlowDetail => SelectedFlowNode is not null;
+
+    partial void OnSelectedFlowNodeChanged(FlowNodeViewModel? oldValue, FlowNodeViewModel? newValue)
+    {
+        if (oldValue is not null) oldValue.IsOpen = false;
+        if (newValue is not null) newValue.IsOpen = true;
+    }
+
+    [RelayCommand]
+    private void ToggleFlowNode(FlowNodeViewModel? node)
+        => SelectedFlowNode = node is null || ReferenceEquals(node, SelectedFlowNode) ? null : node;
+
     [ObservableProperty] private bool _hasAlarmSummary;
 
     /// <summary>작업자가 아직 알람 화면에서 보지 않은 새 알람·경고가 있음 → 알람 요약 깜빡임.</summary>

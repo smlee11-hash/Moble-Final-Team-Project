@@ -29,6 +29,9 @@ public sealed partial class EquipItem(string key) : ObservableObject
     [NotifyPropertyChangedFor(nameof(DisplayTone), nameof(DisplayStatus))]
     private bool _received;
 
+    /// <summary>line/equip/{설비}를 마지막으로 받은 시각 (W3 상세 · 끊겨도 지우지 않음 — "이전 기록" 시각).</summary>
+    [ObservableProperty] private DateTime? _updatedAt;
+
     /// <summary>받은 State 그대로의 색 (원래 값). 화면에는 DisplayTone을 쓴다.</summary>
     public Tone Tone => State switch
     {
@@ -236,6 +239,7 @@ public sealed partial class LineStore : ObservableObject
                 item.State = m.Equip.State;
                 item.Status = m.Equip.Sub;
                 item.Received = true;
+                item.UpdatedAt = DateTime.Now;
                 break;
             case EventMessage m:
                 if (m.Event.Inspection is { } insp)

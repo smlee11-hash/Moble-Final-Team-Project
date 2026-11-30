@@ -18,6 +18,7 @@
             <RowDefinition Height="48" />   <!-- 위쪽 띠 -->
             <RowDefinition Height="Auto" /> <!-- 위쪽 탭 -->
             <RowDefinition Height="72" />   <!-- 공정 흐름 띠 + 알람 요약 -->
+            <RowDefinition Height="Auto" /> <!-- 공정 칸 상세(W3) -->
             <RowDefinition Height="*" />    <!-- 화면 -->
         </Grid.RowDefinitions>
 
@@ -186,21 +187,29 @@
                             <DockPanel>
                                 <TextBlock DockPanel.Dock="Left" Text="▶" Foreground="{StaticResource B.Equip}" FontSize="11"
                                            VerticalAlignment="Center" Width="14" TextAlignment="Center" x:Name="arrow" />
-                                <Border Style="{StaticResource FlowNode}" MinWidth="0"
-                                        Background="{Binding Equip.DisplayTone, Converter={StaticResource BgBrush}}"
-                                        BorderBrush="{Binding Equip.DisplayTone, Converter={StaticResource BorderBrush}}">
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Text="{Binding Name}"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Style="{StaticResource T.Base}" FontSize="13" Text="{Binding Equip.DisplayStatus}"
-                                                   Foreground="{Binding Equip.DisplayTone, Converter={StaticResource FgBrush}}"
-                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Equip.DisplayStatus}" />
-                                    </StackPanel>
-                                </Border>
+                                <!-- W3: 칸 전체 툴팁 + 누르면 아래에 상세 (다시 누르면 닫힘) -->
+                                <Button Style="{StaticResource Btn.Link}" ToolTip="{Binding ToolTipText}"
+                                        Command="{Binding DataContext.ToggleFlowNodeCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CommandParameter="{Binding}">
+                                    <Border Style="{StaticResource FlowNode}" MinWidth="0" x:Name="node"
+                                            Background="{Binding Equip.DisplayTone, Converter={StaticResource BgBrush}}"
+                                            BorderBrush="{Binding Equip.DisplayTone, Converter={StaticResource BorderBrush}}">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Text="{Binding Name}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Style="{StaticResource T.Base}" FontSize="13" Text="{Binding Equip.DisplayStatus}"
+                                                       Foreground="{Binding Equip.DisplayTone, Converter={StaticResource FgBrush}}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Border>
+                                </Button>
                             </DockPanel>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding ArrowBefore}" Value="False">
                                     <Setter TargetName="arrow" Property="Text" Value="" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsOpen}" Value="True">
+                                    <Setter TargetName="node" Property="BorderBrush" Value="{StaticResource B.Select}" />
                                 </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
@@ -209,9 +218,29 @@
             </DockPanel>
         </Border>
 
+        <!-- ===== 공정 칸 상세 (W3) ===== -->
+        <StackPanel Grid.Row="3">
+            <Border Background="{StaticResource B.Panel}" BorderBrush="{StaticResource B.Select}" BorderThickness="0,0,0,2" Padding="16,6"
+                    Visibility="{Binding HasFlowDetail, Converter={StaticResource BoolToVis}}">
+                <DockPanel DataContext="{Binding SelectedFlowNode}">
+                    <Button DockPanel.Dock="Right" Content="닫기" Style="{StaticResource Btn}" MinHeight="36" Padding="14,0" VerticalAlignment="Center"
+                            Command="{Binding DataContext.ToggleFlowNodeCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource T.Base}" FontSize="15" TextWrapping="Wrap">
+                            <Run Text="{Binding Name, Mode=OneWay}" FontWeight="Bold" /><Run Text=" · " /><Run Text="{Binding FullStatus, Mode=OneWay}" FontWeight="Bold"
+                                 Foreground="{Binding Equip.DisplayTone, Mode=OneWay, Converter={StaticResource FgBrush}}" />
+                        </TextBlock>
+                        <TextBlock Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap">
+                            <Run Text="{Binding UpdatedText, Mode=OneWay}" /><Run Text="  ·  할 일: " /><Run Text="{Binding TodoText, Mode=OneWay}" Foreground="{StaticResource B.Text}" />
+                        </TextBlock>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+
         <!-- ===== 화면 ===== -->
         <!-- 화면 + (MES 조회가 안 될 때) 안내 띠: 화면 값은 마지막으로 받은 것 그대로 (W-8) -->
-        <DockPanel Grid.Row="3">
+        <DockPanel Grid.Row="4">
             <Border DockPanel.Dock="Top" Background="{StaticResource B.WarnBg}" BorderBrush="{StaticResource B.Warn}" BorderThickness="0,0,0,1"
                     Padding="16,6" Visibility="{Binding CurrentPage.HasMesNote, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}">
                 <TextBlock Text="{Binding CurrentPage.MesNote}" Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" TextWrapping="Wrap" />
