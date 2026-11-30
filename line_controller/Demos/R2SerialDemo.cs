@@ -23,7 +23,9 @@ internal static class R2SerialDemo
             VerifyManualSpeed(FeedScenario.Normal);
             VerifyManualSpeed(FeedScenario.ManualSpeedError);
             VerifyNgExitStatus();
-            Console.WriteLine("R2 시리얼 모의 시험 14건 통과");
+            VerifyInterleavedFeedStateAndStopAsync().GetAwaiter().GetResult();
+            VerifyDispatcherReconnectAsync().GetAwaiter().GetResult();
+            Console.WriteLine("R2 시리얼 모의 시험 16건 통과");
             return 0;
         }
         catch (Exception error)
@@ -78,6 +80,62 @@ internal static class R2SerialDemo
         WaferCycleDemo.Check(status.NgExitCount == 5 && status.NgExitBlocked == false &&
             link.Commands.SequenceEqual(["STATE?"]),
             "USB 상태에서 NG 수거 횟수와 현재 점유를 읽지 못했습니다.");
+    }
+
+    private static async Task VerifyInterleavedFeedStateAndStopAsync()
+    {
+        var link = new ScriptedLink(FeedScenario.ConcurrentStop);
+        using var dispatcher = new R2SerialDispatcher(() => link);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        while (dispatcher.Connected is not true)
+            await Task.Delay(10, deadline.Token);
+        var session = new R2SerialSession(dispatcher, TimeSpan.FromSeconds(2));
+        var feed = session.ExecuteAsync("pending-feed", "FEED", deadline.Token);
+        var state = session.Query(null, deadline.Token);
+        WaferCycleDemo.Check(state.ActiveCmdId == "pending-feed" && !feed.IsCompleted,
+            "공급 완료가 오기 전에 R2 상태를 읽어야 합니다.");
+
+        session.Execute("stop-while-feeding", "MAIN_STOP", deadline.Token).RequireBelt("MAIN", false);
+        bool feedCancelled = false;
+        try
+        {
+            await feed;
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("FEED_CANCELED", StringComparison.Ordinal))
+        {
+            feedCancelled = true;
+        }
+        WaferCycleDemo.Check(feedCancelled && link.Commands.SequenceEqual(["FEED", "STATE?", "MAIN_STOP"]),
+            "정지 응답과 취소된 공급 응답이 섞였거나 공급이 재전송되었습니다.");
+    }
+
+    private static async Task VerifyDispatcherReconnectAsync()
+    {
+        var initial = new ScriptedLink(FeedScenario.Reconnect);
+        var reopened = new ScriptedLink(FeedScenario.Normal);
+        int openCount = 0;
+        using var dispatcher = new R2SerialDispatcher(() => ++openCount == 1 ? initial : reopened);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var session = new R2SerialSession(dispatcher, TimeSpan.FromSeconds(2));
+        while (dispatcher.Connected is not true)
+            await Task.Delay(10, deadline.Token);
+
+        bool disconnected = false;
+        try
+        {
+            await session.ExecuteAsync("disconnected-feed", "FEED", deadline.Token);
+        }
+        catch (R2DisconnectedException)
+        {
+            disconnected = dispatcher.Connected is false;
+        }
+        WaferCycleDemo.Check(disconnected, "USB 단절을 기존 공급 결과로 처리하지 않아야 합니다.");
+
+        while (dispatcher.Connected is not true)
+            await Task.Delay(10, deadline.Token);
+        var state = session.Query("disconnected-feed", deadline.Token);
+        WaferCycleDemo.Check(state.TargetStatus == "UNKNOWN" && initial.Commands.SequenceEqual(["FEED"]) &&
+            reopened.Commands.SequenceEqual(["STATE?"]), "재연결 뒤 이전 FEED를 다시 보내면 안 됩니다.");
     }
 
     private static void VerifyMainBelt(FeedScenario scenario, string? expectedError)
@@ -165,7 +223,7 @@ internal static class R2SerialDemo
     private enum FeedScenario
     {
         Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed,
-        RecipeMismatch, RecipeAckOnly, NgExitStatus, ManualSpeedError,
+        RecipeMismatch, RecipeAckOnly, NgExitStatus, ManualSpeedError, ConcurrentStop,
     }
 
     private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
@@ -195,7 +253,8 @@ internal static class R2SerialDemo
                     {
                         cmdId = id, type = "STATE", exitBlocked = false, pusherOutput = false,
                         returnState = "ESTIMATED", mainPulseOutput = FeedId is not null, auxPulseOutput = false,
-                        activeCmdId = (string?)null, fault = (string?)null, targetCmdId = target,
+                        activeCmdId = scenario == FeedScenario.ConcurrentStop ? FeedId : null,
+                        fault = (string?)null, targetCmdId = target,
                         targetStatus = target is null ? null : FeedId is null ? "UNKNOWN" : "DONE",
                         exitPassed = target is not null && scenario == FeedScenario.LostDone ? true : (bool?)null,
                         ngExitCount = scenario == FeedScenario.NgExitStatus ? 5 : (int?)null,
@@ -227,6 +286,8 @@ internal static class R2SerialDemo
                     Reply(new { cmdId = id, status = "ACK" });
                     if (cmd == "MAIN_RUN" && scenario == FeedScenario.BeltStartReplyLost)
                         break;
+                    if (cmd == "MAIN_STOP" && scenario == FeedScenario.ConcurrentStop)
+                        Reply(new { cmdId = FeedId, status = "ERR", reason = "FEED_CANCELED" });
                     Reply(new { cmdId = id, status = "DONE", belt = "MAIN", pulseOutput = cmd == "MAIN_RUN" || scenario == FeedScenario.BeltStopUnconfirmed });
                     break;
                 case "FEED":

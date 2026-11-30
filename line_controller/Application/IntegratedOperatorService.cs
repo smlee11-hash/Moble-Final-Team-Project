@@ -43,7 +43,7 @@ internal sealed partial class IntegratedLine
         }
         string? reason = command.Cmd switch
         {
-            "ALARM_ACK" => AcknowledgeOperatorAlarm(command),
+            "ALARM_ACK" => AcknowledgeOperatorAlarm(command, token),
             "MAG_REFILLED" or "BIN_EMPTIED" => ReportOperatorWork(command, token),
             "DISC_REMOVED" => ReportOperatorRemoval(command, token),
             "CONFIRM_RESTART_RECOVERY" => ConfirmRestartRecovery(command, token),
@@ -51,12 +51,14 @@ internal sealed partial class IntegratedLine
             "MANUAL" => ExecuteManualAction(command, token),
             _ => "지원하지 않는 작업자 명령입니다.",
         };
+        if (_pendingPusherRecovery?.Command.CmdId == command.CmdId)
+            return; // 밀대 후퇴와 최신 상태 확인까지 원래 요청의 ACK를 유지한다.
         Reply(command.CmdId!, reason is null ? AckStatus.Done : AckStatus.Err, reason);
     }
 
     private static string? Argument(LineCommand command, string name) => command.Args?.GetValueOrDefault(name);
 
-    private string? AcknowledgeOperatorAlarm(LineCommand command)
+    private string? AcknowledgeOperatorAlarm(LineCommand command, CancellationToken token)
     {
         if (_activeAlarm is not { } alarm || Argument(command, "alarmId") != alarm.AlarmId)
             return "현재 활성 알람의 번호를 확인하세요.";
@@ -65,7 +67,11 @@ internal sealed partial class IntegratedLine
             EmitEvent("OPERATOR", alarm.Disc, "알람 확인", level: alarm.Level, alarmId: alarm.AlarmId,
                 user: command.User, cycleId: alarm.CycleId);
             _activeAlarm = alarm with { Acknowledged = true };
-            Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+            // 자동 해제 대상이면 확인 표시와 갱신된 해제 조건을 같은 메시지로 보낸다.
+            if (_state == RunState.Alarm && SupportsAutomaticAlarmClear(alarm.Code))
+                TryClearOperatorAlarm(token);
+            else
+                Send(LineTopics.Alarms, ActiveAlarms, retain: true);
         }
         // DONE은 확인 기록의 완료다. 원인과 장비 상태는 별도의 조회로 확인한다.
         return null;
@@ -73,14 +79,21 @@ internal sealed partial class IntegratedLine
 
     private void TryClearOperatorAlarm(CancellationToken token)
     {
-        if (_state != RunState.Alarm || _activeAlarm is not { Acknowledged: true } alarm ||
-            alarm.Code is not ("COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
-                "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED") ||
-            (alarm.Code == "LOCAL_MES_WRITE_FAILED" && StorageFeedHoldReason is not null) ||
-            _unfinishedCycles.Count != 0 || HasActiveWafer || _r2ClearanceSample < _alarmRaisedAt ||
-            Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||
-            StoppedDeviceHoldReason(token, refreshR2: false) is not null)
+        if (token.IsCancellationRequested || _state != RunState.Alarm || _activeAlarm is not { } alarm ||
+            !SupportsAutomaticAlarmClear(alarm.Code))
             return;
+
+        var reasons = ReadAlarmClearBlockReasons(alarm);
+        if (reasons.Length != 0)
+        {
+            if (alarm.ClearBlockReasons?.SequenceEqual(reasons) != true)
+            {
+                // 같은 알람의 해제 조건이 달라질 때만 유지 발행을 갱신한다.
+                _activeAlarm = alarm with { ClearBlockReasons = reasons };
+                Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+            }
+            return;
+        }
 
         _activeAlarm = null;
         Send(LineTopics.Alarms, ActiveAlarms, retain: true);
@@ -122,11 +135,14 @@ internal sealed partial class IntegratedLine
         _ => null,
     };
 
-    private string? ReportOperatorRemoval(LineCommand command, CancellationToken token)
+    private string? ReportOperatorRemoval(LineCommand command, CancellationToken token, bool retractAttempted = false)
     {
+        if (_pendingPusherRecovery is not null)
+            return "이미 밀대 복귀를 확인하고 있습니다.";
         if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm) || _mainStopRequired || _auxStopRequired ||
             !RobotAtStandby || _dockReservation?.GrantedRequestId is not null || !Ready("r5") || !_plotterParked ||
-            ObserveR2(token) is not { MainPulseOutput: false, AuxPulseOutput: false, PusherOutput: false, ActiveCmdId: null })
+            ObserveR2(token, TimeSpan.FromMilliseconds(500)) is not
+                { MainPulseOutput: false, AuxPulseOutput: false, PusherOutput: false, ActiveCmdId: null } r2State)
             return "벨트·공급기 정지, 로봇 대기와 펜 대기 위치를 확인하세요.";
 
         string? cycleId = Argument(command, "cycleId");
@@ -155,6 +171,25 @@ internal sealed partial class IntegratedLine
         if (!recheckEntry && wafer.Arrival is not null && (_stationEmptyAt < Math.Max(_clearanceBoundary, _alarmRaisedAt) ||
             Stopwatch.GetElapsedTime(_stationEmptyAt) >= DeviceReplyLifetime))
             return "CAM3에서 픽업 받침이 비었는지 다시 확인하세요.";
+        if (IsInterruptedFeed(wafer) && _activeAlarm is not null)
+        {
+            if (_pendingFeed is not null)
+                return "중단된 공급 결과를 먼저 확인하세요.";
+            if (r2State.ReturnState == "UNKNOWN")
+            {
+                if (retractAttempted)
+                    return "밀대 복귀 결과를 확인할 수 없습니다. 현장을 확인한 뒤 다시 조치해 주세요.";
+                if (cycleId != wafer.CycleId || Argument(command, "allowPusherRetract") != "true")
+                    return "밀대 복귀가 미확인입니다. 해당 원판과 밀대 주변을 확인한 뒤 후퇴를 승인하세요.";
+                if (r2State.ExitBlocked != false)
+                    return "R2 출구를 비운 뒤 밀대 복귀를 요청하세요.";
+                StartPusherRecovery(command, token);
+                return null;
+            }
+            if (ConfirmFeedFaultCleared(r2State, token) is { } feedRecoveryReason)
+                return feedRecoveryReason;
+        }
+
         bool removed = wafer.Pickup is { } pick
             ? _robotState?.GripperEmpty == true && wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true)
             : recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() : wafer.TryConfirmRemovalBeforeTransfer();

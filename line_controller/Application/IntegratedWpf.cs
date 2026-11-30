@@ -11,23 +11,65 @@ internal sealed partial class IntegratedLine
     private readonly HashSet<string> _devicesReported = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (DateTimeOffset SeenAt, int LatencyMs)> _linkObservations = new(StringComparer.Ordinal);
     private R2Reply? _r2Observed;
+    private bool _r2UsbUnavailable;
+    private const string R2UsbAlarmCode = "R2_USB_UNAVAILABLE";
+    private const string R2UsbUnavailableReason = "R2 USB 시리얼 통신을 사용할 수 없습니다. 벨트와 밀대의 정지 상태를 현장에서 확인하세요.";
     private SlotAngle _lastLoadAngle;
     private bool _binConfirmed;
     private string? _agvStatus;
 
-    private void PollR2Equipment(CancellationToken token)
+    private void PollR2Equipment(CancellationToken token, bool alarmOnDisconnect = true)
     {
         try
         {
             // 화면용 조회가 작업자 명령 처리를 오래 막지 않도록 동작 명령보다 짧게 기다린다.
-            ObserveR2(token, TimeSpan.FromMilliseconds(500));
+            var state = ObserveR2(token, TimeSpan.FromMilliseconds(500));
+            if (_r2UsbUnavailable && alarmOnDisconnect)
+                ConfirmR2AfterReconnect(state);
         }
         catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException)
         {
             InterruptNgExitWatch();
             log.Write("r2-state-unavailable", error.Message);
+            if (r2.TransportConnected is false)
+            {
+                _r2UsbUnavailable = true;
+                if (alarmOnDisconnect && _state is not RunState.EStop && _activeAlarm is null)
+                    Alarm(R2UsbUnavailableReason, token, R2UsbAlarmCode);
+            }
         }
+    }
+
+    private void ConfirmR2AfterReconnect(R2Reply state)
+    {
+        // USB를 다시 열었다는 사실만으로는 정지로 판단하지 않는다. R2가 보고한 각 벨트 출력을 사용한다.
+        _r2UsbUnavailable = false;
+        if (state.MainPulseOutput == false)
+            _mainOn = _mainStopRequired = false;
+        else if (state.MainPulseOutput == true)
+            _mainOn = _mainStopRequired = true;
+        if (state.AuxPulseOutput == false)
+            _auxOn = _auxStopRequired = false;
+        else if (state.AuxPulseOutput == true)
+            _auxOn = _auxStopRequired = true;
+
+        log.Write("r2-usb-state-restored", new { state.MainPulseOutput, state.AuxPulseOutput, state.PusherOutput, state.Fault });
+        StopOutputs();
+    }
+
+    private void ReportFeedFailure(Exception error, CancellationToken token)
+    {
+        if (error is R2DisconnectedException)
+        {
+            _r2UsbUnavailable = true;
+            _r2Observed = null;
+            _recipeObservations.Remove("r2");
+            log.Write("r2-state-unavailable", error.Message);
+        }
+
+        // 공급 건에 연결된 기존 현장 조치 버튼은 유지하고 USB 원인은 알람과 연결 표시로 전한다.
+        Alarm(error is R2DisconnectedException ? R2UsbUnavailableReason : error.Message, token, "R2_FEED_FAULT");
     }
 
     private R2Reply ObserveR2(CancellationToken token, TimeSpan? timeout = null)
@@ -38,6 +80,16 @@ internal sealed partial class IntegratedLine
         _recipeObservations.Remove("r2");
         long requestedAt = Stopwatch.GetTimestamp();
         var reply = r2.State(token, timeout);
+        if (_mainStopUnconfirmed && reply.MainPulseOutput == false)
+        {
+            ConfirmBeltStopped("MAIN");
+            log.Write("r2-stop-confirmed-by-state", new { belt = "MAIN", reply.CmdId });
+        }
+        if (_auxStopUnconfirmed && reply.AuxPulseOutput == false)
+        {
+            ConfirmBeltStopped("AUX");
+            log.Write("r2-stop-confirmed-by-state", new { belt = "AUX", reply.CmdId });
+        }
         if (reply.MainPulseOutput == true || reply.AuxPulseOutput == true || reply.AuxLoadOccupied == true)
             InvalidateFirstLotClearance();
         _r2ClearanceSample = requestedAt;
@@ -53,7 +105,8 @@ internal sealed partial class IntegratedLine
         var now = DateTimeOffset.UtcNow;
         return
         [
-            DeviceLink("r2", "아두이노 (공급·벨트·게이트)", "R2", r2Address, now, _r2Observed is not null),
+            DeviceLink("r2", "아두이노 (공급·벨트·게이트)", "R2", r2Address, now,
+                _r2Observed is not null && !_r2UsbUnavailable && r2.TransportConnected is not false),
             DeviceLink("r3", "검사 서비스 (CAM1)", "R3", "MQTT", now),
             DeviceLink("r4", "로봇 서비스 (myCobot·CAM3)", "R4", "MQTT", now),
             DeviceLink("r5", "마킹 서비스 (플로터·CAM2)", "R5", "MQTT", now),
@@ -169,6 +222,7 @@ internal sealed partial class IntegratedLine
         var r2State = _r2Observed;
         var feeder = r2State switch
         {
+            null when _r2UsbUnavailable => new EquipmentStatus(EquipmentState.Down, "■ USB 시리얼 통신 끊김"),
             null => new EquipmentStatus(EquipmentState.Down, "■ 응답 없음"),
             { Fault: not null } => new EquipmentStatus(EquipmentState.Down, "■ 공급 오류"),
             { PusherOutput: true } => new EquipmentStatus(EquipmentState.Run, "밀대 출력 켜짐"),

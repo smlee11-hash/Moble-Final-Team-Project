@@ -2,6 +2,8 @@ namespace LineController;
 
 internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR2
 {
+    public bool? TransportConnected => session.TransportConnected;
+
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         session.Query(null, token, responseTimeout);
 
@@ -17,15 +19,19 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
             reply.MainPulseOutput != true && reply.AuxPulseOutput != true;
     }
 
-    public R2Reply Execute(string id, string command, CancellationToken token)
+    public R2Reply Execute(string id, string command, CancellationToken token) =>
+        ExecuteAsync(id, command, token).GetAwaiter().GetResult();
+
+    public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {
         try
         {
-            return session.Execute(id, command, token);
+            return await session.ExecuteAsync(id, command, token).ConfigureAwait(false);
         }
         catch (TimeoutException) when (command == "FEED")
         {
-            var state = session.Query(id, token);
+            // FEED가 이미 실행됐을 수 있어 같은 명령을 재발행하지 않고 해당 번호의 결과만 확인한다.
+            var state = await session.QueryAsync(id, token).ConfigureAwait(false);
             if (state.TargetStatus != "DONE" || !state.FeederReady)
                 throw new InvalidOperationException($"공급 결과 미확인 · {id} · {state.TargetStatus}");
             return state;

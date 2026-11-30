@@ -29,6 +29,8 @@ dotnet run --project .\tests\line_integration\LineIntegrationTest.csproj -- .\li
 
 같은 브로커에서는 R1을 한 번만 실행합니다. 한 장 순차 경로인 `--line`은 모의 R2를 쓰고 R3~R6는 MQTT로 연결합니다. `--line COM6`은 같은 순차 경로에서 R2를 실물 USB에 연결합니다. 팀 브로커 주소와 포트는 `R1_MQTT_HOST`, `R1_MQTT_PORT`에 설정합니다.
 
+실물 USB 포트를 열 수 없어도 R1은 MQTT 연결을 유지합니다. WPF의 설비 연결에서 R1과 R2가 구분되고, R1은 R2 USB 오류와 정지 미확인 상태를 알립니다. USB 재연결 후 첫 상태 응답으로 실제 출력을 확인합니다. 공급기에 명령을 보낸 뒤 응답을 기다리는 동안에도 장비 상태 조회를 계속합니다.
+
 여러 원판 추적의 단독 시험은 `--multi-wafer-demo`로 실행합니다. `--line-multi`는 별도의 MQTT 모의 운전으로, 이 PC의 시험 브로커와 모의 장비를 사용합니다. R4가 NG 원판을 마킹 구간에 두고 복귀하면 CAM1과 공급 준비를 확인해 다음 장을 투입합니다. 마킹 구간 한 장과 주 벨트 구간 한 장을 추적하며, 비우기 요청 뒤 두 원판의 완료와 벨트 정지를 확인합니다.
 
 기본 실행은 뒤에 인자를 붙이지 않습니다. MQTTX에서 시작 버튼을 모의할 때 이 경로를 사용합니다. 모의 R2는 기본 준비 상태이며, 실패를 재현하려면 재실행 전에 `R1_SIM_R2_READY`를 `false`로 설정합니다.
@@ -61,6 +63,8 @@ dotnet run --project .\line_controller\LineController.csproj -- --r2-feed COM6
 - `Infrastructure/Serial/R2SerialLink.cs` 28행에서 실제 포트를 엽니다. 속도와 대기 시간은 `R1_R2_BAUD`(기본 115200), `R1_R2_TIMEOUT_MS`(기본 15000)로 변경합니다. [COM 포트 열기](Infrastructure/Serial/R2SerialLink.cs#L28)
 
 ## 현재 구현 상태
+
+공급 걸림으로 R2 잠금이 남았을 때 WPF의 [현장 조치 완료]는 `CLEAR_FEED_FAULT`와 새 상태 조회로 이어집니다. 알람 해제에 남은 조건은 `line/alarm.clearBlockReasons`에 발행합니다. R4 이상과 공급 중단이 겹친 경우도 다루며, 정지 응답이 없으면 새 R2 상태에서 벨트 펄스가 꺼졌는지 확인합니다. 복귀 미확인이면 작업자 승인을 받아 한 번만 후퇴를 요청하는 R1 제안을 구현했습니다. R2의 잠금 해제·후퇴 명령과 R7의 승인 화면은 담당자 검토와 실물 연동이 남아 있습니다. [H-007 회신](../docs/협의/2026-11-29_실물시험_후속/회신_R1.md)
 
 한 장씩 처리하는 통합 초안으로 공급·검사·정상 적재·불량 마킹·수거·팔레트 교체와 MES 저장 확인을 모의 MQTT에서 검증했다. R4의 정상 여부와 신규 이송 준비를 구분하고, 진행 중 이송 ID를 대조한다. R1 생존 표시는 line/link의 owner R1 항목 하나로 발행한다.
 

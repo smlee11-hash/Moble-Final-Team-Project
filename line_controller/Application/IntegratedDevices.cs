@@ -184,7 +184,11 @@ internal sealed partial class IntegratedLine
         {
             _inspectionRecorded = wafer.CycleId;
             _cycleProgress = DateTimeOffset.UtcNow;
-            PublishInspection(wafer, body, defects);
+            // CAM1이 밀대 복귀보다 먼저 검사할 수 있다. 공급 결과와 EXIT_IR을 기록한 뒤 검사 수량과 이력을 반영한다.
+            if (_pendingFeed is { } feed && ReferenceEquals(feed.Wafer, wafer))
+                feed.EarlyInspection = (body.Clone(), defects);
+            else
+                PublishInspection(wafer, body, defects);
         }
     }
 
@@ -423,7 +427,8 @@ internal sealed partial class IntegratedLine
         {
             ["event"] = type, ["eventId"] = eventId, ["runId"] = _runId, ["cycleId"] = wafer.CycleId,
             ["lotNo"] = lot.Number, ["recipeVersion"] = lot.RecipeVersion,
-            ["discNo"] = wafer.Inspection?.DiscNo ?? wafer.Arrival?.DiscNo, ["ts"] = DateTimeOffset.UtcNow,
+            ["discNo"] = type == "EXIT_IR" ? null : wafer.Inspection?.DiscNo ?? wafer.Arrival?.DiscNo,
+            ["ts"] = DateTimeOffset.UtcNow,
         };
         foreach (var field in document.RootElement.EnumerateObject())
             record.TryAdd(field.Name, field.Value.Clone());
