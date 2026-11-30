@@ -18,6 +18,7 @@ internal sealed class ListMes(params DiscRecord[] discs) : IMesClient
         IEnumerable<DiscRecord> q = Discs;
         if (query.No is int n) q = q.Where(d => d.No == n);
         if (query.OnlyNg) q = q.Where(d => d.Result is InspectResult.Ng or InspectResult.Unknown);
+        if (query.Lot is { } lot) q = q.Where(d => d.Lot == lot);
 
         return Task.FromResult<IReadOnlyList<DiscRecord>>(q.ToList());
     }

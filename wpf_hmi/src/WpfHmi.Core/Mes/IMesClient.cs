@@ -34,8 +34,8 @@ public sealed record AlarmHistoryRow(
     string AlarmId, string Code, AlarmLevel Level, DateTime RaisedAt, string Title, string Detail,
     DateTime? AckAt, DateTime? ClearedAt, string Handler, string Memo);
 
-/// <summary>원판 목록 거르기. No: 번호 하나만, OnlyNg: NG·판정 불가만.</summary>
-public sealed record DiscQuery(int? No = null, bool OnlyNg = false);
+/// <summary>원판 목록 거르기. No: 번호 하나만, OnlyNg: NG·판정 불가만, Lot: 로트 하나만 (<see cref="LotSummary.Key"/>, null = 전체).</summary>
+public sealed record DiscQuery(int? No = null, bool OnlyNg = false, string? Lot = null);
 
 /// <summary>
 /// MES 조회 실패 (꺼짐·시간 초과·오류 응답·깨진 JSON). 화면은 마지막 값을 그대로 두고 "MES 연결 안 됨 · 오래됨"을 보여 준다.

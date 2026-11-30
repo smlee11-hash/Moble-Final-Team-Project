@@ -48,7 +48,8 @@ public sealed class HttpMesClient : IMesClient, IDisposable
 
     public async Task<IReadOnlyList<DiscRecord>> GetDiscsAsync(DiscQuery query)
     {
-        var no = query.No is int n ? $"&no={n}" : "";
+        // 로트 키 = MES 로트 id (/api/lots의 id, Api.cs /api/discs?lot=)
+        var no = (query.No is int n ? $"&no={n}" : "") + (long.TryParse(query.Lot, out var lot) ? $"&lot={lot}" : "");
         List<MesDisc> rows;
         if (query.OnlyNg)
         {

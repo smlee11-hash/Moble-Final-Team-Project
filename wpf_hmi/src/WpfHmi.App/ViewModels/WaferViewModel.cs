@@ -13,7 +13,7 @@ namespace WpfHmi.App.ViewModels;
 public sealed partial class DiscRow(DiscRecord record) : ObservableObject
 {
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ResultText), nameof(Tone), nameof(Defect), nameof(Location))]
+    [NotifyPropertyChangedFor(nameof(ResultText), nameof(Tone), nameof(Defect), nameof(Location), nameof(Lot))]
     private DiscRecord _record = record;
 
     /// <summary>줄 구분: 통과 하나 (같은 번호를 다시 넣으면 다른 줄).</summary>
@@ -25,12 +25,20 @@ public sealed partial class DiscRow(DiscRecord record) : ObservableObject
     public Tone Tone => WaferViewModel.ResultTone(Record.Result);
     public string Defect => Record.DefectText;
     public string Location => Record.Location;
+    /// <summary>W7: 원판 번호는 로트마다 다시 씀 → 로트 열.</summary>
+    public string Lot => Record.Lot;
     public override string ToString() => $"#{NoText} {ResultText} {Defect} {Location}";
 
     /// <summary>화면에 보이는 내용이 같은가 (목록 안의 이력 단계까지 값으로 비교).</summary>
     public static bool Same(DiscRecord a, DiscRecord b)
         => a.Id == b.Id && a.No == b.No && a.Time == b.Time && a.Result == b.Result && a.Location == b.Location && a.OnLine == b.OnLine
            && a.DefectText == b.DefectText && ReferenceEquals(a.Inspection, b.Inspection) && a.Steps.SequenceEqual(b.Steps);
+}
+
+/// <summary>로트 고르기 한 칸 (W7). Key = MES 로트 키, null = 전체 로트.</summary>
+public sealed record DiscLotChoice(string? Key, string Text)
+{
+    public override string ToString() => Text;
 }
 
 /// <summary>상세의 "통과" 고르기 한 칸 (같은 번호 재투입 이력).</summary>
@@ -87,6 +95,57 @@ public sealed partial class WaferViewModel : PageViewModel
 
     private bool _holdReload;   // 거르기 값을 한꺼번에 바꿀 때 조회를 한 번만
     partial void OnSearchTextChanged(string value) { if (!_holdReload) _ = ReloadAsync(); }
+
+    // ---------- 로트 고르기 (W7, 11-30 4-2: 원판 번호가 로트마다 재사용 → "#13"이 여러 건) ----------
+    public const string AllLotsText = "전체 로트";
+
+    /// <summary>로트 목록 (맨 앞 "전체 로트"). 기본 = 현재 로트(MES 진행 중 로트, 없으면 전체 로트).</summary>
+    public ObservableCollection<DiscLotChoice> Lots { get; } = [new(null, AllLotsText)];
+
+    [ObservableProperty] private DiscLotChoice? _selectedLot;
+
+    /// <summary>작업자가 로트를 직접 골랐음 → 새 로트가 생겨도 따라가지 않음.</summary>
+    private bool _lotPicked;
+    private bool _settingLot;
+
+    partial void OnSelectedLotChanged(DiscLotChoice? value)
+    {
+        if (_settingLot) return;
+        _lotPicked = true;
+        if (!_holdReload) _ = ReloadAsync();
+    }
+
+    private void SetLot(DiscLotChoice? lot)
+    {
+        _settingLot = true;
+        SelectedLot = lot;
+        _settingLot = false;
+    }
+
+    /// <summary>MES 로트 목록으로 고르기 칸을 맞춤 (같은 키면 그대로 두어 선택 유지). 처음·작업자가 안 골랐으면 현재 로트로.</summary>
+    private async Task SyncLotsAsync()
+    {
+        IReadOnlyList<LotSummary> lots;
+        try { lots = await _mes.GetLotsAsync(); }
+        catch (MesUnavailableException) { lots = []; }   // 로트 목록을 못 받아도 원판 목록은 보임 (전체 로트)
+        var want = new List<DiscLotChoice> { new(null, AllLotsText) };
+        want.AddRange(lots.Select(l => new DiscLotChoice(l.Key, l.Running ? $"{l.LotNo} (진행 중)" : l.LotNo)));
+        if (!want.SequenceEqual(Lots))
+        {
+            var keep = SelectedLot?.Key;
+            _settingLot = true;
+            Lots.Clear();
+            foreach (var c in want) Lots.Add(c);
+            SelectedLot = Lots.FirstOrDefault(c => c.Key == keep) ?? Lots[0];
+            _settingLot = false;
+        }
+        if (!_lotPicked)
+        {
+            var current = lots.FirstOrDefault(l => l.Running);   // 진행 중 로트가 없으면 전체 (끝난 로트 하나로 좁히면 다른 로트 원판이 안 보임)
+            SetLot(Lots.FirstOrDefault(c => c.Key == current?.Key) ?? Lots[0]);
+        }
+        else if (SelectedLot is null) SetLot(Lots[0]);
+    }
     partial void OnOnlyNgChanged(bool value) { if (!_holdReload) _ = ReloadAsync(); }
     partial void OnSelectedChanged(DiscRow? value)
     {
@@ -108,6 +167,7 @@ public sealed partial class WaferViewModel : PageViewModel
         _holdReload = true;
         SearchText = "";
         OnlyNg = false;
+        _lotPicked = false;   // 다른 화면에서 온 원판 = 지금 라인의 원판 → 현재 로트로
         _holdReload = false;
         _wantNo = no;
         IsSelected = true;
@@ -127,13 +187,15 @@ public sealed partial class WaferViewModel : PageViewModel
 
     private async Task ReloadCoreAsync()
     {
-        var all = await _mes.GetDiscsAsync(new DiscQuery());
+        await SyncLotsAsync();
+        var lot = SelectedLot?.Key;
+        var all = await _mes.GetDiscsAsync(new DiscQuery(Lot: lot));
         Summary = $"전체 {all.Count} · OK {all.Count(d => d.Result == InspectResult.Ok)} · NG {all.Count(d => d.Result == InspectResult.Ng)}"
                   + $" · 판정 불가 {all.Count(d => d.Result == InspectResult.Unknown)} · 검사 전 {all.Count(d => d.Result is null)}";
 
         var text = SearchText.Trim().TrimStart('#');
         int? no = int.TryParse(text, out var n) ? n : null;
-        IReadOnlyList<DiscRecord> list = text.Length > 0 && no is null ? [] : await _mes.GetDiscsAsync(new DiscQuery(no, OnlyNg));
+        IReadOnlyList<DiscRecord> list = text.Length > 0 && no is null ? [] : await _mes.GetDiscsAsync(new DiscQuery(no, OnlyNg, lot));
 
         var wantNo = _wantNo;
         var keep = Selected?.Id;
@@ -203,6 +265,13 @@ public sealed partial class WaferViewModel : PageViewModel
 
     public const string PassNotFoundText = "해당 처리 이력을 찾을 수 없음";
 
+    /// <summary>W7: 상세 제목 = 원판 번호 · 로트 · 처리 번호(cycleId 앞 8자리, 있을 때만) · 몇 번째 통과.</summary>
+    public static string DetailTitleOf(DiscRecord r)
+        => $"원판 #{r.No:00}"
+           + (LineStateInfo.LotOrNull(r.Lot) is { } lot && lot != "-" ? $" · 로트 {lot}" : "")
+           + (r.CycleId is { } c ? $" · 처리 {Short(c)}" : "")
+           + (r.Pass > 1 ? $" ({r.Pass}번째 통과)" : "");
+
     private void ShowDetail(DiscRecord? r)
     {
         DetailNote = "";
@@ -212,7 +281,7 @@ public sealed partial class WaferViewModel : PageViewModel
             WaferCells = DieCell.From(null); Steps = [];
             return;
         }
-        DetailTitle = r.Pass > 1 ? $"원판 #{r.No:00} ({r.Pass}번째 통과)" : $"원판 #{r.No:00}";
+        DetailTitle = DetailTitleOf(r);
         DetailResult = ResultText(r.Result);
         DetailTone = ResultTone(r.Result);
         DetailSub = $"로트 {r.Lot} · 레시피 {r.Recipe} · 지금 위치 {r.Location}";
