@@ -73,7 +73,10 @@ public sealed record LineEvent(
 /// </summary>
 public sealed record ActiveAlarm(
     string AlarmId, string Code, AlarmLevel Level, DateTime Ts, string Title, string Detail, int? Disc, string Fix,
-    bool Acknowledged = false, string? CycleId = null);
+    bool Acknowledged = false, string? CycleId = null, IReadOnlyList<ClearBlockReason>? ClearBlockReasons = null);
+
+/// <summary>알람 해제에 남은 조건 하나 (R1 line/alarm.clearBlockReasons, contracts README "알람 해제 대기"). Reason은 한국어 그대로 표시.</summary>
+public sealed record ClearBlockReason(string Code, string Reason);
 
 /// <summary>
 /// line/counters. R1은 input·ok·ng·unknown 네 값만 보낸다 (R1-09) — 본문에 없는 값은 null(미확인), 0으로 보이지 않게.

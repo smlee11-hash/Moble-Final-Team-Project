@@ -248,8 +248,9 @@ public class AlarmViewModelTests
         rig.Source.Push(new AlarmsMessage([A("a1", "BIN_FULL", AlarmLevel.Alarm, 10), A("a2", "PICK_FAIL", AlarmLevel.Alarm, 20, 5)]));
         rig.AlarmPage.Cards.Single(c => c.AlarmId == "a1").FixSignalCommand.Execute(null);
         rig.AlarmPage.Cards.Single(c => c.AlarmId == "a2").DiscRemovedCommand.Execute(null);
-        Assert.Equal([Cmds.BinEmptied, Cmds.DiscRemoved], rig.Source.Sent.Select(c => c.Cmd));
-        Assert.Equal("5", rig.Source.Sent[1].Args!["disc"]);
+        // W5: 조치 버튼을 누르면 확인(ALARM_ACK)도 같이 기록
+        Assert.Equal([Cmds.BinEmptied, Cmds.AlarmAck, Cmds.DiscRemoved, Cmds.AlarmAck], rig.Source.Sent.Select(c => c.Cmd));
+        Assert.Equal("5", rig.Source.Sent[2].Args!["disc"]);
         Assert.Equal(1, rig.Dialog.Asked);   // 원판 뺌만 확인 창
     }
 
@@ -271,11 +272,12 @@ public class AlarmViewModelTests
         Assert.True(card.Result!.Failed);
         Assert.Contains("수거함", card.Result.Reason);
 
-        // [수거함 비움] → [확인] → 해제
+        // [수거함 비움] (+ 확인 같이, W5) → 해제
+        var before = rig.Source.Sent.Count;
         card.FixSignalCommand.Execute(null);
-        foreach (var m in line.Handle(rig.Source.Sent[^1])) rig.Source.Push(m);
-        card.AckCommand.Execute(null);
-        foreach (var m in line.Handle(rig.Source.Sent[^1])) rig.Source.Push(m);
+        Assert.Equal([Cmds.BinEmptied, Cmds.AlarmAck], rig.Source.Sent.Skip(before).Select(c => c.Cmd));
+        foreach (var c in rig.Source.Sent.Skip(before).ToList())
+            foreach (var m in line.Handle(c)) rig.Source.Push(m);
         Pipe.Run(line, rig.Source, 0.5);
         Assert.DoesNotContain(rig.AlarmPage.Cards, c => c.Alarm.Code == "BIN_FULL");
 

@@ -88,6 +88,32 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// <summary>ALARM_ACK가 DONE으로 끝난 알람 번호. 화면(AlarmViewModel)이 같이 들고 있어 카드가 새로 만들어져도 유지.</summary>
     public ISet<string> AckedIds { get; init; } = new HashSet<string>();
 
+    /// <summary>이 화면이 보낸 ALARM_ACK가 DONE이 된 시각 (알람 번호 → 시각). R1이 다른 곳에서 확인했으면 없음.</summary>
+    public IDictionary<string, DateTime> AckedAt { get; init; } = new Dictionary<string, DateTime>();
+
+    // ---------- 3단계 표시 (W5, 11-28: [확인] 9~12회 반복 — 눌러도 변화 없어 보임) ----------
+    // ① 새 알람(미확인) → ② 확인됨(시각 · 원인 남음 · 할 일) → ③ 해제(R1이 목록에서 뺌 → 카드가 사라지고 이력에 해제 시각)
+
+    /// <summary>1 = 새 알람(미확인), 2 = 확인됨·원인 남음. 해제되면 카드 자체가 없어짐.</summary>
+    public int Stage => AckDone ? 2 : 1;
+
+    public string StageText => AckDone
+        ? $"② 확인됨{(AckedAtText is { } t ? " " + t : "")} · 원인 남음 — 할 일: {Fix} → 원인이 풀리면 라인 컨트롤러가 ③ 해제"
+        : AckPending ? "① 새 알람 · 확인 보내는 중" : "① 새 알람 · 미확인 — 원인을 보고 [확인]";
+    public Tone StageTone => AckDone ? Tone.Ok : Tone;
+
+    private string? AckedAtText => Group.Items.Select(a => AckedAt.TryGetValue(a.AlarmId, out var t) ? t : (DateTime?)null).Max() is DateTime at
+        ? $"{at:HH:mm:ss}" : null;
+
+    /// <summary>
+    /// 남은 조건 (R1 clearBlockReasons의 reason). 이 화면의 확인 DONE 뒤에는 "알람 확인" 조건은 R1이 다시 보내기 전이라도 뺌.
+    /// 비면 숨김 (필드 생략 = 기존 조치 안내만).
+    /// </summary>
+    public IReadOnlyList<string> RemainingReasons => (Alarm.ClearBlockReasons ?? [])
+        .Where(r => !(AckDone && r.Code == AlarmAckRequiredCode)).Select(r => r.Reason).ToList();
+    public bool HasRemaining => RemainingReasons.Count > 0;
+    public const string AlarmAckRequiredCode = "ALARM_ACK_REQUIRED";
+
     private int _ackPending;
 
     /// <summary>확인됨 = R1 acknowledged 또는 이 화면이 보낸 ALARM_ACK DONE (묶음이면 모두).</summary>
@@ -98,14 +124,17 @@ public sealed partial class AlarmCardViewModel : ObservableObject
 
     /// <summary>[확인]: 묶음이면 묶인 것 모두 ALARM_ACK (알람 번호마다 하나씩 — 라인 약속은 그대로). 확인 대기 중·확인됨이면 잠금.</summary>
     [RelayCommand(CanExecute = nameof(CanAck))]
-    private void Ack()
+    private void Ack() => SendAcks(showResult: true);
+
+    /// <summary>아직 확인 안 된 것마다 ALARM_ACK. showResult=false면 결과 줄은 조치 명령 결과를 그대로 둠 (조치 버튼과 같이 보낼 때).</summary>
+    private void SendAcks(bool showResult)
     {
         if (!CanAck()) return;
         foreach (var a in Group.Items.Where(a => !a.Acknowledged && !AckedIds.Contains(a.AlarmId)))
         {
             var sent = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = a.AlarmId },
                 IsGrouped ? $"경고 {Count}건 확인" : null);
-            Result = sent;
+            if (showResult) Result = sent;
             TrackAck(sent, a.AlarmId);
         }
     }
@@ -120,7 +149,11 @@ public sealed partial class AlarmCardViewModel : ObservableObject
             if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !sent.IsFinal) return;
             handled = true;
             _ackPending--;
-            if (sent.Done) AckedIds.Add(alarmId);
+            if (sent.Done)
+            {
+                AckedIds.Add(alarmId);
+                AckedAt[alarmId] = DateTime.Now;
+            }
             NotifyAck();
         };
         NotifyAck();
@@ -131,14 +164,22 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         OnPropertyChanged(nameof(AckDone));
         OnPropertyChanged(nameof(AckPending));
         OnPropertyChanged(nameof(AckButtonText));
+        OnPropertyChanged(nameof(Stage));
+        OnPropertyChanged(nameof(StageText));
+        OnPropertyChanged(nameof(StageTone));
+        OnPropertyChanged(nameof(RemainingReasons));
+        OnPropertyChanged(nameof(HasRemaining));
         AckCommand.NotifyCanExecuteChanged();
         FieldFixDoneCommand.NotifyCanExecuteChanged();
     }
 
+    /// <summary>조치 신호. 조치 버튼을 누르면 확인도 같이 기록 (W5) — 결과 줄은 조치 결과.</summary>
     [RelayCommand]
     private void FixSignal()
     {
-        if (_info.FixSignal is { } s) Result = _commands.Send(s);
+        if (_info.FixSignal is not { } s) return;
+        Result = _commands.Send(s);
+        SendAcks(showResult: false);
     }
 
     [RelayCommand]
@@ -148,6 +189,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         if (!_dialog.Confirm("원판 뺌 신호", $"#{n:00} 원판을 손으로 뺐습니까?\n라인 대기열에서 이 원판을 지웁니다."))
             return;
         Result = _commands.Send(Cmds.DiscRemoved, new Dictionary<string, string> { ["disc"] = n.ToString() });
+        SendAcks(showResult: false);   // 조치 버튼 = 확인도 같이 기록 (W5)
     }
 
     // ---------- R2 FEED 실패 뒤 현장 조치 완료 (11-28 현장 시험) ----------
@@ -321,6 +363,7 @@ public sealed partial class AlarmViewModel : PageViewModel
 
     /// <summary>알람 확인 DONE · 현장 조치 완료 DONE 알람 번호 (카드가 다시 만들어져도 중복 전송 안 함).</summary>
     private readonly HashSet<string> _ackedIds = [];
+    private readonly Dictionary<string, DateTime> _ackedAt = [];
     private readonly HashSet<string> _fieldFixCompletedIds = [];
 
     /// <summary>활성 목록이 바뀌어도 같은 알람·같은 경고 묶음의 카드(와 그 결과 줄)는 그대로 둔다.</summary>
@@ -335,7 +378,7 @@ public sealed partial class AlarmViewModel : PageViewModel
             {
                 card = new AlarmCardViewModel(g, _commands, _dialog)
                 {
-                    ShowAcknowledged = _showAcknowledged, AckedIds = _ackedIds, FieldFixCompletedIds = _fieldFixCompletedIds,
+                    ShowAcknowledged = _showAcknowledged, AckedIds = _ackedIds, AckedAt = _ackedAt, FieldFixCompletedIds = _fieldFixCompletedIds,
                     Feeder = _store.Equip.TryGetValue("feeder", out var feeder) ? feeder : null,
                 };
                 card.UpdateElapsed(DateTime.Now);
