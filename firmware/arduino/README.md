@@ -72,9 +72,9 @@ R1이 정지 상태에서 `APPLY_RECIPE`를 보내면 UNO가 로트 번호·레�
 
 | USB JSON 명령 | 동작 |
 |---|---|
-| `CLEAR_FEED_FAULT` | 공급·벨트·밀대가 정지하고 D4가 비어 있으며 밀대 복귀가 추정될 때 공급 오류를 해제합니다. 보관 중인 `cmdId`로 재요청하면 기존 `DONE` 또는 `ERR`를 반환합니다. |
+| `CLEAR_FEED_FAULT` | 공급·벨트·밀대가 정지하고 D4가 비어 있으며 밀대 복귀가 추정될 때 공급 오류를 해제합니다. 같은 `cmdId`로 재요청하면 기존 `DONE` 또는 `ERR`를 반환합니다. |
 
-성공 후 `STATE?`에서 `fault:null`, `activeCmdId:null`, `returnState:ESTIMATED`를 확인합니다. 마지막 공급 결과와 적용 레시피는 유지됩니다. UNO는 최근 해제 요청 4건의 결과를 보관하고, 다섯 번째 새 ID부터 가장 오래된 결과를 덮어씁니다. 보관에서 밀려난 ID가 다시 들어오면 새 요청으로 검사합니다.
+성공 후 `STATE?`에서 `fault:null`, `activeCmdId:null`, `returnState:ESTIMATED`를 확인합니다. 마지막 공급 결과와 적용 레시피는 유지됩니다. UNO는 부팅당 해제 요청 ID와 결과를 4건 보관합니다. 이후 새 ID에는 `ERR / CLEAR_RESULT_CACHE_FULL`로 응답하며 공급 오류를 유지합니다. 기존 ID에는 계속 저장된 결과를 반환합니다.
 
 ### 콘솔 단독 점검과 레시피 선행 조건
 
