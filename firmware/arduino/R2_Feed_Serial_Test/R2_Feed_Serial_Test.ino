@@ -19,8 +19,8 @@ constexpr float BASE_SPEED_MM_S = 25.0f;
 constexpr float FAST_REFERENCE_MM_S = 32.0f;
 constexpr float BASE_HALF_US = 248.0f;
 constexpr float FAST_HALF_US = 186.0f;
-constexpr unsigned long PUSHER_EXTEND_MS = 2000;
-constexpr unsigned long PUSHER_RETRACT_MS = 2200;
+constexpr unsigned long PUSHER_EXTEND_MS = 2350;
+constexpr unsigned long PUSHER_RETRACT_MS = 2550;
 constexpr unsigned long PUSHER_DWELL_MS = 300;
 constexpr unsigned long EXIT_WAIT_MS = 2000;
 
