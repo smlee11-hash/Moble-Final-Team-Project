@@ -80,7 +80,8 @@ public static class MesMapper
             Time: Time(d.InspectedAt), Result: result, DefectText: defect, Location: Location(d),
             OnLine: d.FinishedAt is null, Inspection: inspection, Steps: steps,
             Lot: detail?.Lot ?? lot?.LotNo ?? (d.LotId?.ToString() ?? "-"), Recipe: lot?.Recipe ?? "-",
-            Key: Key(d.CycleId, d.RunId, d.Id), Pass: d.Pass, Story: detail?.Story, Passes: passes);
+            Key: Key(d.CycleId, d.RunId, d.Id), Pass: d.Pass, Story: detail?.Story, Passes: passes,
+            CycleId: string.IsNullOrWhiteSpace(d.CycleId) ? null : d.CycleId);
     }
 
     /// <summary>

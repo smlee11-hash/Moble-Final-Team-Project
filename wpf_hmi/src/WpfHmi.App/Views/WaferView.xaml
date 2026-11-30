@@ -152,10 +152,13 @@
                         <Button Content="판정 다시 보기 (기준 마크·차이)" Style="{StaticResource Btn}" Margin="0,0,8,0" IsEnabled="False"
                                 ToolTip="{Binding PhotoTodo}" ToolTipService.ShowOnDisabled="True" />
                         <Button Content="원판 뺌 신호" Style="{StaticResource Btn.Danger}" Command="{Binding DiscRemovedCommand}"
-                                ToolTip="손으로 뺀 원판을 라인 대기열에서 지움 (라인에 있는 원판만)" ToolTipService.ShowOnDisabled="True" />
+                                ToolTip="손으로 뺀 원판을 라인 대기열에서 지움 (진행 중인 원판만 · 한 번 확인되면 잠김)" ToolTipService.ShowOnDisabled="True" />
                     </WrapPanel>
+                    <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Foreground="{StaticResource B.Ok}" Text="{x:Static vm:WaferViewModel.RemovedText}"
+                               Visibility="{Binding SelectedRemoved, Converter={StaticResource BoolToVis}}" />
                     <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap"
-                               Visibility="{Binding LastCommand, Converter={StaticResource NotEmptyToVis}}"
+                               Visibility="{Binding ShowLastCommand, Converter={StaticResource BoolToVis}}"
                                Foreground="{Binding LastCommand.Tone, Converter={StaticResource FgBrush}}">
                         <Run Text="최근 명령:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding LastCommand.Text, Mode=OneWay}" />
                     </TextBlock>
