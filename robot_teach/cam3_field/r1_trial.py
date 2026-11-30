@@ -92,10 +92,11 @@ def field_session_checks(args):
     args.config = args.field_config or RUNTIME / "r4_pallets_ab.json"
     args.pallets, args.sequence, args.resume_pallet = "AB", False, None
     sys.path.insert(0, str(RUNTIME))
-    from r4_pallets_ab import camera_window, load_records, read_json
+    from r4_pallets_ab import camera_window, load_alignment_marks, load_records, read_json
     from r4_ng_conveyor import validate_route
 
     folder, frame_size, records = load_records(args)
+    load_alignment_marks(folder, frame_size)
     for name, record in records.items():
         if record.readiness() != "READY":
             raise ValueError(f"{name}: {record.readiness()}")

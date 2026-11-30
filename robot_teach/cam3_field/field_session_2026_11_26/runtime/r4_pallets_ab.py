@@ -403,7 +403,38 @@ def reuse_occupied(source, target):
     target.vision.history.clear()
 
 
-def paint(cv2, frame, records, selected, message, order="AB"):
+def load_alignment_marks(folder, frame_size):
+    """Read saved display targets; a local camera setup can supply its own."""
+    path = folder / "cam3_alignment_marks.json"
+    if not path.is_file():
+        path = Path(__file__).with_name(path.name)
+    data = read_json(path)
+    if data is None:
+        return ()
+    if not isinstance(data, dict):
+        raise ValueError("CAM3 alignment marks must be a JSON object.")
+    points = data.get("points")
+    if (data.get("frame") != list(frame_size) or not isinstance(points, list) or len(points) != 2
+            or any(not isinstance(point, list) or len(point) != 2
+                   or any(type(value) is not int or not 0 <= value < maximum
+                          for value, maximum in zip(point, frame_size))
+                   for point in points)):
+        raise ValueError("CAM3 alignment marks must contain two points in the saved frame.")
+    return points
+
+
+def draw_alignment_marks(cv2, image, points, scale):
+    for x, y in points:
+        x, y = round(x * scale), round(y * scale)
+        # Leave the center open so the physical hole stays visible.
+        arms = (((x-13, y), (x-4, y)), ((x+4, y), (x+13, y)),
+                ((x, y-13), (x, y-4)), ((x, y+4), (x, y+13)))
+        for start, end in arms:
+            cv2.line(image, start, end, (25, 25, 25), 4, cv2.LINE_AA)
+            cv2.line(image, start, end, (0, 225, 255), 2, cv2.LINE_AA)
+
+
+def paint(cv2, frame, records, selected, message, order="AB", alignment_marks=()):
     import numpy as np
     shown = records["A"].vision.adjust(frame).copy()
     colors = {core.EMPTY: (50, 240, 50), core.OCCUPIED: (0, 180, 255), core.UNKNOWN: (150, 150, 150)}
@@ -438,6 +469,7 @@ def paint(cv2, frame, records, selected, message, order="AB"):
         cv2.rectangle(shown,(x,y),(x+w,y+h),(255,180,0),2)
     scale = min(960/shown.shape[1], 540/shown.shape[0])
     shown = cv2.resize(shown, None, fx=scale, fy=scale)
+    draw_alignment_marks(cv2, shown, alignment_marks, scale)
     mode = "".join(order)
     if mode == "R1":
         cv2.rectangle(shown,(8,6),(420,38),(20,20,20),-1)
@@ -507,6 +539,7 @@ def camera_window(args):
         session.message = "Recovered A completed. N: start B with live camera correction"
     line = None
     r1_mode = getattr(args, "mqtt_host", None) is not None
+    alignment_marks = load_alignment_marks(folder, frame_size) if r1_mode else ()
     title = ("CAM3 R1 A/B/NG | G check CENTER | Q stop" if r1_mode
              else "CAM3 PALLETS A+B | TAB setup | G arm | N next | Q stop")
     camera = cv2.VideoCapture(args.camera, getattr(cv2,"CAP_"+args.backend))
@@ -592,7 +625,8 @@ def camera_window(args):
                 line.tick(frame, now)
                 if line.job and line.job.slot:
                     selected = line.job.slot[0]
-                cv2.imshow(title, paint(cv2, frame, records, selected, line.message, "R1"))
+                cv2.imshow(title, paint(cv2, frame, records, selected, line.message,
+                                        "R1", alignment_marks))
                 code = cv2.waitKey(1) & 255
                 if code in (27, ord("q"), ord("Q")):
                     break

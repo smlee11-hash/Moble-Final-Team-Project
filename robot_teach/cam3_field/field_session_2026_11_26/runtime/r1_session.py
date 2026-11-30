@@ -143,7 +143,7 @@ class R1Session:
                 if scene.pallet_offsets is None:
                     raise ValueError("Stable pallet correction unavailable.")
                 record.field.corrected_place(goal[1], scene.pallet_offsets[int(goal[1])-1])
-                cycle = core.Cycle(record.field, DockLink(self.link, goal[0]), require_pick_clear=True)
+                cycle = core.Cycle(record.field, DockLink(self.link, goal[0]))
                 cycle.arm(True, target_slot=goal[1])
                 job = Transfer(cmd_id, goal, now + 120, cycle)
         except ValueError as exc:

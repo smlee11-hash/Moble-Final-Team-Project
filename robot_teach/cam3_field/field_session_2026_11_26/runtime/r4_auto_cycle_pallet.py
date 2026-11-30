@@ -197,7 +197,7 @@ def announce_full():
 
 class Cycle:
     """Require separate observations for transfer completion and actual placement."""
-    def __init__(self, field, link, ordered=False, notify=announce_full, require_pick_clear=False):
+    def __init__(self, field, link, ordered=False, notify=announce_full):
         self.field, self.link = field, link
         self.ordered, self.notify = ordered, notify
         self.state, self.message = "IDLE", "Press G to arm one cycle"
@@ -206,7 +206,6 @@ class Cycle:
         self.correct_pallet = getattr(field, "pallet_correction", None) is not None
         self.reserved_offset = None
         self.target_slot = None
-        self.require_pick_clear = require_pick_clear
 
     def arm(self, ready, target_slot=None):
         if self.state not in ("IDLE", "DONE") or not ready:
@@ -282,8 +281,7 @@ class Cycle:
                 self.fault("Stable pallet or empty target not verified. Holding state retained."
                            if getattr(self.field, "direct_transfer", False)
                            else "Clear pickup tray or empty target not verified. Holding state retained.")
-            elif ((scene.pick_cleared or
-                   (getattr(self.field, "direct_transfer", False) and not self.require_pick_clear))
+            elif ((getattr(self.field, "direct_transfer", False) or scene.pick_cleared)
                   and scene.pallet_visible
                   and scene.slot_states[int(self.slot)-1] == EMPTY):
                 command = {"action": "place", "slot": self.slot}
