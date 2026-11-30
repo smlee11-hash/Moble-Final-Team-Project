@@ -310,6 +310,12 @@ public sealed partial class AlarmViewModel : PageViewModel
     }
 
     // ---------- 지금 걸린 것 ----------
+    /// <summary>W4: 라인 컨트롤러 ●가 아님 → 카드는 유지 발행된 예전 알람일 수 있음. 흐리게 + "R1 미연결 · 이전 기록" (공통 틀이 넣어 줌).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CardsOpacity))]
+    private bool _r1Offline;
+    public double CardsOpacity => R1Offline ? 0.45 : 1.0;
+
     public ObservableCollection<AlarmCardViewModel> Cards { get; } = [];
     public bool HasNoActive => Cards.Count == 0;
 

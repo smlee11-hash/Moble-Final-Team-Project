@@ -172,6 +172,8 @@ public sealed partial class ShellViewModel : ObservableObject
         var connected = _store.Connection == ConnectionState.Connected;
         var online = connected ? _store.LineControllerOnline : null;
         LineControllerConnected = online == true;           // 글자 색
+        R1Offline = online != true;
+        AlarmPage.R1Offline = R1Offline;
         LineControllerDot = online switch { true => "●", false => "○", null => "?" };
         if (IsMqttMode)
         {
@@ -188,6 +190,18 @@ public sealed partial class ShellViewModel : ObservableObject
         LotText = DisplayText.LotText(s.Lot, s.NextLot);
         OnPropertyChanged(nameof(RunStateText));
     }
+
+    // ---------- R1 미연결 · 이전 기록 (W4, 11-30 A11 · R7-06) ----------
+    /// <summary>
+    /// 라인 컨트롤러가 ●가 아님 (○ 끊김 · ? 아직 모름 · WPF MQTT 끊김). 이때 공정 칸·현재 로트·알람은 유지 발행된
+    /// 예전 값(예: 11-28 로트·알람)일 수 있으므로 흐리게 + "R1 미연결 · 이전 기록". R1 connected 확인 뒤 정상 표시.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OfflineOpacity))]
+    private bool _r1Offline = true;
+
+    public const string R1OfflineText = "R1 미연결 · 이전 기록";
+    public double OfflineOpacity => R1Offline ? 0.45 : 1.0;
 
     // ---------- 공정 흐름 띠 + 알람 요약 ----------
     public IReadOnlyList<FlowNodeViewModel> FlowNodes { get; }

@@ -18,7 +18,7 @@
             <RowDefinition Height="48" />   <!-- 위쪽 띠 -->
             <RowDefinition Height="Auto" /> <!-- 위쪽 탭 -->
             <RowDefinition Height="72" />   <!-- 공정 흐름 띠 + 알람 요약 -->
-            <RowDefinition Height="Auto" /> <!-- 공정 칸 상세(W3) -->
+            <RowDefinition Height="Auto" /> <!-- R1 미연결 안내(W4) · 공정 칸 상세(W3) -->
             <RowDefinition Height="*" />    <!-- 화면 -->
         </Grid.RowDefinitions>
 
@@ -41,7 +41,7 @@
                             <Run Text="레시피" /> <Run Text="{Binding RecipeText, Mode=OneWay}" FontWeight="Bold" />
                         </TextBlock>
                     </Border>
-                    <Border Style="{StaticResource Chip}">
+                    <Border Style="{StaticResource Chip}" Opacity="{Binding OfflineOpacity}">
                         <TextBlock Style="{StaticResource T.Chip}">
                             <Run Text="{Binding LotText, Mode=OneWay}" FontWeight="Bold" />
                         </TextBlock>
@@ -127,7 +127,7 @@
                 BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="16,0">
             <DockPanel>
                 <!-- 알람 요약: 늘 같은 자리·같은 폭. 없으면 회색, 경고 노랑, 알람 빨강. 누르면 알람 화면 -->
-                <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Link}" Width="260"
+                <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Link}" Width="260" Opacity="{Binding OfflineOpacity}"
                         Command="{Binding OpenAlarmPageCommand}" Margin="14,0,0,0" ToolTip="알람 화면 열기">
                     <Border BorderThickness="2" Padding="12,6"
                             Background="{Binding AlarmSummaryTone, Converter={StaticResource BgBrush}}"
@@ -178,7 +178,7 @@
                 </Button>
 
                 <!-- 9칸이 폭을 고르게 나눔. 칸 앞 ▶ (OK/NG 갈림길은 화살표 자리만 비움) -->
-                <ItemsControl ItemsSource="{Binding FlowNodes}" VerticalAlignment="Center">
+                <ItemsControl ItemsSource="{Binding FlowNodes}" VerticalAlignment="Center" Opacity="{Binding OfflineOpacity}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
@@ -218,8 +218,14 @@
             </DockPanel>
         </Border>
 
-        <!-- ===== 공정 칸 상세 (W3) ===== -->
+        <!-- ===== R1 미연결 안내 (W4) · 공정 칸 상세 (W3) ===== -->
         <StackPanel Grid.Row="3">
+            <Border Background="{StaticResource B.Bg}" BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="16,4"
+                    Visibility="{Binding R1Offline, Converter={StaticResource BoolToVis}}">
+                <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap">
+                    <Run Text="R1 미연결 · 이전 기록" /><Run Text=" — 흐린 공정 칸·현재 로트·알람은 라인 컨트롤러 연결 전 마지막으로 받은 값. R1이 연결되면 다시 받아 정상 표시" FontWeight="Normal" />
+                </TextBlock>
+            </Border>
             <Border Background="{StaticResource B.Panel}" BorderBrush="{StaticResource B.Select}" BorderThickness="0,0,0,2" Padding="16,6"
                     Visibility="{Binding HasFlowDetail, Converter={StaticResource BoolToVis}}">
                 <DockPanel DataContext="{Binding SelectedFlowNode}">

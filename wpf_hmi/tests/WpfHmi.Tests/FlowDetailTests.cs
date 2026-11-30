@@ -63,4 +63,38 @@ public class FlowDetailTests
         Assert.Contains("지금은 미확인", robot.UpdatedText);
         Assert.StartsWith("R1 연결", robot.TodoText);
     }
+
+    // ---------- W4 ----------
+
+    [Fact]
+    public void R1이_연결되기_전에는_이전_기록으로_흐리고_연결되면_정상()
+    {
+        var rig = new Rig(r1Online: false);
+        var shell = rig.Shell();
+        rig.State(RunState.Idle);                                           // 유지 발행된 예전 로트 (11-28)
+        Assert.True(shell.R1Offline);
+        Assert.True(shell.OfflineOpacity < 1);
+        Assert.True(rig.AlarmPage.R1Offline);
+        Assert.True(rig.AlarmPage.CardsOpacity < 1);
+
+        rig.Source.R1Link(true);
+        Assert.False(shell.R1Offline);
+        Assert.Equal(1.0, shell.OfflineOpacity);
+        Assert.False(rig.AlarmPage.R1Offline);
+        Assert.Equal(1.0, rig.AlarmPage.CardsOpacity);
+
+        rig.Source.R1Link(false);                                           // 다시 끊김 ○
+        Assert.True(shell.R1Offline);
+        Assert.True(rig.AlarmPage.R1Offline);
+    }
+
+    [Fact]
+    public void WPF_MQTT가_끊겨도_이전_기록()
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        Assert.False(shell.R1Offline);
+        rig.Source.SetConnection(ConnectionState.Disconnected);
+        Assert.True(shell.R1Offline);
+    }
 }
