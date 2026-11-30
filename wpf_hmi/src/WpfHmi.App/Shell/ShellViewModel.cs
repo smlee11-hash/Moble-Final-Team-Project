@@ -197,11 +197,14 @@ public sealed partial class ShellViewModel : ObservableObject
     /// 예전 값(예: 11-28 로트·알람)일 수 있으므로 흐리게 + "R1 미연결 · 이전 기록". R1 connected 확인 뒤 정상 표시.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(OfflineOpacity))]
+    [NotifyPropertyChangedFor(nameof(OfflineOpacity), nameof(AlarmOfflineOpacity))]
     private bool _r1Offline = true;
 
     public const string R1OfflineText = "R1 미연결 · 이전 기록";
     public double OfflineOpacity => R1Offline ? 0.45 : 1.0;
+
+    /// <summary>알람 요약은 덜 흐리게 — 이전 기록이라도 걸린 알람의 제목·내용은 읽혀야 함 (#87 점검).</summary>
+    public double AlarmOfflineOpacity => R1Offline ? AlarmViewModel.OfflineAlarmOpacity : 1.0;
 
     // ---------- 공정 흐름 띠 + 알람 요약 ----------
     public IReadOnlyList<FlowNodeViewModel> FlowNodes { get; }

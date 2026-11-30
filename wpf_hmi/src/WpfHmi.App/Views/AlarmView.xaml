@@ -22,10 +22,11 @@
                 </TextBlock>
 
                 <!-- W4: R1 ●가 아니면 이 목록은 예전 값일 수 있음 -->
-                <Border DockPanel.Dock="Top" Margin="0,0,0,8" Padding="10,4" CornerRadius="3" Background="{StaticResource B.Bg}"
+                <Border DockPanel.Dock="Top" Margin="0,0,0,8" Padding="10,5" CornerRadius="3" BorderThickness="2"
+                        Background="{StaticResource B.WarnBg}" BorderBrush="{StaticResource B.Warn}"
                         Visibility="{Binding R1Offline, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap"
-                               Text="R1 미연결 · 이전 기록 — 아래 알람은 라인 컨트롤러 연결 전 마지막으로 받은 것. 연결되면 다시 받음" />
+                    <TextBlock Style="{StaticResource T.Base}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource B.WarnText}" TextWrapping="Wrap"
+                               Text="▲ 이전 기록 · R1 미연결 — 아래 알람은 라인 컨트롤러 연결 전 마지막으로 받은 것. 연결되면 다시 받음" />
                 </Border>
                 <TextBlock DockPanel.Dock="Top" Text="지금 걸린 알람·경고가 없습니다." Style="{StaticResource T.Base}" FontSize="15"
                            Foreground="{StaticResource B.SubText}" Margin="4,6,0,8"

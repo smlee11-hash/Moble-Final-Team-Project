@@ -356,7 +356,10 @@ public sealed partial class AlarmViewModel : PageViewModel
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CardsOpacity))]
     private bool _r1Offline;
-    public double CardsOpacity => R1Offline ? 0.45 : 1.0;
+    public double CardsOpacity => R1Offline ? OfflineAlarmOpacity : 1.0;
+
+    /// <summary>R1 미연결 때 알람 카드·요약 흐림 (#87 점검: 0.45는 제목·내용이 안 읽혀 0.75).</summary>
+    public const double OfflineAlarmOpacity = 0.75;
 
     public ObservableCollection<AlarmCardViewModel> Cards { get; } = [];
     public bool HasNoActive => Cards.Count == 0;

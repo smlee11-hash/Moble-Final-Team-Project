@@ -76,12 +76,15 @@ public class FlowDetailTests
         Assert.True(shell.OfflineOpacity < 1);
         Assert.True(rig.AlarmPage.R1Offline);
         Assert.True(rig.AlarmPage.CardsOpacity < 1);
+        Assert.True(rig.AlarmPage.CardsOpacity >= 0.7);                    // #87 점검: 알람 제목·내용은 읽혀야 함
+        Assert.True(shell.AlarmOfflineOpacity >= 0.7 && shell.AlarmOfflineOpacity < 1);
 
         rig.Source.R1Link(true);
         Assert.False(shell.R1Offline);
         Assert.Equal(1.0, shell.OfflineOpacity);
         Assert.False(rig.AlarmPage.R1Offline);
         Assert.Equal(1.0, rig.AlarmPage.CardsOpacity);
+        Assert.Equal(1.0, shell.AlarmOfflineOpacity);
 
         rig.Source.R1Link(false);                                           // 다시 끊김 ○
         Assert.True(shell.R1Offline);

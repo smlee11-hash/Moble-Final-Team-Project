@@ -127,7 +127,7 @@
                 BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="16,0">
             <DockPanel>
                 <!-- 알람 요약: 늘 같은 자리·같은 폭. 없으면 회색, 경고 노랑, 알람 빨강. 누르면 알람 화면 -->
-                <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Link}" Width="260" Opacity="{Binding OfflineOpacity}"
+                <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Link}" Width="260" Opacity="{Binding AlarmOfflineOpacity}"
                         Command="{Binding OpenAlarmPageCommand}" Margin="14,0,0,0" ToolTip="알람 화면 열기">
                     <Border BorderThickness="2" Padding="12,6"
                             Background="{Binding AlarmSummaryTone, Converter={StaticResource BgBrush}}"
@@ -220,10 +220,11 @@
 
         <!-- ===== R1 미연결 안내 (W4) · 공정 칸 상세 (W3) ===== -->
         <StackPanel Grid.Row="3">
-            <Border Background="{StaticResource B.Bg}" BorderBrush="{StaticResource B.Border}" BorderThickness="0,0,0,1" Padding="16,4"
+            <!-- #87 점검: 경고 색 + ▲ (회색이면 눈에 안 띔) -->
+            <Border Background="{StaticResource B.WarnBg}" BorderBrush="{StaticResource B.Warn}" BorderThickness="0,0,0,2" Padding="16,5"
                     Visibility="{Binding R1Offline, Converter={StaticResource BoolToVis}}">
-                <TextBlock Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap">
-                    <Run Text="R1 미연결 · 이전 기록" /><Run Text=" — 흐린 공정 칸·현재 로트·알람은 라인 컨트롤러 연결 전 마지막으로 받은 값. R1이 연결되면 다시 받아 정상 표시" FontWeight="Normal" />
+                <TextBlock Style="{StaticResource T.Base}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource B.WarnText}" TextWrapping="Wrap">
+                    <Run Text="▲ R1 미연결 · 이전 기록" /><Run Text=" — 흐린 공정 칸·현재 로트와 알람은 라인 컨트롤러 연결 전 마지막으로 받은 값. R1이 연결되면 다시 받아 정상 표시" FontWeight="Normal" Foreground="{StaticResource B.Text}" />
                 </TextBlock>
             </Border>
             <Border Background="{StaticResource B.Panel}" BorderBrush="{StaticResource B.Select}" BorderThickness="0,0,0,2" Padding="16,6"
