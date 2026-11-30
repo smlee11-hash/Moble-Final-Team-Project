@@ -1,4 +1,4 @@
-# R4 로봇 프로그램 테스트: robot_teach/tests, bench_tests/tests, r4_comm_sim/tests.
+# R4 로봇 프로그램 테스트: GUI, 벤치, 통신 모의, CAM3, 현장 실행본.
 # 실물 로봇·카메라는 쓰지 않습니다 (가상 로봇, 가짜 pymycobot, amqtt 내장 브로커).
 # bench_tests/requirements.txt 는 Pi(Python 3.8)의 pymycobot 4.0.4b5 기록이라 설치하지 않습니다.
 # bench 시험은 pymycobot 을 가짜 모듈로 바꿔 넣으므로 robot_teach 환경에서 그대로 돕니다.
@@ -40,6 +40,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             robot_teach/requirements.txt
+            robot_teach/cam3_view/requirements.txt
             robot_teach/r4_comm_sim/requirements.txt
             robot_teach/r4_comm_sim/requirements-dev.txt
 
@@ -53,7 +54,7 @@ jobs:
       - name: robot_teach 테스트
         run: python -m pytest robot_teach/tests
 
-      # 세 묶음은 앞 단계가 실패해도 각각 실행해 결과를 모두 보이게 함 (취소 시에는 멈춤)
+      # 각 묶음은 앞 시험이 실패해도 실행해 결과를 모두 보이게 함 (취소 시에는 멈춤)
       - name: bench_tests 테스트 (실물 없이 순서·중단 조건)
         if: success() || failure()
         run: python -m pytest robot_teach/bench_tests/tests
@@ -66,3 +67,17 @@ jobs:
           "$RUNNER_TEMP/r4venv/bin/python" -m pip install -r robot_teach/r4_comm_sim/requirements-dev.txt
           cd robot_teach/r4_comm_sim
           "$RUNNER_TEMP/r4venv/bin/python" -m unittest discover -s tests -v
+
+      # CAM3는 저장 영상·모의 장치로 검사합니다. headless OpenCV는 PySide6의 Qt 플러그인과 충돌하지 않습니다.
+      - name: CAM3 시험 패키지 설치
+        if: success() || failure()
+        id: cam3_deps
+        run: python -m pip install -r robot_teach/cam3_view/requirements.txt
+
+      - name: CAM3 검출·화면·R1 연동 테스트
+        if: ${{ !cancelled() && steps.cam3_deps.outcome == 'success' }}
+        run: python -m pytest robot_teach/cam3_view/tests
+
+      - name: CAM3 현장 실행본 테스트 (가짜 R1·Pi)
+        if: ${{ !cancelled() && steps.cam3_deps.outcome == 'success' }}
+        run: python -m pytest robot_teach/cam3_field/field_session_2026_11_26/tests

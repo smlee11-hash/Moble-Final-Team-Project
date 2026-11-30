@@ -133,6 +133,28 @@ def test_ng_uses_taught_route_and_waits_for_confirmed_center(station):
     assert messages(session, "reject") == ["ACK", "RELEASED", "CLEAR_AUX", "DONE"]
 
 
+@pytest.mark.parametrize(("move", "placement"), [
+    ({"cmd": "PICK_OK", "slot": "A1", "targetAngleDeg": 0}, "place"),
+    ({"cmd": "PICK_NG"}, "ng_place"),
+])
+def test_r1_holds_after_five_seconds_without_fresh_empty_pickup(station, move, placement):
+    session, arrival_id = station
+    command(session, 0.5, dict(move, cmdId="blocked", arrivalId=arrival_id))
+    assert messages(session, "blocked") == ["ACK"]
+
+    event(session, 8.0, "AT_PICK_ABOVE")
+    session.tick(None, 12.99)
+    assert not session.link.stopped
+    assert messages(session, "blocked") == ["ACK"]
+    assert all(cmd["action"] != placement for cmd in session.link.sent)
+
+    session.tick(None, 13.01)
+    assert session.link.stopped
+    assert session.message.startswith("R1 HOLD:")
+    assert messages(session, "blocked") == ["ACK", "ERR"]
+    assert all(cmd["action"] != placement for cmd in session.link.sent)
+
+
 def test_guard_rejects_stale_arrival_large_offset_or_occupied_slot(station):
     session, arrival_id = station
     request = {"cmd": "PICK_OK", "slot": "B1", "targetAngleDeg": 0}
