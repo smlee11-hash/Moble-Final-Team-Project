@@ -19,8 +19,8 @@ constexpr float BASE_SPEED_MM_S = 25.0f;
 constexpr float FAST_REFERENCE_MM_S = 32.0f;
 constexpr float BASE_HALF_US = 248.0f;
 constexpr float FAST_HALF_US = 186.0f;
-constexpr unsigned long PUSHER_EXTEND_MS = 2000;
-constexpr unsigned long PUSHER_RETRACT_MS = 2200;
+constexpr unsigned long PUSHER_EXTEND_MS = 2350;
+constexpr unsigned long PUSHER_RETRACT_MS = 2550;
 constexpr unsigned long PUSHER_DWELL_MS = 300;
 constexpr unsigned long EXIT_WAIT_MS = 2000;
 
@@ -48,6 +48,15 @@ char feedId[MAX_ID_BYTES + 1] = {};
 bool feedResultPending = false;
 const char* feedError = nullptr;
 const char* feedFault = nullptr;
+
+struct ClearFeedFaultResult {
+  char id[MAX_ID_BYTES + 1];
+  const char* error;
+};
+
+// Keep exact IDs for the entire boot. Evicting an ID would let an old retry clear a new fault.
+ClearFeedFaultResult clearFeedFaultResults[4] = {};
+byte clearFeedFaultResultCount = 0;
 
 ISR(TIMER1_COMPA_vect) {
   PIND = _BV(PD2);
@@ -252,6 +261,47 @@ void handleFeed(const char* id) {
   phaseStartedAt = millis();
 }
 
+const char* checkClearFeedFault() {
+  if (feedRunning()) return "FEED_ACTIVE";
+  if (mainPulseOutput() || digitalRead(AUX_IA_PIN) == HIGH || digitalRead(AUX_IB_PIN) == HIGH)
+    return "BELT_RUNNING";
+  if (digitalRead(ACT_IN1_PIN) == HIGH || digitalRead(ACT_IN2_PIN) == HIGH) return "PUSHER_OUTPUT_ON";
+  if (exitBlocked || rawExitBlocked || digitalRead(EXIT_IR_PIN) == LOW) return "EXIT_BLOCKED";
+  if (!returnEstimated) return "RETURN_UNCONFIRMED";
+  return nullptr;
+}
+
+void replyClearFeedFault(const char* id, const char* error) {
+  if (error) {
+    replyError(id, error);
+    return;
+  }
+  StaticJsonDocument<JSON_OBJECT_SIZE(2)> reply;
+  reply["cmdId"] = id;
+  reply["status"] = "DONE";
+  writeReply(reply);
+}
+
+void handleClearFeedFault(const char* id) {
+  for (byte i = 0; i < clearFeedFaultResultCount; ++i) {
+    const auto& prior = clearFeedFaultResults[i];
+    if (strcmp(id, prior.id) == 0) {
+      replyClearFeedFault(id, prior.error);
+      return;
+    }
+  }
+  if (clearFeedFaultResultCount == sizeof(clearFeedFaultResults) / sizeof(clearFeedFaultResults[0])) {
+    replyError(id, "CLEAR_RESULT_CACHE_FULL");
+    return;
+  }
+
+  auto& result = clearFeedFaultResults[clearFeedFaultResultCount++];
+  strcpy(result.id, id);
+  result.error = checkClearFeedFault();
+  if (!result.error) feedFault = nullptr;
+  replyClearFeedFault(id, result.error);
+}
+
 void handleBelt(const char* id, bool mainBelt, bool run) {
   if (mainBelt && !run) {
     stopMain();
@@ -370,6 +420,14 @@ void handleRequest() {
   if (strcmp(command, "FEED") == 0) {
     if (request.size() == 2) {
       handleFeed(id);
+    } else {
+      replyError(id, "INVALID_REQUEST");
+    }
+    return;
+  }
+  if (strcmp(command, "CLEAR_FEED_FAULT") == 0) {
+    if (request.size() == 2) {
+      handleClearFeedFault(id);
     } else {
       replyError(id, "INVALID_REQUEST");
     }
