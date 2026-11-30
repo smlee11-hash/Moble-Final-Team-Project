@@ -27,6 +27,51 @@
     "topic": "line/link",
     "payload": [{"device":"라인 컨트롤러 (C#)","owner":"R1","address":"MQTT 127.0.0.1:1883","connected":false}]
   },
+  "alarmClearBlocked": {
+    "topic": "line/alarm",
+    "payload": [
+      {
+        "alarmId": "alarm-001",
+        "code": "R2_FEED_FAULT",
+        "level": "ALARM",
+        "ts": "2026-11-28T09:12:04Z",
+        "title": "라인 운전 보류",
+        "detail": "원판 출구 통과 시간 초과",
+        "acknowledged": true,
+        "clearBlockReasons": [
+          {"code":"UNFINISHED_WAFER","reason":"미완료 원판을 현장에서 확인하세요."},
+          {"code":"R2_FEED_FAULT","reason":"R2 공급 고장 해제 대기 중입니다."}
+        ]
+      }
+    ]
+  },
+  "combinedFeedFaultAlarm": {
+    "topic": "line/alarm",
+    "payload": [{
+      "alarmId": "alarm-002",
+      "code": "R4_UNHEALTHY",
+      "level": "ALARM",
+      "ts": "2026-11-30T09:29:00+09:00",
+      "title": "라인 운전 보류",
+      "detail": "R4 로봇 상태 이상",
+      "cycleId": "cycle-example-01",
+      "acknowledged": true,
+      "clearBlockReasons": [
+        {"code":"R2_FEED_FAULT","reason":"R2 공급 고장 해제 대기"},
+        {"code":"R2_PUSHER_RETRACT_REQUIRED","reason":"밀대 주변을 확인하세요. 현장 조치에서 승인하면 밀대가 후퇴합니다."}
+      ]
+    }]
+  },
+  "confirmRemovalAndRetract": {
+    "topic": "line/cmd",
+    "payload": {
+      "cmdId": "W20261130T093000-ab12-4",
+      "ts": "2026-11-30T09:30:00+09:00",
+      "user": "시험 작업자",
+      "cmd": "DISC_REMOVED",
+      "args": {"cycleId":"cycle-example-01","allowPusherRetract":"true"}
+    }
+  },
   "resultRequest": {
     "topic": "line/cmd/result/get",
     "payload": {"cmdId":"W20261117T090000-1"}

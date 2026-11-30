@@ -75,7 +75,9 @@ public sealed record LineEvent(
 public sealed record ActiveAlarm(
     string AlarmId, string Code, AlarmLevel Level, DateTimeOffset Ts, string Title,
     string Detail, int? Disc = null, string? Fix = null, bool Acknowledged = false,
-    string? CycleId = null, string? Location = null);
+    string? CycleId = null, string? Location = null, AlarmClearBlockReason[]? ClearBlockReasons = null);
+
+public sealed record AlarmClearBlockReason(string Code, string Reason);
 
 public enum AckStatus { Ack, Done, Err }
 public enum RunState { Booting, Running, Paused, Draining, Idle, Alarm, EStop }
