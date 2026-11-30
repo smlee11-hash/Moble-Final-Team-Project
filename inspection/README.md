@@ -1,6 +1,6 @@
 # inspection — 다이 검사 프로그램
 
-> 상태: 기준 · 담당: R3 양승희 · 최종 수정: 2026-11-27
+> 상태: 기준 · 담당: R3 양승희 · 최종 수정: 2026-11-30
 
 날짜별 작업과 시험은 [진행기록](docs/진행기록.md)을 참고합니다.
 
@@ -83,6 +83,17 @@ inspection\.venv\Scripts\python.exe -m inspection.ui.test_app --camera 0 --cpp-p
 창 제목의 **검사 순서 C++**로 모드를 확인한다. C++는 검사 시작·수집 완료·이탈·영상 끊김을 판단한다. Python은 영상을 표시하고 원판 번호와 다이를 판정한다. 자동 시작과 T 수동 시험은 모두 사용할 수 있다. 최종 결과는 **[R3 검사 결과]** 탭에 나오며, 프레임별 JSONL 기록의 `passEngine`은 `cpp`로 저장된다.
 
 ### 실제 라인의 CAM1 자동 검사 서비스
+
+#### 다른 PC로 설정 파일 옮기기
+
+CAM1을 쓰던 PC에서 아래 두 파일을 가져와 새 PC의 팀 저장소 루트 아래 같은 경로에 복사한다. `build` 폴더가 없으면 만든다.
+
+| 파일 | 팀 저장소 루트 기준 복사 위치 |
+| --- | --- |
+| 카메라 설정 `inspection.yaml` | `inspection/config/inspection.yaml` |
+| `--cpp-pass`용 `cam1_pass.dll` | `inspection/cpp_pass_lab/build/cam1_pass.dll` |
+
+최종 검사 결과는 팀 저장소 루트의 `results/r3_pass_events_YYYYMMDD.jsonl`에 날짜별로 저장된다. YAML의 `output.results_dir`를 바꾸면 지정한 폴더에 저장된다.
 
 카메라 시험 화면을 닫고 팀 프로젝트 루트의 PowerShell에서 실행한다. 브로커 주소는 팀 설정값을 사용한다.
 
