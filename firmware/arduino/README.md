@@ -1,6 +1,6 @@
 # 공급·이송 아두이노 펌웨어
 
-> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-11-27
+> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-11-30
 
 Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB를 통해 상태 조회·주 벨트 가동 및 정지·한 장 공급을 시험합니다.
 
@@ -69,6 +69,12 @@ dotnet run --project line_controller -- --line COMx
 ```
 
 R1이 정지 상태에서 `APPLY_RECIPE`를 보내면 UNO가 로트 번호·레시피 ID·버전과 정수 10~60 mm/s를 반영합니다. 같은 값은 `DONE`과 이후 `STATE?`에서 읽을 수 있습니다. 실물 시험에는 R1과 대조한 레시피 속도를 사용합니다.
+
+| USB JSON 명령 | 동작 |
+|---|---|
+| `CLEAR_FEED_FAULT` | 공급·벨트·밀대가 정지하고 D4가 비어 있으며 밀대 복귀가 추정될 때 공급 오류를 해제합니다. 같은 `cmdId`는 기존 `DONE` 또는 `ERR`를 반환합니다. |
+
+성공 후 `STATE?`에서 `fault:null`, `activeCmdId:null`, `returnState:ESTIMATED`를 확인합니다. 마지막 공급 결과와 적용 레시피는 유지됩니다. UNO는 부팅당 새 해제 요청 ID를 4개까지 보관합니다. 이후 새 ID에는 `CLEAR_RESULT_CACHE_FULL`을 반환하고, 보관된 ID의 결과는 계속 조회할 수 있습니다.
 
 ### 콘솔 단독 점검과 레시피 선행 조건
 

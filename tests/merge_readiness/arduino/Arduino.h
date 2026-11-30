@@ -12,6 +12,7 @@ using byte = std::uint8_t;
 constexpr byte LOW = 0;
 constexpr byte HIGH = 1;
 constexpr byte OUTPUT = 1;
+constexpr byte INPUT_PULLUP = 2;
 constexpr byte PD2 = 2;
 constexpr byte WGM12 = 3;
 constexpr byte CS11 = 1;
@@ -45,6 +46,7 @@ inline void digitalWrite(byte pin, byte value) {
   arduino_mock::levels[pin] = value;
 }
 
+inline byte digitalRead(byte pin) { return arduino_mock::levels[pin]; }
 inline void pinMode(byte, byte) {}
 inline void noInterrupts() {}
 inline void interrupts() {}
@@ -61,9 +63,14 @@ class MockSerial {
     return static_cast<int>(rx_.size());
   }
 
-  int availableForWrite() const {
+  int availableForWrite() {
+    if (asyncTransmit_ && txBytes_ == bufferCapacity) {
+      advanceTime(nextByteAt_ - arduino_mock::timeMicros);
+    }
     return static_cast<int>(bufferCapacity - txBytes_);
   }
+
+  void enableAsyncTransmit() { asyncTransmit_ = true; }
 
   char read() {
     const char next = rx_.front();
@@ -116,6 +123,12 @@ class MockSerial {
     return output_;
   }
 
+  std::size_t write(std::uint8_t value) {
+    output_.push_back(static_cast<char>(value));
+    transmit(1);
+    return 1;
+  }
+
   void print(std::string_view text) {
     output_.append(text);
     transmit(text.size());
@@ -164,6 +177,7 @@ class MockSerial {
   unsigned long nextByteAt_ = 0;
   unsigned long questionBytes_ = 0;
   char nextQuestionByte_ = '?';
+  bool asyncTransmit_ = false;
 };
 
 inline MockSerial Serial;
