@@ -159,7 +159,7 @@ public static class LineMapper
             {
                 var v = i.Deserialize<InspectionV02>(V02) ?? throw new JsonException("inspection");
                 inspection = new InspectionRecord(e.Disc ?? 0, Local(e.Ts), v.Result,
-                    v.Dies?.Select(d => new DieResult(d.Name, d.State, d.XMm, d.YMm)).ToList() ?? [],
+                    v.Dies?.Select(d => new DieResult(d.Name, DieKinds.Parse(d.State), d.XMm, d.YMm)).ToList() ?? [],
                     v.AngleDeg, v.ProcMs, v.FailReason);
             }
         }
@@ -168,5 +168,6 @@ public static class LineMapper
     }
 
     private sealed record InspectionV02(InspectResult Result, List<DieV02>? Dies, double AngleDeg, int ProcMs, string? FailReason);
-    private sealed record DieV02(string Name, DieState State, double? XMm, double? YMm);
+    // 상태는 글자로 받아 DieKinds 한 곳에서 변환 (MISSING_PAD·PAD_MISSING 둘 다 받음)
+    private sealed record DieV02(string Name, string? State, double? XMm, double? YMm);
 }

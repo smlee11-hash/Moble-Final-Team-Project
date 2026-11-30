@@ -11,6 +11,20 @@ public enum InspectResult { Ok, Ng, Unknown }
 /// <summary>다이 상태 (프로젝트_배경 1절의 불량 종류).</summary>
 public enum DieState { Normal, Open, Bridge, MissingPad, Other }
 
+/// <summary>불량 종류 이름 → 다이 상태 (MQTT·MES 공통 한 곳).
+/// 약속 이름은 PAD_MISSING, CAM1(R3)은 MISSING_PAD로 보냄(11-30 실물) → 둘 다 패드 누락. 모르는 이름은 기타.</summary>
+public static class DieKinds
+{
+    public static DieState Parse(string? name) => name?.Trim().ToUpperInvariant() switch
+    {
+        "OK" or "NORMAL" => DieState.Normal,
+        "OPEN" => DieState.Open,
+        "BRIDGE" => DieState.Bridge,
+        "PAD_MISSING" or "MISSING_PAD" => DieState.MissingPad,
+        _ => DieState.Other,
+    };
+}
+
 /// <summary>원판이 지금 있는 곳 (데이터목록 line/discs.location).</summary>
 public enum DiscLocation { MainBelt, Gate, InFlight, Station, Robot, AuxBelt }
 

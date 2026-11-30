@@ -42,13 +42,13 @@ public static class MesMapper
     };
 
     /// <summary>MES 불량 종류 (Contracts.cs DefectType: OPEN·BRIDGE·PAD_MISSING·OTHER) → 화면.</summary>
-    public static DieState Die(string? status, string? type) => status?.ToUpperInvariant() != "NG" ? DieState.Normal : type?.ToUpperInvariant() switch
+    /// MISSING_PAD(CAM1 이름)도 패드 누락. NG인데 종류가 정상·빈 값이면 기타.
+    public static DieState Die(string? status, string? type)
     {
-        "OPEN" => DieState.Open,
-        "BRIDGE" => DieState.Bridge,
-        "PAD_MISSING" => DieState.MissingPad,
-        _ => DieState.Other,
-    };
+        if (status?.ToUpperInvariant() != "NG") return DieState.Normal;
+        var s = DieKinds.Parse(type);
+        return s == DieState.Normal ? DieState.Other : s;
+    }
 
     public static AlarmLevel Level(string? s) => string.Equals(s, "ALARM", StringComparison.OrdinalIgnoreCase) ? AlarmLevel.Alarm : AlarmLevel.Warn;
 
