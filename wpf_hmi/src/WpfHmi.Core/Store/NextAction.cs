@@ -18,14 +18,19 @@ public static class NextAction
     /// <param name="canStartLot">[착수]를 누를 수 있음.</param>
     /// <param name="startLotGate">착수를 막은 이유 한 줄 (없으면 "").</param>
     /// <param name="canRun">[운전]을 누를 수 있음.</param>
+    /// <param name="runHold">R1 line/state runHold (받았을 때만 true/false, 모르면 null).</param>
+    /// <param name="runHoldReason">R1 runHoldReason.</param>
     public static (string Text, Tone Tone) Of(bool online, bool? r1Online, LineStateInfo? state,
-        IEnumerable<ActiveAlarm> alarms, bool alarmsKnown, bool recovery, bool canStartLot, string startLotGate, bool canRun)
+        IEnumerable<ActiveAlarm> alarms, bool alarmsKnown, bool recovery, bool canStartLot, string startLotGate, bool canRun,
+        bool? runHold = null, string? runHoldReason = null)
     {
         if (!online) return ("MQTT 연결 확인 · 다시 붙으면 자동으로 이어짐", Tone.Warn);
         if (r1Online != true) return ("라인 컨트롤러(R1) 연결 확인 · R1 프로그램이 켜져 있는지", Tone.Warn);
         if (state is null) return ("라인 상태 받는 중", Tone.Neutral);
         if (state.Run == RunState.EStop) return ("비상정지 해제 · 라인 주변 안전 확인 뒤 리셋", Tone.Alarm);
         if (recovery) return ("[복구 확인] · 재시작 전 미완료 원판을 현장에서 확인하고 치운 뒤", Tone.Warn);
+        // #87 점검: R1이 운전을 보류 중이면(레시피 확인 중·장비 불일치·CAM3 비움 신호 등) "운전 가능"보다 먼저 사유
+        if (runHold == true) return (DisplayText.RunHoldText(runHoldReason), Tone.Warn);
 
         if (alarmsKnown)
         {
@@ -49,7 +54,7 @@ public static class NextAction
 
         // 정지(IDLE)
         if (next is not null && canStartLot) return ($"[착수]로 MES 예약 로트 {next} 적용", Tone.Neutral);
-        if (next is not null) return (startLotGate.Length > 0 ? $"착수 대기 · {startLotGate}" : $"착수 대기 · 예약 로트 {next}", Tone.Warn);
+        if (next is not null) return (startLotGate.Length > 0 ? startLotGate : $"착수 대기 · 예약 로트 {next}", Tone.Warn);
         if (lot is not null && canRun) return ($"운전 가능 · [운전] (로트 {lot})", Tone.Ok);
         if (lot is not null) return ($"로트 {lot} · 운전 조건 확인 (아래 R1 상태·최근 명령)", Tone.Neutral);
         return ("MES 웹에서 다음 로트 예약", Tone.Neutral);

@@ -154,8 +154,17 @@ public sealed partial class MainViewModel : PageViewModel
     /// </summary>
     private bool LineControllerOnline => _store.LineControllerOnline == true;
 
-    private bool CanRun() => Online && LineControllerOnline && !RunCmdPending && !Pausing && !Manual && !StartLotLocked
+    private bool CanRun() => Online && LineControllerOnline && !RunCmdPending && !Pausing && !Manual && !StartLotLocked && !RunHeld
                              && Run is RunState.Paused or RunState.Draining or RunState.Idle;
+
+    /// <summary>
+    /// #87 점검: R1이 line/state runHold:true를 보냄 (Line:R1StateV2 + R1 ● + 새 상태 받음일 때만) → [운전] 잠금.
+    /// 모르면(누락·끊김) 막지 않음 — 그때는 R1 ● 조건과 R1의 ACK 거부가 지킴.
+    /// </summary>
+    private bool RunHeld => _r1StateV2 && _store.R1ExtrasKnown && _store.R1Extras.RunHold == true;
+
+    /// <summary>[운전]이 운전 보류로 잠긴 이유 (버튼 아래 한 줄, 없으면 숨김).</summary>
+    public string RunBlockedText => RunHeld ? $"[운전] 잠금 · {DisplayText.RunHoldText(_store.R1Extras.RunHoldReason)}" : "";
     private bool CanPause() => Online && !Pausing && Run is RunState.Running or RunState.Draining;
     private bool CanDrain() => Online && !RunCmdPending && !Pausing && Run == RunState.Running;
 
@@ -169,6 +178,7 @@ public sealed partial class MainViewModel : PageViewModel
 
     private void NotifyRunButtons()
     {
+        OnPropertyChanged(nameof(RunBlockedText));
         StartRunCommand.NotifyCanExecuteChanged();
         PauseCommand.NotifyCanExecuteChanged();
         DrainCommand.NotifyCanExecuteChanged();
@@ -184,7 +194,8 @@ public sealed partial class MainViewModel : PageViewModel
     {
         if (_store is null) return;   // 생성 중
         (NextActionText, NextActionTone) = NextAction.Of(Online, _store.LineControllerOnline, _store.State,
-            _store.ActiveAlarms, _store.AlarmsKnown, Recovery is not null, CanStartLot(), _startLot?.GateText ?? "", CanRun());
+            _store.ActiveAlarms, _store.AlarmsKnown, Recovery is not null, CanStartLot(), _startLot?.GateText ?? "", CanRun(),
+            _r1StateV2 && _store.R1ExtrasKnown ? _store.R1Extras.RunHold : null, _store.R1Extras.RunHoldReason);
     }
     private bool CanSignal() => Online && Run != RunState.EStop;
 
@@ -275,6 +286,7 @@ public sealed partial class MainViewModel : PageViewModel
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)) UpdateRecovery();
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
         {
+            NotifyRunButtons();   // 운전 보류 → [운전] 잠금·이유
             OnPropertyChanged(nameof(StartLotText));   // 진행 중 로트·다음 로트 없음 = 보류 아님 (W2)
             OnPropertyChanged(nameof(StartLotTone));
         }

@@ -59,7 +59,15 @@ public static class DisplayText
     /// <summary>운전 보류 (R1-03): true → 운전 보류 · 사유, false → 보류 없음, 누락·null·모름 → 보류 상태 미확인.</summary>
     public static (string Text, Tone Tone) RunHold(R1StateExtras x, bool known) => !known || x.RunHold is null
         ? ("보류 상태 미확인", Tone.Neutral)
-        : x.RunHold == true ? ($"운전 보류 · {x.RunHoldReason ?? "사유 미확인"}", Tone.Warn) : ("보류 없음", Tone.Neutral);
+        : x.RunHold == true ? (RunHoldText(x.RunHoldReason), Tone.Warn) : ("보류 없음", Tone.Neutral);
+
+    /// <summary>
+    /// "운전 보류 · 사유". 사유 문장에 이미 "보류"가 있으면(예: "…운전을 보류합니다.") 앞말을 붙이지 않음 — "보류"가 두 번 나오지 않게 (#87 점검).
+    /// </summary>
+    public static string RunHoldText(string? reason) => Prefixed("운전 보류", reason);
+
+    private static string Prefixed(string head, string? reason)
+        => string.IsNullOrWhiteSpace(reason) ? $"{head} · 사유 미확인" : reason.Contains("보류") ? reason.Trim() : $"{head} · {reason.Trim()}";
 
     /// <summary>재시작 복구 대기 (R1-02): 있으면 "재시작 복구 대기 N건", 없으면(null·생략·모름) 빈 문자열 = 숨김.</summary>
     public static string RestartRecovery(R1StateExtras x, bool known)
@@ -98,7 +106,7 @@ public static class DisplayText
     /// <summary>Line:R1StateV2 켬: R1 startLotAllowed를 못 받음(누락·R1 끊김·재접속 뒤 새 상태 전) → [착수] 잠금.</summary>
     public const string StartLotGateUnknown = "착수 가능 여부 미확인";
     /// <summary>Line:R1StateV2 켬: R1 startLotAllowed:false → [착수] 잠금 + 사유.</summary>
-    public static string StartLotBlocked(string? reason) => $"착수 보류 · {reason ?? "사유 미확인"}";
+    public static string StartLotBlocked(string? reason) => Prefixed("착수 보류", reason);
     /// <summary>W2: 진행 중 로트가 있고 다음 로트 예약이 없음 — 보류 아님.</summary>
     public const string LotInProgressNoNext = "현재 로트 진행 중 · 다음 로트 예약 없음";
     /// <summary>W2: [착수] 아래 한 줄 — 무엇을 하는 버튼인지.</summary>

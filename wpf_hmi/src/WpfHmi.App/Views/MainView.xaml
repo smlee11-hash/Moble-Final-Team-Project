@@ -216,6 +216,10 @@
                                 </Button.ContextMenu>
                             </Button>
                         </UniformGrid>
+                        <!-- #87 점검: R1 운전 보류면 [운전] 잠금 이유 -->
+                        <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
+                                   Text="{Binding RunBlockedText}" Foreground="{StaticResource B.WarnText}"
+                                   Visibility="{Binding RunBlockedText, Converter={StaticResource NotEmptyToVis}}" />
                         <!-- 재시작 복구 확인: line/state에 restartRecovery가 있을 때만 (Line:R1StateV2). 복구 뒤 운전은 따로 [운전] -->
                         <Button Content="복구 확인" Style="{StaticResource Btn}" Margin="0,8,0,0" Command="{Binding ConfirmRecoveryCommand}"
                                 Visibility="{Binding ShowRecoveryConfirm, Converter={StaticResource BoolToVis}}"
