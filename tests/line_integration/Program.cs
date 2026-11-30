@@ -10,8 +10,8 @@ using MQTTnet.Server;
 
 int port = 21884;
 const string cursor = "sim-CAM1";
-// 착수 응답 유실, 장비 상태 만료, AGV 복구 조회의 최종 대기를 포함한다.
-using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(360));
+// 착수 응답 유실, 장비 상태 만료, AGV 복구와 8.5초 공급 지연을 한 번의 실행에서 확인한다.
+using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(7));
 var token = stop.Token;
 var serverFactory = new MqttServerFactory();
 using var server = serverFactory.CreateMqttServer(serverFactory.CreateServerOptionsBuilder()
@@ -439,9 +439,15 @@ try
         !seen.Any(x => x.Topic == "line/event" && Str(x.Body, "type") == "DISC_COMPLETED"), "WPF completion events were duplicated");
     Assert(FeedCount() == 5, "pause and alarm did not start a feed");
     int beltRunsBeforeRecovery = R2CommandCount(logDir, "MAIN_RUN");
+    int alarmRecoveryCheckpoint = seen.Count;
+    expectRobotAlarm = true;
     markingReady = true;
     await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
     await Wait("line/state", j => Str(j, "run") == "IDLE");
+    expectRobotAlarm = false;
+    Assert(seen.Skip(alarmRecoveryCheckpoint).Where(x => x.Topic == "line/alarm")
+        .SelectMany(x => x.Body.EnumerateArray()).All(a => Str(a, "alarmId") == alarmId),
+        "Recovery may update blockers on the same alarm only");
     Assert(R2CommandCount(logDir, "MAIN_RUN") == beltRunsBeforeRecovery, "Alarm clearance must leave the belt stopped");
     cam1Responds = false;
     var staleLinks = await Wait("line/link", j => LinkIsConnected(j, "R3", false));
@@ -478,11 +484,15 @@ try
     await VerifyLineClearanceRestart();
     await VerifyOperatorManual();
     await VerifyOperatorRemoval();
+    await VerifyFeedFaultRecovery();
+    await VerifyInterruptedFeedRecovery();
     await VerifyMesStorageInitialThresholds();
     await VerifyMesStorageCapacity();
     await VerifyMesStorageDelayAndBatch();
     await VerifyMesStorageWriteFailure();
     await VerifyActiveRecipeStartup();
+    await VerifyLongFeedKeepsStateCurrent();
+    await VerifyUnavailableR2UsbAtStartup();
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: program uptime refreshes in IDLE and PAUSED and continues across new runs and WPF reconnect");
@@ -1193,6 +1203,102 @@ async Task Operate(string id, string cmd, string expected = "DONE", object? args
     await WaitAck(id, expected);
 }
 
+async Task VerifyFeedFaultRecovery()
+{
+    await SendLot("LOT-FEED-FAULT");
+    await WithFreshLine("feed-fault-recovery", async dir =>
+    {
+        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R2_FEED_FAULT");
+        string? alarmId = Str(alarms[0], "alarmId");
+        string? cycleId = Str(alarms[0], "cycleId");
+        Assert(cycleId is not null, "Supply failure must identify the unfinished cycle");
+        await Operate("feed-fault-ack", "ALARM_ACK", args: new { alarmId });
+        await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "alarmId") == alarmId &&
+            j[0].GetProperty("acknowledged").GetBoolean() &&
+            j[0].TryGetProperty("clearBlockReasons", out var blockers) &&
+            blockers.EnumerateArray().Any(b => Str(b, "code") == "R2_FEED_FAULT") &&
+            blockers.EnumerateArray().Any(b => Str(b, "code") == "UNFINISHED_WAFER") &&
+            blockers.EnumerateArray().All(b => Str(b, "code") != "ALARM_ACK_REQUIRED"));
+        await Operate("feed-fault-wrong-wafer", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle" });
+        Assert(R2CommandCount(dir, "CLEAR_FEED_FAULT") == 0,
+            "Acknowledgment and removal of another cycle must not clear the UNO feed latch");
+        await Operate("feed-fault-clear-rejected", "DISC_REMOVED", "ERR", new { cycleId });
+        Assert(R2CommandCount(dir, "CLEAR_FEED_FAULT") == 1 &&
+            LogOccurrenceCount(dir, "\"type\":\"DISC_REMOVED\"") == 0,
+            "Failure to clear the latch must keep the cycle recoverable");
+        await Operate("feed-fault-clear-retry", "DISC_REMOVED", args: new { cycleId });
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        Assert(seen.Last(x => x.Topic == "line/alarm").Body.GetArrayLength() == 0,
+            "Cleared alarm must be removed from the retained list");
+        await Operate("feed-fault-clear-retry", "DISC_REMOVED", args: new { cycleId });
+        Assert(R2CommandCount(dir, "CLEAR_FEED_FAULT") == 2 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            LogOccurrenceCount(dir, "\"kind\":\"r2-feed-fault-clear-unconfirmed\"") == 1 &&
+            LogOccurrenceCount(dir, "\"type\":\"DISC_REMOVED\"") == 1,
+            "Fresh STATE must reconcile a lost DONE without repeating recovery or starting the belt");
+    }, feedFaultFixture: true);
+}
+
+async Task VerifyInterruptedFeedRecovery()
+{
+    await SendLot("LOT-INTERRUPTED-FEED");
+    await WithFreshLine("interrupted-feed-recovery", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        robotHealthy = false;
+        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY");
+        string? alarmId = Str(alarms[0], "alarmId");
+        string? cycleId = Str(alarms[0], "cycleId");
+        Assert(cycleId is not null, "R4 alarm must keep the interrupted feed cycle");
+        await Operate("interrupted-ack", "ALARM_ACK", args: new { alarmId });
+        await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "alarmId") == alarmId &&
+            j[0].TryGetProperty("clearBlockReasons", out var blockers) &&
+            blockers.EnumerateArray().Any(b => Str(b, "code") == "R2_FEED_FAULT") &&
+            blockers.EnumerateArray().Any(b => Str(b, "code") == "R2_PUSHER_RETRACT_REQUIRED"));
+        Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-stop-confirmed-by-state\"") == 1,
+            "Missing STOP completion must be reconciled by a fresh R2 STATE");
+        await Operate("interrupted-r4-still-faulted", "DISC_REMOVED", "ERR", new { cycleId, allowPusherRetract = "true" });
+        robotHealthy = true;
+        await WaitRobotPoll("interrupted-r4-recovered");
+        await Operate("interrupted-no-consent", "DISC_REMOVED", "ERR", new { cycleId });
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0, "R4 recovery and old WPF requests must not retract the pusher");
+        var approval = new { cycleId, allowPusherRetract = "true" };
+        var recoveryRequest = new { cmdId = "interrupted-recover", cmd = "DISC_REMOVED",
+            ts = DateTimeOffset.UtcNow, user = "test", args = approval };
+        await Send("line/cmd", recoveryRequest);
+        await WaitAck("interrupted-recover", "ACK");
+        await Wait("line/alarm", j => j.GetArrayLength() == 1 &&
+            j[0].GetProperty("clearBlockReasons").EnumerateArray().Any(b => Str(b, "code") == "R2_PUSHER_RECOVERY_PENDING"));
+        await Send("line/cmd", recoveryRequest);
+        await WaitAck("interrupted-recover", "ACK");
+        await Operate("interrupted-other-id", "DISC_REMOVED", "ERR", approval);
+        await WaitAck("interrupted-recover", "DONE");
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        await Operate("interrupted-recover", "DISC_REMOVED", args: approval);
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 1 && R2CommandCount(dir, "CLEAR_FEED_FAULT") == 1 &&
+            R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            LogOccurrenceCount(dir, "\"type\":\"DISC_REMOVED\"") == 1,
+            "Do not repeat the pusher motion, mark removal twice or resume production automatically");
+    }, interruptedFeedFixture: "return-unknown");
+    await WithFreshLine("interrupted-feed-still-running", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        robotHealthy = false;
+        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY");
+        string? alarmId = Str(alarms[0], "alarmId");
+        string? cycleId = Str(alarms[0], "cycleId");
+        await Operate("interrupted-still-running-ack", "ALARM_ACK", args: new { alarmId });
+        robotHealthy = true;
+        await WaitRobotPoll("interrupted-still-running-r4-ready");
+        await Operate("interrupted-still-running", "DISC_REMOVED", "ERR", new { cycleId, allowPusherRetract = "true" });
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0 &&
+            LogOccurrenceCount(dir, "\"kind\":\"r2-stop-confirmed-by-state\"") == 0,
+            "A STATE with main pulse output still on must preserve the stop hold and reject pusher motion");
+    }, interruptedFeedFixture: "stop-still-on");
+    Console.WriteLine("PASS integrated MQTT: R4 fault during feed, explicit one-shot retract, lost STOP and retract replies, output still on");
+}
+
 async Task VerifyLineClearanceRestart()
 {
     const string trial = "line-clearance-restart";
@@ -1552,8 +1658,80 @@ async Task VerifyRecheckAfterAuxEntry()
     }
 }
 
+async Task VerifyLongFeedKeepsStateCurrent()
+{
+    const string trial = "slow-feed-state-poll", lot = "LOT-SLOW-FEED";
+    string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"False|127.0.0.1|{port}")));
+    string recovery = Path.Combine(logDir, trial, "mes-pending", key);
+    Directory.CreateDirectory(recovery);
+    File.WriteAllText(Path.Combine(recovery, "line-clearance.state"),
+        "{\"confirmedEmpty\":true,\"coverageKnown\":true,\"unfinishedCycles\":[]}");
+    recoveryInspectionLot = recoveryMarkingLot = lot;
+    await SendReservation(lot, null, fullActiveRecipe: true);
+    try
+    {
+        await WithFreshLine(trial, async dir =>
+        {
+            await Wait("line/state", j => Str(j, "lot") == lot);
+            await Send("line/r4/event", new { type = "STATION_EMPTY" });
+            await Send("line/r5/event", new { type = "AUX_EMPTY" });
+            await Wait("line/state", j => Str(j, "lot") == lot && !j.GetProperty("runHold").GetBoolean());
+            await Command("slow-feed-run", "RUN");
+            await WaitAck("slow-feed-run", "DONE");
+            await Fed(1, dir);
+            for (int poll = 0; poll < 2; poll++)
+            {
+                await Wait("line/r3/cmd", j => Str(j, "cmd") == "STATE?");
+                var robotPoll = await Wait("line/r4/cmd", j => Str(j, "cmd") == "STATE?");
+                await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+                string? robotPollId = Str(robotPoll, "cmdId");
+                bool RobotReplied(JsonElement j) => Str(j, "type") == "STATE" && Str(j, "cmdId") == robotPollId;
+                if (!seen.Any(row => row.Topic == "line/r4/reply" && RobotReplied(row.Body)))
+                    await Wait("line/r4/reply", RobotReplied);
+                await Checkpoint($"slow-feed-poll-{poll}");
+            }
+            Assert(LogOccurrenceCount(dir, "\"kind\":\"exit-ir\"") == 0,
+                "R3, R4 and R5 should receive state polls and WPF commands should respond while the serial feed is pending");
+            await Inspect(1, false, sendArrival: false);
+            await Checkpoint("early-inspection-pending-feed");
+            Assert(HasCounters((await ReadRetained("line/counters"))["line/counters"], 0, 0, 0, 0),
+                "An early CAM1 result must not count before the R2 exit is confirmed");
+            await Wait("line/counters", j => HasCounters(j, 1, 1, 0, 0));
+            var current = (await ReadRetained("line/state"))["line/state"];
+            Assert(Str(current, "run") == "RUNNING" && !current.GetProperty("runHold").GetBoolean() &&
+                R2CommandCount(dir, "FEED") == 1,
+                "Completing a feed over seven seconds later must retain a valid RUN and one feed request");
+        }, start: false, verifyActiveRecipe: true, slowFeedFixture: true);
+        Console.WriteLine("PASS integrated MQTT: >7s FEED keeps device state polling, WPF requests and fresh active recipe");
+    }
+    finally
+    {
+        recoveryInspectionLot = recoveryMarkingLot = null;
+    }
+}
+
+async Task VerifyUnavailableR2UsbAtStartup()
+{
+    await WithFreshLine("r2-usb-unavailable", async _ =>
+    {
+        static bool IsUsbAlarm(JsonElement j) =>
+            j.EnumerateArray().Any(a => Str(a, "code") == "R2_USB_UNAVAILABLE");
+        if (!IsUsbAlarm((await ReadRetained("line/alarm"))["line/alarm"]))
+            await Wait("line/alarm", IsUsbAlarm);
+        var status = await ReadRetained("line/link", "line/equip/feeder");
+        Assert(LinkIsConnected(status["line/link"], "R1", true) && LinkIsConnected(status["line/link"], "R2", false),
+            "R1 must remain online when the R2 port cannot open");
+        Assert(Str(status["line/equip/feeder"], "state") == "DOWN" && Str(status["line/equip/feeder"], "sub")!.Contains("USB"),
+            "WPF feeder text must show the USB error");
+        await Command("missing-port-run", "RUN");
+        await WaitAck("missing-port-run", "ERR");
+    }, start: false, r2Port: "COM4095");
+    Console.WriteLine("PASS integrated MQTT: startup remains online with missing USB, flags R2 offline and rejects RUN");
+}
+
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
-    string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null)
+    string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null, bool feedFaultFixture = false,
+    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null)
 {
     allowFeed = true;
     markingReady = true;
@@ -1567,7 +1745,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     robotReady = true;
     robotBusyId = null;
     pass = 0;
-    expectRobotAlarm = false;
+    expectRobotAlarm = r2Port is not null || feedFaultFixture;
     string dir = Path.Combine(logDir, name);
     info.Environment["R1_LOG_DIR"] = dir;
     info.Environment["R1_MES_PENDING_DIR"] = Path.Combine(dir, "mes-pending");
@@ -1584,7 +1762,23 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
         info.Environment.Remove("R1_TEST_NG_EXIT_IR");
     else
         info.Environment["R1_TEST_NG_EXIT_IR"] = ngExitFixture;
+    if (feedFaultFixture)
+        info.Environment["R1_TEST_FEED_FAULT"] = "1";
+    else
+        info.Environment.Remove("R1_TEST_FEED_FAULT");
+    if (slowFeedFixture)
+        info.Environment["R1_TEST_SLOW_FEED"] = "1";
+    else
+        info.Environment.Remove("R1_TEST_SLOW_FEED");
+    if (interruptedFeedFixture is null)
+        info.Environment.Remove("R1_TEST_INTERRUPTED_FEED");
+    else
+        info.Environment["R1_TEST_INTERRUPTED_FEED"] = interruptedFeedFixture;
+    if (r2Port is not null)
+        info.ArgumentList.Add(r2Port);
     using var trial = Process.Start(info)!;
+    if (r2Port is not null)
+        info.ArgumentList.RemoveAt(info.ArgumentList.Count - 1);
     var trialOutput = trial.StandardOutput.ReadToEndAsync();
     var trialError = trial.StandardError.ReadToEndAsync();
     bool ok = false;
@@ -1789,12 +1983,14 @@ async Task React((string Topic, JsonElement Body) msg)
         if (eventId is not null && (eventId.StartsWith("storage-capacity-", StringComparison.Ordinal) ||
             eventId.StartsWith("storage-delay-", StringComparison.Ordinal)))
             return;
-        if (Str(body, "event") == "SLOT_VERIFIED" && body.GetProperty("discNo").GetInt32() == 4)
+        int? discNo = body.TryGetProperty("discNo", out var discValue) && discValue.ValueKind == JsonValueKind.Number
+            ? discValue.GetInt32() : null;
+        if (Str(body, "event") == "SLOT_VERIFIED" && discNo == 4)
         {
             conflictEventId = eventId;
             await Send("mes/line/event/result", new { type = "EVENT_CONFLICT", eventId, reason = "fixture-conflicting-body" });
         }
-        else if (Str(body, "event") == "DISC_COMPLETED" && body.GetProperty("discNo").GetInt32() == 5)
+        else if (Str(body, "event") == "DISC_COMPLETED" && discNo == 5)
         {
             if (unconfirmedEventId is null)
                 await Send("mes/line/event/result", new { type = "EVENT_FAILED", eventId, reason = "시험용 DB 저장 실패" });

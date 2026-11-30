@@ -25,11 +25,14 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private readonly Dictionary<string, DateTimeOffset> _swapStarted = new();
     private readonly HashSet<string> _blockedDocks = new();
     private SequentialWaferController? _sequence;
+    private PendingFeed? _pendingFeed;
     private string? _runId;
     private bool _mainOn;
     private bool _mainStopRequired;
+    private bool _mainStopUnconfirmed;
     private bool _auxOn;
     private bool _auxStopRequired;
+    private bool _auxStopUnconfirmed;
     private bool _penClear;
     private string? _cam1Session;
     private int _lastPassSeq = -1;
@@ -50,6 +53,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private bool _drainCompleted;
     private RunState _state = RunState.Idle;
     private LineStateInfo? _lastPublishedState;
+
+    private sealed record PendingFeed(SingleWaferCycle Wafer, Task<R2Reply> Result)
+    {
+        public (JsonElement Body, IReadOnlyList<MarkTarget> Targets)? EarlyInspection { get; set; }
+    }
 
     public static readonly string[] InputTopics =
     [
@@ -119,6 +127,10 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     public IReadOnlyList<LineOutput> Tick(CancellationToken token)
     {
+        if (_pendingFeed is { Result.IsCompleted: true })
+            return Process(() => CompleteFeed(token), token);
+        if (_pendingPusherRecovery is { Result.IsCompleted: true })
+            return Process(() => CompletePusherRecovery(token), token, advance: false);
         // RUN 완료를 먼저 발행할 수 있도록 다음 FEED는 별도 처리 차례로 넘긴다.
         if (_operatorRequests.TryDequeue(out var command))
             return Process(() => ExecuteOperator(command, token), token, advance: false);
@@ -474,7 +486,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void TryFeed(CancellationToken token)
     {
-        if (_appliedLot is not { } lot || LotChangePending || !Ready("r3") || !_cam1ZoneEmpty ||
+        if (_pendingFeed is not null || _appliedLot is not { } lot || LotChangePending || !Ready("r3") || !_cam1ZoneEmpty ||
             _cam1Session is null || _lastPassSeq < 0)
             return;
 
@@ -500,16 +512,47 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         _cam1ZoneEmpty = false;
         _cycleProgress = DateTimeOffset.UtcNow;
         BeforeWaferMotion(next.CycleId);
+        try
+        {
+            log.Write("r2-request", new { id = next.FeedCmdId, command = "FEED" });
+            // 실물 FEED의 복귀 대기 중에도 R3·R5 상태와 WPF 명령을 기존 처리 루프에서 받는다.
+            _pendingFeed = new(next, r2.ExecuteAsync(next.FeedCmdId, "FEED", token));
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or InvalidDataException
+            or UnauthorizedAccessException)
+        {
+            ReportFeedFailure(e, token);
+            return;
+        }
+        // 모의 공급은 즉시 끝날 수 있다. 실물 결과는 다음 처리 차례에 같은 원판에만 적용한다.
+        CompleteFeed(token);
+    }
+
+    private void CompleteFeed(CancellationToken token)
+    {
+        if (_pendingFeed is not { Result.IsCompleted: true } feed)
+            return;
+        _pendingFeed = null;
         R2Reply result;
         try
         {
-            result = R2Command(next.FeedCmdId, "FEED", token);
+            result = feed.Result.GetAwaiter().GetResult();
+            log.Write("r2-reply", result);
         }
-        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or InvalidDataException)
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or InvalidDataException
+            or UnauthorizedAccessException)
         {
-            Alarm(e.Message, token, "R2_FEED_FAULT");
+            if (ReferenceEquals(Wafer, feed.Wafer) && !feed.Wafer.Completed)
+            {
+                ReportFeedFailure(e, token);
+                PublishEarlyInspection(feed);
+            }
             return;
         }
+
+        if (!ReferenceEquals(Wafer, feed.Wafer) || feed.Wafer.Completed)
+            return;
+        var next = feed.Wafer;
         if (result.ExitPassed == true)
         {
             next.ReportFeedExit(next.FeedCmdId);
@@ -527,6 +570,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         next.ReportFeedDone(next.FeedCmdId, result.ExitPassed == true, result.PusherOutput != false, returned);
         if (!next.FeedCompleted)
             Alarm("R2 IR 통과·복귀·밀대 출력 상태를 확인하지 못했습니다.", token, "R2_FEED_FAULT");
+        PublishEarlyInspection(feed);
+    }
+
+    private void PublishEarlyInspection(PendingFeed feed)
+    {
+        if (feed.EarlyInspection is { } inspection)
+            PublishInspection(feed.Wafer, inspection.Body, inspection.Targets);
     }
 
     private void Poll(CancellationToken token)
@@ -585,11 +635,44 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             BeforeWaferMotion();
             if (belt == "MAIN") _mainStopRequired = true;
             else _auxStopRequired = true;
+            R2Command(id, $"{belt}_RUN", token).RequireBelt(belt, true);
+            if (belt == "MAIN") _mainOn = true;
+            else _auxOn = true;
+            RecordBeltEquipment(belt, true);
+            return;
         }
-        R2Command(id, $"{belt}_{(run ? "RUN" : "STOP")}", token).RequireBelt(belt, run);
-        if (belt == "MAIN") _mainOn = _mainStopRequired = run;
-        else _auxOn = _auxStopRequired = run;
-        RecordBeltEquipment(belt, run);
+
+        StopBelt(belt, id, token, recordRequest: true);
+    }
+
+    private void StopBelt(string belt, string id, CancellationToken token, bool recordRequest)
+    {
+        if (belt == "MAIN") _mainStopRequired = _mainStopUnconfirmed = true;
+        else _auxStopRequired = _auxStopUnconfirmed = true;
+        try
+        {
+            // 알람·종료 정지는 파일 기록에 실패해도 명령부터 보낸다.
+            var reply = recordRequest ? R2Command(id, $"{belt}_STOP", token) : r2.Execute(id, $"{belt}_STOP", token);
+            reply.RequireBelt(belt, false);
+            ConfirmBeltStopped(belt);
+        }
+        catch (Exception error) when (error is TimeoutException or InvalidDataException or IOException or InvalidOperationException
+            or UnauthorizedAccessException)
+        {
+            RecordBeltEquipment(belt, null);
+            log.Write("r2-stop-unconfirmed", new { belt, id, error = error.Message });
+            // STOP을 보낸 뒤 새로 요청한 STATE?에서 해당 출력이 꺼졌다고 확인될 때만 정지로 인정한다.
+            PollR2Equipment(token, alarmOnDisconnect: false);
+            if (belt == "MAIN" ? _mainStopUnconfirmed : _auxStopUnconfirmed)
+                throw;
+        }
+    }
+
+    private void ConfirmBeltStopped(string belt)
+    {
+        if (belt == "MAIN") _mainOn = _mainStopRequired = _mainStopUnconfirmed = false;
+        else _auxOn = _auxStopRequired = _auxStopUnconfirmed = false;
+        RecordBeltEquipment(belt, false);
     }
 
     private R2Reply R2Command(string id, string command, CancellationToken token)
@@ -608,10 +691,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             try
             {
                 // MQTT가 끊겨도 USB가 연결돼 있으면 R2 정지를 시도한다.
-                r2.Execute(NewId(), $"{belt}_STOP", CancellationToken.None).RequireBelt(belt, false);
-                if (belt == "MAIN") _mainOn = _mainStopRequired = false;
-                else _auxOn = _auxStopRequired = false;
-                RecordBeltEquipment(belt, false);
+                StopBelt(belt, NewId(), CancellationToken.None, recordRequest: false);
             }
             catch (Exception error)
             {
