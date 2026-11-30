@@ -120,7 +120,13 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool AckDone => Group.Items.All(a => a.Acknowledged || AckedIds.Contains(a.AlarmId));
     public bool AckPending => _ackPending > 0;
     public string AckButtonText => AckDone ? "확인됨 · 원인 처리 대기" : AckPending ? "확인 보내는 중" : "확인";
-    private bool CanAck() => !AckDone && !AckPending;
+    private bool CanAck() => !AckDone && !AckPending && ToAck().Any();
+
+    /// <summary>
+    /// 확인을 보낼 알람: 아직 확인 안 됨 + alarmId가 있음. 빈 alarmId는 R1이 어느 알람인지 알 수 없어 ALARM_ACK를 보내지 않고 건너뜀 (#87 점검).
+    /// </summary>
+    private IEnumerable<ActiveAlarm> ToAck()
+        => Group.Items.Where(a => !a.Acknowledged && !AckedIds.Contains(a.AlarmId) && !string.IsNullOrWhiteSpace(a.AlarmId));
 
     /// <summary>[확인]: 묶음이면 묶인 것 모두 ALARM_ACK (알람 번호마다 하나씩 — 라인 약속은 그대로). 확인 대기 중·확인됨이면 잠금.</summary>
     [RelayCommand(CanExecute = nameof(CanAck))]
@@ -130,7 +136,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     private void SendAcks(bool showResult)
     {
         if (!CanAck()) return;
-        foreach (var a in Group.Items.Where(a => !a.Acknowledged && !AckedIds.Contains(a.AlarmId)))
+        foreach (var a in ToAck().ToList())
         {
             var sent = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = a.AlarmId },
                 IsGrouped ? $"경고 {Count}건 확인" : null);
@@ -242,7 +248,8 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         var removeArgs = alarm.CycleId is { Length: > 0 } c ? new Dictionary<string, string> { ["cycleId"] = c }
             : alarm.Disc is int n ? new Dictionary<string, string> { ["disc"] = n.ToString() } : null;
         SetFieldFixBusy(true);
-        if (AckDone) { SendRemoval(alarm.AlarmId, removeArgs); return; }
+        // 확인됨이거나 alarmId가 비면 ALARM_ACK 없이 원판 제거만 (빈 번호로 확인을 보내지 않음, #87 점검)
+        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm.AlarmId, removeArgs); return; }
 
         var ack = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = alarm.AlarmId });
         Result = ack;

@@ -102,6 +102,20 @@ public class AlarmStageTests
     }
 
     [Fact]
+    public void alarmId가_비면_ALARM_ACK를_보내지_않는다()
+    {
+        // #87 점검: 빈 번호로 확인을 보내면 R1이 어느 알람인지 알 수 없음 → [확인]·조치 버튼·현장 조치 완료 모두 확인은 건너뜀
+        var rig = new Rig();
+        rig.Json("line/alarm", WithReasons.Replace("\"alarmId\":\"al-9\"", "\"alarmId\":\"\"").Replace("\"code\":\"PICK_FAIL\"", "\"code\":\"STATION_ARRIVE_FAIL\""));
+        var card = Card(rig);
+        Assert.False(card.AckCommand.CanExecute(null));
+        card.AckCommand.Execute(null);
+        card.DiscRemovedCommand.Execute(null);
+        Assert.Equal([Cmds.DiscRemoved], rig.Source.Sent.Select(c => c.Cmd));
+        Assert.DoesNotContain(rig.Source.Sent, c => c.Cmd == Cmds.AlarmAck);
+    }
+
+    [Fact]
     public void 이미_확인됐으면_조치_버튼은_확인을_또_보내지_않는다()
     {
         var rig = new Rig();
