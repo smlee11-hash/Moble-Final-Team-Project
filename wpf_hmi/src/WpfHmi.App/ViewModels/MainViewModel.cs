@@ -39,8 +39,10 @@ public sealed partial class MainViewModel : PageViewModel
         _store = store;
         _commands = commands;
         _dialog = dialog;
+        UpdateNextAction();
         Kpis = [_input, _ok, _ng, _unknown, _yield, _tput, _oee, _uptime];
         _store.PropertyChanged += OnStoreChanged;
+        _store.AlarmsChanged += UpdateNextAction;
         _commands.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand));
@@ -170,6 +172,19 @@ public sealed partial class MainViewModel : PageViewModel
         StartRunCommand.NotifyCanExecuteChanged();
         PauseCommand.NotifyCanExecuteChanged();
         DrainCommand.NotifyCanExecuteChanged();
+        UpdateNextAction();
+    }
+
+    // ---------- 지금 할 일 (W2) ----------
+    /// <summary>운전 조작 맨 위 한 줄 (크게). 판단은 Core NextAction 한 곳.</summary>
+    [ObservableProperty] private string _nextActionText = "";
+    [ObservableProperty] private Tone _nextActionTone = Tone.Neutral;
+
+    private void UpdateNextAction()
+    {
+        if (_store is null) return;   // 생성 중
+        (NextActionText, NextActionTone) = NextAction.Of(Online, _store.LineControllerOnline, _store.State,
+            _store.ActiveAlarms, _store.AlarmsKnown, Recovery is not null, CanStartLot(), _startLot?.GateText ?? "", CanRun());
     }
     private bool CanSignal() => Online && Run != RunState.EStop;
 
@@ -195,6 +210,9 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>[착수 · L-002] — 대기 로트가 없으면 [착수].</summary>
     public string StartLotButtonText => _store.State?.NextLot is { } n ? $"착수 · {n}" : "착수";
 
+    /// <summary>[착수] 아래 한 줄: "MES 예약 로트 L-… 를 장비에 적용" (W2).</summary>
+    public string StartLotHint => DisplayText.StartLotHint(_store.State?.NextLot);
+
     public string StartLotText => _startLot?.ShownText ?? "";
     public Tone StartLotTone => _startLot?.ShownTone ?? Tone.Neutral;
     public bool ShowRecheck => _startLot?.Phase == StartLotPhase.Unconfirmed;
@@ -215,6 +233,7 @@ public sealed partial class MainViewModel : PageViewModel
         OnPropertyChanged(nameof(ShowRecheck));
         OnPropertyChanged(nameof(ShowLockedNote));
         OnPropertyChanged(nameof(StartLotButtonText));
+        OnPropertyChanged(nameof(StartLotHint));
         StartLotCommand.NotifyCanExecuteChanged();
         RecheckStartLotCommand.NotifyCanExecuteChanged();
         NotifyRunButtons();
@@ -254,6 +273,12 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)) UpdateRecovery();
+        if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
+        {
+            OnPropertyChanged(nameof(StartLotText));   // 진행 중 로트·다음 로트 없음 = 보류 아님 (W2)
+            OnPropertyChanged(nameof(StartLotTone));
+        }
+        UpdateNextAction();
     }
 
     private void UpdateState()
@@ -273,6 +298,9 @@ public sealed partial class MainViewModel : PageViewModel
         BinEmptiedCommand.NotifyCanExecuteChanged();
         PalletReturnedCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(StartLotButtonText));
+        OnPropertyChanged(nameof(StartLotHint));
+        OnPropertyChanged(nameof(StartLotText));
+        OnPropertyChanged(nameof(StartLotTone));
         StartLotCommand.NotifyCanExecuteChanged();
     }
 

@@ -99,6 +99,11 @@ public static class DisplayText
     public const string StartLotGateUnknown = "착수 가능 여부 미확인";
     /// <summary>Line:R1StateV2 켬: R1 startLotAllowed:false → [착수] 잠금 + 사유.</summary>
     public static string StartLotBlocked(string? reason) => $"착수 보류 · {reason ?? "사유 미확인"}";
+    /// <summary>W2: 진행 중 로트가 있고 다음 로트 예약이 없음 — 보류 아님.</summary>
+    public const string LotInProgressNoNext = "현재 로트 진행 중 · 다음 로트 예약 없음";
+    /// <summary>W2: [착수] 아래 한 줄 — 무엇을 하는 버튼인지.</summary>
+    public static string StartLotHint(string? nextLot)
+        => LineStateInfo.LotOrNull(nextLot) is { } n ? $"MES 예약 로트 {n} 를 장비에 적용" : "MES 예약 로트 없음 · MES 웹에서 다음 로트를 예약";
 
     public static Tone ToneOf(RunState s) => s switch
     {

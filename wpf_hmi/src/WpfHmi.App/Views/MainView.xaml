@@ -188,6 +188,15 @@
                 <Border Grid.Row="0" Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Text="운전 조작" Style="{StaticResource T.CardTitle}" Margin="0,0,0,8" />
+                        <!-- 지금 할 일 (W2): 위에서부터 먼저 맞는 것 하나 — 연결 · 비상정지 · 복구 확인 · 알람 · 수동 · 운전 상태 · 로트 -->
+                        <Border Margin="0,0,0,10" Padding="10,8" CornerRadius="4" BorderThickness="2"
+                                BorderBrush="{Binding NextActionTone, Converter={StaticResource BorderBrush}}" Background="{Binding NextActionTone, Converter={StaticResource BgBrush}}">
+                            <StackPanel>
+                                <TextBlock Text="지금 할 일" Style="{StaticResource T.Sub}" FontSize="12" />
+                                <TextBlock Text="{Binding NextActionText}" FontSize="18" FontWeight="Bold" TextWrapping="Wrap"
+                                           Foreground="{Binding NextActionTone, Converter={StaticResource FgBrush}}" />
+                            </StackPanel>
+                        </Border>
                         <UniformGrid Columns="2" Rows="2">
                             <!-- 설명은 버튼에 마우스를 올리면 (꺼진 버튼도 보이게 ShowOnDisabled) -->
                             <Button Content="운전" Style="{StaticResource Btn.Run}" Margin="0,0,4,4" Command="{Binding StartRunCommand}"
@@ -222,6 +231,7 @@
                                     ToolTip="대기 로트로 바꾸기 (START_LOT) — 라인이 비고 정지(정지 가능)일 때만. 운전은 착수 완료 뒤 [운전]"
                                     ToolTipService.ShowOnDisabled="True" />
                         </DockPanel>
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource T.Sub}" FontSize="12" TextWrapping="Wrap" Text="{Binding StartLotHint}" />
                         <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap"
                                    Text="{Binding StartLotText}" Foreground="{Binding StartLotTone, Converter={StaticResource FgBrush}}"
                                    Visibility="{Binding StartLotText, Converter={StaticResource NotEmptyToVis}}" />
