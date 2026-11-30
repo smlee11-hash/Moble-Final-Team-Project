@@ -52,6 +52,10 @@ void expectResult(std::size_t offset, std::string_view id, const char* error = n
   if (error) expectText(reply, "reason", error);
 }
 
+void clearFault(std::string_view id, const char* error = nullptr) {
+  expectResult(send(std::string(R"({"cmdId":")") + std::string(id) + R"(","cmd":"CLEAR_FEED_FAULT"})"), id, error);
+}
+
 void failFeed(std::string_view id) {
   expectResult(send(R"({"cmdId":"run","cmd":"MAIN_RUN"})"), "run");
   const auto offset = send(std::string(R"({"cmdId":")") + std::string(id) + R"(","cmd":"FEED"})");
@@ -97,29 +101,41 @@ int main() {
   digitalWrite(EXIT_IR_PIN, LOW);
   loop();
   advance(SENSOR_FILTER_MS);
-  const std::string_view blocked = R"({"cmdId":"blocked-clear","cmd":"CLEAR_FEED_FAULT"})";
-  expectResult(send(blocked), "blocked-clear", "EXIT_BLOCKED");
+  clearFault("blocked-clear", "EXIT_BLOCKED");
   expectState("failed-feed-1", "EXIT_TIMEOUT");
   digitalWrite(EXIT_IR_PIN, HIGH);
   loop();
   advance(SENSOR_FILTER_MS);
-  expectResult(send(blocked), "blocked-clear", "EXIT_BLOCKED");
+  clearFault("blocked-clear", "EXIT_BLOCKED");
 
   const std::string firstId(MAX_ID_BYTES, 'a');
-  const std::string firstClear = std::string(R"({"cmdId":")") + firstId + R"(","cmd":"CLEAR_FEED_FAULT"})";
-  expectResult(send(firstClear), firstId);
+  clearFault(firstId);
   expectState("failed-feed-1", nullptr);
-  expectResult(send(R"({"cmdId":"second-clear","cmd":"CLEAR_FEED_FAULT"})"), "second-clear");
+  clearFault("second-clear");
 
   failFeed("failed-feed-2");
-  expectResult(send(firstClear), firstId);
+  clearFault(firstId);
   expectState("failed-feed-2", "EXIT_TIMEOUT");
   expectResult(send(R"({"cmdId":"run","cmd":"MAIN_RUN"})"), "run");
-  expectResult(send(R"({"cmdId":"moving-belt","cmd":"CLEAR_FEED_FAULT"})"), "moving-belt", "BELT_RUNNING");
+  clearFault("moving-belt", "BELT_RUNNING");
   expectResult(send(R"({"cmdId":"stop","cmd":"MAIN_STOP"})"), "stop");
-  expectResult(send(R"({"cmdId":"cache-full","cmd":"CLEAR_FEED_FAULT"})"), "cache-full", "CLEAR_RESULT_CACHE_FULL");
-  expectResult(send(firstClear), firstId);
-  expectState("failed-feed-2", "EXIT_TIMEOUT");
-  std::cout << "CLEAR_FEED_FAULT success, blocked exit, and duplicate replay passed.\n";
+  clearFault("fifth-clear");
+  expectState("failed-feed-2", nullptr);
+
+  failFeed("failed-feed-3");
+  clearFault(firstId);
+  expectState("failed-feed-3", "EXIT_TIMEOUT");
+  // The oldest entry was a cached ERR. Its ID is new again after eviction.
+  clearFault("blocked-clear");
+  expectState("failed-feed-3", nullptr);
+
+  for (int round = 4; round <= 7; ++round) {
+    const std::string suffix = std::to_string(round);
+    const std::string feed = "failed-feed-" + suffix;
+    failFeed(feed);
+    clearFault("clear-after-failure-" + suffix);
+    expectState(feed, nullptr);
+  }
+  std::cout << "CLEAR_FEED_FAULT replay, oldest-entry eviction, and seven recoveries passed.\n";
   return EXIT_SUCCESS;
 }
