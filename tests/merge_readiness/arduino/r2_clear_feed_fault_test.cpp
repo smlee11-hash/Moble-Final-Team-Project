@@ -119,14 +119,23 @@ int main() {
   expectResult(send(R"({"cmdId":"run","cmd":"MAIN_RUN"})"), "run");
   clearFault("moving-belt", "BELT_RUNNING");
   expectResult(send(R"({"cmdId":"stop","cmd":"MAIN_STOP"})"), "stop");
-  // The four original results must remain authoritative for this boot.
-  clearFault("fifth-clear", "CLEAR_RESULT_CACHE_FULL");
-  clearFault("sixth-clear", "CLEAR_RESULT_CACHE_FULL");
-  clearFault("fifth-clear", "CLEAR_RESULT_CACHE_FULL");
-  clearFault("blocked-clear", "EXIT_BLOCKED");
+  clearFault("fifth-clear");
+  expectState("failed-feed-2", nullptr);
+
+  failFeed("failed-feed-3");
   clearFault(firstId);
-  expectState("failed-feed-2", "EXIT_TIMEOUT");
-  expectResult(send(R"({"cmdId":"failed-feed-2","cmd":"FEED"})"), "failed-feed-2", "EXIT_TIMEOUT");
-  std::cout << "CLEAR_FEED_FAULT success, blocked exit, and replay at capacity passed.\n";
+  expectState("failed-feed-3", "EXIT_TIMEOUT");
+  // The oldest entry was a cached ERR. Its ID is new again after eviction.
+  clearFault("blocked-clear");
+  expectState("failed-feed-3", nullptr);
+
+  for (int round = 4; round <= 7; ++round) {
+    const std::string suffix = std::to_string(round);
+    const std::string feed = "failed-feed-" + suffix;
+    failFeed(feed);
+    clearFault("clear-after-failure-" + suffix);
+    expectState(feed, nullptr);
+  }
+  std::cout << "CLEAR_FEED_FAULT replay, oldest-entry eviction, and seven recoveries passed.\n";
   return EXIT_SUCCESS;
 }

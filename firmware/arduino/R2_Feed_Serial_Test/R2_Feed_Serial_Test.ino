@@ -55,9 +55,9 @@ struct ClearFeedFaultResult {
 };
 
 constexpr byte CLEAR_FEED_FAULT_CACHE_SIZE = 4;
-// Keep accepted IDs for this boot so delayed retries cannot clear newer faults.
+// Keep the most recent results. A retry does not refresh the insertion order.
 ClearFeedFaultResult clearFeedFaultResults[CLEAR_FEED_FAULT_CACHE_SIZE] = {};
-byte clearFeedFaultResultCount = 0;
+byte nextClearFeedFaultResult = 0;
 
 ISR(TIMER1_COMPA_vect) {
   PIND = _BV(PD2);
@@ -290,12 +290,8 @@ void handleClearFeedFault(const char* id) {
       return;
     }
   }
-  if (clearFeedFaultResultCount == CLEAR_FEED_FAULT_CACHE_SIZE) {
-    replyError(id, "CLEAR_RESULT_CACHE_FULL");
-    return;
-  }
-
-  auto& result = clearFeedFaultResults[clearFeedFaultResultCount++];
+  auto& result = clearFeedFaultResults[nextClearFeedFaultResult];
+  nextClearFeedFaultResult = (nextClearFeedFaultResult + 1) % CLEAR_FEED_FAULT_CACHE_SIZE;
   strcpy(result.id, id);
   result.error = checkClearFeedFault();
   if (!result.error) feedFault = nullptr;
