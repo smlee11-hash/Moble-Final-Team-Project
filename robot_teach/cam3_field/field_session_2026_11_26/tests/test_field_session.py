@@ -41,13 +41,15 @@ class FieldSessionTests(unittest.TestCase):
         class Helper:
             def validate_pose(self,a):
                 if len(a)!=6 or not all(math.isfinite(v) for v in a):raise ValueError('Invalid pose')
+                if abs(a[5])>180:raise RuntimeError('J6 outside documented limits')
         obj=SimpleNamespace(robot=Fake(),helper=Helper(),field=SimpleNamespace(pick_joints=[0]*6))
         for angle in (-170,-90,-10,135,179):
             seed=[10,20,-30,40,5,0]
             goal=core.PiRobot.aligned_wrist(obj,seed,{'notchAngleDeg':angle,'cameraAxes':[[1,0],[0,1]]})
             self.assertEqual(goal[:5],seed[:5])
             self.assertLess(abs((angle-goal[5]+90+180)%360-180),.2)
-        with self.assertRaises(RuntimeError):
-            core.PiRobot.aligned_wrist(obj,[0]*6,{'notchAngleDeg':90,'cameraAxes':[[1,0],[0,1]]})
+        goal=core.PiRobot.aligned_wrist(obj,[0]*6,{'notchAngleDeg':90,'cameraAxes':[[1,0],[0,1]]})
+        self.assertAlmostEqual(abs(goal[5]),180,delta=.2)
+        with self.assertRaises(RuntimeError):obj.helper.validate_pose([0,0,0,0,0,180.1])
 
 if __name__=='__main__':unittest.main()

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "pallets": {
+    "A": {
+      "profile": "data/12-01-12/r4_feed_profile_A_saved.json",
+      "checks": "data/12-01-12/route_checks_A.json",
+      "references": "data/12-01-12/r4_camera_references.npz"
+    },
+    "B": {
+      "profile": "data/12-01-12/r4_feed_profile_B_saved.json",
+      "checks": "data/12-01-12/route_checks_B.json",
+      "references": "data/12-01-12/r4_camera_references_B.npz",
+      "reuseOccupiedFrom": "A"
+    }
+  }
+}

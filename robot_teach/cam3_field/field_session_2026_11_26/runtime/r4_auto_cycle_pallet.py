@@ -573,7 +573,8 @@ class PiRobot:
             goal[5]=(goal[5]+error/slope+180)%360-180
         else:raise RuntimeError('Notch angle solution failed')
         self.helper.validate_pose(goal)
-        if abs(goal[5])>175:raise RuntimeError('Notch alignment exceeds J6 travel')
+        # validate_pose enforces the Pi helper's documented joint limits
+        # (J6: -180..180). Do not impose a second, narrower +/-175 cutoff.
         if goal[:5]!=list(seed[:5]):raise RuntimeError('Alignment changed arm joints')
         return goal
 

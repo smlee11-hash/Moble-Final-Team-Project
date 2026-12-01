@@ -1,0 +1,6 @@
+START [113.02, -3.33, -100.1, 13.44, 3.6, 66.97] JAW 80
+STOP True
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "<string>", line 19, in <module>
+RuntimeError: Open gripper unconfirmed

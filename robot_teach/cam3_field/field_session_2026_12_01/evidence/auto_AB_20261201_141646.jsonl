@@ -1,0 +1,22 @@
+{"event": "CENTER_RECOVERED", "route": ["PICK_RETREAT", "CENTER"], "gripper": "OPEN", "at": "2026-12-01T14:18:16.156757"}
+{"event": "START", "startIndex": 0, "teachingBaselineOffsets": {"A": [[3.77531459658141, 0.19736360273702758], [7.345170439965585, 0.19572782892601026], [4.573912772684338, -4.192025439003885], [7.192739366396012, -2.9180361422020553]], "B": [[8.33237228785353, -1.1669225435685746], [7.5648164900939605, -1.024343636839733], [8.186167299936756, -1.469107424583811], [7.431917878847997, -1.2581594120471742]]}, "at": "2026-12-01T14:18:24.649680"}
+{"event": "READY", "at": "2026-12-01T14:18:27.759391"}
+{"event": "PICKUP_PLAN", "dock": "A", "slot": "1", "shiftDeg": 0, "routeKey": "ab7e8f28f01066381b20b8c75f70897833d2afe1ae94a7beb0707ad17e96dcc6", "targetJ6": [144.42662781894433, 147.65901974672556], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:18:28.156749"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:18:33.355709"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:18:45.164708"}
+{"event": "SLOT_VERIFIED", "slot": "A1", "state": "OCCUPIED", "at": "2026-12-01T14:18:46.233694"}
+{"event": "PICKUP_PLAN", "dock": "A", "slot": "2", "shiftDeg": 0, "routeKey": "ab7e8f28f01066381b20b8c75f70897833d2afe1ae94a7beb0707ad17e96dcc6", "targetJ6": [39.54956084667262, 43.47211177072174], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:18:49.963724"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:18:55.163718"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:19:03.755659"}
+{"event": "SLOT_VERIFIED", "slot": "A2", "state": "OCCUPIED", "at": "2026-12-01T14:19:04.461628"}
+{"event": "PICKUP_PLAN", "dock": "A", "slot": "3", "shiftDeg": 0, "routeKey": "ab7e8f28f01066381b20b8c75f70897833d2afe1ae94a7beb0707ad17e96dcc6", "targetJ6": [-101.65324992810798, -99.54650932824656], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:19:07.963015"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:19:13.563693"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:19:22.555648"}
+{"event": "SLOT_VERIFIED", "slot": "A3", "state": "OCCUPIED", "at": "2026-12-01T14:19:23.450568"}
+{"event": "PICKUP_PLAN", "dock": "A", "slot": "4", "shiftDeg": 0, "routeKey": "ab7e8f28f01066381b20b8c75f70897833d2afe1ae94a7beb0707ad17e96dcc6", "targetJ6": [72.75822820434604, 75.03017758045192], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:19:52.764642"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:19:57.771635"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:20:07.563633"}
+{"event": "SLOT_VERIFIED", "slot": "A4", "state": "OCCUPIED", "at": "2026-12-01T14:20:08.458542"}
+{"event": "PICKUP_PLAN", "dock": "B", "slot": "1", "shiftDeg": 0, "routeKey": "ab7e8f28f01066381b20b8c75f70897833d2afe1ae94a7beb0707ad17e96dcc6", "targetJ6": [-81.3783435349851, -77.39181683820337], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:20:15.771685"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:20:23.771669"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:20:34.764617"}
