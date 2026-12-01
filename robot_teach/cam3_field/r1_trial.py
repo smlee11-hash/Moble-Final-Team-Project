@@ -94,6 +94,7 @@ def field_session_checks(args):
     sys.path.insert(0, str(RUNTIME))
     from r4_pallets_ab import camera_window, load_alignment_marks, load_records, read_json
     from r4_ng_conveyor import validate_route
+    from r4_slot_recovery import PocketEmptyCheck
 
     folder, frame_size, records = load_records(args)
     load_alignment_marks(folder, frame_size)
@@ -112,6 +113,10 @@ def field_session_checks(args):
     if any(getattr(a, key) != getattr(b, key) for key in shared):
         raise ValueError("The A/B profiles must share CENTER, PICK and gripper settings.")
     validate_route(a.data, read_json(folder / "r4_ng_conveyor_teaching.json", {}))
+    recovery = PocketEmptyCheck(folder, frame_size, records)
+    missing = sorted(set(records) - set(recovery.references))
+    if missing:
+        print("RECOVERY_FULL_POCKET_REFERENCE_MISSING:", ", ".join(missing))
     return camera_window, a, records["A"].vision.brightness
 
 

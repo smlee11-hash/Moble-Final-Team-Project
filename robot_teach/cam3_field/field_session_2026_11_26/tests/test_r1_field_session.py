@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
 import r4_auto_cycle_pallet as core
 from r4_pallets_ab import load_alignment_marks, load_records, paint, read_json
 from r1_session import R1Session
+from r4_slot_recovery import PendingSlot, PocketEmptyCheck, RecoveryStore, pocket_quad
 
 
 class Broker:
@@ -187,6 +188,113 @@ def test_guard_rejects_stale_arrival_large_offset_or_occupied_slot(station):
     command(session, 0.5, dict(request, cmdId="occupied", arrivalId=arrival_id))
     assert all(messages(session, cmd_id) == ["ERR"] for cmd_id in ("stale", "offset", "occupied"))
     assert not any(cmd["action"] == "pick" for cmd in session.link.sent)
+
+
+def test_failed_pick_reports_same_slot_only_after_restart_and_fresh_empty_view(station, tmp_path):
+    session, arrival_id = station
+    store = RecoveryStore(tmp_path / "recovery.json")
+    session.recovery_store = store
+    request = {"cmd": "PICK_OK", "cmdId": "actual-failed-pick", "arrivalId": arrival_id,
+               "slot": "B2", "targetAngleDeg": 0}
+    command(session, .5, request)
+    assert store.load() == PendingSlot("actual-failed-pick", "B2")
+    session.link.inbox.put({"event": "FAULT", "detail": "Correction requires a different arm configuration."})
+    session.tick(None, .6)
+    assert messages(session, "actual-failed-pick") == ["ACK", "ERR"]
+    assert session.link.stopped
+    assert session.recovery == store.load()
+
+    seen = []
+    broker = Broker()
+    recovered = R1Session(session.args, session.records, session.ng_data, broker, lambda *_: None,
+                          link_factory=Link, recovery_store=store,
+                          recovery_pocket_empty=lambda frame, record, index: (
+                              seen.append((record.name, index)) or frame == "empty"))
+    recovered.records["A"].scene.pick_center = None
+    recovered.records["A"].scene.pick_cleared = True
+    recovered.tick("empty", 0)
+    assert not seen
+    recovered.arm()
+    for now, frame in ((.01, "occluded"), (.1, "occluded"), (.2, "empty"), (.3, "empty")):
+        recovered.tick(frame, now)
+    assert all(pair == ("B", 1) for pair in seen)
+    assert messages(recovered, "actual-failed-pick") == []
+    recovered.tick("empty", .4)
+    state = [body for _, body in broker.messages if body.get("type") == "SLOT_VERIFIED"]
+    assert state == [{"type": "SLOT_VERIFIED", "cmdId": "actual-failed-pick", "slot": "B2",
+                      "state": "EMPTY", "angleResult": "UNKNOWN"}]
+    assert any(body.get("type") == "STATION_EMPTY" for _, body in broker.messages)
+    assert recovered.snapshot(.4)["atStandby"] and recovered.snapshot(.4)["gripperEmpty"]
+    assert store.load().empty_seen
+    recovered.tick("occluded", .45)
+    assert broker.messages[-1][1]["state"] == "UNKNOWN"
+    command(recovered, .5, request)
+    assert messages(recovered, "actual-failed-pick")[-1] == "ERR"
+    assert all(sent["action"] == "status" for sent in recovered.link.sent)
+
+
+def test_successful_pick_removes_the_restart_record(station, tmp_path):
+    session, arrival_id = station
+    store = RecoveryStore(tmp_path / "recovery.json")
+    session.recovery_store = store
+    command(session, .5, {"cmd": "PICK_OK", "cmdId": "normal", "arrivalId": arrival_id,
+                          "slot": "A1", "targetAngleDeg": 0})
+    assert store.load() == PendingSlot("normal", "A1")
+    event(session, 1, "AT_PICK_ABOVE")
+    session.tick(None, 1.1)
+    event(session, 2, "AT_CENTER")
+    session.records["A"].scene.slot_states = (core.OCCUPIED,) + (core.EMPTY,) * 3
+    session.tick(None, 2.1)
+    assert store.load() is None
+    assert messages(session, "normal") == ["ACK", "DONE", "SLOT_VERIFIED"]
+
+
+def test_rejected_numbered_request_is_kept_and_disk_failure_does_not_move(station, tmp_path, monkeypatch):
+    session, arrival_id = station
+    store = RecoveryStore(tmp_path / "recovery.json")
+    session.recovery_store = store
+    request = {"cmd": "PICK_OK", "cmdId": "before-ack", "arrivalId": arrival_id,
+               "slot": "A1", "targetAngleDeg": 0}
+    session.records["A"].scene.wafer_alignment = None
+    command(session, .5, request)
+    assert messages(session, "before-ack") == ["ERR"]
+    assert store.load() == PendingSlot("before-ack", "A1")
+    session.set_recovery(None)
+    session.records["A"].scene.wafer_alignment = {"notchAngleDeg": 0}
+
+    def unwritable(_):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(store, "save", unwritable)
+    command(session, .55, dict(request, cmdId="not-started"))
+    assert messages(session, "not-started") == ["ERR"]
+    assert session.faulted and all(sent["action"] == "status" for sent in session.link.sent)
+
+
+def test_whole_pocket_rejects_obstruction_at_rim_even_if_center_reports_empty():
+    import cv2
+    import numpy as np
+
+    args = r1_trial.parser().parse_args(["--field-session"])
+    r1_trial.field_session_checks(args)
+    folder, (width, height), records = load_records(args)
+    checker = PocketEmptyCheck(folder, (width, height), records)
+    record = records["A"]
+    centers, patches = checker.references["A"]
+    patch = patches[0]
+    last = patch.shape[0] - 1
+    corners = np.float32(((0, 0), (last, 0), (last, last), (0, last)))
+    placement = cv2.getPerspectiveTransform(corners, pocket_quad(centers, 0))
+    track = SimpleNamespace(corners=4, points=lambda points: points)
+    record.scene = SimpleNamespace(pallet_visible=True, pallet_motion=track,
+                                   pallet_offsets=[[0,0]] * 4, slot_states=(core.EMPTY,) * 4)
+    empty = cv2.warpPerspective(patch, placement, (width, height))
+    assert checker(empty, record, 0)
+    obscured = patch.copy()
+    cv2.circle(obscured, (14, 44), 12, (25, 45, 70), -1)
+    assert not checker(cv2.warpPerspective(obscured, placement, (width, height)), record, 0)
+    track.points = lambda points: points - (0, 250)
+    assert not checker(empty, record, 0)
 
 
 def test_reconnect_after_ng_release_holds_without_clear(station):
