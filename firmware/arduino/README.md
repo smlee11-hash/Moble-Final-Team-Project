@@ -1,8 +1,8 @@
 # 공급·이송 아두이노 펌웨어
 
-> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-11-30
+> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-12-01
 
-Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB를 통해 상태 조회·주 벨트 가동 및 정지·한 장 공급을 시험합니다.
+Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB를 통해 상태 조회·주/보조 벨트 가동 및 정지·한 장 공급과 NG 센서를 시험합니다.
 
 ## 실행할 코드
 
@@ -11,6 +11,7 @@ Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB�
 | [R2_Main_Speed_MmS_Test](R2_Main_Speed_MmS_Test/R2_Main_Speed_MmS_Test.ino) | 수동 통합 시험. 목표 속도 10~60 mm/s 입력과 밀대 자동 왕복 |
 | [R2_Feed_Serial_Test](R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino) | R1 한 장 자동 실행본. `STATE?`, `APPLY_RECIPE`, `FEED`, 주 벨트 가동과 양쪽 벨트 정지 |
 | [R2_NG_Exit_IR_Test](R2_NG_Exit_IR_Test/R2_NG_Exit_IR_Test.ino) | NG 수거함 입구 D12 감지·해제와 통과 횟수 점검 |
+| [R2_NG_Sensors_Only_Test](R2_NG_Sensors_Only_Test/R2_NG_Sensors_Only_Test.ino) | 모터 출력을 끄고 NG 시작 D10·출구 D12의 원시 HIGH/LOW 동시 확인 |
 | [R2_D7_Sensor_Only_Test](R2_D7_Sensor_Only_Test/R2_D7_Sensor_Only_Test.ino) | CAM1 암실 입구 D7 단독 점검 |
 | [R2_Actuator_Time_Test](R2_Actuator_Time_Test/R2_Actuator_Time_Test.ino) | 밀대 자리 보정. `t100` 설정 후 `r`을 보내면 0.1초 당김 |
 
@@ -72,7 +73,11 @@ R1이 정지 상태에서 `APPLY_RECIPE`를 보내면 UNO가 로트 번호·레�
 
 | USB JSON 명령 | 동작 |
 |---|---|
+| `AUX_RUN` | NG 보조 벨트 D5 HIGH·D6 LOW. `ACK` 뒤 `DONE`의 `belt:AUX`, `pulseOutput:true`로 출력 상태를 반환합니다. |
+| `AUX_STOP` | NG 보조 벨트 D5·D6 LOW. `DONE`의 `belt:AUX`, `pulseOutput:false`로 출력 정지를 반환합니다. |
 | `CLEAR_FEED_FAULT` | 공급·벨트·밀대가 정지하고 D4가 비어 있으며 밀대 복귀가 추정될 때 공급 오류를 해제합니다. 보관 중인 `cmdId`로 재요청하면 기존 `DONE` 또는 `ERR`를 반환합니다. |
+
+`STATE?`에는 `auxPulseOutput`(D5·D6 출력 활성), `auxLoadOccupied`(D10 원판 감지), `ngExitBlocked`(D12 원판 감지), `ngExitCount`(D12 감지 후 해제된 누적 횟수)를 반환합니다. 출력 활성은 실제 모터 회전 확인이 아닙니다. 12/1 사용자가 **D12는 원판을 치우면 HIGH**라고 정정했습니다. D12 감지 레벨은 LOW로 수정했고 D10은 기존 HIGH를 유지합니다. 앞서 두 센서 모두 감지 HIGH로 적었던 D12 기록은 잘못된 해석이었습니다. 후속 실물 시험에서 D10 점유 변화, D12 비움·한 번 통과와 누적 횟수 1 증가를 확인했습니다. 남은 원판 이송·배출은 [NG 실물 점검](docs/NG_실물점검.md)에 따라 확인합니다.
 
 성공 후 `STATE?`에서 `fault:null`, `activeCmdId:null`, `returnState:ESTIMATED`를 확인합니다. 마지막 공급 결과와 적용 레시피는 유지됩니다. UNO는 최근 해제 요청 4건의 결과를 보관하고, 다섯 번째 새 ID부터 가장 오래된 결과를 덮어씁니다. 보관에서 밀려난 ID가 다시 들어오면 새 요청으로 검사합니다.
 
@@ -100,11 +105,12 @@ WPF 수동 점검은 브로커 연결만으로 시작되지 않습니다. R1의 
 - 최신 자동 실행본의 UNO 업로드, R1의 USB 상태 조회와 연결 표시, 빈 주 벨트 시험의 가동·정지 출력 응답을 확인했습니다. 실제 벨트 선속도는 별도로 측정합니다.
 - 이전 시험본에서는 D4의 원판 없음 → 있음 → 제거, 원판 한 장 `FEED`, D4 통과, 밀대 복귀와 이어진 벨트 정지를 실물에서 확인했습니다. 최신 자동 실행본의 공급 성공은 아직 확인 전입니다.
 - 수동 스케치는 10~60 mm/s 입력과 가동 중 속도 변경을 지원합니다. 밀기 2.35초와 당기기 2.55초를 적용한 수동 스케치는 UNO 빌드를 통과했습니다.
+- NG 보조 벨트 명령·센서 상태 확장은 AVR UNO 컴파일·링크와 USB JSON 모의 시험을 통과했습니다. D12 감지 LOW 수정본의 실물 STATE에서 두 NG 위치 비움과 모터 출력 OFF를 확인하고, 출구에 원판을 수동으로 한 번 댔다가 제거했을 때 횟수가 0→1 증가하는 것을 확인했습니다. 사용자가 `AUX_RUN`·`AUX_STOP` 시험에서 실제 벨트 가동·정지를 확인했습니다. AUX 명령 ACK/DONE과 STATE의 auxPulseOutput true→false, D10 원판 감지·제거에 따른 auxLoadOccupied true→false도 사용자 실물 로그로 확인했습니다. 실제 원판 이송·배출과 전체 NG 연동 확인은 남아 있습니다.
 
 ## 아직 안 되는 것·남은 일
 
 - 밀대 복귀 위치 반복성과 원점 감지 방식, D7에서 CAM1 검사 시작으로 이어지는 실물 연동, CAM3 픽업 상태 연동을 확인합니다.
-- NG 단독 구동 시험에서 소리만 나고 벨트가 움직이지 않았습니다. 벨트 구동과 NG 투하부 D10·수거함 입구 D12 감지를 실물로 추가 확인합니다. 수거 시험 스케치는 D12를 감지 시 HIGH로 설정합니다.
+- 이전 NG 단독 시험에서는 소리만 나고 벨트가 움직이지 않았으나, 12/1 자동 코드 시험에서 실제 가동·정지를 사용자 확인했습니다. 과거 미동작 원인과 해결 조치는 미확인입니다. 출력 상태 보고는 실물 확인했으며 원판 이송·배출은 [NG 실물 점검](docs/NG_실물점검.md)에 따라 확인합니다.
 - TEST32의 실제 로트·레시피 정보를 확인하고, 같은 USB 연결에서 레시피 적용·조회와 한 장 공급·정지를 검증합니다. 현 R1 단독 공급 시험기의 레시피 미적용 문제는 R1 담당 확인이 필요합니다. 레시피 정수 범위는 [수동점검 R1 최종 회신](../../docs/협의/2026-11-24_수동점검/회신_R1_2026-11-25.md)을 따릅니다.
 
 날짜별 결과는 [진행기록](docs/진행기록.md)에 남깁니다.
