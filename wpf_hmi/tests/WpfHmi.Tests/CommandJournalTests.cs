@@ -62,6 +62,33 @@ public class CommandJournalTests
         Assert.False(expired.Done);
     }
 
+    // ---------- #101 Codex 점검 ② 이전 명령 50건 조회 중 새 명령 ----------
+
+    [Fact]
+    public void 이전_명령_50건을_조회하는_중에_새_명령을_보내도_50건_답이_모두_반영된다()
+    {
+        var entries = Enumerable.Range(1, 50).Select(i => Entry($"W20261201T111736-4e66-{i}", Cmds.AlarmAck, 1)).ToArray();
+        var journal = new MemoryJournal(entries);
+        var (src, _, svc) = Make(journal);
+        Assert.Equal(50, src.Queried.Count);
+
+        for (var i = 0; i < 25; i++) svc.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = $"새{i}" });   // 답 오기 전에 새 명령
+        foreach (var id in src.Queried) src.Push(new ResultMessage(new CommandResult(id, true, AckStatus.Done)));
+
+        Assert.Equal(50, svc.Restored.Count(r => r.Done));                 // 고치기 전: 19건만
+        Assert.All(journal.Entries.Where(e => e.CmdId.StartsWith("W20261201T111736")), e => Assert.True(e.Resolved));
+    }
+
+    [Fact]
+    public void 이번_실행_명령은_기존처럼_20개까지만_기억한다()
+    {
+        var (src, _, svc) = Make(new MemoryJournal());
+        var first = svc.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = "처음" });
+        for (var i = 0; i < CommandService.MaxTracked; i++) svc.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = $"A{i}" });
+        src.Push(new AckMessage(new CommandAck(first.CmdId, AckStatus.Done)));
+        Assert.False(first.Done);                                          // 잊어서 반영 안 됨 (기존 동작 그대로)
+    }
+
     [Fact]
     public void 기록_파일에_null이나_빈_번호가_있어도_시작을_막지_않는다()
     {

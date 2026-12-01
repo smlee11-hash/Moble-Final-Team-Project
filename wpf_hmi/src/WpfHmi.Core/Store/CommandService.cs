@@ -275,11 +275,14 @@ public sealed partial class CommandService : ObservableObject
 
     private void Track(SentCommand sent)
     {
-        // 기억하는 수를 넘으면 더 기다리지 않는 것 중 오래된 것부터 잊는다
-        while (_pending.Count >= MaxTracked)
+        // 기억하는 수를 넘으면 더 기다리지 않는 것 중 오래된 것부터 잊는다.
+        // 이전 실행에서 되살린 명령(W25)은 이 제한에서 빼고 따로 둠 — 최대 기록 수(50)만큼이라, 새 명령 때문에
+        // 재시작 조회의 답을 버리지 않게 (#101 Codex 점검: 50건 조회 중 새 명령 하나에 19건만 반영)
+        while (_pending.Values.Count(s => !s.Restored) >= MaxTracked)
         {
-            var oldest = _pending.Values.Where(s => s.IsFinal).OrderBy(s => s.SentAt).FirstOrDefault()
-                         ?? _pending.Values.OrderBy(s => s.SentAt).First();
+            var mine = _pending.Values.Where(s => !s.Restored).ToList();
+            var oldest = mine.Where(s => s.IsFinal).OrderBy(s => s.SentAt).FirstOrDefault()
+                         ?? mine.OrderBy(s => s.SentAt).First();
             _pending.Remove(oldest.CmdId);
         }
         _pending[sent.CmdId] = sent;
