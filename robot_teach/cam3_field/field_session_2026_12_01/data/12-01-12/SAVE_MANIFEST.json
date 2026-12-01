@@ -25,7 +25,7 @@
     "B": "r4_feed_profile_B_saved.json"
   },
   "verification": "A/B all eight slots physically checked: A1-A4 and B1 have completion/occupancy events; B2-B4 confirmed by the operator on 2026-12-01. Quantitative placement/notch error and latest-profile R1 integration remain unverified.",
-  "integration": "Standalone trial; R1 active profiles and route certificates not replaced.",
+  "integration": "R1 --field-session defaults to r4_pallets_ab_120112.json using these saved profiles and references; fake R1/Pi checks passed; real R1 integration retest pending.",
   "hashes": {
     "A_taught_poses.json": "9498be3c0008f23ab0c333f6dd27356570cfa3f83e02e908b07ba7dac41108f2",
     "B_down3_calculation.json": "17e413a84af63b68e58d077d65d6bcaf466c4e99e1e85913b0da2247e709f485",
@@ -40,6 +40,8 @@
     "history/before_PICK_ABOVE_20261201_123657/PICK_and_ABOVE_taught.json": "7c075ce09bbff78ab752f7658179665f97d3e4fab843f6d0a0103884c022ed4e",
     "history/before_PICK_retry_20261201_124022/PICK_and_ABOVE_taught.json": "acf3457a21842b53097dec275136314a0877359a6392a5ba6b87aa9f6c003101",
     "history/before_PICK_retry_20261201_141240/PICK_and_ABOVE_taught.json": "c1342fbe90da1d3703eb75787ce3e19244a47ac855845680f6eb9080e173a75d",
-    "history/before_PICK_retry_20261201_142719/PICK_and_ABOVE_taught.json": "0ae55ea977c4183e6aa0c3c2587f149b4896201da9d124e3406506f98b4e24d8"
+    "history/before_PICK_retry_20261201_142719/PICK_and_ABOVE_taught.json": "0ae55ea977c4183e6aa0c3c2587f149b4896201da9d124e3406506f98b4e24d8",
+    "r4_route_checks_A.json": "efee2f2aed71d793d1c07dee21ddfe370aaaa9ec9c26945a7b1268f50d27df44",
+    "r4_route_checks_B.json": "11da4d74ba8e661aa7acaf5a576800b6d2aec7643b1eac0da3b901344b017ae3"
   }
 }

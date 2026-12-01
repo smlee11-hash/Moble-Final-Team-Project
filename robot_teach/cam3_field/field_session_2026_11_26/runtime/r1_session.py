@@ -41,6 +41,7 @@ class R1Session:
         self.generation = broker.generation
         self.link = self.job = None
         self.faulted = self.standby = False
+        self.maintenance = False
         self.last_status = self.last_query = self.last_report = -math.inf
         self.status_pending = False
         self.report = None
@@ -72,6 +73,52 @@ class R1Session:
         )
         self.message = "R1: checking Pi, CENTER and open gripper."
 
+    def request_center(self):
+        """Local C command; never reports a pallet/NG transfer as completed."""
+        if self.job is not None or self.maintenance:
+            raise ValueError('Wait for active transfer to stop before CENTER')
+        if self.faulted and self.link is not None:
+            self.link.close()
+            self.link = None
+        if self.link is None:
+            a,b=self.records['A'],self.records['B']
+            for record in self.records.values():
+                if record.readiness()!='READY':raise ValueError(record.readiness())
+            validate_route(a.field.data,self.ng_data)
+            self.link=self.link_factory(self.args,a.field.data,a.checks,
+                line_routes={'B':{'profile':b.field.data,'checks':b.checks},'NG':self.ng_data['poses']})
+        self.faulted,self.standby=False,False
+        self.maintenance=True
+        self.status_pending=False
+        self.link.send({'action':'center'})
+        self.message='Returning via ABOVE to CENTER, then opening gripper.'
+
+    def resume(self):
+        """Re-arm transport without replaying R1 requests or losing replies."""
+        if self.job is not None or self.maintenance:
+            raise ValueError('Wait for active transfer to stop before RESUME')
+        if self.link is not None:self.link.close()
+        self.link=None
+        self.faulted,self.standby=False,False
+        self.last_status=self.last_query=-math.inf
+        self.status_pending=False
+        self.generation=self.broker.generation
+        self.station=Station(self.broker.publish)
+        self.report=None
+        self.recovery_frames.clear()
+        self.last_recovery_report=-math.inf
+        for record in self.records.values():
+            record.vision.history.clear()
+            record.notch_history.clear()
+        self.arm()
+
+    def needs_vision(self):
+        if self.maintenance:return False
+        if self.job is None:return True
+        if self.job.cycle is not None:
+            return self.job.cycle.state not in ('PICKING','PLACING')
+        return self.job.stage not in ('PICKING','PLACING','RELEASED')
+
     def close(self):
         try:
             if self.link is not None:
@@ -82,7 +129,7 @@ class R1Session:
             self.broker.close()
 
     def snapshot(self, now):
-        healthy = (self.link is not None and self.broker.connected and not self.faulted
+        healthy = (self.link is not None and self.broker.connected and not self.faulted and not self.maintenance
                    and self.broker.generation == self.generation
                    and now - self.last_status <= MAX_STATUS_AGE)
         busy = self.job is not None and self.job.stage != "VERIFY_SLOT"
@@ -138,6 +185,7 @@ class R1Session:
         if self.faulted:
             return
         self.faulted, self.standby = True, False
+        self.maintenance=False
         self.message = "R1 HOLD: " + reason
         print(self.message, flush=True)
         if self.link is not None:
@@ -235,6 +283,16 @@ class R1Session:
         kind = event["event"]
         if kind == "FAULT":
             self.fail(event["detail"])
+        elif kind == 'CENTER_RECOVERED':
+            if not self.maintenance:
+                self.fail('Unexpected CENTER recovery event')
+                return
+            self.maintenance=False
+            self.standby=False
+            self.last_status=now
+            self.status_pending=False
+            self.last_query=-math.inf
+            self.message='CENTER, gripper OPEN. Waiting for fresh status and R1 request.'
         elif kind in ("STATUS", "HEALTH"):
             self.last_status = now
             if kind == "STATUS":
@@ -260,7 +318,11 @@ class R1Session:
                     job.stage = "VERIFY_SLOT"
                     self.reply(job.cmd_id, "DONE")
             elif kind == "AT_PICK_ABOVE" and job.stage == "PICKING":
-                job.stage, job.deadline = "VERIFY_PICK", now + 5
+                # Pickup/grip and ABOVE arrival were checked by Pi. The raised
+                # gripper can occlude the tray; do not wait for tray EMPTY here.
+                self.link.send({"action": "ng_place"})
+                job.stage, job.deadline = "PLACING", now + 120
+                self.message = 'R1 NG: transferring from pickup ABOVE to conveyor.'
             elif kind == "NG_RELEASED" and job.stage == "PLACING":
                 job.stage = "RELEASED"
                 self.broker.publish(EVENT, {"type": "RELEASED", "cmdId": job.cmd_id})
@@ -313,16 +375,11 @@ class R1Session:
                     self.recovery_store.clear()
                 self.verified(job, core.OCCUPIED)
                 self.job = None
-        elif job.stage == "VERIFY_PICK":
-            self.message = "R1 NG: checking the pickup station is empty."
-            if self.records["A"].scene.pick_cleared:
-                self.link.send({"action": "ng_place"})
-                job.stage, job.deadline = "PLACING", now + 120
 
     def tick(self, frame, now):
         try:
             if not self.broker.connected or self.broker.generation != self.generation:
-                if self.link is not None:
+                if self.link is not None and not self.maintenance:
                     self.fail("MQTT connection changed. Inspect equipment before restarting R1.")
                 else:
                     self.generation = self.broker.generation
@@ -355,7 +412,7 @@ class R1Session:
             if fresh and self.job and self.job.cycle and self.job.cycle.state == "WAIT":
                 self.advance(now)
             at_rest = self.job is None or self.job.stage == "VERIFY_SLOT"
-            if self.link is not None and at_rest and not self.faulted:
+            if self.link is not None and at_rest and not self.faulted and not self.maintenance:
                 if self.status_pending and now - self.last_query >= 12:
                     self.fail("Pi status reply timed out.")
                 elif not self.status_pending and now - self.last_query >= 0.5:

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "savedSet": "12-01-12",
+  "pallets": {
+    "A": {
+      "profile": "../../field_session_2026_12_01/data/12-01-12/r4_feed_profile_A_saved.json",
+      "checks": "../../field_session_2026_12_01/data/12-01-12/r4_route_checks_A.json",
+      "references": "../../field_session_2026_12_01/data/12-01-12/r4_camera_references.npz"
+    },
+    "B": {
+      "profile": "../../field_session_2026_12_01/data/12-01-12/r4_feed_profile_B_saved.json",
+      "checks": "../../field_session_2026_12_01/data/12-01-12/r4_route_checks_B.json",
+      "references": "../../field_session_2026_12_01/data/12-01-12/r4_camera_references_B.npz",
+      "reuseOccupiedFrom": "A"
+    }
+  },
+  "palletOffsetBaseline": {
+    "A": [
+      [
+        3.3993345902536873,
+        -0.7260116595024897
+      ],
+      [
+        2.357079164462448,
+        -0.1870347292639849
+      ],
+      [
+        3.1977310378978245,
+        -0.8973295469259881
+      ],
+      [
+        2.170293369973507,
+        -0.05090027079225479
+      ]
+    ],
+    "B": [
+      [
+        4.428109617010676,
+        1.1671058548716715
+      ],
+      [
+        2.2914929317422263,
+        0.559541326292484
+      ],
+      [
+        3.787871816937013,
+        3.041603332874331
+      ],
+      [
+        1.8087568782817698,
+        2.024464637030121
+      ]
+    ]
+  },
+  "baselineEvidence": "../../field_session_2026_12_01/evidence/auto_AB_20261201_143038.jsonl"
+}

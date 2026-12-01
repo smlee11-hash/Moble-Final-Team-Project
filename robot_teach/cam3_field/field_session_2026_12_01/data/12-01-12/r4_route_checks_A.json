@@ -1,0 +1,130 @@
+{
+  "profile": "32cee637b416902d346e4632a958116f6f1964f0a13964d2f157fb61511c7509",
+  "slots": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "sourceProfileDigest": "3f7899e57ec00c7317b9c499acaa7e6b1e03b224d60ba205de5586e2da46ba4c",
+  "pickupRouteEvidence": "../../evidence/PICK_latest_open_empty_speed40_20261201_142939.log",
+  "latestPerSlotCycles": [
+    {
+      "slot": "1",
+      "taughtAbove": [
+        58.35,
+        -37.35,
+        -41.83,
+        -4.74,
+        2.02,
+        16.43
+      ],
+      "taughtPlace": [
+        61.78,
+        -44.56,
+        -48.86,
+        4.92,
+        -2.02,
+        13.62
+      ],
+      "source": {
+        "kind": "completion-event",
+        "event": {
+          "event": "SLOT_VERIFIED",
+          "slot": "A1",
+          "state": "OCCUPIED",
+          "at": "2026-12-01T14:31:23.336282"
+        },
+        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+      }
+    },
+    {
+      "slot": "2",
+      "taughtAbove": [
+        50.09,
+        -19.86,
+        -66.0,
+        -1.58,
+        2.72,
+        6.41
+      ],
+      "taughtPlace": [
+        53.87,
+        -25.48,
+        -80.77,
+        17.22,
+        -0.08,
+        5.53
+      ],
+      "source": {
+        "kind": "completion-event",
+        "event": {
+          "event": "SLOT_VERIFIED",
+          "slot": "A2",
+          "state": "OCCUPIED",
+          "at": "2026-12-01T14:31:51.512285"
+        },
+        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+      }
+    },
+    {
+      "slot": "3",
+      "taughtAbove": [
+        70.22,
+        -20.21,
+        -63.54,
+        -7.64,
+        0.26,
+        25.31
+      ],
+      "taughtPlace": [
+        72.07,
+        -22.41,
+        -83.05,
+        16.43,
+        0.35,
+        28.38
+      ],
+      "source": {
+        "kind": "completion-event",
+        "event": {
+          "event": "SLOT_VERIFIED",
+          "slot": "A3",
+          "state": "OCCUPIED",
+          "at": "2026-12-01T14:32:52.519265"
+        },
+        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+      }
+    },
+    {
+      "slot": "4",
+      "taughtAbove": [
+        62.49,
+        -0.35,
+        -86.48,
+        -0.96,
+        0.96,
+        20.12
+      ],
+      "taughtPlace": [
+        64.77,
+        -2.37,
+        -111.0,
+        25.31,
+        0.61,
+        18.89
+      ],
+      "source": {
+        "kind": "completion-event",
+        "event": {
+          "event": "SLOT_VERIFIED",
+          "slot": "A4",
+          "state": "OCCUPIED",
+          "at": "2026-12-01T14:33:31.911187"
+        },
+        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+      }
+    }
+  ],
+  "review": "New route acceptance from today actual trial and operator confirmation; older route check hashes were not reused."
+}

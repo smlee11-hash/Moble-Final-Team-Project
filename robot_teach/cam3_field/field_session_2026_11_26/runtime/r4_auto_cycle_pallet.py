@@ -678,6 +678,9 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                 robot = PiRobot(field, cancel, None if dry else heartbeat, serial_device,
                                 progress if line_routes is not None else None)
             fields = {"A": field}
+            center_recovery = {}
+            if start.get('centerRecoverySource'):
+                exec(start['centerRecoverySource'], center_recovery)
             ng_route = None
             if line_routes is not None:
                 if dry or start.get("ordered") or set(line_routes) != {"B", "NG"}:
@@ -711,7 +714,15 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                 if cmd is None:
                     break
                 action = cmd["action"]
-                if action == "status" and state == "WAIT" and line_routes is not None:
+                if action == 'center' and line_routes is not None and state in ('WAIT','HOLD','NG_HOLD'):
+                    if 'recover_center' not in center_recovery:
+                        raise RuntimeError('CENTER recovery module unavailable')
+                    extra = [('NG',ng_route[0],ng_route[1])] if ng_route is not None else []
+                    with contextlib.redirect_stdout(sys.stderr):
+                        center_recovery['recover_center'](robot,fields,extra_routes=extra)
+                    state,planned_slot='WAIT',None
+                    emit('CENTER_RECOVERED',gripper='OPEN')
+                elif action == "status" and state == "WAIT" and line_routes is not None:
                     with contextlib.redirect_stdout(sys.stderr):
                         standby = robot.at_line_standby()
                     emit("STATUS", atStandby=standby)
@@ -796,9 +807,13 @@ class Link:
         self.send_lock = threading.Lock()
         try:
             self.process.stdin.write(base64.b64encode(Path(__file__).read_bytes()).decode("ascii") + "\n")
+            recovery = (Path(__file__).resolve().parents[2]
+                        / 'field_session_2026_12_01' / 'r4_center_recovery.py')
             self.send({"action": "init", "profile": data, "checks": checks, "dry": dry,
                        "ordered": args.sequence, "nextIndex": getattr(args, "resume_index", 0),
-                       "lineRoutes": line_routes})
+                       "lineRoutes": line_routes,
+                       'centerRecoverySource': recovery.read_text(encoding='utf-8')
+                       if line_routes is not None and recovery.is_file() else None})
         except (OSError, ValueError):
             self.close()
             raise

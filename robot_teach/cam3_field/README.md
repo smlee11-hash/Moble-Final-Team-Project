@@ -4,9 +4,9 @@
 
 USB CAM3와 myCobot 280-Pi로 픽업 받침의 웨이퍼를 감지해 팔레트 A에 한 장씩 적재하는 단독 시험 프로그램입니다. 픽업은 고정 티칭 자세를 사용하고, 팔레트의 영상 모서리와 칸 중심을 바탕으로 적재 좌표를 보정합니다.
 
-## 12-01-12 최신 A/B 단독 시험
+## 12-01-12 최신 A/B 및 R1 연동
 
-[12월 1일 저장본과 실행 코드](field_session_2026_12_01/README.md)는 오늘 다시 티칭한 PICK·PICK ABOVE·A/B와 C/R 키를 사용하는 단독 시험본이다. A/B 8칸 실물 적재를 확인했다. 이 저장값으로 R1 운영 프로필을 자동 교체하지 않는다.
+[12월 1일 저장본과 실행 코드](field_session_2026_12_01/README.md)는 오늘 다시 티칭한 PICK·PICK ABOVE·A/B와 C/R 키를 사용하는 단독 시험본이다. A/B 8칸 실물 적재를 확인했다. `r1_trial --field-session`의 기본 R1 경로도 이 저장값과 카메라 기준을 사용한다. NG는 집기 ABOVE 뒤 받침 비움을 기다리지 않고 기존 NG 경로로 이동한다.
 
 ## 11월 26일 현장 A/B·NG 실행본
 
@@ -24,7 +24,7 @@ py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --network @r1Link
 py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --live @r1Link
 ```
 
-파일 점검에서 `FILE_CHECK_OK`와 이동 65·픽업 40·놓기 50·집게 40을 확인합니다. USB 카메라 번호가 다르면 해당 번호와 일치하는 A/B 기준 파일 세트에 `--field-config`를 지정하고 세 명령에 같은 `--camera` 값을 사용합니다. `--field-config`는 로컬 `r4_pallets_ab.json` 경로입니다. 최종 경로 기록과 티칭 파일을 같은 세트로 사용합니다.
+파일 점검의 `R1_TEACHING`·`R1_CAMERA_REFERENCE`에 `12-01-12` 경로가 나오고, `FILE_CHECK_OK`와 이동 65·픽업 40·놓기 50·집게 40을 확인합니다. USB 카메라 번호가 다르면 해당 번호와 일치하는 A/B 기준 파일 세트에 `--field-config`를 지정하고 세 명령에 같은 `--camera` 값을 사용합니다. `--field-config`는 로컬 `r4_pallets_ab.json` 경로입니다. 최종 경로 기록과 티칭 파일을 같은 세트로 사용합니다.
 
 현장에서 작업 범위, CENTER와 빈 집게를 확인하고 `G`를 누르면 R1 명령을 대기합니다. CAM3는 원판 번호와 A/B 칸 상태를 보고합니다. R1이 `PICK_OK`로 예약한 A1~A4 또는 B1~B4에 적재합니다. 각 축 ±30 mm와 회전 추적 최대 30°는 저장된 현장 설정을 따르며, 최신 영상과 경로 검사가 통과한 경우에만 반영합니다. `targetAngleDeg=0`에 CAM3 화면 위쪽 홈을 목표로 J6를 제어합니다. 놓은 뒤 각도 실측과 회전 중심 보정은 별도 과제여서 `SLOT_VERIFIED.angleResult`는 `UNKNOWN`입니다.
 

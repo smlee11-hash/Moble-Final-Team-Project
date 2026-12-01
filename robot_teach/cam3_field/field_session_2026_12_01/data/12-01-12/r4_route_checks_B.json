@@ -1,0 +1,115 @@
+{
+  "profile": "e6a0d228a208a991d55081f3308cfe472b3a0f6ef8b58e5775e349c0ff830a61",
+  "slots": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "sourceProfileDigest": "6cad97d69b9343adf4947eb26e15367cb18ebf5d52f9be0ae079c2ea67601656",
+  "pickupRouteEvidence": "../../evidence/PICK_latest_open_empty_speed40_20261201_142939.log",
+  "latestPerSlotCycles": [
+    {
+      "slot": "1",
+      "taughtAbove": [
+        28.4,
+        -12.4,
+        -79.31,
+        4.96,
+        -1.06,
+        -17.63
+      ],
+      "taughtPlace": [
+        32.29,
+        -13.0,
+        -97.26,
+        19.85,
+        -1.5,
+        -16.88
+      ],
+      "source": {
+        "kind": "completion-event",
+        "event": {
+          "event": "SLOT_VERIFIED",
+          "slot": "B1",
+          "state": "OCCUPIED",
+          "at": "2026-12-01T14:34:00.116210"
+        },
+        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+      }
+    },
+    {
+      "slot": "2",
+      "taughtAbove": [
+        13.1,
+        -12.05,
+        -79.91,
+        5.36,
+        -0.15,
+        -32.86
+      ],
+      "taughtPlace": [
+        13.49,
+        -18.16,
+        -90.8,
+        19.08,
+        -1.56,
+        -35.7
+      ],
+      "source": {
+        "kind": "operator-confirmation",
+        "file": "../../evidence/operator_confirmation_B2_B4.json",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "slot": "3",
+      "taughtAbove": [
+        37.38,
+        22.68,
+        -110.71,
+        1.02,
+        -1.56,
+        -8.65
+      ],
+      "taughtPlace": [
+        38.89,
+        13.13,
+        -123.28,
+        19.54,
+        -1.48,
+        -10.29
+      ],
+      "source": {
+        "kind": "operator-confirmation",
+        "file": "../../evidence/operator_confirmation_B2_B4.json",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "slot": "4",
+      "taughtAbove": [
+        14.85,
+        17.68,
+        -107.98,
+        3.67,
+        -0.28,
+        -31.16
+      ],
+      "taughtPlace": [
+        16.54,
+        11.33,
+        -122.44,
+        21.1,
+        -1.59,
+        -32.65
+      ],
+      "source": {
+        "kind": "operator-confirmation",
+        "file": "../../evidence/operator_confirmation_B2_B4.json",
+        "date": "2026-12-01"
+      }
+    }
+  ],
+  "review": "New route acceptance from today actual trial and operator confirmation; older route check hashes were not reused."
+}

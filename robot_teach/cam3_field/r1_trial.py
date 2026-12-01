@@ -15,6 +15,7 @@ from .r4_auto_cycle_pallet import (
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = Path(__file__).with_name("field_session_2026_11_26") / "runtime"
+LATEST_CONFIG = RUNTIME / "r4_pallets_ab_120112.json"
 
 
 def parser():
@@ -32,7 +33,8 @@ def parser():
     result.add_argument("--references", type=Path, default=RUNTIME / "r4_camera_references.npz")
     result.add_argument("--sticker-config", type=Path,
                         default=ROOT / "inspection/config/inspection.example.yaml")
-    result.add_argument("--camera", type=int, default=1)
+    result.add_argument("--camera", type=int,
+                        help="defaults to the camera index stored in the selected references")
     result.add_argument("--backend", choices=("DSHOW", "MSMF", "ANY"), default="DSHOW")
     result.add_argument("--brightness", type=int, default=85)
     result.add_argument("--mqtt-host")
@@ -43,6 +45,13 @@ def parser():
     return result
 
 
+def saved_camera(args, references):
+    if args.camera is None:
+        import numpy as np
+        with np.load(references, allow_pickle=False) as archive:
+            args.camera = int(json.loads(str(archive['metadata'].item()))['camera'])
+
+
 def file_checks(args):
     """Load saved arrays, never VideoCapture, MQTT, or a robot connection."""
     import cv2
@@ -51,6 +60,7 @@ def file_checks(args):
     for name in ("profile", "checks", "references", "sticker_config"):
         if not getattr(args, name).is_file():
             raise ValueError("Missing file: " + name)
+    saved_camera(args, args.references)
     if args.camera < 0 or not 25 <= args.brightness <= 400:
         raise ValueError("Invalid camera index or brightness.")
     field = Field(json.loads(args.profile.read_text(encoding="utf-8-sig")))
@@ -89,7 +99,9 @@ def field_session_checks(args):
         raise ValueError("Use --field-config for the final A/B setup.")
     if not args.sticker_config.is_file():
         raise ValueError("Missing sticker configuration.")
-    args.config = args.field_config or RUNTIME / "r4_pallets_ab.json"
+    args.config = args.field_config or LATEST_CONFIG
+    config = json.loads(args.config.read_text(encoding="utf-8-sig"))
+    saved_camera(args, args.config.parent / config['pallets']['A']['references'])
     args.pallets, args.sequence, args.resume_pallet = "AB", False, None
     sys.path.insert(0, str(RUNTIME))
     from r4_pallets_ab import camera_window, load_alignment_marks, load_records, read_json
@@ -97,6 +109,10 @@ def field_session_checks(args):
     from r4_slot_recovery import PocketEmptyCheck
 
     folder, frame_size, records = load_records(args)
+    print('R1_CONFIG:', args.config.resolve())
+    for name,record in records.items():
+        print('R1_TEACHING:', name, record.profile_path.resolve())
+        print('R1_CAMERA_REFERENCE:', name, record.references_path.resolve())
     load_alignment_marks(folder, frame_size)
     for name, record in records.items():
         if record.readiness() != "READY":
