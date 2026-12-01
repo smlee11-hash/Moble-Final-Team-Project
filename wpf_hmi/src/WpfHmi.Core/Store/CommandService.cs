@@ -94,6 +94,7 @@ public sealed partial class CommandService : ObservableObject
         _store = store;
         _ui = ui;
         _options = options.Value;
+        DiscRemovals = new DiscRemovals(store);
         RunId = AppRun.Id;
         _prefix = $"W{DateTime.Now:yyyyMMdd'T'HHmmss}-{RunId}";
         store.AckReceived += OnAck;
@@ -106,7 +107,7 @@ public sealed partial class CommandService : ObservableObject
     public string RunId { get; }
 
     /// <summary>원판 뺌 진행·결과 (맵 탭·알람 카드가 같이 씀, W18·W24).</summary>
-    public DiscRemovals DiscRemovals { get; } = new();
+    public DiscRemovals DiscRemovals { get; }
 
     /// <summary>가장 최근에 보낸 명령 (화면 결과 줄).</summary>
     [ObservableProperty] private SentCommand? _last;

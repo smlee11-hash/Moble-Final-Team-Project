@@ -156,6 +156,8 @@ public sealed partial class WaferViewModel : PageViewModel
         if (value is not null) _ = LoadDetailAsync(value.No, value.Id);
         OnPropertyChanged(nameof(SelectedRemoved));
         OnPropertyChanged(nameof(ShowLastCommand));
+        OnPropertyChanged(nameof(RemoveBlockedText));
+        OnPropertyChanged(nameof(HasRemoveBlocked));
     }
 
     /// <summary>② 목록 시각 열 이름 (가짜: 투입 시각, 진짜 MES: 검사 시각).</summary>
@@ -356,8 +358,15 @@ public sealed partial class WaferViewModel : PageViewModel
     public bool SelectedRemoved => Selected is { } s && Removals.IsRemoved(RemoveKey(s));
 
     /// <summary>진행 중(라인에 있음, 아직 끝나지 않은) 원판에서만. 보내는 중·제거 확인됨이면 잠금.</summary>
-    private bool CanRemove()
-        => Selected is { Record.OnLine: true } s && !Removals.IsRemoved(RemoveKey(s)) && !Removals.IsBusy(RemoveKey(s));
+    private bool CanRemove() => RemoveEligible && Removals.BlockReason is null;
+
+    /// <summary>진행 중 원판이고 아직 안 보냄(보내는 중·제거 확인됨 아님) — R1 상태로 막는 것(W23)은 빼고.</summary>
+    private bool RemoveEligible => Selected is { Record.OnLine: true } s && !Removals.IsRemoved(RemoveKey(s)) && !Removals.IsBusy(RemoveKey(s));
+
+    /// <summary>W23 (R7-17): 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
+    public string RemoveBlockedText => RemoveEligible && Removals.BlockReason is { } r ? BlockedPrefix + r : "";
+    public bool HasRemoveBlocked => RemoveBlockedText.Length > 0;
+    public const string BlockedPrefix = "지금 누를 수 없음: ";
 
     /// <summary>원판 뺌 신호: 손으로 뺀 원판을 대기열에서 지움 (신호표 4-4-1). 확인 창 2항목. cycleId가 있으면 cycleId로, 없을 때만 disc.</summary>
     [RelayCommand(CanExecute = nameof(CanRemove))]
@@ -379,6 +388,8 @@ public sealed partial class WaferViewModel : PageViewModel
         OnPropertyChanged(nameof(LastCommand));
         OnPropertyChanged(nameof(SelectedRemoved));
         OnPropertyChanged(nameof(ShowLastCommand));
+        OnPropertyChanged(nameof(RemoveBlockedText));
+        OnPropertyChanged(nameof(HasRemoveBlocked));
         DiscRemovedCommand.NotifyCanExecuteChanged();
     }
 

@@ -86,6 +86,10 @@
                                                        Foreground="{StaticResource B.Ok}" Visibility="{Binding FieldFixCompleted, Converter={StaticResource BoolToVis}}">
                                                 <Run Text="→" /> <Run Text="{x:Static vm:AlarmCardViewModel.FieldFixDoneText}" />
                                             </TextBlock>
+                                            <!-- W23: [원판 뺌]을 지금 누를 수 없는 이유 (R1이 보낸 로봇·벨트·공급기 상태) -->
+                                            <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                                       Foreground="{StaticResource B.WarnText}" Text="{Binding DiscRemovedBlockedText}"
+                                                       Visibility="{Binding HasDiscRemovedBlocked, Converter={StaticResource BoolToVis}}" />
                                             <!-- 원판 뺌이 DONE (이 카드 또는 맵 탭에서 같은 처리 건): 결과 줄 고정 (W18) -->
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
                                                        Foreground="{StaticResource B.Ok}" Visibility="{Binding DiscRemovedDone, Converter={StaticResource BoolToVis}}">

@@ -97,13 +97,20 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool DiscRemovedDone => HasDiscRemoved && Removals.IsRemoved(RemoveKey);
     public const string DiscRemovedDoneText = WaferViewModel.RemovedText;
 
-    private bool CanDiscRemoved() => HasDiscRemoved && !Removals.IsRemoved(RemoveKey) && !Removals.IsBusy(RemoveKey);
+    private bool CanDiscRemoved() => RemoveEligible && Removals.BlockReason is null;
+    private bool RemoveEligible => HasDiscRemoved && !Removals.IsRemoved(RemoveKey) && !Removals.IsBusy(RemoveKey);
+
+    /// <summary>W23 (R7-17): [원판 뺌]을 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
+    public string DiscRemovedBlockedText => RemoveEligible && Removals.BlockReason is { } r ? WaferViewModel.BlockedPrefix + r : "";
+    public bool HasDiscRemovedBlocked => DiscRemovedBlockedText.Length > 0;
 
     /// <summary>맵 탭에서 같은 처리 건을 보내거나 끝났을 때 (AlarmViewModel이 부름).</summary>
     internal void NotifyRemoval()
     {
         OnPropertyChanged(nameof(DiscRemovedDone));
         OnPropertyChanged(nameof(ShowResult));
+        OnPropertyChanged(nameof(DiscRemovedBlockedText));
+        OnPropertyChanged(nameof(HasDiscRemovedBlocked));
         DiscRemovedCommand.NotifyCanExecuteChanged();
     }
 
