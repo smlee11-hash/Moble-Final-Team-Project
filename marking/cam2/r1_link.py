@@ -478,8 +478,17 @@ class R1Link:
         frame, _, detection = stable_capture(setup.camera, reference=stop_pose, stop=setup.plotter.cancel,
                                               newer_than=time.monotonic())
         self.guard()
+
+        def guard_marking():
+            self.guard()
+            if self.camera_frame()[0] is None:
+                raise MotionError('CAM2 오류 또는 최신 영상 없음으로 R1 마킹을 중단했습니다.')
+            if not setup.calibration.usable(setup.camera.binding(), setup.origin[1]):
+                raise MotionError('카메라 보정 상태가 바뀌어 R1 마킹을 중단했습니다.')
+
         return mark_detected(setup.camera, setup.plotter, setup.calibration, setup.park, setup.up, setup.down,
-                             setup.origin, setup.feed, self.progress, frame, detection, points, interlock=self.guard)
+                             setup.origin, setup.feed, self.progress, frame, detection, points,
+                             interlock=guard_marking, verify_before_approach=True)
 
     def finish(self):
         action, body, future = self.task

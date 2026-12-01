@@ -203,6 +203,62 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
 
+    def r1_link(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        link.setup = self.setup
+        link.permit.set()
+        link.connected.set()
+        return link
+
+    def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
+        link = self.r1_link()
+        points = {die: list(DIES[die]) for die in ('D2', 'D3')}
+        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
+        covered = self.frame.copy()
+        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        self.assertIsNone(detect(covered))
+        verified_frame, _ = synthetic_frame(angle=0, ink=list(points.values()))
+        marked = []
+        self.camera.add_ink.side_effect = marked.append
+
+        def snapshot(*_):
+            if self.plotter.xy != self.setup.park:
+                return covered, time.monotonic()
+            return (verified_frame if marked else self.frame), time.monotonic()
+
+        self.camera.snapshot.side_effect = snapshot
+        result = link.run_mark(self.setup, self.pose, points)
+
+        self.assertEqual(result.state, 'VERIFIED')
+        self.assertEqual(marked, list(points.values()))
+        self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 3)
+        self.assertEqual(self.plotter.xy, self.setup.park)
+        self.assertEqual(self.plotter.z, self.setup.up)
+
+    def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
+        link = self.r1_link()
+
+        def detect_then_fail(frame):
+            self.camera.error = 'Camera capture failed'
+            return detect(frame)
+
+        with patch('aligned_mark.detect', side_effect=detect_then_fail):
+            with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
+                link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        self.assert_no_contact()
+
+    def test_r1_blocks_contact_when_visible_wafer_has_shifted_after_xy(self):
+        link = self.r1_link()
+        moved_frame, _ = synthetic_frame(angle=0, shift=(12, 0))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
+        )
+
+        with self.assertRaisesRegex(MotionError, '원판이 이동했습니다'):
+            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        self.assert_no_contact()
+
     def test_wafer_shift_after_xy_blocks_contact_when_fiducials_are_visible(self):
         moved_frame, _ = synthetic_frame(angle=0, shift=(5, 0))
         self.camera.snapshot.side_effect = lambda *_: (
