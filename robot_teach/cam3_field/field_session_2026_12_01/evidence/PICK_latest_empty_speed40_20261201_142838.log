@@ -1,0 +1,6 @@
+STOP True
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "<string>", line 17, in <module>
+  File "<string>", line 431, in jaw_value
+RuntimeError: Gripper feedback unconfirmed.

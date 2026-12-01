@@ -1,0 +1,15 @@
+{"event": "START", "startIndex": 5, "teachingBaselineOffsets": {"A": [[1.4190793216792486, -0.14214270113583893], [1.8248825699368183, 0.017876558239947826], [1.6300793297698135, -0.8172993526416974], [1.8709089884706316, -0.4779319259783392]], "B": [[4.466360383663755, 1.0857186505992473], [2.2899371808109663, 0.46278490027546226], [3.7938977119303843, 3.0008531135759213], [1.782454304518069, 1.9597162023954553]]}, "at": "2026-12-01T14:38:05.291477"}
+{"event": "READY", "at": "2026-12-01T14:38:08.390138"}
+{"event": "PICKUP_PLAN", "dock": "B", "slot": "2", "shiftDeg": 0, "routeKey": "2c42f3945bfe78f34c143cd1eebdda5861078bd2da729475d10e138f7f93da66", "targetJ6": [-54.4239143027591, -53.89766590008537], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:38:08.582137"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:38:14.390136"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:38:24.582087"}
+{"event": "SLOT_VERIFIED", "slot": "B2", "state": "OCCUPIED", "at": "2026-12-01T14:38:25.267082"}
+{"event": "PICKUP_PLAN", "dock": "B", "slot": "3", "shiftDeg": 0, "routeKey": "2c42f3945bfe78f34c143cd1eebdda5861078bd2da729475d10e138f7f93da66", "targetJ6": [-81.14308278550412, -79.34494606842969], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:38:42.582077"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:38:48.582072"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:38:56.998124"}
+{"event": "SLOT_VERIFIED", "slot": "B3", "state": "OCCUPIED", "at": "2026-12-01T14:38:57.653053"}
+{"event": "PICKUP_PLAN", "dock": "B", "slot": "4", "shiftDeg": 0, "routeKey": "2c42f3945bfe78f34c143cd1eebdda5861078bd2da729475d10e138f7f93da66", "targetJ6": [64.63555576955625, 66.1608949232652], "attempts": [{"shiftDeg": 0, "valid": true}], "at": "2026-12-01T14:39:00.790100"}
+{"event": "AT_PICK_ABOVE", "at": "2026-12-01T14:39:06.390043"}
+{"event": "AT_CENTER", "at": "2026-12-01T14:39:16.998113"}
+{"event": "SLOT_VERIFIED", "slot": "B4", "state": "OCCUPIED", "at": "2026-12-01T14:39:17.650003"}
+{"event": "PALLETS_FULL", "at": "2026-12-01T14:39:17.650003"}

@@ -1,0 +1,83 @@
+# 12-01-12 · CAM3 A/B 적재 및 R1 연동
+
+> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-01
+
+## 하는 일과 현재 상태
+
+받침에 웨이퍼가 감지되면 고정 PICK으로 집고, 홈이 화면 위쪽을 향하도록 J6를 계산해 다음 빈 칸에 적재한 뒤 CENTER로 복귀한다. 순서는 A1→A4→B1→B4다. 팔레트 위치 변화는 기존 상대 보정과 30mm/30° 추적 조건을 사용한다. 위치 오프셋은 실행 시작 시 현재 팔레트 위치를 기준으로 잡으므로, 시작 전 팔레트와 티칭 배치가 맞는지 확인해야 한다. 카메라를 옮긴 상태를 자동 재보정하는 기능은 아니다.
+
+저장값 원본은 [data/12-01-12](data/12-01-12/SAVE_MANIFEST.json)이다. 최신 PICK은 `[115.83, -3.33, -105.55, 20.21, 2.37, 65.91]`, PICK ABOVE는 `[115.66, -2.9, -64.51, -22.06, 2.1, 64.68]`이다. A1 PLACE 재티칭, A2~A4 PLACE/ABOVE와 B 전체의 화면 아래 3mm 조정값을 함께 보관한다. 덮어쓰기 전 티칭 원본은 `data/12-01-12/history/`에 있다.
+
+이동 65·놓기 50·픽업 40·집게 40은 SDK 설정값이다. J6는 Pi 보조 코드의 관절 범위 검사를 유지하고, 별도로 있던 ±175° 제한을 없앴다. 확인한 Pi 보조 코드의 J6 범위는 ±180°다. 기본 경로에서 홈 정렬이 가능하면 픽업 자세를 바꾸지 않는다. 180° 대체 픽업 후보 계산은 남아 있으나, 해당 티칭 경로의 별도 빈 집게 확인 기록 없이는 실행하지 않는다.
+
+## 설치와 실행
+
+팀 저장소 전체가 필요하다. 기존 [11월 26일 runtime](../field_session_2026_11_26/runtime/)을 함께 사용하며 새로운 패키지 의존성은 없다. PC는 Python 3.11, Pi worker와 티칭 코드는 Python 3.8 구문을 사용한다.
+
+```powershell
+py -3.11 -m pip install -r robot_teach/cam3_field/field_session_2026_11_26/runtime/requirements.txt
+$piHost = Read-Host 'Pi SSH 별칭 또는 사용자@주소'
+$piFolder = Read-Host 'Pi 안의 기존 보조 파일 폴더'
+$serialDevice = Read-Host 'Pi의 로봇 직렬 장치 경로'
+
+py -3.11 -u -B robot_teach/cam3_field/field_session_2026_12_01/run_cycle.py `
+  --host $piHost --pi-folder $piFolder --serial-device $serialDevice --resume
+```
+
+Pi 폴더에는 기존 [pi_helpers](../field_session_2026_11_26/pi_helpers/)의 두 파일과 pymycobot이 준비돼 있어야 한다. SSH 비대화형 연결은 각 PC에서 설정한다. 실제 주소와 직렬 장치 경로는 커밋하지 않고 실행 인자로만 받는다.
+
+공유 카메라 기준은 1920×1080·USB 카메라 번호 0·DSHOW·밝기 85·수동 초점 332로 저장했다. 다른 설치에서 카메라 구도가 다르면 그대로 운전하지 않는다. 카메라 번호·백엔드는 `--camera`·`--backend`로 지정할 수 있으나 저장된 기준 메타데이터와도 일치해야 한다.
+
+## 키
+
+| 키 | 동작 |
+|---|---|
+| `G` | CENTER·열린 빈 집게와 최신 팔레트 상태를 확인한 뒤 시작 |
+| `C` | 인식 가능한 PICK/놓기 자세이면 해당 ABOVE로 먼저 후퇴하고 CENTER로 복귀한 뒤 집게를 완전히 열기. 자동 이송 중에는 차단 |
+| `R` | 기존 연결과 카메라를 정리한 뒤 다시 열고 연속된 점유 칸 다음부터 재개. 알 수 없는 칸이나 중간이 빈 점유 배열에서는 대기 |
+| `Q` / `Esc` | 정지 및 창 종료 |
+
+`--resume`은 A/B의 연속된 점유 칸을 확인하고 다음 빈 칸부터 시작한다. 티칭값을 지우지 않는다. 다음 장을 올리기 전에는 CENTER 복귀를 확인하고 손을 작업 범위 밖으로 뺀다. `C`는 마지막에 집게를 여는 명령이므로 물체가 물려 있을 때는 떨어질 물체를 먼저 처리해야 한다.
+
+영상 취득과 생존 신호는 별도 스레드로 처리한다. 픽업/적재 이동 중에는 팔이 가린 팔레트를 반복 판정하지 않고, 적재 후 CENTER 복귀 이벤트 뒤 새 영상으로 점유를 확인한다. 영상·연결 인터록과 SDK 도착 확인은 유지한다.
+
+실행 로그와 별도 경로 확인 기록은 Git 제외 `local_data/r4_120112/`에 남긴다. 단독 시험본의 로컬 상태를 R1의 예약·명령 완료로 전달하지 않는다. R1 연동은 아래의 별도 실행 경로를 사용한다.
+
+## R1 연동 실행
+
+`r1_trial --field-session`의 기본 설정은 이제 `field_session_2026_11_26/runtime/r4_pallets_ab_120112.json`이다. 이 파일이 이 폴더의 `data/12-01-12` PICK·A/B·카메라 기준과 오늘 시험 기록에 묶인 경로 확인 파일을 읽는다. NG PLACE/ABOVE와 구멍 두 개 십자선은 기존 runtime의 저장값을 유지한다. 카메라 번호는 선택한 기준 파일에서 읽으며, 읽은 각 티칭·카메라 파일의 전체 경로를 로그에 출력한다.
+
+```powershell
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session
+
+# 현장 접속값을 입력한 뒤 같은 설정으로 점검 → 실행
+$mqttHost = Read-Host '현장 브로커 주소'
+$r1Link = @('--mqtt-host', $mqttHost, '--host', $piHost, '--pi-folder', $piFolder, '--serial-device', $serialDevice)
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --network @r1Link
+py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --live @r1Link
+```
+
+단독 CAM3 창이 열려 있으면 Q로 종료한 뒤 R1 창을 연다. 같은 기본값으로 실행하는 `run_r1.py`도 제공한다. R1 창의 `G`는 수신 준비, `C`는 인식된 ABOVE를 거쳐 CENTER 복귀 후 집게 열림, `R`은 R1 연결 재준비다. C/R은 진행 중인 이송을 끊어 새 이송을 만들지 않는다. R은 기존 실패 요청·중복 응답 기록을 유지하고 새 번호의 R1 요청을 기다린다. R4가 임의로 다음 칸을 예약하거나 실패 작업을 다시 실행하지 않는다.
+
+NG는 Pi가 집기와 PICK ABOVE 도착을 확인하면 받침 비움을 5초 기다리지 않고 `ng_place`를 한 번 보낸다. 그리퍼를 연 뒤 `RELEASED`, CENTER 복귀 뒤 `CLEAR_AUX`와 `DONE`을 기존 작업 번호로 보낸다. 실제 받침 비움의 `STATION_EMPTY` 보고는 최신 영상 판정을 유지하므로, 가렸다고 비었다고 보내지 않는다.
+
+오늘 실물 시험 시작 시 팔레트 위치의 상대 오프셋을 R1 설정에 고정 저장했다. R1을 다시 켜도 이 기준을 재등록하지 않고, 이후 팔레트 이동·회전 차이를 계산한다. 이동 중 가려진 팔레트 반복 판정을 쉬고 CENTER 복귀 후 새 영상에서 적재를 확인한다. NG 새 흐름과 C/R의 R1 메시지 순서는 가짜 R1·Pi로 검사했고, 이 변경 후 실물 R1 통합 재시험은 아직 하지 않았다.
+
+## 티칭
+
+`teach_pick.py`는 PICK/PICK_ABOVE, `teach_pallet.py`는 A1~A4 PLACE/ABOVE를 Pi에서 별도 저장하는 보조 스크립트다. Pi 폴더에 복사해 `python3 -B -u teach_pick.py PICK --serial-device <현장 장치 경로> --file <티칭 JSON>`처럼 실행한다. 빈 집게·정지한 벨트에서 팔을 받치고 `SUPPORTED → LOCK → SAVE → REPLACE` 순서로 진행한다. 새 티칭은 자동으로 공유 프로필에 덮어쓰지 않는다. 측정값과 경로를 확인한 뒤 별도 반영한다.
+
+## 확인한 것과 남은 일
+
+- 실물: 최신 PICK 빈 집게 속도 40 왕복, CENTER 정지, C 복귀·집게 열림. A1~A4·B1은 완료·점유 이벤트를 확인했고 B2~B4는 사용자 실물 확인을 받아 **A/B 8칸 적재 확인 완료**로 기록했다. 근거는 [성공 단계 발췌](evidence/)와 [사용자 확인](evidence/operator_confirmation_B2_B4.json)이다. 발췌 파일은 전체 원시 로그가 아니다.
+- 계산/가짜 장치: 360개 홈 각도×8칸, 회복 경로 선택·J6 유지·CENTER 도착 후 집게 열림, 알 수 없는 자세의 복귀 차단을 확인했다. 이는 실제 모든 홈 각도에서의 간섭 시험을 뜻하지 않는다.
+- 남은 일: 위치·홈 각도 오차의 정량 측정, 회전 중심 보정, 팔레트 재배치 후 정확도 반복 확인, R 재개 동작의 실물 반복 확인, 최신 프로필로 실제 R1·MQTT·로봇을 함께 구동하는 통합 시험. 기존 11월 경로 확인 파일은 유지하고, 오늘 실행/점유 이벤트와 사용자 확인에 근거한 새 경로 확인 파일을 별도로 추가했다. NG는 기존 실행본에 보존돼 있으며 이번 A/B 단독 창에는 추가하지 않았다.
+
+현장 실물 기록은 오늘 작업 스크립트의 결과이며, 공유용 상대 경로·접속 인자 포장 후에는 장비 없는 검사만 재실행했다.
+
+## 장비 없는 검사
+
+```powershell
+py -3.11 -m unittest discover -s robot_teach/cam3_field/field_session_2026_12_01/tests -v
+py -3.11 robot_teach/cam3_field/field_session_2026_12_01/run_cycle.py --help
+```

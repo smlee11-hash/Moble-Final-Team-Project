@@ -161,6 +161,7 @@ class PalletRecord:
             if self.field.pallet_correction is not None:
                 self.mapping = core.RelativePalletMapping(self.field.pallet_correction["plane"])
         self.scene = None
+        self.offset_baseline = None
         self.alignment_config = read_json(folder / 'r4_wafer_alignment.json', {})
         self.notch_history = []
         self.camera_axes = None
@@ -198,6 +199,10 @@ class PalletRecord:
                 self.scene.pallet_offsets = self.mapping.offsets(
                     base, self.scene.pallet_motion.points(base),
                     (frame.shape[1], frame.shape[0])).tolist()
+                if self.offset_baseline is not None:
+                    import numpy as np
+                    self.scene.pallet_offsets = (np.asarray(self.scene.pallet_offsets)
+                                                 - self.offset_baseline).tolist()
             except ValueError as exc:
                 self.scene.diagnostic += " | " + str(exc)
         if self.field is not None and self.field.pallet_correction is not None and self.scene.pallet_offsets is None:
@@ -440,6 +445,8 @@ def paint(cv2, frame, records, selected, message, order="AB", alignment_marks=()
     colors = {core.EMPTY: (50, 240, 50), core.OCCUPIED: (0, 180, 255), core.UNKNOWN: (150, 150, 150)}
     lines = [message, "SETUP %s | TAB select | A ROI | E empty | R reload" % selected,
              "1-4 occupied | G arm | N next | Q stop"]
+    if order=='R1':
+        lines=[message,'G arm | C CENTER + OPEN | R rearm R1 | Q stop']
     for name, record in records.items():
         vision, scene = record.vision, record.scene
         box = vision.regions.get("A")
@@ -515,6 +522,16 @@ def load_records(args):
         if (folder/config['pallets']['A'][key]).resolve()==(folder/config['pallets']['B'][key]).resolve():
             raise ValueError('A and B must use separate '+key+' files.')
     records = {name:PalletRecord(name,spec,folder,cv2,args,frame_size) for name,spec in config["pallets"].items()}
+    if 'palletOffsetBaseline' in config:
+        import numpy as np
+        baseline = config['palletOffsetBaseline']
+        if set(baseline) != {'A','B'}:
+            raise ValueError('Saved teaching baseline requires both A and B')
+        for name,record in records.items():
+            value=np.asarray(baseline[name],dtype=float)
+            if value.shape!=(4,2) or not np.isfinite(value).all():
+                raise ValueError('Invalid saved teaching offset baseline')
+            record.offset_baseline=value
     inherit_pickup(records)
     return folder, frame_size, records
 
@@ -544,6 +561,7 @@ def camera_window(args):
              else "CAM3 PALLETS A+B | TAB setup | G arm | N next | Q stop")
     camera = cv2.VideoCapture(args.camera, getattr(cv2,"CAP_"+args.backend))
     heartbeat_relay=CameraHeartbeatRelay(lambda:(line.link,) if line else (session.link,ng.link))
+    camera_feed=None
     try:
         camera.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*"MJPG"))
         camera.set(cv2.CAP_PROP_FRAME_WIDTH,frame_size[0]);camera.set(cv2.CAP_PROP_FRAME_HEIGHT,frame_size[1])
@@ -553,6 +571,8 @@ def camera_window(args):
             raise RuntimeError("Saved USB camera focus could not be restored.")
         for record in records.values():record.vision.focus=camera.get(cv2.CAP_PROP_FOCUS)
         if r1_mode:
+            from r4_camera_feed import LatestCameraFrames
+            camera_feed=LatestCameraFrames(camera,heartbeat_relay.frame_received)
             from r1_session import R1Session
             from r4_slot_recovery import PocketEmptyCheck, RecoveryStore
             from robot_teach.cam3_field.r1_link import Broker, DiscReader
@@ -624,12 +644,17 @@ def camera_window(args):
         if not r1_mode:
             cv2.setMouseCallback(title,mode_click)
         while True:
-            ok,frame=camera.read()
+            if camera_feed is not None:
+                ok,frame,captured=camera_feed.read()
+            else:
+                ok,frame=camera.read()
+                captured=time.monotonic()
             if not ok or frame is None:raise RuntimeError("USB camera frame unavailable.")
             if (frame.shape[1],frame.shape[0])!=frame_size:raise RuntimeError("Camera resolution changed.")
-            heartbeat_relay.frame_received()
+            if camera_feed is None:heartbeat_relay.frame_received()
             now=time.monotonic()
-            for record in records.values():record.observe(frame,now)
+            if line is None or line.needs_vision():
+                for record in records.values():record.observe(frame,captured)
             if line:
                 line.tick(frame, now)
                 if line.job and line.job.slot:
@@ -644,6 +669,11 @@ def camera_window(args):
                         line.arm()
                     except (OSError, ValueError, RuntimeError) as exc:
                         line.message = str(exc)
+                if code in (ord('c'),ord('C'),ord('r'),ord('R')):
+                    try:
+                        if code in (ord('c'),ord('C')):line.request_center()
+                        else:line.resume()
+                    except (OSError,ValueError,RuntimeError) as exc:line.message=str(exc)
                 continue
             if reset_active:
                 ng.tick(records['A'].scene)
@@ -712,6 +742,7 @@ def camera_window(args):
                 session.message=str(exc);print('SETUP:',exc,flush=True)
     finally:
         heartbeat_relay.close()
+        if camera_feed is not None:camera_feed.close()
         try:
             if line:
                 line.close()

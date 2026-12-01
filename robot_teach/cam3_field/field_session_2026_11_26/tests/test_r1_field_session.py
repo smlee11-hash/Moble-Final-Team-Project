@@ -44,6 +44,9 @@ class Link:
     def stop(self):
         self.stopped = True
 
+    def close(self):
+        self.stop()
+
 
 @pytest.fixture
 def station(monkeypatch):
@@ -140,22 +143,83 @@ def test_ng_uses_taught_route_and_waits_for_confirmed_center(station):
     assert messages(session, "reject") == ["ACK", "RELEASED", "CLEAR_AUX", "DONE"]
 
 
-def test_ng_holds_after_five_seconds_without_fresh_empty_pickup(station):
+def test_ng_transfers_while_pickup_is_occluded_without_false_empty_or_done(station):
     session, arrival_id = station
     command(session, 0.5, {"cmd": "PICK_NG", "cmdId": "blocked", "arrivalId": arrival_id})
     assert messages(session, "blocked") == ["ACK"]
 
     event(session, 8.0, "AT_PICK_ABOVE")
+    assert not session.records['A'].scene.pick_cleared
+    assert session.link.sent[-1]=={'action':'ng_place'}
     session.tick(None, 12.99)
     assert not session.link.stopped
     assert messages(session, "blocked") == ["ACK"]
-    assert all(cmd["action"] != "ng_place" for cmd in session.link.sent)
-
     session.tick(None, 13.01)
-    assert session.link.stopped
-    assert session.message.startswith("R1 HOLD:")
-    assert messages(session, "blocked") == ["ACK", "ERR"]
-    assert all(cmd["action"] != "ng_place" for cmd in session.link.sent)
+    assert not session.link.stopped
+    assert messages(session,'blocked')==['ACK']
+    assert len([c for c in session.link.sent if c['action']=='ng_place'])==1
+    assert not any(b.get('type')=='STATION_EMPTY' for _,b in session.broker.messages)
+    event(session,14.,'NG_RELEASED')
+    assert messages(session,'blocked')==['ACK','RELEASED']
+    event(session,18.,'AT_CENTER')
+    assert messages(session,'blocked')==['ACK','RELEASED','CLEAR_AUX','DONE']
+
+
+def test_latest_teaching_is_the_default_and_paths_are_logged(capsys):
+    args=r1_trial.parser().parse_args(['--field-session'])
+    r1_trial.field_session_checks(args)
+    _,_,records=load_records(args)
+    output=capsys.readouterr().out
+    assert '12-01-12' in output and 'R1_TEACHING: A' in output and 'R1_TEACHING: B' in output
+    assert args.camera==0
+    for dock,record in records.items():
+        assert '12-01-12' in str(record.profile_path)
+        assert record.field.pick_joints==[115.83,-3.33,-105.55,20.21,2.37,65.91]
+        assert record.field.above==[115.66,-2.9,-64.51,-22.06,2.1,64.68]
+        assert record.field.pallet_limit==30
+        assert record.field.certified(record.checks)
+        assert record.offset_baseline.shape==(4,2)
+        changed=dict(record.field.data,pickJoints=[0]*6)
+        assert not core.Field(changed).certified(record.checks)
+
+
+def test_center_recovery_keeps_reservation_and_never_reports_transfer_done(station,tmp_path):
+    session,_=station
+    store=RecoveryStore(tmp_path/'pending.json')
+    pending=PendingSlot('old-failed','A2')
+    store.save(pending);session.recovery_store=store;session.set_recovery(pending)
+    session.request_center()
+    assert session.link.sent[-1]=={'action':'center'}
+    assert not session.snapshot(.5)['ready']
+    event(session,.6,'CENTER_RECOVERED')
+    assert not session.maintenance
+    assert store.load()==pending
+    assert not messages(session,'old-failed')
+
+
+def test_rearm_preserves_duplicate_reply_and_failed_request(station,tmp_path):
+    session,_=station
+    session.reply('completed','DONE')
+    store=RecoveryStore(tmp_path/'pending.json')
+    pending=PendingSlot('failed','B3');store.save(pending)
+    session.recovery_store=store;session.set_recovery(pending)
+    old=session.link
+    session.faulted=True
+    session.resume()
+    assert old.stopped and session.link is not old
+    assert session.replies['completed']['status']=='DONE'
+    assert session.recovery==pending and store.load()==pending
+    assert not any(c['action'] in ('pick','ng_pick') for c in session.link.sent)
+    command(session,1.,{'cmdId':'completed','cmd':'PICK_OK','slot':'A1'})
+    assert messages(session,'completed')[-1]=='DONE'
+    assert not any(c['action']=='pick' for c in session.link.sent)
+
+
+def test_local_keys_cannot_interrupt_an_active_r1_transfer(station):
+    session,arrival=station
+    command(session,.5,{'cmd':'PICK_NG','cmdId':'busy','arrivalId':arrival})
+    with pytest.raises(ValueError,match='active transfer'):session.request_center()
+    with pytest.raises(ValueError,match='active transfer'):session.resume()
 
 
 def test_r1_alignment_marks_keep_hole_centers_and_raw_frame_visible(tmp_path):
