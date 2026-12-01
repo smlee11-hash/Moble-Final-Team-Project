@@ -11,7 +11,7 @@ from robot_teach.cam3_field import r1_trial
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
 import r4_auto_cycle_pallet as core
-from r4_pallets_ab import load_records, read_json
+from r4_pallets_ab import load_alignment_marks, load_records, paint, read_json
 from r1_session import R1Session
 
 
@@ -99,13 +99,19 @@ def test_exact_pocket_final_offset_wrist_and_fresh_result(station, slot):
     assert picks[0]["plannedOffset"] == [21, -16]
     assert picks[0]["waferAlignment"]["notchAngleDeg"] == 20
     dock = session.records[slot[0]]
-    dock.scene.pick_cleared = True
+    assert not dock.scene.pick_cleared  # The raised gripper occludes the pickup station.
     event(session, 10.0, "AT_PICK_ABOVE")
     assert not any(cmd["action"] == "place" for cmd in session.link.sent)
     assert not dock.vision.history
-    session.tick(None, 10.1)
-    assert session.link.sent[-1] == {"action": "place", "slot": slot[1], "offset": [21, -16]}
     states = list(dock.scene.slot_states)
+    states[int(slot[1])-1] = core.UNKNOWN
+    dock.scene.slot_states = tuple(states)
+    session.tick(None, 10.1)
+    assert not any(cmd["action"] == "place" for cmd in session.link.sent)
+    states[int(slot[1])-1] = core.EMPTY
+    dock.scene.slot_states = tuple(states)
+    session.tick(None, 10.2)
+    assert session.link.sent[-1] == {"action": "place", "slot": slot[1], "offset": [21, -16]}
     states[int(slot[1])-1] = core.OCCUPIED
     dock.scene.slot_states = tuple(states)
     session.broker.commands.put((1, {"cmd": "STATE?", "cmdId": "question"}))
@@ -133,26 +139,40 @@ def test_ng_uses_taught_route_and_waits_for_confirmed_center(station):
     assert messages(session, "reject") == ["ACK", "RELEASED", "CLEAR_AUX", "DONE"]
 
 
-@pytest.mark.parametrize(("move", "placement"), [
-    ({"cmd": "PICK_OK", "slot": "A1", "targetAngleDeg": 0}, "place"),
-    ({"cmd": "PICK_NG"}, "ng_place"),
-])
-def test_r1_holds_after_five_seconds_without_fresh_empty_pickup(station, move, placement):
+def test_ng_holds_after_five_seconds_without_fresh_empty_pickup(station):
     session, arrival_id = station
-    command(session, 0.5, dict(move, cmdId="blocked", arrivalId=arrival_id))
+    command(session, 0.5, {"cmd": "PICK_NG", "cmdId": "blocked", "arrivalId": arrival_id})
     assert messages(session, "blocked") == ["ACK"]
 
     event(session, 8.0, "AT_PICK_ABOVE")
     session.tick(None, 12.99)
     assert not session.link.stopped
     assert messages(session, "blocked") == ["ACK"]
-    assert all(cmd["action"] != placement for cmd in session.link.sent)
+    assert all(cmd["action"] != "ng_place" for cmd in session.link.sent)
 
     session.tick(None, 13.01)
     assert session.link.stopped
     assert session.message.startswith("R1 HOLD:")
     assert messages(session, "blocked") == ["ACK", "ERR"]
-    assert all(cmd["action"] != placement for cmd in session.link.sent)
+    assert all(cmd["action"] != "ng_place" for cmd in session.link.sent)
+
+
+def test_r1_alignment_marks_keep_hole_centers_and_raw_frame_visible(tmp_path):
+    import cv2
+    import numpy as np
+
+    args = r1_trial.parser().parse_args(["--field-session"])
+    r1_trial.field_session_checks(args)
+    _, (width, height), records = load_records(args)
+    points = load_alignment_marks(tmp_path, (width, height))
+    assert points == [[992, 828], [1075, 835]]
+    raw = np.zeros((height, width, 3), dtype=np.uint8)
+    marked = paint(cv2, raw, records, "A", "Ready", "R1", points)
+    assert not raw.any()
+    for x, y in points:
+        x, y = round(x / 2), round(y / 2)
+        assert tuple(marked[y, x]) == (0, 0, 0)
+        assert tuple(marked[y, x+8]) == (0, 225, 255)
 
 
 def test_guard_rejects_stale_arrival_large_offset_or_occupied_slot(station):
