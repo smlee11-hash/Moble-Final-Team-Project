@@ -3,11 +3,24 @@
 #include <ArduinoJson.h>
 #include <string.h>
 
+// Command literals stay in flash on UNO to leave RAM for the expanded STATE.
+#ifdef __AVR__
+#define COMMAND_EQUALS(value, text) (strcmp_P(value, PSTR(text)) == 0)
+#else
+#define COMMAND_EQUALS(value, text) (strcmp(value, text) == 0)
+#endif
+
 constexpr byte MAIN_PULSE_PIN = 2;
 constexpr byte MAIN_DIR_PIN = 3;
 constexpr byte EXIT_IR_PIN = 4;
 constexpr byte AUX_IA_PIN = 5;
 constexpr byte AUX_IB_PIN = 6;
+constexpr byte AUX_LOAD_IR_PIN = 10;
+constexpr byte NG_EXIT_IR_PIN = 12;
+// D10 retains HIGH detection. D12 empty HIGH was clarified by the operator
+// on 2026-12-01; use LOW detection and verify it with STATE on the real board.
+constexpr byte AUX_LOAD_DETECTED_LEVEL = HIGH;
+constexpr byte NG_EXIT_DETECTED_LEVEL = LOW;
 constexpr byte ACT_IN1_PIN = 9;
 constexpr byte ACT_IN2_PIN = 11;
 constexpr unsigned long SENSOR_FILTER_MS = 5;
@@ -31,6 +44,14 @@ bool discardLine = false;
 bool rawExitBlocked = false;
 bool exitBlocked = false;
 unsigned long exitChangedAt = 0;
+bool rawAuxLoadOccupied = false;
+bool auxLoadOccupied = false;
+unsigned long auxLoadChangedAt = 0;
+bool rawNgExitBlocked = false;
+bool ngExitBlocked = false;
+unsigned long ngExitChangedAt = 0;
+bool ngExitPassageStarted = false;
+unsigned long ngExitCount = 0;
 char appliedLot[MAX_LOT_BYTES + 1] = {};
 long appliedRecipeId = 0;
 long appliedRecipeVersion = 0;
@@ -94,15 +115,50 @@ void stopPusher() {
   digitalWrite(ACT_IN2_PIN, LOW);
 }
 
-void checkExitSensor() {
-  const bool sample = digitalRead(EXIT_IR_PIN) == LOW;
+bool auxPulseOutput() {
+  // Driver input output state; this does not prove physical belt movement.
+  return digitalRead(AUX_IA_PIN) == HIGH || digitalRead(AUX_IB_PIN) == HIGH;
+}
+
+void startAux() {
+  digitalWrite(AUX_IB_PIN, LOW);
+  digitalWrite(AUX_IA_PIN, HIGH);
+}
+
+void stopAux() {
+  digitalWrite(AUX_IA_PIN, LOW);
+  digitalWrite(AUX_IB_PIN, LOW);
+}
+
+void updateIrSensor(byte pin, byte detectedLevel, bool& raw, bool& stable,
+                    unsigned long& changedAt) {
+  const bool sample = digitalRead(pin) == detectedLevel;
   const unsigned long now = millis();
-  if (sample != rawExitBlocked) {
-    rawExitBlocked = sample;
-    exitChangedAt = now;
+  if (sample != raw) {
+    raw = sample;
+    changedAt = now;
   }
-  if (now - exitChangedAt >= SENSOR_FILTER_MS) {
-    exitBlocked = rawExitBlocked;
+  if (now - changedAt >= SENSOR_FILTER_MS) stable = raw;
+}
+
+void checkExitSensor() {
+  updateIrSensor(EXIT_IR_PIN, LOW, rawExitBlocked, exitBlocked, exitChangedAt);
+}
+
+void checkSensors() {
+  checkExitSensor();
+  updateIrSensor(AUX_LOAD_IR_PIN, AUX_LOAD_DETECTED_LEVEL,
+                 rawAuxLoadOccupied, auxLoadOccupied, auxLoadChangedAt);
+  const bool wasNgExitBlocked = ngExitBlocked;
+  updateIrSensor(NG_EXIT_IR_PIN, NG_EXIT_DETECTED_LEVEL,
+                 rawNgExitBlocked, ngExitBlocked, ngExitChangedAt);
+  if (ngExitBlocked != wasNgExitBlocked) {
+    if (ngExitBlocked) {
+      ngExitPassageStarted = true;
+    } else if (ngExitPassageStarted) {
+      ngExitPassageStarted = false;
+      ++ngExitCount;
+    }
   }
 }
 
@@ -117,7 +173,7 @@ void checkFeed();
 struct SerialReplyWriter {
   size_t write(uint8_t value) {
     while (Serial.availableForWrite() == 0) {
-      checkExitSensor();
+      checkSensors();
       checkFeed();
     }
     return Serial.write(value);
@@ -264,7 +320,7 @@ void handleFeed(const char* id) {
 
 const char* checkClearFeedFault() {
   if (feedRunning()) return "FEED_ACTIVE";
-  if (mainPulseOutput() || digitalRead(AUX_IA_PIN) == HIGH || digitalRead(AUX_IB_PIN) == HIGH)
+  if (mainPulseOutput() || auxPulseOutput())
     return "BELT_RUNNING";
   if (digitalRead(ACT_IN1_PIN) == HIGH || digitalRead(ACT_IN2_PIN) == HIGH) return "PUSHER_OUTPUT_ON";
   if (exitBlocked || rawExitBlocked || digitalRead(EXIT_IR_PIN) == LOW) return "EXIT_BLOCKED";
@@ -303,18 +359,21 @@ void handleBelt(const char* id, bool mainBelt, bool run) {
     stopMain();
     cancelFeed();
   } else if (!mainBelt) {
-    digitalWrite(AUX_IA_PIN, LOW);
-    digitalWrite(AUX_IB_PIN, LOW);
+    // Apply stop before sending an ACK, including with a full TX buffer.
+    if (!run) stopAux();
   }
 
   replyAck(id);
-  if (run) startMain();
+  if (run) {
+    if (mainBelt) startMain();
+    else startAux();
+  }
 
   StaticJsonDocument<JSON_OBJECT_SIZE(4)> reply;
   reply["cmdId"] = id;
   reply["status"] = "DONE";
   reply["belt"] = mainBelt ? "MAIN" : "AUX";
-  reply["pulseOutput"] = mainBelt && mainPulseOutput();
+  reply["pulseOutput"] = mainBelt ? mainPulseOutput() : auxPulseOutput();
   writeReply(reply);
 }
 
@@ -349,7 +408,7 @@ void addRecipe(JsonDocument& reply) {
 }
 
 void handleRecipe(const char* id, const JsonDocument& request) {
-  if (mainPulseOutput() || feedRunning()) {
+  if (mainPulseOutput() || auxPulseOutput() || feedRunning()) {
     replyError(id, "BELT_RUNNING");
     return;
   }
@@ -382,17 +441,19 @@ void handleRecipe(const char* id, const JsonDocument& request) {
   reply["cmdId"] = id;
   reply["status"] = "DONE";
   addRecipe(reply);
-  reply["mainPulseOutput"] = false;
-  reply["auxPulseOutput"] = false;
+  reply["mainPulseOutput"] = mainPulseOutput();
+  reply["auxPulseOutput"] = auxPulseOutput();
   writeReply(reply);
 }
 
-void handleRequest() {
+// STATE is serialized only after this parser has returned, so its JSON pool
+// does not share the UNO stack with the request document.
+bool handleRequestOrReadState(const char*& stateId, const char*& stateTarget) {
   StaticJsonDocument<JSON_OBJECT_SIZE(8) + JSON_OBJECT_SIZE(2)> request;
   if (deserializeJson(request, inputLine, inputLength, DeserializationOption::NestingLimit(3)) ||
       !request.is<JsonObject>()) {
     replyError(nullptr, "INVALID_JSON");
-    return;
+    return false;
   }
 
   const JsonString requestId = request["cmdId"].as<JsonString>();
@@ -400,57 +461,68 @@ void handleRequest() {
   const JsonString commandValue = request["cmd"].as<JsonString>();
   if (!validText(requestId, MAX_ID_BYTES) || !validText(commandValue, 16)) {
     replyError(validText(requestId, MAX_ID_BYTES) ? id : nullptr, "INVALID_REQUEST");
-    return;
+    return false;
   }
   const char* command = commandValue.c_str();
-  const bool run = strcmp(command, "MAIN_RUN") == 0;
-  const bool auxStop = strcmp(command, "AUX_STOP") == 0;
-  if (run || auxStop || strcmp(command, "MAIN_STOP") == 0) {
+  const bool mainRun = COMMAND_EQUALS(command, "MAIN_RUN");
+  const bool auxRun = COMMAND_EQUALS(command, "AUX_RUN");
+  const bool auxStop = COMMAND_EQUALS(command, "AUX_STOP");
+  if (mainRun || auxRun || auxStop || COMMAND_EQUALS(command, "MAIN_STOP")) {
     if (request.size() != 2) {
       replyError(id, "INVALID_REQUEST");
     } else {
-      handleBelt(id, !auxStop, run);
+      handleBelt(id, !(auxRun || auxStop), mainRun || auxRun);
     }
-    return;
+    return false;
   }
-  if (strcmp(command, "FEED") == 0) {
+  if (COMMAND_EQUALS(command, "FEED")) {
     if (request.size() == 2) {
       handleFeed(id);
     } else {
       replyError(id, "INVALID_REQUEST");
     }
-    return;
+    return false;
   }
-  if (strcmp(command, "CLEAR_FEED_FAULT") == 0) {
+  if (COMMAND_EQUALS(command, "CLEAR_FEED_FAULT")) {
     if (request.size() == 2) {
       handleClearFeedFault(id);
     } else {
       replyError(id, "INVALID_REQUEST");
     }
-    return;
+    return false;
   }
-  if (strcmp(command, "APPLY_RECIPE") == 0) {
+  if (COMMAND_EQUALS(command, "APPLY_RECIPE")) {
     handleRecipe(id, request);
-    return;
+    return false;
   }
-  if (strcmp(command, "STATE?") != 0) {
+  if (!COMMAND_EQUALS(command, "STATE?")) {
     replyError(id, "UNSUPPORTED_COMMAND");
-    return;
+    return false;
   }
 
   const JsonString targetId = request["targetCmdId"].as<JsonString>();
   const char* target = targetId.c_str();
   if (request.containsKey("targetCmdId") && !validText(targetId, MAX_ID_BYTES)) {
     replyError(id, "INVALID_REQUEST");
-    return;
+    return false;
   }
 
-  StaticJsonDocument<JSON_OBJECT_SIZE(16)> reply;
+  // Zero-copy parsing leaves both strings in inputLine, valid until next RX.
+  stateId = id;
+  stateTarget = target;
+  return true;
+}
+
+void replyState(const char* id, const char* target) {
+  StaticJsonDocument<JSON_OBJECT_SIZE(19)> reply;
   reply["cmdId"] = id;
   reply["type"] = "STATE";
   reply["exitBlocked"] = exitBlocked;
   reply["mainPulseOutput"] = mainPulseOutput();
-  reply["auxPulseOutput"] = false;
+  reply["auxPulseOutput"] = auxPulseOutput();
+  reply["auxLoadOccupied"] = auxLoadOccupied;
+  reply["ngExitCount"] = ngExitCount;
+  reply["ngExitBlocked"] = ngExitBlocked;
   reply["pusherOutput"] = pusherOutput();
   reply["returnState"] = returnEstimated ? "ESTIMATED" : "UNKNOWN";
   reply["activeCmdId"] = feedRunning() ? static_cast<const char*>(feedId) : nullptr;
@@ -469,6 +541,12 @@ void handleRequest() {
     }
   }
   writeReply(reply);
+}
+
+void handleRequest() {
+  const char* id = nullptr;
+  const char* target = nullptr;
+  if (handleRequestOrReadState(id, target)) replyState(id, target);
 }
 
 void setup() {
@@ -492,11 +570,20 @@ void setup() {
   pinMode(EXIT_IR_PIN, INPUT_PULLUP);
   rawExitBlocked = exitBlocked = digitalRead(EXIT_IR_PIN) == LOW;
   exitChangedAt = millis();
+  pinMode(AUX_LOAD_IR_PIN, INPUT_PULLUP);
+  rawAuxLoadOccupied = auxLoadOccupied = digitalRead(AUX_LOAD_IR_PIN) == AUX_LOAD_DETECTED_LEVEL;
+  auxLoadChangedAt = millis();
+  pinMode(NG_EXIT_IR_PIN, INPUT_PULLUP);
+  rawNgExitBlocked = ngExitBlocked = digitalRead(NG_EXIT_IR_PIN) == NG_EXIT_DETECTED_LEVEL;
+  ngExitChangedAt = millis();
+  // An object already blocking the exit at boot is not a new complete passage.
+  ngExitPassageStarted = false;
+  ngExitCount = 0;
   Serial.begin(115200);
 }
 
 void loop() {
-  checkExitSensor();
+  checkSensors();
   checkFeed();
   if (feedResultPending) {
     feedResultPending = false;

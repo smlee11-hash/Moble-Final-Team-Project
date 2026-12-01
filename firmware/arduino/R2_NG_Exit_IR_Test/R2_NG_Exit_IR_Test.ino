@@ -1,5 +1,7 @@
+#include <Arduino.h>
+
 const byte SENSOR_PIN = 12;
-const byte DETECTED_LEVEL = HIGH;
+const byte DETECTED_LEVEL = LOW;
 const unsigned long FILTER_MS = 5;
 
 byte lastRawLevel = LOW;
