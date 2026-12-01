@@ -49,18 +49,25 @@ public sealed class DiscRemovals
     public bool IsRemoved(string key) => _removed.Contains(key);
     public bool IsBusy(string key) => _busy.Contains(key);
 
-    /// <summary>보낸 DISC_REMOVED를 지켜봄: 끝날 때까지 보내는 중, DONE이면 제거 확인됨으로 기억 (거부·응답 없음이면 다시 보낼 수 있음).</summary>
+    /// <summary>
+    /// 보낸 DISC_REMOVED를 지켜봄: 끝날 때까지 보내는 중, DONE이면 제거 확인됨으로 기억 (거부·응답 없음이면 다시 보낼 수 있음).
+    /// 응답 없음·결과 미확인으로 먼저 끝난 뒤 같은 번호의 DONE이 늦게 와도(늦은 ACK·결과 조회 답) 제거 확인됨으로 잠근다 (#101 Codex 점검).
+    /// </summary>
     public void Track(string key, SentCommand sent)
     {
         _busy.Add(key);
-        var handled = false;
+        var released = false;
         sent.PropertyChanged += (_, e) =>
         {
-            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !sent.IsFinal) return;
-            handled = true;
-            _busy.Remove(key);
-            if (sent.Done) _removed.Add(key);
-            Changed?.Invoke();
+            if (e.PropertyName is not (nameof(SentCommand.IsFinal) or nameof(SentCommand.Done))) return;
+            var changed = false;
+            if (!released && sent.IsFinal)
+            {
+                released = true;
+                changed |= _busy.Remove(key);
+            }
+            if (sent.Done) changed |= _removed.Add(key);
+            if (changed) Changed?.Invoke();
         };
         Changed?.Invoke();
     }

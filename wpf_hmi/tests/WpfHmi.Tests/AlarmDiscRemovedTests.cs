@@ -1,3 +1,4 @@
+using WpfHmi.Core.Store;
 using WpfHmi.App.ViewModels;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Sources;
@@ -175,6 +176,65 @@ public class AlarmDiscRemovedTests
         rig.Source.Push(new AckMessage(new CommandAck(remove.CmdId, AckStatus.Done)));
         Assert.True(card.DiscRemovedDone);
         Assert.False(card.DiscRemovedCommand.CanExecute(null));
+    }
+
+    /// <summary>ACK 대기 시간을 짧게 둔 화면 묶음 (응답 없음 → 늦은 DONE 재현용).</summary>
+    private static (StubSource Src, WpfHmi.Core.Store.LineStore Store, WpfHmi.Core.Store.CommandService Cmds, AlarmViewModel Page) ShortAck()
+    {
+        var src = new StubSource();
+        var ui = new ImmediateDispatcher();
+        var store = new WpfHmi.Core.Store.LineStore(src, ui);
+        src.R1Link();
+        var cmds = new WpfHmi.Core.Store.CommandService(src, store, ui, Microsoft.Extensions.Options.Options.Create(
+            new WpfHmi.Core.Options.LineOptions { AckTimeoutSec = 0.1, DoneTimeoutSec = new() { ["Default"] = 60 }, Operator = "테스트" }));
+        var page = new AlarmViewModel(store, cmds, new FakeDialog(true), new ListMes(), ui);
+        return (src, store, cmds, page);
+    }
+
+    private static async Task Until(Func<bool> cond, double sec = 5)
+    {
+        var end = DateTime.UtcNow.AddSeconds(sec);
+        while (!cond() && DateTime.UtcNow < end) await Task.Delay(20);
+        Assert.True(cond(), "시간 안에 조건이 되지 않음");
+    }
+
+    [Fact]
+    public async Task 응답_없음_뒤에_같은_번호의_DONE이_늦게_와도_잠긴다()
+    {
+        // #101 Codex 점검: ACK 대기 초과로 "응답 없음"이 먼저 끝나면 늦은 DONE이 결과 줄만 바꾸고 버튼은 다시 눌렸음
+        var (src, _, cmds, page) = ShortAck();
+        src.Push(WpfHmi.Core.Sources.Mqtt.LineMapper.Map("line/alarm", System.Text.Encoding.UTF8.GetBytes(Field1201.R4PickFailed02))!);
+        var card = Assert.Single(page.Cards);
+        card.DiscRemovedCommand.Execute(null);
+        var remove = src.Sent.Single(c => c.Cmd == Cmds.DiscRemoved);
+        await Until(() => card.Result!.Status == "응답 없음");
+        Assert.True(card.DiscRemovedCommand.CanExecute(null));          // 응답 없음이면 다시 보낼 수 있음 (기존 그대로)
+
+        src.Push(new AckMessage(new CommandAck(remove.CmdId, AckStatus.Done)));   // 늦은 DONE
+        Assert.True(card.Result!.Done);
+        Assert.True(card.DiscRemovedDone);
+        Assert.False(card.DiscRemovedCommand.CanExecute(null));
+        Assert.True(cmds.DiscRemovals.IsRemoved(WpfHmi.Core.Store.DiscRemovals.Key(Field1201.Cycle02, "-")));
+    }
+
+    [Fact]
+    public async Task 결과_조회_답으로_늦게_DONE을_받아도_맵_탭까지_잠긴다()
+    {
+        var (src, _, cmds, page) = ShortAck();
+        var wafer = new WaferViewModel(new ListMes(ListMes.Disc(2, onLine: true, cycleId: Field1201.Cycle02)), cmds, new FakeDialog(true), new ImmediateDispatcher());
+        wafer.IsSelected = true;
+        await wafer.ReloadAsync();
+        wafer.Selected = wafer.Rows.Single();
+        wafer.DiscRemovedCommand.Execute(null);
+        var remove = src.Sent.Single(c => c.Cmd == Cmds.DiscRemoved);
+        await Until(() => wafer.LastCommand!.Status == "응답 없음");
+        Assert.True(wafer.DiscRemovedCommand.CanExecute(null));
+
+        src.Push(new ResultMessage(new CommandResult(remove.CmdId, true, AckStatus.Done)));   // 조회 답 DONE
+        Assert.True(wafer.SelectedRemoved);
+        Assert.False(wafer.DiscRemovedCommand.CanExecute(null));
+        src.Push(WpfHmi.Core.Sources.Mqtt.LineMapper.Map("line/alarm", System.Text.Encoding.UTF8.GetBytes(Field1201.R4PickFailed02))!);
+        Assert.True(Assert.Single(page.Cards).DiscRemovedDone);           // 같은 cycleId 알람 카드도 잠김
     }
 
     [Fact]
