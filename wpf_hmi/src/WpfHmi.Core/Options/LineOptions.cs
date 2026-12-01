@@ -74,4 +74,13 @@ public sealed class LineOptions
     public string[] RobotPoses { get; set; } = [];
 
     public bool IsFake => string.Equals(Mode, "fake", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// W25 (R7-16): WPF를 다시 켰을 때 결과를 못 받은 명령을 조회하는 기간(분). 이보다 오래된 기록은 조회하지 않고 지운다.
+    /// 10분은 R7 임시값 — R1이 결과를 얼마나 기억하는지는 미정 / 담당 R1 확인 (H-009-R7-1 질문 3).
+    /// </summary>
+    public double CommandJournalMaxAgeMin { get; set; } = 10;
+
+    /// <summary>보낸 명령 기록 수 (파일, 넘으면 오래된 것부터 지움).</summary>
+    public int CommandJournalMaxEntries { get; set; } = 50;
 }

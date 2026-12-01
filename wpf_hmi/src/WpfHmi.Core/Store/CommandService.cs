@@ -51,6 +51,9 @@ public sealed partial class SentCommand(string cmdId, string cmd, string label) 
     /// </summary>
     public bool WatchedElsewhere { get; init; }
 
+    /// <summary>W25: 이전 실행(WPF를 다시 켜기 전)에 보낸 명령 — 기록 파일에서 되살려 결과만 조회함. 다시 보내지 않음.</summary>
+    public bool Restored { get; init; }
+
     /// <summary>더 기다리지 않는 상태 (버튼 잠금 해제 기준). 결과 확인 중·결과 미확인도 포함.</summary>
     public bool IsFinal => Done || Failed || Unconfirmed;
 
@@ -85,25 +88,135 @@ public sealed partial class CommandService : ObservableObject
     private readonly string _prefix;
     private int _seq;
     private bool _everConnected;
+    private readonly ICommandJournal _journal;
+    private readonly List<JournalEntry> _journalEntries;
+    private readonly List<SentCommand> _restored = [];
 
+    private readonly Func<DateTimeOffset> _now;
+
+    /// <param name="journal">W25: 보낸 명령 기록 파일 (없으면 기록 안 함).</param>
+    /// <param name="clock">기록의 지금 시각 (시험에서 시간 흐름을 넣으려고). 없으면 DateTimeOffset.Now.</param>
     public CommandService(ILineSource source, LineStore store, IUiDispatcher ui, IOptions<LineOptions> options,
-        ILogger<CommandService>? logger = null)
+        ILogger<CommandService>? logger = null, ICommandJournal? journal = null, Func<DateTimeOffset>? clock = null)
     {
+        _now = clock ?? (() => DateTimeOffset.Now);
         _log = logger ?? NullLogger<CommandService>.Instance;
         _source = source;
         _store = store;
         _ui = ui;
         _options = options.Value;
+        DiscRemovals = new DiscRemovals(store);
         RunId = AppRun.Id;
         _prefix = $"W{DateTime.Now:yyyyMMdd'T'HHmmss}-{RunId}";
         store.AckReceived += OnAck;
         store.ResultReceived += OnResult;
         _everConnected = store.Connection == ConnectionState.Connected;
         store.PropertyChanged += OnStoreChanged;
+
+        _journal = journal ?? new NoCommandJournal();
+        if (_journal is FileCommandJournal file)
+            file.Error += ex => _log.LogWarning(ex, "보낸 명령 기록 파일 읽기·쓰기 실패 {Path}", file.Path);
+        _journalEntries = RestoreFromJournal();
+        if (_everConnected) QueryRestored();   // 이미 연결돼 있으면 바로, 아니면 처음 연결될 때
+    }
+
+    // ===================== W25 (R7-16): 다시 켠 뒤 결과를 못 받은 명령 조회 =====================
+
+    /// <summary>이전 실행에서 되살린 명령 (결과 조회만, 다시 보내지 않음).</summary>
+    public IReadOnlyList<SentCommand> Restored => _restored;
+
+    public const string RestoredPrefix = "이전 실행 · ";
+
+    /// <summary>
+    /// 기록 파일을 읽어 CommandJournalMaxAgeMin 안이고 결과를 못 받은 것만 되살림. 오래된 기록은 버리고 파일을 다시 씀.
+    /// 되살린 명령은 완료 대기 시간이 이미 지난 것으로 보고, 조회는 시작(또는 처음 연결) 때 한 번만.
+    /// </summary>
+    private List<JournalEntry> RestoreFromJournal()
+    {
+        var now = _now();
+        var loaded = _journal.Load();
+        var kept = loaded.Where(e => Fresh(e, now)).ToList();
+        foreach (var e in kept.Where(e => !e.Resolved))
+        {
+            var sent = new SentCommand(e.CmdId, e.Cmd, RestoredPrefix + e.Label) { Restored = true };
+            sent.Status = "결과 미확인 · WPF 다시 켬";
+            sent.TimedOut = true;
+            sent.TimeoutQueried = true;
+            sent.Unconfirmed = true;
+            _pending[e.CmdId] = sent;
+            _restored.Add(sent);
+        }
+        if (kept.Count != loaded.Count) _journal.Save(kept);
+        if (_restored.Count > 0)
+            _log.LogInformation("이전 실행에서 결과를 못 받은 명령 {Count}개 — 연결되면 한 번 조회 ({Ids})", _restored.Count,
+                string.Join(",", _restored.Select(r => $"{r.CmdId} {r.Cmd}")));
+        if (loaded.Count > kept.Count)
+            _log.LogInformation("보낸 명령 기록 {Count}개는 {Min}분이 지나 조회하지 않음", loaded.Count - kept.Count, _options.CommandJournalMaxAgeMin);
+        return kept;
+    }
+
+    /// <summary>기록이 조회 기간(CommandJournalMaxAgeMin) 안인가. 시계가 뒤로 간 1분 넘는 미래 기록도 버림.</summary>
+    private bool Fresh(JournalEntry e, DateTimeOffset now)
+        => now - e.SentAt <= TimeSpan.FromMinutes(_options.CommandJournalMaxAgeMin) && e.SentAt <= now.AddMinutes(1);
+
+    /// <summary>
+    /// 되살린 명령을 한 번씩 조회. 조회하는 순간에 다시 기간을 봄 — 첫 연결을 기다리는 동안 기간이 지난 것은
+    /// 조회하지 않고 결과 미확인으로 끝내고 기록에서 지움 (#101 Codex 점검).
+    /// </summary>
+    private void QueryRestored()
+    {
+        var now = _now();
+        var expired = 0;
+        foreach (var sent in _restored.Where(r => !r.ReconnectQueried && !r.Done && !r.Failed).ToList())
+        {
+            sent.ReconnectQueried = true;
+            var entry = _journalEntries.FirstOrDefault(e => e.CmdId == sent.CmdId);
+            if (entry is null || !Fresh(entry, now))
+            {
+                if (entry is not null) _journalEntries.Remove(entry);
+                _pending.Remove(sent.CmdId);
+                sent.Status = "결과 미확인";
+                sent.Reason = $"WPF 다시 켬 · {_options.CommandJournalMaxAgeMin:0.#}분이 지나 조회하지 않음";
+                expired++;
+                continue;
+            }
+            Query(sent, "WPF 다시 켬");
+        }
+        if (expired == 0) return;
+        _journal.Save(_journalEntries);
+        _log.LogInformation("이전 실행 명령 {Count}개는 연결을 기다리는 동안 {Min}분이 지나 조회하지 않음", expired, _options.CommandJournalMaxAgeMin);
+    }
+
+    /// <summary>이전 실행 명령의 조회 답(완료·거부·기록 없음·응답 없음)을 이벤트 기록에 한 줄.</summary>
+    private void NoteRestored(SentCommand sent)
+    {
+        if (!sent.Restored) return;
+        _store.AddNote("명령", $"{sent.Text} ({sent.CmdId})", sent.Done ? Tone.Ok : Tone.Warn);
+        _log.LogInformation("이전 실행 명령 조회 결과 {CmdId}: {Text}", sent.CmdId, sent.Text);
+    }
+
+    private void JournalAdd(SentCommand sent)
+    {
+        _journalEntries.Add(new JournalEntry(sent.CmdId, sent.Cmd, sent.Label, _now()));
+        var max = Math.Max(1, _options.CommandJournalMaxEntries);
+        if (_journalEntries.Count > max) _journalEntries.RemoveRange(0, _journalEntries.Count - max);
+        _journal.Save(_journalEntries);
+    }
+
+    /// <summary>결과가 정해짐(완료·거부·R1에 기록 없음) → 다시 켜도 조회하지 않게 표시.</summary>
+    private void JournalResolve(string cmdId)
+    {
+        var i = _journalEntries.FindIndex(e => e.CmdId == cmdId);
+        if (i < 0 || _journalEntries[i].Resolved) return;
+        _journalEntries[i] = _journalEntries[i] with { Resolved = true };
+        _journal.Save(_journalEntries);
     }
 
     /// <summary>이번 실행을 구분하는 4자 (같은 초에 WPF가 여러 대 켜져도 번호가 겹치지 않게).</summary>
     public string RunId { get; }
+
+    /// <summary>원판 뺌 진행·결과 (맵 탭·알람 카드가 같이 씀, W18·W24).</summary>
+    public DiscRemovals DiscRemovals { get; }
 
     /// <summary>가장 최근에 보낸 명령 (화면 결과 줄).</summary>
     [ObservableProperty] private SentCommand? _last;
@@ -129,6 +242,7 @@ public sealed partial class CommandService : ObservableObject
             args is null ? "" : string.Join(",", args.Select(a => $"{a.Key}={a.Value}")), user);
         var command = new LineCommand(id, DateTimeOffset.Now, user, cmd, args);
         _lastCommand = (command, sent.Label);
+        JournalAdd(sent);
         _ = _source.SendAsync(command);
         if (!watchedElsewhere) _ = WatchAsync(sent);
         UpdatePause();
@@ -161,11 +275,14 @@ public sealed partial class CommandService : ObservableObject
 
     private void Track(SentCommand sent)
     {
-        // 기억하는 수를 넘으면 더 기다리지 않는 것 중 오래된 것부터 잊는다
-        while (_pending.Count >= MaxTracked)
+        // 기억하는 수를 넘으면 더 기다리지 않는 것 중 오래된 것부터 잊는다.
+        // 이전 실행에서 되살린 명령(W25)은 이 제한에서 빼고 따로 둠 — 최대 기록 수(50)만큼이라, 새 명령 때문에
+        // 재시작 조회의 답을 버리지 않게 (#101 Codex 점검: 50건 조회 중 새 명령 하나에 19건만 반영)
+        while (_pending.Values.Count(s => !s.Restored) >= MaxTracked)
         {
-            var oldest = _pending.Values.Where(s => s.IsFinal).OrderBy(s => s.SentAt).FirstOrDefault()
-                         ?? _pending.Values.OrderBy(s => s.SentAt).First();
+            var mine = _pending.Values.Where(s => !s.Restored).ToList();
+            var oldest = mine.Where(s => s.IsFinal).OrderBy(s => s.SentAt).FirstOrDefault()
+                         ?? mine.OrderBy(s => s.SentAt).First();
             _pending.Remove(oldest.CmdId);
         }
         _pending[sent.CmdId] = sent;
@@ -217,7 +334,8 @@ public sealed partial class CommandService : ObservableObject
         if (e.PropertyName != nameof(LineStore.Connection) || _store.Connection != ConnectionState.Connected) return;
         if (!_everConnected)
         {
-            _everConnected = true;   // 처음 연결은 조회하지 않음
+            _everConnected = true;   // 처음 연결은 이번 실행 명령을 조회하지 않음 (이전 실행 기록만, W25)
+            QueryRestored();
             return;
         }
         var targets = _pending.Values.Where(s => !s.ReconnectQueried && !s.WatchedElsewhere).ToList();
@@ -270,6 +388,9 @@ public sealed partial class CommandService : ObservableObject
 
     private void OnResult(CommandResult r)
     {
+        // 기록 파일: 결과가 정해진 답(완료·거부·R1에 기록 없음)이면 명령 종류·지켜보는 곳과 상관없이 결과 있음 —
+        // 착수(START_LOT)는 StartLotService가 답을 처리해 아래에서 건너뛰므로 여기서 먼저 (#101 Codex 점검)
+        if (!r.Found || r.Status is AckStatus.Done or AckStatus.Err) JournalResolve(r.CmdId);
         // 내 목록에 없는 번호: 다른 WPF가 물은 답일 수 있음 → 무시
         if (!_pending.TryGetValue(r.CmdId, out var sent) || sent.WatchedElsewhere) return;
         sent.Querying = false;
@@ -314,6 +435,7 @@ public sealed partial class CommandService : ObservableObject
         sent.Reason = $"{why} · 지금 라인: {LineNow(sent)}";
         sent.Unconfirmed = true;
         _log.LogWarning("명령 결과 미확인 {CmdId} {Cmd}: {Reason}", sent.CmdId, sent.Cmd, sent.Reason);
+        NoteRestored(sent);
         UpdatePause();
     }
 
@@ -326,6 +448,7 @@ public sealed partial class CommandService : ObservableObject
 
     private void OnAck(CommandAck ack)
     {
+        if (ack.Status is AckStatus.Done or AckStatus.Err) JournalResolve(ack.CmdId);   // 착수 등 다른 곳이 지켜보는 명령도
         if (!_pending.TryGetValue(ack.CmdId, out var sent) || sent.WatchedElsewhere) return;
         switch (ack.Status)
         {
@@ -346,6 +469,7 @@ public sealed partial class CommandService : ObservableObject
                 sent.Done = true;
                 _pending.Remove(ack.CmdId);
                 _log.LogInformation("명령 완료 {CmdId} {Cmd}", sent.CmdId, sent.Cmd);
+                NoteRestored(sent);
                 break;
             case AckStatus.Err:
                 sent.Acked = true;
@@ -356,6 +480,7 @@ public sealed partial class CommandService : ObservableObject
                 sent.Failed = true;
                 _pending.Remove(ack.CmdId);
                 _log.LogWarning("명령 거부 {CmdId} {Cmd}: {Reason}", sent.CmdId, sent.Cmd, sent.Reason);
+                NoteRestored(sent);
                 break;
         }
         UpdatePause();

@@ -76,9 +76,43 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool HasFixSignal => _info.FixSignal is not null;
     public string FixSignalLabel => _info.FixSignal is { } s ? DisplayText.CommandLabel(s) : "";
 
-    /// <summary>원판을 손으로 빼야 하는 알람 (받침 도착 실패·집기 실패·게이트 통과 실패).</summary>
-    public bool HasDiscRemoved => _info.NeedsDiscRemoved && Alarm.Disc is not null && !IsGrouped;
-    public string DiscRemovedLabel => Alarm.Disc is int n ? $"#{n:00} 원판 뺌" : "";
+    /// <summary>
+    /// [원판 뺌] 보임 (W24·R7-15): 원판이 걸린 ■ 알람 한 건 = 원판 번호나 처리 건(cycleId)이 있음.
+    /// 화면설계용 임시 코드(받침 도착 실패 등)만이 아니라 R1 실제 코드(R1_FAULT·R4_PICK_FAILED·R4_UNHEALTHY·COMM_LOST …)도.
+    /// R2 FEED 실패는 [현장 조치 완료]가 원판 제거까지 하므로 뺌. ▲ 경고는 원판 정리 대상이 아님.
+    /// </summary>
+    public bool HasDiscRemoved => !IsGrouped && Alarm.Level == AlarmLevel.Alarm && Alarm.Code != FeedFaultCode
+                                  && (Alarm.Disc is not null || !string.IsNullOrWhiteSpace(Alarm.CycleId));
+    public string DiscRemovedLabel => Alarm.Disc is int n ? $"#{n:00} 원판 뺌" : "원판 뺌";
+
+    // ---------- 원판 뺌 잠금 (W18·R7-14: DONE 뒤 잠금·"제거 확인됨", 맵 탭과 같은 cycleId면 같이 잠금) ----------
+
+    /// <summary>원판 뺌 진행·결과를 맵 탭과 같이 기억하는 곳 (CommandService.DiscRemovals).</summary>
+    public DiscRemovals Removals => _commands.DiscRemovals;
+
+    /// <summary>기억 키: cycleId가 있으면 처리 건(맵 탭과 공유), 없으면 이 알람 번호.</summary>
+    private string RemoveKey => DiscRemovals.Key(Alarm.CycleId, "alarm:" + Alarm.AlarmId);
+
+    /// <summary>이 원판의 원판 뺌이 DONE → 버튼 잠금, 결과 줄 대신 "제거 확인됨" 고정.</summary>
+    public bool DiscRemovedDone => HasDiscRemoved && Removals.IsRemoved(RemoveKey);
+    public const string DiscRemovedDoneText = WaferViewModel.RemovedText;
+
+    private bool CanDiscRemoved() => RemoveEligible && Removals.BlockReason is null;
+    private bool RemoveEligible => HasDiscRemoved && !Removals.IsRemoved(RemoveKey) && !Removals.IsBusy(RemoveKey);
+
+    /// <summary>W23 (R7-17): [원판 뺌]을 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
+    public string DiscRemovedBlockedText => RemoveEligible && Removals.BlockReason is { } r ? WaferViewModel.BlockedPrefix + r : "";
+    public bool HasDiscRemovedBlocked => DiscRemovedBlockedText.Length > 0;
+
+    /// <summary>맵 탭에서 같은 처리 건을 보내거나 끝났을 때 (AlarmViewModel이 부름).</summary>
+    internal void NotifyRemoval()
+    {
+        OnPropertyChanged(nameof(DiscRemovedDone));
+        OnPropertyChanged(nameof(ShowResult));
+        OnPropertyChanged(nameof(DiscRemovedBlockedText));
+        OnPropertyChanged(nameof(HasDiscRemovedBlocked));
+        DiscRemovedCommand.NotifyCanExecuteChanged();
+    }
 
     /// <summary>이 카드에서 마지막으로 보낸 명령 (거부 이유 표시).</summary>
     [ObservableProperty] private SentCommand? _result;
@@ -188,13 +222,19 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         SendAcks(showResult: false);
     }
 
-    [RelayCommand]
+    /// <summary>[원판 뺌]: 확인창(맵 탭과 같은 2항목) → DISC_REMOVED. cycleId가 있으면 cycleId로, 없을 때만 disc (W18).</summary>
+    [RelayCommand(CanExecute = nameof(CanDiscRemoved))]
     private void DiscRemoved()
     {
-        if (Alarm.Disc is not int n) return;
-        if (!_dialog.Confirm("원판 뺌 신호", $"#{n:00} 원판을 손으로 뺐습니까?\n라인 대기열에서 이 원판을 지웁니다."))
-            return;
-        Result = _commands.Send(Cmds.DiscRemoved, new Dictionary<string, string> { ["disc"] = n.ToString() });
+        if (!CanDiscRemoved()) return;
+        var alarm = Alarm;
+        if (DiscRemovals.Args(alarm.CycleId, alarm.Disc) is not { } args) return;
+        var who = alarm.Disc is int n ? $"#{n:00} 원판" : "원판";
+        if (alarm.CycleId is { Length: > 0 } c) who += $" (처리 {WaferViewModel.Short(c)})";
+        if (!_dialog.Confirm("원판 뺌 신호", who + "\n\n" + WaferViewModel.RemoveConfirmText)) return;
+        var key = RemoveKey;
+        Result = _commands.Send(Cmds.DiscRemoved, args);
+        Removals.Track(key, Result);   // Changed → AlarmViewModel → NotifyRemoval
         SendAcks(showResult: false);   // 조치 버튼 = 확인도 같이 기록 (W5)
     }
 
@@ -218,7 +258,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool FieldFixCompleted => FieldFixCompletedIds.Contains(Alarm.AlarmId);
 
     /// <summary>카드 결과 줄: 현장 조치 완료가 끝났으면 고정 문구 대신 이 줄을 보이고 일반 결과 줄은 숨김.</summary>
-    public bool ShowResult => Result is not null && !FieldFixCompleted;
+    public bool ShowResult => Result is not null && !FieldFixCompleted && !DiscRemovedDone;
 
     private bool CanFieldFixDone() => HasFieldFixDone && !_fieldFixBusy && !FieldFixCompleted && !AckPending;
 
@@ -245,11 +285,11 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         if (!CanFieldFixDone()) return;
         if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
         var alarm = Alarm;
-        var removeArgs = alarm.CycleId is { Length: > 0 } c ? new Dictionary<string, string> { ["cycleId"] = c }
-            : alarm.Disc is int n ? new Dictionary<string, string> { ["disc"] = n.ToString() } : null;
+        var removeArgs = DiscRemovals.Args(alarm.CycleId, alarm.Disc);
+        var removeKey = RemoveKey;
         SetFieldFixBusy(true);
         // 확인됨이거나 alarmId가 비면 ALARM_ACK 없이 원판 제거만 (빈 번호로 확인을 보내지 않음, #87 점검)
-        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm.AlarmId, removeArgs); return; }
+        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm.AlarmId, removeArgs, removeKey); return; }
 
         var ack = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = alarm.AlarmId });
         Result = ack;
@@ -259,16 +299,17 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         {
             if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !ack.IsFinal) return;
             handled = true;
-            if (ack.Done) SendRemoval(alarm.AlarmId, removeArgs);
+            if (ack.Done) SendRemoval(alarm.AlarmId, removeArgs, removeKey);
             else SetFieldFixBusy(false);
         };
     }
 
-    private void SendRemoval(string alarmId, Dictionary<string, string>? removeArgs)
+    private void SendRemoval(string alarmId, Dictionary<string, string>? removeArgs, string removeKey)
     {
         if (removeArgs is null) { SetFieldFixBusy(false); return; }   // cycleId·원판 번호 모두 없음 → 알람 확인까지만
         var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
         Result = remove;
+        Removals.Track(removeKey, remove);   // 맵 탭도 같은 처리 건이면 잠금 (W18)
         var handled = false;
         remove.PropertyChanged += (_, e) =>
         {
@@ -296,6 +337,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         OnPropertyChanged(string.Empty);
         AckCommand.NotifyCanExecuteChanged();
         FieldFixDoneCommand.NotifyCanExecuteChanged();
+        DiscRemovedCommand.NotifyCanExecuteChanged();
     }
 }
 
@@ -343,6 +385,8 @@ public sealed partial class AlarmViewModel : PageViewModel
             foreach (var c in Cards) c.AlarmsKnown = _store.AlarmsKnown;
         };
         _mes.Changed += QueueReload;
+        // 원판 뺌 진행·결과가 바뀜 (이 화면 또는 맵 탭) → 카드 잠금·"제거 확인됨" 다시 계산 (W18·W24)
+        _commands.DiscRemovals.Changed += () => _ui.Post(() => { foreach (var c in Cards) c.NotifyRemoval(); });
         SyncCards();
         _clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clock.Tick += (_, _) => Tick(DateTime.Now);

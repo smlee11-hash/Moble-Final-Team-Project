@@ -168,6 +168,9 @@ public class WaferViewModelTests
 
         var onLine = line.Discs.First().No;
         rig.Wafer.Selected = rig.Wafer.Rows.First(r => r.No == onLine);
+        // W23: 가짜 라인이 운전 중이면 벨트·로봇이 돌아 꺼짐 → 작업자가 라인을 멈춘 상황(설비 정지)으로 맞춘 뒤 보냄
+        foreach (var key in new[] { "robot", "mainbelt", "feeder", "auxbelt" })
+            rig.Source.Push(new EquipMessage(new EquipStatus(key, EquipState.Idle, "정지")));
         Assert.True(rig.Wafer.DiscRemovedCommand.CanExecute(null));
         rig.Wafer.DiscRemovedCommand.Execute(null);
         Assert.Equal(1, rig.Dialog.Asked);

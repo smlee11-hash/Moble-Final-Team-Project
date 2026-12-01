@@ -107,6 +107,11 @@ public partial class App : Application
         services.AddSingleton<IUiDispatcher, WpfDispatcher>();
         services.AddSingleton<IDialogService, DialogService>();
         services.AddSingleton<LineStore>();
+        // W25: 보낸 명령 기록 (WPF를 다시 켜도 결과를 못 받은 명령을 한 번 조회). 가짜 라인은 따로 (가짜 라인 번호를 R1에 묻지 않게)
+        var journalDir = string.IsNullOrWhiteSpace(logDir) ? Path.Combine(AppContext.BaseDirectory, "logs") : logDir;
+        var journalFile = string.Equals(builder.Configuration[$"{LineOptions.Section}:Mode"] ?? "fake", "fake", StringComparison.OrdinalIgnoreCase)
+            ? "sent_commands_fake.json" : "sent_commands.json";
+        services.AddSingleton<ICommandJournal>(new FileCommandJournal(Path.Combine(journalDir, journalFile)));
         services.AddSingleton<CommandService>();
         services.AddSingleton<StartLotService>();
         services.AddSingleton<LiveKpiService>();   // ① 운전 화면 수율·처리량·OEE (MES, Mes:KpiPollSec)

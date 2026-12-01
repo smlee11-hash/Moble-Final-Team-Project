@@ -63,6 +63,8 @@ public sealed partial class WaferViewModel : PageViewModel
         _dialog = dialog;
         _ui = ui;
         _mes.Changed += QueueReload;
+        // 다른 화면(알람 카드)에서 같은 처리 건을 보내거나 끝나도 버튼·문구를 다시 계산 (W18·W24)
+        _commands.DiscRemovals.Changed += () => _ui.Post(NotifyRemove);
         WaferCells = DieCell.From(null);
     }
 
@@ -154,6 +156,8 @@ public sealed partial class WaferViewModel : PageViewModel
         if (value is not null) _ = LoadDetailAsync(value.No, value.Id);
         OnPropertyChanged(nameof(SelectedRemoved));
         OnPropertyChanged(nameof(ShowLastCommand));
+        OnPropertyChanged(nameof(RemoveBlockedText));
+        OnPropertyChanged(nameof(HasRemoveBlocked));
     }
 
     /// <summary>② 목록 시각 열 이름 (가짜: 투입 시각, 진짜 MES: 검사 시각).</summary>
@@ -339,18 +343,30 @@ public sealed partial class WaferViewModel : PageViewModel
     public SentCommand? LastCommand => _lastCommand;
     private SentCommand? _lastCommand;
 
-    /// <summary>원판 뺌이 DONE으로 끝난 처리 건(줄 Id). 다시 보내지 않고 "제거 확인됨"을 고정해서 보임.</summary>
-    private readonly HashSet<string> _removedIds = [];
-    private string? _removeBusyId;
+    /// <summary>
+    /// 원판 뺌 진행·결과는 CommandService.DiscRemovals 한 곳 (W18·W24): 같은 cycleId면 알람 카드에서 보낸 것도 여기 잠금에 반영.
+    /// cycleId가 없는 원판은 줄 Id로 이 화면에서만 기억.
+    /// </summary>
+    private DiscRemovals Removals => _commands.DiscRemovals;
+
+    private static string RemoveKey(DiscRow row) => DiscRemovals.Key(row.Record.CycleId, "wafer:" + row.Id);
 
     public const string RemovedText = "제거 확인됨 · 라인 대기열에서 지움";
     public const string RemoveConfirmText = "아래 두 가지를 모두 확인했습니까?\n\n1. 원판을 라인에서 손으로 뺐다\n2. 로봇 그리퍼가 비어 있다\n\n라인 대기열에서 이 원판을 지웁니다.";
 
     /// <summary>고른 원판의 원판 뺌이 끝남 → 버튼 잠금, 결과 줄 대신 "제거 확인됨".</summary>
-    public bool SelectedRemoved => Selected is { } s && _removedIds.Contains(s.Id);
+    public bool SelectedRemoved => Selected is { } s && Removals.IsRemoved(RemoveKey(s));
 
     /// <summary>진행 중(라인에 있음, 아직 끝나지 않은) 원판에서만. 보내는 중·제거 확인됨이면 잠금.</summary>
-    private bool CanRemove() => Selected is { Record.OnLine: true } s && !_removedIds.Contains(s.Id) && _removeBusyId is null;
+    private bool CanRemove() => RemoveEligible && Removals.BlockReason is null;
+
+    /// <summary>진행 중 원판이고 아직 안 보냄(보내는 중·제거 확인됨 아님) — R1 상태로 막는 것(W23)은 빼고.</summary>
+    private bool RemoveEligible => Selected is { Record.OnLine: true } s && !Removals.IsRemoved(RemoveKey(s)) && !Removals.IsBusy(RemoveKey(s));
+
+    /// <summary>W23 (R7-17): 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
+    public string RemoveBlockedText => RemoveEligible && Removals.BlockReason is { } r ? BlockedPrefix + r : "";
+    public bool HasRemoveBlocked => RemoveBlockedText.Length > 0;
+    public const string BlockedPrefix = "지금 누를 수 없음: ";
 
     /// <summary>원판 뺌 신호: 손으로 뺀 원판을 대기열에서 지움 (신호표 4-4-1). 확인 창 2항목. cycleId가 있으면 cycleId로, 없을 때만 disc.</summary>
     [RelayCommand(CanExecute = nameof(CanRemove))]
@@ -361,22 +377,10 @@ public sealed partial class WaferViewModel : PageViewModel
         var rec = row.Record;
         var who = rec.CycleId is { } c ? $"#{rec.No:00} 원판 (처리 {Short(c)})" : $"#{rec.No:00} 원판";
         if (!_dialog.Confirm("원판 뺌 신호", who + "\n\n" + RemoveConfirmText)) return;
-        var args = rec.CycleId is { } cy ? new Dictionary<string, string> { ["cycleId"] = cy }
-            : new Dictionary<string, string> { ["disc"] = rec.No.ToString() };
+        var args = DiscRemovals.Args(rec.CycleId, rec.No)!;
         var sent = _commands.Send(Cmds.DiscRemoved, args);
         _lastCommand = sent;
-        var id = row.Id;
-        _removeBusyId = id;
-        var handled = false;
-        sent.PropertyChanged += (_, e) =>
-        {
-            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !sent.IsFinal) return;
-            handled = true;
-            if (sent.Done) _removedIds.Add(id);
-            _removeBusyId = null;
-            NotifyRemove();
-        };
-        NotifyRemove();
+        Removals.Track(RemoveKey(row), sent);   // Changed → NotifyRemove
     }
 
     private void NotifyRemove()
@@ -384,6 +388,8 @@ public sealed partial class WaferViewModel : PageViewModel
         OnPropertyChanged(nameof(LastCommand));
         OnPropertyChanged(nameof(SelectedRemoved));
         OnPropertyChanged(nameof(ShowLastCommand));
+        OnPropertyChanged(nameof(RemoveBlockedText));
+        OnPropertyChanged(nameof(HasRemoveBlocked));
         DiscRemovedCommand.NotifyCanExecuteChanged();
     }
 

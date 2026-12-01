@@ -124,8 +124,11 @@ public sealed partial class FakeLine
     // ---------- 수동 점검 화면에 쓰는 설비 상태 ----------
     private IEnumerable<EquipStatus> ManualSnapshot()
     {
-        yield return new("mainbelt", _beltRunning ? EquipState.Run : EquipState.Idle,
-            $"{(_beltRunning ? "운전" : "정지")} · {BeltSpeed:0} mm/s");
+        // 실물 R1처럼 운전·비우기 중(또는 수동 모드에서 켬)일 때만 "운전" — 알람·일시정지·대기면 R1은 주 벨트 출력을 끔
+        // (12-01 R1 로그: 알람과 함께 mainbelt IDLE "펄스 출력 꺼짐"). W23 [원판 뺌] 잠금이 가짜 라인에서도 실물과 같게.
+        var beltOn = _beltRunning && (Run is RunState.Running or RunState.Draining || Mode == ControlMode.Manual);
+        yield return new("mainbelt", beltOn ? EquipState.Run : EquipState.Idle,
+            $"{(beltOn ? "운전" : "정지")} · {BeltSpeed:0} mm/s");
         yield return new("auxbelt", _aux is not null ? EquipState.Run : EquipState.Idle,
             _aux is not null ? $"운전 · #{_aux.No:00}" : _auxManual);
         yield return new("plotter", Has("PLOTTER_FAULT") ? EquipState.Down : EquipState.Idle,
