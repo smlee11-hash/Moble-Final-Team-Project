@@ -168,6 +168,24 @@ public class DiscRemoveGateTests
     }
 
     [Fact]
+    public void 가짜_라인도_받침_도착_실패_알람이면_주_벨트가_멈춰_원판_뺌을_보낼_수_있다()
+    {
+        // 가짜 라인은 예전에 알람 중에도 주 벨트를 "운전"으로 보내 W23 잠금이 풀리지 않았음 → 실물 R1처럼 알람이면 주 벨트 정지
+        var rig = new Rig();
+        var line = new WpfHmi.Core.Fake.FakeLine(Pipe.Quiet());
+        Pipe.Run(line, rig.Source, 30);
+        Assert.Equal(EquipState.Run, rig.Store.Equip["mainbelt"].State);   // 운전 중
+        foreach (var m in line.Inject("STATION_ARRIVE_FAIL")) rig.Source.Push(m);
+        var t = 0.0;
+        while (!rig.AlarmPage.Cards.Any(c => c.Alarm.Code == "STATION_ARRIVE_FAIL") && t < 60) { Pipe.Run(line, rig.Source, 1); t++; }
+        Pipe.Run(line, rig.Source, 15);                                    // 로봇·보조 벨트의 진행 중 작업이 끝날 때까지
+        var card = rig.AlarmPage.Cards.Single(c => c.Alarm.Code == "STATION_ARRIVE_FAIL");
+        Assert.Equal(EquipState.Idle, rig.Store.Equip["mainbelt"].State);
+        Assert.True(card.HasDiscRemoved);
+        Assert.True(card.DiscRemovedCommand.CanExecute(null), card.DiscRemovedBlockedText);
+    }
+
+    [Fact]
     public async Task 끝난_원판에는_이유_줄을_보이지_않는다()
     {
         var rig = new Rig();
