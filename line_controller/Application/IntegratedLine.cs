@@ -345,6 +345,10 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
         if (RobotFault() is { } robotFault)
         {
+            // R4의 DONE 뒤 CAM3 적재 확인이 끊긴 경우에도 기존 [원판 뺌]으로 복구할 수 있게 한다.
+            // 예약 해제는 작업자 요청과 정지·비움 확인을 모두 받은 뒤에만 진행한다.
+            if (robotFault.Code == "R4_UNHEALTHY")
+                Wafer?.ReportPlacementVerificationInterrupted();
             Alarm(robotFault.Reason, token, robotFault.Code);
             return;
         }
