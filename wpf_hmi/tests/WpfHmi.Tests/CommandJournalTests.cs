@@ -89,6 +89,61 @@ public class CommandJournalTests
         Assert.False(first.Done);                                          // 잊어서 반영 안 됨 (기존 동작 그대로)
     }
 
+    // ---------- #101 Codex 점검 ③ 착수 결과를 조회로 받아도 기록이 미확인으로 남음 ----------
+
+    [Theory]
+    [InlineData(true, AckStatus.Done)]
+    [InlineData(true, AckStatus.Err)]
+    [InlineData(false, null)]
+    public void 착수_결과를_조회로_받으면_기록이_결과_있음이_되고_다음_실행에서_묻지_않는다(bool found, AckStatus? status)
+    {
+        var journal = new MemoryJournal();
+        var src = new StubSource();
+        var ui = new ImmediateDispatcher();
+        var store = new LineStore(src, ui);
+        src.R1Link();
+        var opts = Options.Create(new LineOptions { AckTimeoutSec = 60, StartLotDoneAfterAckSec = 60, Operator = "테스트" });
+        var cmds = new CommandService(src, store, ui, opts, journal: journal);
+        _ = new StartLotService(src, store, cmds, ui, opts);
+        var sent = cmds.Send(Cmds.StartLot, new Dictionary<string, string> { ["lotNo"] = "L-261201-111340" }, watchedElsewhere: true);
+        src.Push(new ResultMessage(new CommandResult(sent.CmdId, found, status, status == AckStatus.Err ? "R1 거부" : null)));
+        Assert.True(Assert.Single(journal.Entries).Resolved);              // 고치기 전: false → 다음 실행이 또 조회
+
+        var (src2, _, _) = Make(journal);
+        Assert.Empty(src2.Queried);
+    }
+
+    [Fact]
+    public void 착수_조회_답이_아직_처리_중이면_결과_없음으로_남긴다()
+    {
+        var journal = new MemoryJournal();
+        var (src, _, cmds) = Make(journal);
+        var sent = cmds.Send(Cmds.StartLot, new Dictionary<string, string> { ["lotNo"] = "L-1" }, watchedElsewhere: true);
+        src.Push(new ResultMessage(new CommandResult(sent.CmdId, true, AckStatus.Ack)));
+        Assert.False(Assert.Single(journal.Entries).Resolved);
+    }
+
+    /// <summary>모든 명령 이름 (Cmds 상수) — 종류마다 결과 기록 누락이 없는지.</summary>
+    public static IEnumerable<object[]> AllCmds() => typeof(Cmds)
+        .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+        .Where(f => f.IsLiteral).Select(f => new object[] { (string)f.GetRawConstantValue()! });
+
+    [Theory]
+    [MemberData(nameof(AllCmds))]
+    public void 모든_명령_종류가_완료_응답과_조회_답_모두에서_결과_있음이_된다(string cmd)
+    {
+        foreach (var watched in new[] { false, true })
+        {
+            var journal = new MemoryJournal();
+            var (src, _, svc) = Make(journal);
+            var byAck = svc.Send(cmd, watchedElsewhere: watched);
+            var byResult = svc.Send(cmd, watchedElsewhere: watched);
+            src.Push(new AckMessage(new CommandAck(byAck.CmdId, AckStatus.Done)));
+            src.Push(new ResultMessage(new CommandResult(byResult.CmdId, true, AckStatus.Err, "거부")));
+            Assert.All(journal.Entries, e => Assert.True(e.Resolved, $"{cmd} watched={watched} {e.CmdId}"));
+        }
+    }
+
     [Fact]
     public void 기록_파일에_null이나_빈_번호가_있어도_시작을_막지_않는다()
     {

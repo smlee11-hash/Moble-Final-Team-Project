@@ -388,12 +388,14 @@ public sealed partial class CommandService : ObservableObject
 
     private void OnResult(CommandResult r)
     {
+        // 기록 파일: 결과가 정해진 답(완료·거부·R1에 기록 없음)이면 명령 종류·지켜보는 곳과 상관없이 결과 있음 —
+        // 착수(START_LOT)는 StartLotService가 답을 처리해 아래에서 건너뛰므로 여기서 먼저 (#101 Codex 점검)
+        if (!r.Found || r.Status is AckStatus.Done or AckStatus.Err) JournalResolve(r.CmdId);
         // 내 목록에 없는 번호: 다른 WPF가 물은 답일 수 있음 → 무시
         if (!_pending.TryGetValue(r.CmdId, out var sent) || sent.WatchedElsewhere) return;
         sent.Querying = false;
         if (!r.Found)
         {
-            JournalResolve(r.CmdId);   // R1에 기록 없음 → 다시 켜도 또 묻지 않음
             MarkUnresolved(sent, "라인 컨트롤러에 기록 없음 (명령이 닿지 않았거나 R1이 다시 켜짐)");
             return;
         }
