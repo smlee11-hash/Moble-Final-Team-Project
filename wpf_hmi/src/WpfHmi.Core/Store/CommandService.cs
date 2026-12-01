@@ -92,10 +92,14 @@ public sealed partial class CommandService : ObservableObject
     private readonly List<JournalEntry> _journalEntries;
     private readonly List<SentCommand> _restored = [];
 
+    private readonly Func<DateTimeOffset> _now;
+
     /// <param name="journal">W25: 보낸 명령 기록 파일 (없으면 기록 안 함).</param>
+    /// <param name="clock">기록의 지금 시각 (시험에서 시간 흐름을 넣으려고). 없으면 DateTimeOffset.Now.</param>
     public CommandService(ILineSource source, LineStore store, IUiDispatcher ui, IOptions<LineOptions> options,
-        ILogger<CommandService>? logger = null, ICommandJournal? journal = null)
+        ILogger<CommandService>? logger = null, ICommandJournal? journal = null, Func<DateTimeOffset>? clock = null)
     {
+        _now = clock ?? (() => DateTimeOffset.Now);
         _log = logger ?? NullLogger<CommandService>.Instance;
         _source = source;
         _store = store;
@@ -129,10 +133,9 @@ public sealed partial class CommandService : ObservableObject
     /// </summary>
     private List<JournalEntry> RestoreFromJournal()
     {
-        var now = DateTimeOffset.Now;
-        var maxAge = TimeSpan.FromMinutes(_options.CommandJournalMaxAgeMin);
+        var now = _now();
         var loaded = _journal.Load();
-        var kept = loaded.Where(e => now - e.SentAt <= maxAge && e.SentAt <= now.AddMinutes(1)).ToList();
+        var kept = loaded.Where(e => Fresh(e, now)).ToList();
         foreach (var e in kept.Where(e => !e.Resolved))
         {
             var sent = new SentCommand(e.CmdId, e.Cmd, RestoredPrefix + e.Label) { Restored = true };
@@ -152,13 +155,36 @@ public sealed partial class CommandService : ObservableObject
         return kept;
     }
 
+    /// <summary>기록이 조회 기간(CommandJournalMaxAgeMin) 안인가. 시계가 뒤로 간 1분 넘는 미래 기록도 버림.</summary>
+    private bool Fresh(JournalEntry e, DateTimeOffset now)
+        => now - e.SentAt <= TimeSpan.FromMinutes(_options.CommandJournalMaxAgeMin) && e.SentAt <= now.AddMinutes(1);
+
+    /// <summary>
+    /// 되살린 명령을 한 번씩 조회. 조회하는 순간에 다시 기간을 봄 — 첫 연결을 기다리는 동안 기간이 지난 것은
+    /// 조회하지 않고 결과 미확인으로 끝내고 기록에서 지움 (#101 Codex 점검).
+    /// </summary>
     private void QueryRestored()
     {
+        var now = _now();
+        var expired = 0;
         foreach (var sent in _restored.Where(r => !r.ReconnectQueried && !r.Done && !r.Failed).ToList())
         {
             sent.ReconnectQueried = true;
+            var entry = _journalEntries.FirstOrDefault(e => e.CmdId == sent.CmdId);
+            if (entry is null || !Fresh(entry, now))
+            {
+                if (entry is not null) _journalEntries.Remove(entry);
+                _pending.Remove(sent.CmdId);
+                sent.Status = "결과 미확인";
+                sent.Reason = $"WPF 다시 켬 · {_options.CommandJournalMaxAgeMin:0.#}분이 지나 조회하지 않음";
+                expired++;
+                continue;
+            }
             Query(sent, "WPF 다시 켬");
         }
+        if (expired == 0) return;
+        _journal.Save(_journalEntries);
+        _log.LogInformation("이전 실행 명령 {Count}개는 연결을 기다리는 동안 {Min}분이 지나 조회하지 않음", expired, _options.CommandJournalMaxAgeMin);
     }
 
     /// <summary>이전 실행 명령의 조회 답(완료·거부·기록 없음·응답 없음)을 이벤트 기록에 한 줄.</summary>
@@ -171,7 +197,7 @@ public sealed partial class CommandService : ObservableObject
 
     private void JournalAdd(SentCommand sent)
     {
-        _journalEntries.Add(new JournalEntry(sent.CmdId, sent.Cmd, sent.Label, DateTimeOffset.Now));
+        _journalEntries.Add(new JournalEntry(sent.CmdId, sent.Cmd, sent.Label, _now()));
         var max = Math.Max(1, _options.CommandJournalMaxEntries);
         if (_journalEntries.Count > max) _journalEntries.RemoveRange(0, _journalEntries.Count - max);
         _journal.Save(_journalEntries);

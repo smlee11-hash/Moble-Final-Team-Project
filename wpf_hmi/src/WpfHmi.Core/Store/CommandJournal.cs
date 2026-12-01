@@ -44,7 +44,9 @@ public sealed class FileCommandJournal(string path) : ICommandJournal
         try
         {
             if (!File.Exists(Path)) return [];
-            return JsonSerializer.Deserialize<List<JournalEntry>>(File.ReadAllText(Path), Json) ?? [];
+            // [null]·빈 번호 같은 줄은 버림 (손으로 고친 파일·깨진 저장에서 시작을 막지 않게, #101 Codex 점검 후속)
+            return (JsonSerializer.Deserialize<List<JournalEntry?>>(File.ReadAllText(Path), Json) ?? [])
+                .OfType<JournalEntry>().Where(e => !string.IsNullOrWhiteSpace(e.CmdId) && e.Cmd is not null && e.Label is not null).ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

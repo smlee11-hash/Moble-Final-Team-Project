@@ -29,15 +29,56 @@ public class CommandJournalTests
     private const string Removed1201 = "W20261201T111736-4e66-7";
 
     private static (StubSource Src, LineStore Store, CommandService Svc) Make(ICommandJournal journal,
-        ConnectionState initial = ConnectionState.Connected, double ackSec = 60, double maxAgeMin = 10)
+        ConnectionState initial = ConnectionState.Connected, double ackSec = 60, double maxAgeMin = 10, Func<DateTimeOffset>? clock = null)
     {
         var src = new StubSource(initial);
         var store = new LineStore(src, new ImmediateDispatcher());
         var svc = new CommandService(src, store, new ImmediateDispatcher(), Options.Create(new LineOptions
         {
             AckTimeoutSec = ackSec, DoneTimeoutSec = new() { ["Default"] = 60 }, Operator = "테스트", CommandJournalMaxAgeMin = maxAgeMin,
-        }), journal: journal);
+        }), journal: journal, clock: clock);
         return (src, store, svc);
+    }
+
+    // ---------- #101 Codex 점검 ① 첫 연결을 기다리는 동안 10분이 지난 기록 ----------
+
+    [Fact]
+    public void 첫_연결을_기다리는_동안_10분이_지난_기록은_조회하지_않고_지운다()
+    {
+        var now = DateTimeOffset.Now;
+        var journal = new MemoryJournal(Entry(Removed1201, Cmds.DiscRemoved, 9), Entry(Run1201, Cmds.Run, 1));
+        var (src, _, svc) = Make(journal, ConnectionState.Connecting, clock: () => now);
+        Assert.Equal(2, svc.Restored.Count);                               // 켤 때는 둘 다 10분 안
+
+        now = now.AddMinutes(2);                                           // 브로커를 2분 기다림 → 9분 전 기록은 11분이 됨
+        src.SetConnection(ConnectionState.Connected);
+        Assert.Equal([Run1201], src.Queried);                              // 지난 것은 조회 안 함
+        var expired = svc.Restored.Single(r => r.CmdId == Removed1201);
+        Assert.Equal("결과 미확인", expired.Status);
+        Assert.Contains("10분이 지나 조회하지 않음", expired.Reason);
+        Assert.DoesNotContain(journal.Entries, e => e.CmdId == Removed1201);   // 기록에서도 지움
+
+        src.Push(new ResultMessage(new CommandResult(Removed1201, true, AckStatus.Done)));   // 늦게 온 답은 무시
+        Assert.False(expired.Done);
+    }
+
+    [Fact]
+    public void 기록_파일에_null이나_빈_번호가_있어도_시작을_막지_않는다()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wpfhmi-journal-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "sent_commands.json");
+            var sentAt = DateTimeOffset.Now.AddMinutes(-1).ToString("O");
+            File.WriteAllText(path, $$"""[null, {"CmdId": "", "Cmd": "RUN", "Label": "운전", "SentAt": "{{sentAt}}"}, {"CmdId": "{{Removed1201}}", "Cmd": "DISC_REMOVED", "Label": "원판 뺌", "SentAt": "{{sentAt}}", "Resolved": false}]""");
+            var (src, _, _) = Make(new FileCommandJournal(path));
+            Assert.Equal([Removed1201], src.Queried);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 
     private static JournalEntry Entry(string id, string cmd, double minutesAgo, bool resolved = false)
