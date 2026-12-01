@@ -105,6 +105,9 @@ public sealed partial class CommandService : ObservableObject
     /// <summary>이번 실행을 구분하는 4자 (같은 초에 WPF가 여러 대 켜져도 번호가 겹치지 않게).</summary>
     public string RunId { get; }
 
+    /// <summary>원판 뺌 진행·결과 (맵 탭·알람 카드가 같이 씀, W18·W24).</summary>
+    public DiscRemovals DiscRemovals { get; } = new();
+
     /// <summary>가장 최근에 보낸 명령 (화면 결과 줄).</summary>
     [ObservableProperty] private SentCommand? _last;
 
