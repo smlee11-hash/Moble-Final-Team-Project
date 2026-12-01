@@ -15,6 +15,7 @@ constexpr byte MAIN_DIR_PIN = 3;
 constexpr byte EXIT_IR_PIN = 4;
 constexpr byte AUX_IA_PIN = 5;
 constexpr byte AUX_IB_PIN = 6;
+constexpr byte AUX_PWM = 108;  // NG speed level 30: 30 * 180 / 50.
 constexpr byte AUX_LOAD_IR_PIN = 10;
 constexpr byte NG_EXIT_IR_PIN = 12;
 // D10 retains HIGH detection. D12 empty HIGH was clarified by the operator
@@ -117,12 +118,20 @@ void stopPusher() {
 
 bool auxPulseOutput() {
   // Driver input output state; this does not prove physical belt movement.
+#ifdef __AVR__
+  // digitalRead() disables AVR PWM, so check active PWM before reading D5.
+  if ((TCCR0A & _BV(COM0B1)) != 0) return OCR0B > 0;
+#endif
   return digitalRead(AUX_IA_PIN) == HIGH || digitalRead(AUX_IB_PIN) == HIGH;
 }
 
 void startAux() {
   digitalWrite(AUX_IB_PIN, LOW);
-  digitalWrite(AUX_IA_PIN, HIGH);
+#ifdef __AVR__
+  analogWrite(AUX_IA_PIN, AUX_PWM);
+#else
+  digitalWrite(AUX_IA_PIN, AUX_PWM > 0 ? HIGH : LOW);
+#endif
 }
 
 void stopAux() {
