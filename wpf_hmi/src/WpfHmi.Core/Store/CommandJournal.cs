@@ -28,7 +28,11 @@ public sealed class NoCommandJournal : ICommandJournal
 /// </summary>
 public sealed class FileCommandJournal(string path) : ICommandJournal
 {
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    // 한국어 이름(Label)을 사람이 읽을 수 있게 그대로 씀 (\uXXXX로 바꾸지 않음)
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     public string Path { get; } = path;
 
