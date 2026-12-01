@@ -1,10 +1,12 @@
 """R1 owns the destination; the final CAM3 runtime owns hardware motion."""
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 import math
 import queue
 
 import r4_auto_cycle_pallet as core
 from r4_ng_conveyor import validate_route
+from r4_slot_recovery import PendingSlot
 from robot_teach.cam3_field.r1_link import EVENT, REPLY, MAX_STATUS_AGE, REPORT_INTERVAL, Station
 
 
@@ -31,7 +33,8 @@ class DockLink:
 
 
 class R1Session:
-    def __init__(self, args, records, ng_data, broker, disc_reader, link_factory=core.Link):
+    def __init__(self, args, records, ng_data, broker, disc_reader, link_factory=core.Link,
+                 recovery_store=None, recovery_pocket_empty=None):
         self.args, self.records, self.ng_data = args, records, ng_data
         self.broker, self.disc_reader, self.link_factory = broker, disc_reader, link_factory
         self.station = Station(broker.publish)
@@ -42,7 +45,14 @@ class R1Session:
         self.status_pending = False
         self.report = None
         self.replies = {}
-        self.message = "R1: press G at CENTER to confirm standby."
+        self.recovery_store = recovery_store
+        self.recovery_pocket_empty = recovery_pocket_empty
+        self.recovery = recovery_store.load() if recovery_store is not None else None
+        self.recovery_frames = deque(maxlen=3)
+        self.recovery_state = core.UNKNOWN
+        self.last_recovery_report = -math.inf
+        self.message = (f"R1 recovery {self.recovery.slot}: verify CENTER and press G."
+                        if self.recovery else "R1: press G at CENTER to confirm standby.")
 
     def arm(self):
         if self.link is not None or self.faulted:
@@ -90,6 +100,40 @@ class R1Session:
         self.broker.publish(EVENT, {"type": "SLOT_VERIFIED", "cmdId": job.cmd_id,
                                     "slot": job.slot, "state": state, "angleResult": "UNKNOWN"})
 
+    def set_recovery(self, pending):
+        self.recovery = pending
+        self.recovery_frames.clear()
+        self.recovery_state = core.UNKNOWN
+        self.last_recovery_report = -math.inf
+
+    def observe_recovery(self, frame, now):
+        pending = self.recovery
+        if pending is None or self.recovery_pocket_empty is None:
+            return
+        record = self.records[pending.slot[0]]
+        index = int(pending.slot[1]) - 1
+        empty = (self.snapshot(now)["atStandby"] and record.scene.pallet_visible
+                 and record.scene.slot_states[index] == core.EMPTY
+                 and self.recovery_pocket_empty(frame, record, index))
+        if not empty or (self.recovery_frames and now - self.recovery_frames[-1] > .5):
+            self.recovery_frames.clear()
+        if empty:
+            self.recovery_frames.append(now)
+        confirmed = len(self.recovery_frames) == 3 and now - self.recovery_frames[0] <= 1
+        state = core.EMPTY if confirmed else core.UNKNOWN
+        changed = state != self.recovery_state
+        if changed or (confirmed and now - self.last_recovery_report >= REPORT_INTERVAL):
+            if confirmed and not pending.empty_seen:
+                pending = replace(pending, empty_seen=True)
+                self.recovery_store.save(pending)
+                self.recovery = pending
+            self.verified(pending, state)
+            self.last_recovery_report = now
+        self.recovery_state = state
+        if self.snapshot(now)["atStandby"]:
+            detail = "EMPTY reported. Confirm removal in WPF." if confirmed else "waiting for a clear, empty pocket."
+            self.message = f"R1 recovery {pending.slot}: {detail}"
+
     def fail(self, reason):
         if self.faulted:
             return
@@ -99,6 +143,8 @@ class R1Session:
         if self.link is not None:
             self.link.stop()
         if self.job:
+            if self.recovery_store is not None and self.job.slot is not None:
+                self.set_recovery(PendingSlot(self.job.cmd_id, self.job.slot))
             if self.job.stage == "VERIFY_SLOT":
                 self.verified(self.job, core.UNKNOWN)
             else:
@@ -116,6 +162,15 @@ class R1Session:
         if cmd_id in self.replies:
             self.broker.publish(REPLY, self.replies[cmd_id])
             return
+        if self.recovery is not None and self.recovery.cmd_id == cmd_id:
+            self.reply(cmd_id, "ERR", reason="Previous PICK_OK is pending recovery; it cannot be repeated.")
+            return
+        if self.recovery is not None and not self.recovery.empty_seen:
+            self.reply(cmd_id, "ERR", reason=f"Recover the previous {self.recovery.slot} request first.")
+            return
+        goal = body.get("slot")
+        pallet_request = (command == "PICK_OK" and isinstance(goal, str) and len(goal) == 2
+                          and goal[0] in self.records and goal[1] in core.SLOTS)
         try:
             if command not in ("PICK_OK", "PICK_NG"):
                 raise ValueError("Unsupported R1 command.")
@@ -127,8 +182,7 @@ class R1Session:
             if command == "PICK_NG":
                 job = Transfer(cmd_id, None, now + 120)
             else:
-                goal = body.get("slot")
-                if not isinstance(goal, str) or len(goal) != 2 or goal[0] not in self.records or goal[1] not in core.SLOTS:
+                if not pallet_request:
                     raise ValueError("R1 must reserve a pocket A1-A4 or B1-B4.")
                 angle = body.get("targetAngleDeg")
                 if type(angle) not in (int, float) or angle != 0:
@@ -147,8 +201,31 @@ class R1Session:
                 cycle.arm(True, target_slot=goal[1])
                 job = Transfer(cmd_id, goal, now + 120, cycle)
         except ValueError as exc:
-            self.reply(cmd_id, "ERR", reason=str(exc))
+            reason = str(exc)
+            if self.recovery_store is not None and pallet_request and self.job is None and not self.faulted:
+                try:
+                    pending = PendingSlot(cmd_id, goal)
+                    self.recovery_store.save(pending)
+                    self.set_recovery(pending)
+                except OSError as error:
+                    reason = f"Cannot save rejected request for recovery: {error}"
+                    self.fail(reason)
+            self.reply(cmd_id, "ERR", reason=reason)
             return
+        if self.recovery_store is not None:
+            try:
+                if job.slot is not None:
+                    self.recovery_store.save(PendingSlot(cmd_id, job.slot))
+                elif self.recovery is not None:
+                    self.recovery_store.clear()
+            except OSError as exc:
+                reason = f"Cannot save request for recovery: {exc}"
+                self.reply(cmd_id, "ERR", reason=reason)
+                self.fail(reason)
+                return
+            # A distinct valid R1 request follows resolution of the previous
+            # request by the line controller, which owns the reservation.
+            self.set_recovery(None)
         self.job, self.standby = job, False
         self.reply(cmd_id, "ACK")
         if job.slot is None:
@@ -232,6 +309,8 @@ class R1Session:
             if job.cycle.state == "FAULT":
                 self.fail(job.cycle.message)
             elif job.cycle.state == "DONE" and job.stage == "VERIFY_SLOT":
+                if self.recovery_store is not None:
+                    self.recovery_store.clear()
                 self.verified(job, core.OCCUPIED)
                 self.job = None
         elif job.stage == "VERIFY_PICK":
@@ -264,6 +343,7 @@ class R1Session:
             # The frame was captured before receiving the waypoint; discard it.
             if fresh:
                 self.observe_station(frame, now)
+                self.observe_recovery(frame, now)
                 self.advance(now)
             for _ in range(32):
                 try:

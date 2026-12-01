@@ -554,9 +554,18 @@ def camera_window(args):
         for record in records.values():record.vision.focus=camera.get(cv2.CAP_PROP_FOCUS)
         if r1_mode:
             from r1_session import R1Session
+            from r4_slot_recovery import PocketEmptyCheck, RecoveryStore
             from robot_teach.cam3_field.r1_link import Broker, DiscReader
             reader = DiscReader(args.sticker_config, 40)
-            line = R1Session(args, records, ng.data, Broker(args.mqtt_host, args.mqtt_port), reader)
+            recovery_store = RecoveryStore.for_line(args.config, args.mqtt_host, args.mqtt_port)
+            pocket_empty = PocketEmptyCheck(folder, frame_size, records)
+            broker = Broker(args.mqtt_host, args.mqtt_port)
+            try:
+                line = R1Session(args, records, ng.data, broker, reader,
+                                 recovery_store=recovery_store, recovery_pocket_empty=pocket_empty)
+            except (OSError, ValueError):
+                broker.close()
+                raise
         cv2.namedWindow(title)
         def mode_click(event, x, y, flags, userdata):
             nonlocal selected, ng_mode, ng, reset_confirm, reset_active
