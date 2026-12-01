@@ -121,7 +121,8 @@ public class R1StateV2Tests
         Assert.Equal("보류 상태 미확인", rig.Main.R1Status.Hold.Text);                  // 아직 line/state 없음
 
         Line(HoldOn, rig);
-        Assert.Equal("운전 보류 · 새 로트의 장비 적용과 MES 활성화가 확인될 때까지 운전을 보류합니다.", rig.Main.R1Status.Hold.Text);
+        // #87 점검: 사유에 이미 "보류"가 있으면 "운전 보류 ·"를 붙이지 않음 (보류 두 번 방지)
+        Assert.Equal("새 로트의 장비 적용과 MES 활성화가 확인될 때까지 운전을 보류합니다.", rig.Main.R1Status.Hold.Text);
         Assert.Equal(Tone.Warn, rig.Main.R1Status.Hold.Tone);
 
         Line(HoldOff, rig);
@@ -336,15 +337,15 @@ public class R1StateV2Tests
         rig.Source.R1Link(true);
         Assert.Equal("보류 상태 미확인", rig.Main.R1Status.Hold.Text);                  // 재접속 뒤 line/state 전
         Line(HoldOn, rig);
-        Assert.StartsWith("운전 보류 · 새 로트", rig.Main.R1Status.Hold.Text);
+        Assert.StartsWith("새 로트의 장비 적용", rig.Main.R1Status.Hold.Text);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void 운전_시작과_착수_버튼_조건은_스위치와_보류에_상관없이_그대로(bool v2)
+    public void 운전_시작은_스위치_켬일_때만_보류면_잠기고_착수는_보류와_무관(bool v2)
     {
-        // 회귀: A단계는 표시만 — 같은 상태에서 runHold true/false여도 [운전]·[착수] 활성은 같아야 함
+        // #87 점검: Line:R1StateV2 켬이면 runHold:true일 때 [운전] 잠금 (스위치 꺼짐은 예전 그대로). [착수]는 runHold와 무관
         var src = new StubSource();
         var ui = new ImmediateDispatcher();
         var store = new LineStore(src, ui);
@@ -362,9 +363,9 @@ public class R1StateV2Tests
         Push(HoldOn.Replace(",\"runHold\":true", ""));
         var missing = (main.StartRunCommand.CanExecute(null), main.StartLotCommand.CanExecute(null));
         // 스위치 켬이면 [착수]는 startLotAllowed로 판단 (B단계 일부) — 이 JSON에는 그 필드가 없어 잠금. runHold와는 여전히 무관.
-        Assert.Equal((true, !v2), withHold);
-        Assert.Equal(withHold, noHold);
-        Assert.Equal(withHold, missing);
+        Assert.Equal((!v2, !v2), withHold);
+        Assert.Equal((true, !v2), noHold);
+        Assert.Equal(noHold, missing);                                                    // 누락 = 모름 → 막지 않음
     }
 
     // ===================== FakeLine 시험 선택 =====================

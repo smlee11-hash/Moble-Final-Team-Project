@@ -176,7 +176,7 @@ public class MesCycleTests
         Assert.StartsWith("7번 원판", vm.Story);                                              // 새 상세 그대로
         Assert.Equal("OK", vm.DetailResult);
         Assert.False(vm.HasDetailNote);                                                       // "찾을 수 없음"이 뜨지 않음
-        Assert.Equal("원판 #07", vm.DetailTitle);
+        Assert.Equal("원판 #07 · 로트 L-261120-140000 · 처리 c-007-1", vm.DetailTitle);   // W7: 로트·처리 번호
     }
 
     [Fact]

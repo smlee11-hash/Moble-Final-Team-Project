@@ -66,6 +66,7 @@ public sealed partial class FakeMesClient : IMesClient
             IEnumerable<Disc> q = _discs.Values.OrderByDescending(d => d.No);
             if (query.No is int n) q = q.Where(d => d.No == n);
             if (query.OnlyNg) q = q.Where(d => d.Result is InspectResult.Ng or InspectResult.Unknown);
+            if (query.Lot is { } lot) q = q.Where(d => d.Lot == lot);   // 가짜 로트 키 = 로트 번호
             return Task.FromResult<IReadOnlyList<DiscRecord>>(q.Select(ToRecord).ToList());
         }
     }

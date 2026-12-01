@@ -51,8 +51,24 @@ internal sealed class StubMes : HttpMessageHandler
         if (Down) throw new HttpRequestException("대상 컴퓨터에서 연결을 거부했으므로 연결하지 못했습니다.");
         if (Slow > TimeSpan.Zero) await Task.Delay(Slow, ct);
         if (Delays.TryGetValue(key, out var d)) await Task.Delay(d, ct);
-        if (!Routes.TryGetValue(key, out var r)) return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
+        if (!Routes.TryGetValue(key, out var r) && !TryLotFilter(key, out r))
+            return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
         return new HttpResponseMessage(r.Code) { Content = new StringContent(r.Body, Encoding.UTF8, "application/json") };
+    }
+
+    /// <summary>
+    /// W7: /api/discs?…&amp;lot=N 따로 등록이 없으면 lot 없는 응답에서 lot_id=N만 남김 (MES Api.cs /api/discs의 lot 거르기와 같게).
+    /// </summary>
+    private bool TryLotFilter(string key, out (HttpStatusCode Code, string Body) r)
+    {
+        r = default;
+        var m = System.Text.RegularExpressions.Regex.Match(key, @"&lot=(\d+)");
+        if (!m.Success || !Routes.TryGetValue(key.Remove(m.Index, m.Length), out var all) || all.Code != HttpStatusCode.OK) return false;
+        var lot = long.Parse(m.Groups[1].Value);
+        var arr = System.Text.Json.Nodes.JsonNode.Parse(all.Body)!.AsArray();
+        var kept = new System.Text.Json.Nodes.JsonArray(arr.Where(d => d?["lot_id"]?.GetValue<long>() == lot).Select(d => d!.DeepClone()).ToArray());
+        r = (HttpStatusCode.OK, kept.ToJsonString());
+        return true;
     }
 
     /// <summary>MES 가짜 라인 30장 기록 (11-18 이 PC).</summary>
@@ -318,7 +334,7 @@ public class MesHttpTests
         Assert.StartsWith("18번 원판", vm.Story);
         Assert.True(vm.HasPasses);
         Assert.Equal(20, vm.Steps.Count);
-        Assert.Equal("원판 #18 (2번째 통과)", vm.DetailTitle);
+        Assert.Equal("원판 #18 · 로트 AUTO-261118-114245 (2번째 통과)", vm.DetailTitle);   // W7: 로트를 제목에
     }
 
     [Fact]

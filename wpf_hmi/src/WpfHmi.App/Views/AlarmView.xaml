@@ -21,11 +21,18 @@
                     <Run Text="  ■ 알람: 공급·게이트·로봇 새 작업 멈춤, 원인 처리 후 확인 · ▲ 경고: 기록하고 계속 운전" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
                 </TextBlock>
 
+                <!-- W4: R1 ●가 아니면 이 목록은 예전 값일 수 있음 -->
+                <Border DockPanel.Dock="Top" Margin="0,0,0,8" Padding="10,5" CornerRadius="3" BorderThickness="2"
+                        Background="{StaticResource B.WarnBg}" BorderBrush="{StaticResource B.Warn}"
+                        Visibility="{Binding R1Offline, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource T.Base}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource B.WarnText}" TextWrapping="Wrap"
+                               Text="▲ 이전 기록 · R1 미연결 — 아래 알람은 라인 컨트롤러 연결 전 마지막으로 받은 것. 연결되면 다시 받음" />
+                </Border>
                 <TextBlock DockPanel.Dock="Top" Text="지금 걸린 알람·경고가 없습니다." Style="{StaticResource T.Base}" FontSize="15"
                            Foreground="{StaticResource B.SubText}" Margin="4,6,0,8"
                            Visibility="{Binding HasNoActive, Converter={StaticResource BoolToVis}}" />
 
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Opacity="{Binding CardsOpacity}">
                     <ItemsControl ItemsSource="{Binding Cards}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -49,12 +56,25 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="{Binding Title}" Style="{StaticResource T.Base}" FontSize="17" FontWeight="Bold" TextWrapping="Wrap" />
-                                            <!-- R1-04: 확인했지만 원인이 남은 알람 (Line:R1StateV2일 때만) -->
-                                            <TextBlock Text="[확인됨] 원인이 남아 있어 목록에 있음" Style="{StaticResource T.Base}" FontSize="12" FontWeight="Bold"
-                                                       Foreground="{StaticResource B.Ok}" Visibility="{Binding IsAcknowledged, Converter={StaticResource BoolToVis}}" />
                                             <TextBlock Text="{Binding GroupText}" Style="{StaticResource T.Base}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource B.WarnText}"
                                                        Visibility="{Binding IsGrouped, Converter={StaticResource BoolToVis}}" />
                                             <TextBlock Text="{Binding Detail}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.SubText}" TextWrapping="Wrap" />
+                                            <!-- W5: 3단계 ① 새 알람 → ② 확인됨(시각·원인 남음·할 일) → ③ 해제 -->
+                                            <TextBlock Margin="0,4,0,0" Text="{Binding StageText}" Style="{StaticResource T.Base}" FontSize="14" FontWeight="Bold" TextWrapping="Wrap"
+                                                       Foreground="{Binding StageTone, Converter={StaticResource FgBrush}}" />
+                                            <!-- W5: R1 clearBlockReasons — 남은 조건 -->
+                                            <StackPanel Margin="0,4,0,0" Visibility="{Binding HasRemaining, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="남은 조건 (라인 컨트롤러가 확인 중)" Style="{StaticResource T.Base}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource B.SubText}" />
+                                                <ItemsControl ItemsSource="{Binding RemainingReasons}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <TextBlock Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap">
+                                                                <Run Text="□" /> <Run Text="{Binding Mode=OneWay}" />
+                                                            </TextBlock>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
                                             <!-- 이 카드에서 보낸 명령 결과 (거부되면 이유) -->
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}"
                                                        Visibility="{Binding ShowResult, Converter={StaticResource BoolToVis}}"

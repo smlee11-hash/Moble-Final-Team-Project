@@ -19,6 +19,11 @@
             <DockPanel>
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <!-- W7: 로트 고르기 (기본 현재 로트) — 원판 번호는 로트마다 다시 씀 -->
+                        <TextBlock Text="로트" Style="{StaticResource T.Base}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                        <ComboBox ItemsSource="{Binding Lots}" SelectedItem="{Binding SelectedLot}" DisplayMemberPath="Text"
+                                  MinWidth="170" Height="34" Margin="0,0,12,0" FontSize="14" VerticalContentAlignment="Center"
+                                  ToolTip="원판 번호는 로트마다 다시 씀 — 기본은 현재 로트" />
                         <TextBlock Text="번호" Style="{StaticResource T.Base}" Margin="0,0,8,0" />
                         <Grid Width="90" Margin="0,0,8,0">
                             <TextBox Style="{StaticResource Input}" x:Name="search"
@@ -51,16 +56,18 @@
                 <Grid DockPanel.Dock="Top" Margin="6,0,6,4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="54" />
+                        <ColumnDefinition Width="140" />
                         <ColumnDefinition Width="92" />
                         <ColumnDefinition Width="86" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="150" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="번호" Style="{StaticResource T.Head}" />
-                    <TextBlock Grid.Column="1" Text="{Binding TimeHeader}" Style="{StaticResource T.Head}" />
-                    <TextBlock Grid.Column="2" Text="결과" Style="{StaticResource T.Head}" />
-                    <TextBlock Grid.Column="3" Text="불량 다이" Style="{StaticResource T.Head}" />
-                    <TextBlock Grid.Column="4" Text="현재 위치" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="1" Text="로트" Style="{StaticResource T.Head}" Margin="0,0,10,0" />
+                    <TextBlock Grid.Column="2" Text="{Binding TimeHeader}" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="3" Text="결과" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="4" Text="불량 다이" Style="{StaticResource T.Head}" />
+                    <TextBlock Grid.Column="5" Text="현재 위치" Style="{StaticResource T.Head}" />
                 </Grid>
                 <Border DockPanel.Dock="Top" Height="2" Background="{StaticResource B.Border}" />
 
@@ -72,18 +79,20 @@
                                 <Grid Height="34">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="54" />
+                                        <ColumnDefinition Width="140" />
                                         <ColumnDefinition Width="92" />
                                         <ColumnDefinition Width="86" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="150" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="{Binding NoText}" Style="{StaticResource T.Num}" FontSize="15" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Time}" Style="{StaticResource T.Num}" FontSize="14" />
-                                    <TextBlock Grid.Column="2" Text="{Binding ResultText}" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                    <TextBlock Grid.Column="1" Text="{Binding Lot}" Style="{StaticResource T.Num}" FontSize="13" Margin="0,0,10,0" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Time}" Style="{StaticResource T.Num}" FontSize="14" />
+                                    <TextBlock Grid.Column="3" Text="{Binding ResultText}" Style="{StaticResource T.Base}" FontWeight="Bold"
                                                Foreground="{Binding Tone, Converter={StaticResource FgBrush}}" />
-                                    <TextBlock Grid.Column="3" Text="{Binding Defect}" Style="{StaticResource T.Base}" TextTrimming="CharacterEllipsis"
+                                    <TextBlock Grid.Column="4" Text="{Binding Defect}" Style="{StaticResource T.Base}" TextTrimming="CharacterEllipsis"
                                                ToolTip="{Binding Defect}" />
-                                    <TextBlock Grid.Column="4" Text="{Binding Location}" Style="{StaticResource T.Base}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="5" Text="{Binding Location}" Style="{StaticResource T.Base}" TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -152,10 +161,13 @@
                         <Button Content="판정 다시 보기 (기준 마크·차이)" Style="{StaticResource Btn}" Margin="0,0,8,0" IsEnabled="False"
                                 ToolTip="{Binding PhotoTodo}" ToolTipService.ShowOnDisabled="True" />
                         <Button Content="원판 뺌 신호" Style="{StaticResource Btn.Danger}" Command="{Binding DiscRemovedCommand}"
-                                ToolTip="손으로 뺀 원판을 라인 대기열에서 지움 (라인에 있는 원판만)" ToolTipService.ShowOnDisabled="True" />
+                                ToolTip="손으로 뺀 원판을 라인 대기열에서 지움 (진행 중인 원판만 · 한 번 확인되면 잠김)" ToolTipService.ShowOnDisabled="True" />
                     </WrapPanel>
+                    <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Foreground="{StaticResource B.Ok}" Text="{x:Static vm:WaferViewModel.RemovedText}"
+                               Visibility="{Binding SelectedRemoved, Converter={StaticResource BoolToVis}}" />
                     <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" TextWrapping="Wrap"
-                               Visibility="{Binding LastCommand, Converter={StaticResource NotEmptyToVis}}"
+                               Visibility="{Binding ShowLastCommand, Converter={StaticResource BoolToVis}}"
                                Foreground="{Binding LastCommand.Tone, Converter={StaticResource FgBrush}}">
                         <Run Text="최근 명령:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding LastCommand.Text, Mode=OneWay}" />
                     </TextBlock>
