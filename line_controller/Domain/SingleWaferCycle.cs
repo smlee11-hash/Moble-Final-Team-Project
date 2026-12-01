@@ -214,6 +214,12 @@ internal sealed class SingleWaferCycle(
             slot.ReportPickupFailed(cmdId);
     }
 
+    public void ReportPlacementVerificationInterrupted()
+    {
+        if (Pickup is { } pick && !Completed)
+            slot.ReportPlacementVerificationInterrupted(pick.CmdId);
+    }
+
     public bool TryConfirmRemovalAfterPickupFailure(string cmdId, bool robotClear, bool gripperEmpty, bool waferRemoved)
     {
         // R4의 로봇 복귀와 별개로 복구 시점의 안전 위치, 빈 그리퍼, 원판 제거를 확인한다.

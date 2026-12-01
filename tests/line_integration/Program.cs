@@ -493,6 +493,7 @@ try
     await VerifyActiveRecipeStartup();
     await VerifyLongFeedKeepsStateCurrent();
     await VerifyUnavailableR2UsbAtStartup();
+    await VerifyPlacementRecoveryAfterRobotReturn();
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, R5 readiness loss, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: program uptime refreshes in IDLE and PAUSED and continues across new runs and WPF reconnect");
@@ -507,6 +508,7 @@ try
     Console.WriteLine("PASS integrated MQTT: recheck at NG load requires fresh R2 IR and R4 handoff, with no AUX_RUN or MARK");
     Console.WriteLine("PASS integrated MQTT: recheck during marking waits for pen park, while an already discharging wafer reaches the bin");
     Console.WriteLine("PASS integrated MQTT: R4 standby gate, matching busy pickup, stale or wrong query ID, mismatched pickup, unhealthy and expired state");
+    Console.WriteLine("PASS integrated MQTT: R4 unhealthy after DONE keeps the slot reserved until matching clearance and operator removal without restarting R1");
     Console.WriteLine("PASS integrated MQTT: R5 retries only the missing die once, waits for PEN_CLEAR, and requires discharge and empty-belt reports");
     Console.WriteLine("PASS integrated MQTT: CAM1 inspection payloads align with the MES and WPF consumers");
     Console.WriteLine("PASS integrated MQTT: retained MES lot, no-lot RUN rejection, OK/NG before lot change, drain display through START_LOT and manual motion");
@@ -578,6 +580,62 @@ Task VerifyRobotFault(string code) => WithFreshLine(code, async dir =>
     Assert(code == "R4_COMMAND_MISMATCH" ? invalidations == 0 : invalidations > 0,
         "CAM3 slots must be invalidated only for unhealthy R4 or expired replies");
 });
+
+async Task VerifyPlacementRecoveryAfterRobotReturn()
+{
+    await SendLot("LOT-PLACEMENT-RECOVERY");
+    await WithFreshLine("r1-25-placement-recovery", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(15, false);
+        var inspection = await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
+        string? cycleId = Str(inspection, "cycleId");
+        var pickup = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "slot") == "A1");
+        string? pickId = Str(pickup, "cmdId");
+
+        // 오전 실물 시험의 R4 보고 순서: CENTER 복귀, 목표 칸 미확인, 장비 비정상.
+        robotReady = false;
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+        await VerifySlot(pickId, "UNKNOWN");
+        await Checkpoint("placement-before-unhealthy");
+        robotHealthy = false;
+        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY");
+        Assert(Str(alarms[0], "cycleId") == cycleId, "R4 fault must keep the unfinished placement associated with its wafer");
+        await Operate("placement-alarm-ack", "ALARM_ACK", args: new { alarmId = Str(alarms[0], "alarmId") });
+
+        robotHealthy = robotReady = true;
+        await WaitRobotPoll("placement-robot-ready");
+        await VerifySlot(pickId, "EMPTY");
+        await Operate("placement-station-unconfirmed", "DISC_REMOVED", "ERR", new { cycleId });
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await VerifySlot(pickId, "UNKNOWN");
+        await VerifySlot("other-pick-id", "EMPTY");
+        await Operate("placement-slot-unconfirmed", "DISC_REMOVED", "ERR", new { cycleId });
+
+        await VerifySlot(pickId, "EMPTY");
+        await Send("line/cmd", new { cmdId = "placement-remove", cmd = "DISC_REMOVED", args = new { cycleId },
+            ts = DateTimeOffset.UtcNow, user = "test" });
+        var removal = await Wait("line/cmd/ack", j =>
+            Str(j, "cmdId") == "placement-remove" && Str(j, "status") is "DONE" or "ERR");
+        Assert(Str(removal, "status") == "DONE", $"Verified placement removal was rejected: {removal}");
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        Assert(R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            LogOccurrenceCount(dir, "\"kind\":\"restart-recovery-confirmed\"") == 0,
+            "Placement removal must clear the alarm within the running R1 process and keep the belt stopped");
+
+        // R1은 새 공급을 승인할 때 빈 칸을 고르므로 RUN 전에 CAM3의 최신 A1 관측을 전달한다.
+        await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "EMPTY", palletPresent = true });
+        await Operate("placement-run-again", "RUN");
+        await Fed(2, dir);
+        await Inspect(10, false, sequence: 16);
+        var next = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "cmdId") != pickId);
+        Assert(Str(next, "slot") == "A1", "The next cycle must be able to reserve the released A1 slot");
+
+        Task VerifySlot(string? cmdId, string state) => Send("line/r4/event",
+            new { type = "SLOT_VERIFIED", cmdId, slot = "A1", state, angleResult = "UNKNOWN" });
+    });
+}
 
 Task VerifyMarkingExceptions() => WithFreshLine("r5-marking", async dir =>
 {
@@ -1964,7 +2022,8 @@ async Task React((string Topic, JsonElement Body) msg)
         {
             await Send("line/r4/reply", new { type = "STATE", cmdId, healthy = robotHealthy,
                 ready = robotReady && robotBusyId is null, busy = robotBusyId is not null,
-                atStandby = robotBusyId is null, activeCmdId = robotBusyId });
+                atStandby = robotBusyId is null, gripperEmpty = robotHealthy && robotReady && robotBusyId is null,
+                activeCmdId = robotBusyId });
             for (int i = pass + 1; i <= 4; i++) await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
             await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
         }

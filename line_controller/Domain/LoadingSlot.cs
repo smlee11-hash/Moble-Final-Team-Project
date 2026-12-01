@@ -62,6 +62,13 @@ internal sealed class LoadingSlot(string slotId)
         _observation = SlotObservation.Unknown;
     }
 
+    public void ReportPlacementVerificationInterrupted(string cmdId)
+    {
+        // R4 복귀를 받은 미완료 이송만 제거 복구 대상으로 전환한다. 이후 같은 ID의 새 CAM3 비움이 필요하다.
+        if (_robotReturned)
+            ReportPickupFailed(cmdId);
+    }
+
     public bool TryReleaseFailedPickup(string cmdId)
     {
         // 픽업 실패 이후 CAM3가 목표 칸을 새로 보고해야 슬롯을 재사용할 수 있다.
