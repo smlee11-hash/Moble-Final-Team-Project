@@ -18,9 +18,9 @@ constexpr byte AUX_IB_PIN = 6;
 constexpr byte AUX_PWM = 108;  // NG speed level 30: 30 * 180 / 50.
 constexpr byte AUX_LOAD_IR_PIN = 10;
 constexpr byte NG_EXIT_IR_PIN = 12;
-// D10 retains HIGH detection. D12 empty HIGH was clarified by the operator
+// D10 uses LOW detection after sensor replacement. D12 empty HIGH was clarified by the operator
 // on 2026-12-01; use LOW detection and verify it with STATE on the real board.
-constexpr byte AUX_LOAD_DETECTED_LEVEL = HIGH;
+constexpr byte AUX_LOAD_DETECTED_LEVEL = LOW;
 constexpr byte NG_EXIT_DETECTED_LEVEL = LOW;
 constexpr byte ACT_IN1_PIN = 9;
 constexpr byte ACT_IN2_PIN = 11;
