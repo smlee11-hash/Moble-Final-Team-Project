@@ -171,13 +171,8 @@ internal sealed partial class IntegratedLine
 
     private DiscPosition[] CurrentDiscPositions()
     {
-        // 동시 운전에서는 앞 원판(보조 벨트)과 뒤 원판(메인 경로)을 한 배열로 보낸다.
-        var positions = new List<DiscPosition>(2);
-        if (DiscPositionFor(_auxiliaryWafer) is { } auxiliary)
-            positions.Add(auxiliary);
-        if (DiscPositionFor(Wafer) is { } main)
-            positions.Add(main);
-        return positions.ToArray();
+        // WPF가 다시 연결되면 아직 처리 중인 모든 원판의 위치를 같은 목록에서 복원한다.
+        return ActiveWafers.Select(DiscPositionFor).OfType<DiscPosition>().ToArray();
     }
 
     private DiscPosition? DiscPositionFor(SingleWaferCycle? wafer)
@@ -208,7 +203,7 @@ internal sealed partial class IntegratedLine
         if (wafer.Reject?.MarkArrivalId is not null)
             return new(number, DiscLocation.AuxBelt, 0.5, result);
         // 재검 때는 로봇 이탈과 R2 시작 IR을 확인한 뒤 보조 벨트 입구에 원판을 세운다.
-        if (wafer == _recheckAtAuxEntry)
+        if (wafer == _recheckAtAuxEntry || (allowConcurrentFeed && wafer.Reject?.RobotHandoffComplete == true))
             return new(number, DiscLocation.AuxBelt, 0, result);
         if (wafer.RobotTransferObserved)
             return new(number, DiscLocation.Robot, 0, result);

@@ -121,7 +121,7 @@ internal sealed partial class IntegratedLine
     }
 
     private SingleWaferCycle[] ActiveOperatorWafers() =>
-        new[] { Wafer, _auxiliaryWafer }.OfType<SingleWaferCycle>().Where(w => !w.Completed).ToArray();
+        ActiveWafers.ToArray();
 
     private static int? ObservedDisc(SingleWaferCycle wafer) => wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo;
 
@@ -139,11 +139,25 @@ internal sealed partial class IntegratedLine
     {
         if (_pendingPusherRecovery is not null)
             return "이미 밀대 복귀를 확인하고 있습니다.";
-        if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm) || _mainStopRequired || _auxStopRequired ||
-            !RobotAtStandby || _dockReservation?.GrantedRequestId is not null || !Ready("r5") || !_plotterParked ||
-            ObserveR2(token, TimeSpan.FromMilliseconds(500)) is not
-                { MainPulseOutput: false, AuxPulseOutput: false, PusherOutput: false, ActiveCmdId: null } r2State)
-            return "벨트·공급기 정지, 로봇 대기와 펜 대기 위치를 확인하세요.";
+        // 버튼 응답에는 이 요청을 막는 첫 조건만 보낸다. 알람 화면은 해제에 남은 조건을 별도로 모두 받는다.
+        if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm))
+            return "라인을 정지한 뒤 원판 제거를 확인하세요.";
+        if (BeltStopHoldReason(!_mainStopRequired, !_auxStopRequired) is { } beltReason)
+            return beltReason;
+        if (_dockReservation?.GrantedRequestId is not null)
+            return "AGV 도크 작업이 끝났는지 확인하세요.";
+        if (!RobotAtStandby)
+            return "R4 로봇의 대기 자세를 확인하세요.";
+        if (!Ready("r5"))
+            return "R5 마킹 장비가 준비됐는지 확인하세요.";
+        if (!_plotterParked)
+            return "R5 펜의 대기 위치를 확인하세요.";
+
+        var r2State = ObserveR2(token, TimeSpan.FromMilliseconds(500));
+        if (BeltStopHoldReason(r2State.MainPulseOutput == false, r2State.AuxPulseOutput == false) is { } outputReason)
+            return outputReason;
+        if (r2State.PusherOutput != false || r2State.ActiveCmdId is not null)
+            return "R2 밀대 동작이 끝났는지 확인하세요.";
 
         string? cycleId = Argument(command, "cycleId");
         string? discText = Argument(command, "disc");
@@ -190,14 +204,26 @@ internal sealed partial class IntegratedLine
                 return feedRecoveryReason;
         }
 
-        bool removed = wafer.Pickup is { } pick
-            ? _robotState?.GripperEmpty == true && wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true)
-            : recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() : wafer.TryConfirmRemovalBeforeTransfer();
-        if (!removed)
-            return "이송 결과와 그리퍼·원판 위치를 먼저 확인하세요.";
+        if (wafer.Pickup is { } pick)
+        {
+            if (_robotState?.GripperEmpty != true)
+                return "R4 그리퍼가 비었는지 확인하세요.";
+            if (!wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true))
+                return wafer.FailedPickupSlotObservation switch
+                {
+                    null => "R4의 이송 실패가 복구 대상으로 기록됐는지 확인하세요.",
+                    SlotObservation.Occupied => $"CAM3에서 목표 칸 {pick.Slot}에 원판을 감지했습니다. 해당 칸을 확인하세요.",
+                    _ => $"CAM3에서 목표 칸 {pick.Slot}의 비움을 다시 확인하세요.",
+                };
+        }
+        else if (!(recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() : wafer.TryConfirmRemovalBeforeTransfer()))
+            return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
 
         RecordWaferCompletion(wafer);
-        _activeRecorded = wafer.CycleId;
+        if (wafer == _palletWafer)
+            _palletWafer = null;
+        else
+            _activeRecorded = wafer.CycleId;
         if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
             _discHold = null;
         RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));

@@ -7,7 +7,7 @@ namespace LineController;
 internal sealed record LineOutput(string Topic, object Body, bool Retain = false);
 
 internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, string r2Address, MesPendingStore pendingMes,
-    Stopwatch processUptime, bool allowConcurrentMarking = false, bool verifyActiveRecipes = true)
+    Stopwatch processUptime, bool allowConcurrentFeed = false, bool verifyActiveRecipes = true)
 {
     private static readonly TimeSpan DeviceReplyLifetime = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan WaferProgressTimeout = TimeSpan.FromSeconds(45);
@@ -94,7 +94,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private SingleWaferCycle? Wafer => _sequence?.ActiveCycle;
     private SingleWaferCycle? _auxiliaryWafer;
     private DateTimeOffset _auxiliaryProgress;
-    private bool HasActiveWafer => Wafer is { Completed: false } || _auxiliaryWafer is { Completed: false };
+    private IEnumerable<SingleWaferCycle> ActiveWafers =>
+        new[] { _auxiliaryWafer, _palletWafer, Wafer }.OfType<SingleWaferCycle>().Where(wafer => !wafer.Completed);
+    private bool HasActiveWafer => ActiveWafers.Any();
     private SingleWaferCycle? MarkingWafer => _auxiliaryWafer ?? Wafer;
 
     public IReadOnlyList<LineOutput> Receive(string topic, byte[] payload, long receivedAt, CancellationToken token) => Process(() =>
@@ -316,7 +318,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             if (!_resumeAfterRecheck)
                 _sequence = new SequentialWaferController(NewId());
             else
-                _cycleProgress = _auxiliaryProgress = DateTimeOffset.UtcNow;
+                _cycleProgress = _auxiliaryProgress = _palletProgress = DateTimeOffset.UtcNow;
             _resumeAfterRecheck = false;
             _recheckAtAuxEntry = null;
         }
@@ -327,10 +329,23 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void Advance(CancellationToken token)
     {
-        if (_activeAlarm?.Code == "ACTIVE_RECIPE_UNCONFIRMED" && _state == RunState.Alarm)
-            RecordFinishedDuringRecipeStop();
+        if (_state == RunState.Alarm && _activeAlarm?.Code is "ACTIVE_RECIPE_UNCONFIRMED" or R5UnhealthyAlarm)
+            RecordFinishedDuringDeviceStop();
         if (_state is not (RunState.Running or RunState.Draining))
             return;
+        if (R5Unhealthy)
+        {
+            Alarm(R5UnhealthyReason, token, R5UnhealthyAlarm);
+            return;
+        }
+        if (MarkingWafer is { } marking && AuxMarkArrivalExpired(marking, Stopwatch.GetTimestamp()))
+        {
+            const string reason = "보조 벨트 구동 확인 후 10초 안에 CAM2 마킹 위치 도착을 확인하지 못했습니다.";
+            Alarm(reason, token, AuxMarkArrivalTimeoutAlarm, auxiliaryFirst: true, affectedWafer: marking);
+            if (_discHold is { Applied: false } holdWaiting)
+                ReplyMesDisc(holdWaiting.CmdId, "ERR", reason, RecheckPointName(holdWaiting.Point));
+            return;
+        }
         if (!_lotRecipeUnconfirmed && ActiveRecipeHoldReason() is { } recipeReason)
         {
             Alarm(recipeReason, token, "ACTIVE_RECIPE_UNCONFIRMED");
@@ -348,7 +363,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             // R4의 DONE 뒤 CAM3 적재 확인이 끊긴 경우에도 기존 [원판 뺌]으로 복구할 수 있게 한다.
             // 예약 해제는 작업자 요청과 정지·비움 확인을 모두 받은 뒤에만 진행한다.
             if (robotFault.Code == "R4_UNHEALTHY")
-                Wafer?.ReportPlacementVerificationInterrupted();
+                (_palletWafer ?? Wafer)?.ReportPlacementVerificationInterrupted();
             Alarm(robotFault.Reason, token, robotFault.Code);
             return;
         }
@@ -359,6 +374,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         }
 
+        if (!AdvancePalletTransfer(token))
+            return;
         if (_auxiliaryWafer is { } auxiliary)
         {
             if (!AdvanceTrackedWafer(auxiliary, _auxiliaryProgress, token))
@@ -373,6 +390,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         }
         if (Wafer is { Completed: false } wafer)
         {
+            if (allowConcurrentFeed && WaitingForEarlierWafer(wafer))
+                _cycleProgress = DateTimeOffset.UtcNow;
             if (!AdvanceTrackedWafer(wafer, _cycleProgress, token))
                 return;
         }
@@ -383,19 +402,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             RecordWaferCompletion(completed);
         }
 
-        // 동시 운전에서는 R4가 이송을 끝내고 대기 자세로 돌아온 뒤 마킹 중인 원판을 보조 구간으로 넘긴다.
-        if (allowConcurrentMarking && _auxiliaryWafer is null && _state == RunState.Running && CanRequestRobotPickup &&
-            _sequence?.DetachMarkingCycle() is { } detached)
-        {
-            _auxiliaryWafer = detached;
-            _auxiliaryProgress = _cycleProgress;
-            log.Write("overlap-marking", new { detached.CycleId });
-        }
+        TransferClearPickupForOverlap();
 
         RequestSwaps();
         if (_state == RunState.Draining)
         {
-            if (_auxiliaryWafer is null && _activeRobotCommand is null && _sequence!.TryRequestDrainStop(!_auxOn) is { } id)
+            if (_auxiliaryWafer is null && _palletWafer is null && _activeRobotCommand is null &&
+                _sequence!.TryRequestDrainStop(!_auxOn) is { } id)
             {
                 Belt("MAIN", false, id, token);
                 if (_sequence.ReportDrainStop(id, false) == DrainStopResult.Drained)
@@ -418,13 +431,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         }
 
-        if (CanRequestRobotPickup && Wafer is not { Completed: false })
+        if (Wafer is not { Completed: false } && (CanRequestRobotPickup || CanFeedWhileRobotTransfers()))
             TryFeed(token);
     }
 
     private bool AdvanceTrackedWafer(SingleWaferCycle wafer, DateTimeOffset progress, CancellationToken token)
     {
-        if (!wafer.Completed && DateTimeOffset.UtcNow - progress > WaferProgressTimeout)
+        if (!wafer.Completed && DateTimeOffset.UtcNow - progress > ProgressTimeout(wafer))
         {
             Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token);
             return false;
@@ -494,8 +507,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             _cam1Session is null || _lastPassSeq < 0)
             return;
 
-        var slot = _slots.Values.FirstOrDefault(candidate => candidate.State == LoadingSlotState.Empty &&
-            IsCamSlotEmpty(candidate.SlotId) && !_blockedDocks.Contains(candidate.SlotId[..1]));
+        var allowedDuringTransfer = CanFeedWhileRobotTransfers() ? _nextSlotDuringTransfer : null;
+        var slot = _slots.Values.FirstOrDefault(candidate => AvailableFeedSlot(candidate) &&
+            (IsCamSlotEmpty(candidate.SlotId) || candidate == allowedDuringTransfer));
         if (slot is null)
             return;
         ObserveStorageVolume();
@@ -687,9 +701,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         return reply;
     }
 
-    public void StopOutputs()
+    public void StopOutputs(bool auxiliaryFirst = false)
     {
-        foreach (var (belt, needsStop) in new[] { ("MAIN", _mainStopRequired), ("AUX", _auxStopRequired) })
+        var main = ("MAIN", _mainStopRequired);
+        var auxiliary = ("AUX", _auxStopRequired);
+        foreach (var (belt, needsStop) in auxiliaryFirst ? new[] { auxiliary, main } : new[] { main, auxiliary })
         {
             if (!needsStop) continue;
             try
@@ -705,12 +721,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         }
     }
 
-    private void Alarm(string reason, CancellationToken token, string code = "R1_FAULT")
+    private void Alarm(string reason, CancellationToken token, string code = "R1_FAULT",
+        bool auxiliaryFirst = false, SingleWaferCycle? affectedWafer = null)
     {
         token.ThrowIfCancellationRequested();
         if (_state == RunState.Alarm) return;
         // 기록 장치에 오류가 있어도 상태 발행과 로그 기록보다 먼저 실제 벨트 정지를 시도한다.
-        StopOutputs();
+        StopOutputs(auxiliaryFirst);
         if (_pauseId is { } id) Reply(id, AckStatus.Err, reason);
         _pauseId = null;
         _alarmRaisedAt = Stopwatch.GetTimestamp();
@@ -719,7 +736,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         // 원인이 해소되기 전에는 WPF가 다시 연결해도 같은 활성 알람을 받는다.
         string alarmId = NewId();
         var candidates = ActiveOperatorWafers();
-        var affected = candidates.Length == 1 ? candidates[0] : null;
+        var affected = affectedWafer ?? (candidates.Length == 1 ? candidates[0] : null);
         int? disc = affected is null ? null : ObservedDisc(affected);
         _activeAlarm = new ActiveAlarm(alarmId, code, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
             "라인 운전 보류", reason, disc, "장비 상태와 원판 위치를 확인하세요.",
@@ -743,7 +760,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return LotStartCheckingCam1;
         if (_lotRecipeUnconfirmed)
             return LotCameraOccupancyReason() ?? LotRecoveryReason();
-        return RecheckHoldReason() ?? ActiveRecipeHoldReason();
+        return RecheckHoldReason() ?? (R5Unhealthy ? R5UnhealthyReason : ActiveRecipeHoldReason());
     }
 
     private void PublishState()

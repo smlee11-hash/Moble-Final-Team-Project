@@ -158,7 +158,7 @@ internal sealed partial class IntegratedLine
                 break;
             }
         }
-        if (_mesWriteRecovery.Count == 0 && !_mesWriteOverflow)
+        if (_mesWriteRecovery.Count == 0 && !_mesWriteOverflow && SaveRestartRemovalEvents())
             _localMesWriteError = null;
 
         if (_mesWritable && Ready("mes"))
