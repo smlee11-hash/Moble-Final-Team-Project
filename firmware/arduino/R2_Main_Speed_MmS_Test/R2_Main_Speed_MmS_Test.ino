@@ -22,8 +22,8 @@ float targetSpeedMmS = BASE_SPEED_MM_S;
 volatile uint16_t requestedCompare = static_cast<uint16_t>(BASE_HALF_US * 2.0f) - 1;
 bool running = false;
 
-const unsigned long EXTEND_MS = 2350;
-const unsigned long RETRACT_MS = 2550;
+const unsigned long EXTEND_MS = 2250;
+const unsigned long RETRACT_MS = 2450;
 const unsigned long FEED_WAIT_MS = 300;
 
 enum ActuatorPhase : byte {
@@ -233,7 +233,7 @@ void setup() {
 
   Serial.begin(115200);
   Serial.println(F("j START / k BELT STOP / s ALL STOP / ? STATUS"));
-  Serial.println(F("f FEED / e EXTEND 2.35 s / r RETRACT 2.55 s"));
+  Serial.println(F("f FEED / e EXTEND 2.25 s / r RETRACT 2.45 s"));
   Serial.println(F("Enter mm/s (10-60), for example 27.5"));
   printSpeed();
 }
