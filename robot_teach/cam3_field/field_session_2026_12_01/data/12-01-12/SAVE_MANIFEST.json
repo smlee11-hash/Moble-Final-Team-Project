@@ -42,6 +42,14 @@
     "history/before_PICK_retry_20261201_141240/PICK_and_ABOVE_taught.json": "c1342fbe90da1d3703eb75787ce3e19244a47ac855845680f6eb9080e173a75d",
     "history/before_PICK_retry_20261201_142719/PICK_and_ABOVE_taught.json": "0ae55ea977c4183e6aa0c3c2587f149b4896201da9d124e3406506f98b4e24d8",
     "r4_route_checks_A.json": "efee2f2aed71d793d1c07dee21ddfe370aaaa9ec9c26945a7b1268f50d27df44",
-    "r4_route_checks_B.json": "11da4d74ba8e661aa7acaf5a576800b6d2aec7643b1eac0da3b901344b017ae3"
+    "r4_route_checks_B.json": "11da4d74ba8e661aa7acaf5a576800b6d2aec7643b1eac0da3b901344b017ae3",
+    "r4_ng_conveyor_teaching.json": "89967353a26ab82d110d7c5e8bdff176562851654b9abedfddc73db6576bdbc5",
+    "history/before_NG_reteach_20261201/r4_ng_conveyor_teaching.json": "d5250b1350e2030202980a8677e457faf293a0184d4eee8b3e54380dfafc525c"
+  },
+  "updatedDate": "2026-12-02",
+  "NG": {
+    "teaching": "r4_ng_conveyor_teaching.json",
+    "runtimeTeaching": "../../../field_session_2026_11_26/runtime/r4_ng_conveyor_teaching.json",
+    "verification": "Actual one-wafer pickup -> NG conveyor -> CENTER on 2026-12-02; final original placement accepted by operator. A/B/PICK remain the saved 12-01-12 values. R1 MQTT handoff retest is separate."
   }
 }
