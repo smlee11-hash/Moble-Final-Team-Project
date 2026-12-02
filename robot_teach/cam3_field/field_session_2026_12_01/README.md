@@ -1,6 +1,6 @@
 # 12-01-12 · CAM3 A/B 적재 및 R1 연동
 
-> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-01
+> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-02
 
 ## 하는 일과 현재 상태
 
@@ -45,7 +45,7 @@ Pi 폴더에는 기존 [pi_helpers](../field_session_2026_11_26/pi_helpers/)의 
 
 ## R1 연동 실행
 
-`r1_trial --field-session`의 기본 설정은 이제 `field_session_2026_11_26/runtime/r4_pallets_ab_120112.json`이다. 이 파일이 이 폴더의 `data/12-01-12` PICK·A/B·카메라 기준과 오늘 시험 기록에 묶인 경로 확인 파일을 읽는다. NG PLACE/ABOVE와 구멍 두 개 십자선은 기존 runtime의 저장값을 유지한다. 카메라 번호는 선택한 기준 파일에서 읽으며, 읽은 각 티칭·카메라 파일의 전체 경로를 로그에 출력한다.
+`r1_trial --field-session`의 기본 설정은 이제 `field_session_2026_11_26/runtime/r4_pallets_ab_120112.json`이다. 이 파일이 이 폴더의 `data/12-01-12` PICK·A/B·카메라 기준과 오늘 시험 기록에 묶인 경로 확인 파일을 읽는다. NG PLACE/ABOVE는 아래 최종 확정값을 기존 runtime에서 읽으며, 구멍 두 개 십자선도 유지한다. 카메라 번호는 선택한 기준 파일에서 읽으며, 읽은 각 티칭·카메라 파일의 전체 경로를 로그에 출력한다.
 
 ```powershell
 py -3.11 -m robot_teach.cam3_field.r1_trial --field-session
@@ -62,6 +62,14 @@ py -3.11 -m robot_teach.cam3_field.r1_trial --field-session --live @r1Link
 NG는 Pi가 집기와 PICK ABOVE 도착을 확인하면 받침 비움을 5초 기다리지 않고 `ng_place`를 한 번 보낸다. 그리퍼를 연 뒤 `RELEASED`, CENTER 복귀 뒤 `CLEAR_AUX`와 `DONE`을 기존 작업 번호로 보낸다. 실제 받침 비움의 `STATION_EMPTY` 보고는 최신 영상 판정을 유지하므로, 가렸다고 비었다고 보내지 않는다.
 
 오늘 실물 시험 시작 시 팔레트 위치의 상대 오프셋을 R1 설정에 고정 저장했다. R1을 다시 켜도 이 기준을 재등록하지 않고, 이후 팔레트 이동·회전 차이를 계산한다. 이동 중 가려진 팔레트 반복 판정을 쉬고 CENTER 복귀 후 새 영상에서 적재를 확인한다. NG 새 흐름과 C/R의 R1 메시지 순서는 가짜 R1·Pi로 검사했고, 이 변경 후 실물 R1 통합 재시험은 아직 하지 않았다.
+
+## NG 티칭 최종 확정
+
+NG의 최종 PLACE·ABOVE는 [저장 묶음](data/12-01-12/r4_ng_conveyor_teaching.json)에 보관한다. R1의 실제 로딩 파일은 [기존 runtime의 NG 파일](../field_session_2026_11_26/runtime/r4_ng_conveyor_teaching.json)이며 두 파일의 내용은 같다. [매니페스트](data/12-01-12/SAVE_MANIFEST.json)의 NG 항목과 해시로 대조할 수 있다. `r1_trial --field-session --live`를 새로 실행하면 이 NG 값을 읽는다.
+
+단독 실물 시험에서 고정 PICK으로 한 장을 집어 NG에 놓고 CENTER 복귀·정지를 확인했으며, 작업자가 원래 위치를 최종 선택했다. 이동 65·내려놓기 50·픽업/집게 40을 사용했다. [최종 원시 이벤트 로그](evidence/NG_original_20261202_175749.jsonl)와 [작업자 확인](evidence/operator_confirmation_NG_20261202.json)을 보관한다. 이 시험에는 실제 R1 MQTT 신호 수신의 검증이 포함되지 않는다.
+
+A/B·PICK과 카메라 기준은 기존 12-01-12를 유지한다. 새 팔레트 티칭·PLACE 높이 조정·NG 미세 이동 시험값은 적용하지 않았다. 변경 전 NG 값은 `data/12-01-12/history/before_NG_reteach_20261201/`에 보관한다.
 
 ## 티칭
 
