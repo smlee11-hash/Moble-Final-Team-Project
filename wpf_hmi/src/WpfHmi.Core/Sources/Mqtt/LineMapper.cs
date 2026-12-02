@@ -103,9 +103,17 @@ public static class LineMapper
         => new(r.CmdId ?? throw new JsonException("cmdId 없음"), r.Found,
             r.Found && r.Status is { } s ? Enum<AckStatus>(s) : null, r.Reason);
 
+    /// <summary>
+    /// line/alarm 한 건. 전용 문구가 정해진 R1 코드(AlarmCatalog.ReplacementFor, 예: AUX_MARK_ARRIVAL_TIMEOUT·R5_UNHEALTHY)는
+    /// R1의 범용 제목·조치("라인 운전 보류" 등) 대신 전용 제목·조치를 씀. 내용(detail)·원판·cycleId·남은 조건은 R1 값 그대로.
+    /// </summary>
     private static ActiveAlarm ToAlarm(C.ActiveAlarm a, bool acknowledged)
-        => new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), a.Title, a.Detail ?? "", a.Disc, a.Fix ?? "", acknowledged, a.CycleId,
+    {
+        var own = AlarmCatalog.ReplacementFor(a.Code);
+        return new(a.AlarmId, a.Code, Enum<AlarmLevel>(a.Level), Local(a.Ts), own?.Title ?? a.Title, a.Detail ?? "", a.Disc,
+            own?.Fix ?? a.Fix ?? "", acknowledged, a.CycleId,
             a.ClearBlockReasons?.Where(r => !string.IsNullOrWhiteSpace(r.Reason)).Select(r => new ClearBlockReason(r.Code ?? "", r.Reason)).ToList());
+    }
 
     /// <summary>line/alarm 배열. acknowledged는 공통 타입에 아직 없어 원본 JSON에서 같은 순서로 읽음 (R1-04).</summary>
     private static List<ActiveAlarm> ToAlarms(ReadOnlySpan<byte> payload)
