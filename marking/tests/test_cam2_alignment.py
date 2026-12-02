@@ -21,7 +21,7 @@ MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import WaferMap, mark_defects, mark_wafer_map, move_z
     from engine import BenchPlotter
-    from r1_link import REPLY, MarkSetup, R1Link
+    from r1_link import EVENT, REPLY, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
 
 
@@ -62,6 +62,43 @@ class ModalZController(Emulator):
 
 
 class Cam2AlignmentTests(unittest.TestCase):
+    def test_r1_logs_outside_calibration_once_without_reporting_arrival(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        calibration = Mock()
+        calibration.project.side_effect = ValueError('보정 영역 밖')
+        link.setup = SimpleNamespace(calibration=calibration)
+        link.detector = Mock()
+        link.camera_frame = Mock()
+        link.publish = Mock(return_value=True)
+        link.last_position = {'xy': (0., 0.)}
+        found = SimpleNamespace(pose=np.eye(3))
+
+        with patch('r1_link.time.monotonic') as clock:
+            def observe(stamp, detection):
+                clock.return_value = stamp
+                link.camera_frame.return_value = (object(), stamp)
+                link.detector.latest.return_value = (stamp, detection, 0., '', 0)
+                link.observe()
+
+            observe(10., found)
+            observe(10.1, found)
+            link.log.assert_called_once_with('CAM2 원판 감지 · 보정 범위 밖 · AUX_AT_MARK 미발행')
+            link.publish.assert_not_called()
+            self.assertIsNone(link.arrival)
+
+            observe(10.2, None)
+            observe(11., None)
+            observe(11.1, found)
+            self.assertEqual(link.log.call_count, 2)
+            link.publish.assert_not_called()
+
+            calibration.project.side_effect = None
+            observe(11.2, found)
+            link.publish.assert_called_once_with(
+                EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': link.arrival.id, 'discNo': None}
+            )
+
     def test_recipe_replies_correlate_and_old_duplicates_do_not_reapply(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)

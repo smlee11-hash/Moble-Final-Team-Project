@@ -92,6 +92,7 @@ class R1Link:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R1-mark')
         self.task = self.arrival = self.last_position = None
         self.last_poll = self.last_submit = self.last_detection = self.last_false = 0.
+        self.outside_calibration = False
         self.recipe_connection = None
         self.applied_recipe = dict(lotNo=None, recipeId=None, recipeVersion=None)
         self.recipe_replies = {}
@@ -170,6 +171,7 @@ class R1Link:
         self.setup = setup
         self.arrival = self.last_position = None
         self.last_submit = self.last_detection = self.last_false = 0.
+        self.outside_calibration = False
         self.detector = PreviewDetector()
         self.permit.set()
         self.show_state('플로터 대기 좌표와 CAM2 확인 중')
@@ -289,8 +291,9 @@ class R1Link:
         if found is None:
             if not self.last_false:
                 self.last_false = now
-            if now - self.last_false >= .7 and self.arrival:
+            if now - self.last_false >= .7:
                 self.arrival = None
+                self.outside_calibration = False
             return
         self.last_false = 0.
         if self.arrival:
@@ -300,7 +303,11 @@ class R1Link:
             try:
                 self.setup.calibration.project(transform(found.pose, [(0, 0)]))
             except ValueError:
+                if not self.outside_calibration:
+                    self.log('CAM2 원판 감지 · 보정 범위 밖 · AUX_AT_MARK 미발행')
+                    self.outside_calibration = True
                 return
+            self.outside_calibration = False
             self.arrival = Arrival('cam2-' + uuid.uuid4().hex)
         if self.last_position and not self.arrival.attempts and now - self.arrival.last_sent >= 1:
             if self.publish(EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': self.arrival.id, 'discNo': None}):
