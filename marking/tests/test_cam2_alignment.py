@@ -21,7 +21,7 @@ MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import WaferMap, mark_defects, mark_wafer_map, move_z
     from engine import BenchPlotter
-    from r1_link import REPLY, MarkSetup, R1Link
+    from r1_link import EVENT, REPLY, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
 
 
@@ -62,6 +62,43 @@ class ModalZController(Emulator):
 
 
 class Cam2AlignmentTests(unittest.TestCase):
+    def test_r1_logs_outside_calibration_once_without_reporting_arrival(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        calibration = Mock()
+        calibration.project.side_effect = ValueError('보정 영역 밖')
+        link.setup = SimpleNamespace(calibration=calibration)
+        link.detector = Mock()
+        link.camera_frame = Mock()
+        link.publish = Mock(return_value=True)
+        link.last_position = {'xy': (0., 0.)}
+        found = SimpleNamespace(pose=np.eye(3))
+
+        with patch('r1_link.time.monotonic') as clock:
+            def observe(stamp, detection):
+                clock.return_value = stamp
+                link.camera_frame.return_value = (object(), stamp)
+                link.detector.latest.return_value = (stamp, detection, 0., '', 0)
+                link.observe()
+
+            observe(10., found)
+            observe(10.1, found)
+            link.log.assert_called_once_with('CAM2 원판 감지 · 보정 범위 밖 · AUX_AT_MARK 미발행')
+            link.publish.assert_not_called()
+            self.assertIsNone(link.arrival)
+
+            observe(10.2, None)
+            observe(11., None)
+            observe(11.1, found)
+            self.assertEqual(link.log.call_count, 2)
+            link.publish.assert_not_called()
+
+            calibration.project.side_effect = None
+            observe(11.2, found)
+            link.publish.assert_called_once_with(
+                EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': link.arrival.id, 'discNo': None}
+            )
+
     def test_recipe_replies_correlate_and_old_duplicates_do_not_reapply(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)
@@ -202,6 +239,62 @@ class WaferMapContactTests(unittest.TestCase):
     def assert_no_contact(self):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
+
+    def r1_link(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        link.setup = self.setup
+        link.permit.set()
+        link.connected.set()
+        return link
+
+    def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
+        link = self.r1_link()
+        points = {die: list(DIES[die]) for die in ('D2', 'D3')}
+        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
+        covered = self.frame.copy()
+        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        self.assertIsNone(detect(covered))
+        verified_frame, _ = synthetic_frame(angle=0, ink=list(points.values()))
+        marked = []
+        self.camera.add_ink.side_effect = marked.append
+
+        def snapshot(*_):
+            if self.plotter.xy != self.setup.park:
+                return covered, time.monotonic()
+            return (verified_frame if marked else self.frame), time.monotonic()
+
+        self.camera.snapshot.side_effect = snapshot
+        result = link.run_mark(self.setup, self.pose, points)
+
+        self.assertEqual(result.state, 'VERIFIED')
+        self.assertEqual(marked, list(points.values()))
+        self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 3)
+        self.assertEqual(self.plotter.xy, self.setup.park)
+        self.assertEqual(self.plotter.z, self.setup.up)
+
+    def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
+        link = self.r1_link()
+
+        def detect_then_fail(frame):
+            self.camera.error = 'Camera capture failed'
+            return detect(frame)
+
+        with patch('aligned_mark.detect', side_effect=detect_then_fail):
+            with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
+                link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        self.assert_no_contact()
+
+    def test_r1_blocks_contact_when_visible_wafer_has_shifted_after_xy(self):
+        link = self.r1_link()
+        moved_frame, _ = synthetic_frame(angle=0, shift=(12, 0))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
+        )
+
+        with self.assertRaisesRegex(MotionError, '원판이 이동했습니다'):
+            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        self.assert_no_contact()
 
     def test_wafer_shift_after_xy_blocks_contact_when_fiducials_are_visible(self):
         moved_frame, _ = synthetic_frame(angle=0, shift=(5, 0))
