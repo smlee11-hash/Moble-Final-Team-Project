@@ -107,6 +107,12 @@ internal sealed class MesPendingStore : IDisposable
 
     public void ClearLineState(string name) => File.Delete(Path.Combine(_directory, name + ".state"));
 
+    public void SaveIfAbsent(string eventId, JsonElement body)
+    {
+        if (!_pending.ContainsKey(eventId))
+            Save(eventId, body, DateTimeOffset.MinValue);
+    }
+
     public void Save(string eventId, JsonElement body, DateTimeOffset retryAt)
     {
         if (_pending.ContainsKey(eventId))

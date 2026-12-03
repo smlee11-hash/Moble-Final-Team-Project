@@ -37,6 +37,8 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
         inspection.Verdict == InspectionVerdict.Ng ? MarkOutcome.Pending : MarkOutcome.Skipped;
     public bool Completed => _phase == Phase.Complete;
     public bool IsMarking => _phase == Phase.Marking;
+    public bool AwaitingMarkArrival =>
+        _phase == Phase.Transfer && _beltConfirmed && Outcome == MarkOutcome.Pending && _markArrivalId is null;
     public bool AtAuxEntry => _phase == Phase.Handoff;
     public bool IsDischarging => _phase is Phase.Discharging or Phase.StoppingAfterDischarge or Phase.Complete;
     public bool MarkParked => _phase == Phase.ReadyToDischarge && _penClear;

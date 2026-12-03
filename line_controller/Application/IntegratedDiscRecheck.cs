@@ -43,6 +43,7 @@ internal sealed partial class IntegratedLine
         }
 
         AdvanceForRecheck(_auxiliaryWafer, hold, token);
+        RecordFinishedPallet();
         AdvanceForRecheck(Wafer, hold, token);
 
         bool positioned = hold.Point switch

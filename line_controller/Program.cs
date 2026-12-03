@@ -22,8 +22,8 @@ if (args is ["--wafer-demo"])
 if (args is ["--multi-wafer-demo"])
     return MultiWaferDemo.Run();
 
-if (args is ["--line-multi"])
-    return await IntegratedLineEntry.RunAsync(null, processUptime, allowConcurrentMarking: true);
+if (args is ["--line-multi"] or ["--line-multi", _])
+    return await IntegratedLineEntry.RunAsync(args.Length == 2 ? args[1] : null, processUptime, allowConcurrentFeed: true);
 
 if (args is ["--line"] or ["--line", _])
     return await IntegratedLineEntry.RunAsync(args.Length == 2 ? args[1] : null, processUptime);
@@ -50,7 +50,7 @@ if (!args.SequenceEqual(new[] { "--feed-demo" }))
         Console.Error.WriteLine("R2 USB 시험: --r2-demo, --r2-status COM번호 [이전 요청 ID], --r2-main-belt COM번호, --r2-feed COM번호");
         Console.Error.WriteLine("MQTT 통합 초안: --line [COM번호]");
         Console.Error.WriteLine("여러 원판 추적 모의 시험: --multi-wafer-demo");
-        Console.Error.WriteLine("여러 장 MQTT 모의 운전: --line-multi (이 PC의 시험 브로커)");
+        Console.Error.WriteLine("여러 장 통합 초안: --line-multi [COM번호] (COM 생략 시 이 PC의 시험 브로커에서 모의 운전)");
         return 2;
     }
 
