@@ -9,7 +9,7 @@ Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB�
 | 스케치 | 용도 |
 |---|---|
 | [R2_Main_Speed_MmS_Test](R2_Main_Speed_MmS_Test/R2_Main_Speed_MmS_Test.ino) | 수동 통합 시험. 목표 속도 10~60 mm/s 입력과 밀대 자동 왕복 |
-| [R2_Feed_Serial_Test](R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino) | R1 한 장 자동 실행본. `STATE?`, `APPLY_RECIPE`, `FEED`, 주 벨트 가동과 양쪽 벨트 정지 |
+| [R2_Feed_Serial_Test](R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino) | R1 USB 자동 실행본. 공급·벨트·센서 및 H-013 고정부 명령 초안 반영. 고정부 통합 실물 확인 전 |
 | [R2_NG_Exit_IR_Test](R2_NG_Exit_IR_Test/R2_NG_Exit_IR_Test.ino) | NG 수거함 입구 D12 감지·해제와 통과 횟수 점검 |
 | [R2_NG_Sensors_Only_Test](R2_NG_Sensors_Only_Test/R2_NG_Sensors_Only_Test.ino) | 모터 출력을 끄고 NG 시작 D10·출구 D12의 원시 HIGH/LOW 동시 확인 |
 | [R2_D7_Sensor_Only_Test](R2_D7_Sensor_Only_Test/R2_D7_Sensor_Only_Test.ino) | CAM1 암실 입구 D7 단독 점검 |
@@ -73,13 +73,40 @@ R1이 정지 상태에서 `APPLY_RECIPE`를 보내면 UNO가 로트 번호·레�
 
 | USB JSON 명령 | 동작 |
 |---|---|
-| `AUX_RUN` | NG 보조 벨트 D5 HIGH·D6 LOW. `ACK` 뒤 `DONE`의 `belt:AUX`, `pulseOutput:true`로 출력 상태를 반환합니다. |
+| `AUX_RUN` | 고정부 `OPEN`에서만 NG 보조 벨트 D5 PWM 108(레벨 30)·D6 LOW. `ACK` 뒤 `DONE`의 `belt:AUX`, `pulseOutput:true`로 출력 상태를 반환합니다. 다른 고정부 상태에서는 `CLAMP_NOT_OPEN`으로 거부합니다. |
 | `AUX_STOP` | NG 보조 벨트 D5·D6 LOW. `DONE`의 `belt:AUX`, `pulseOutput:false`로 출력 정지를 반환합니다. |
 | `CLEAR_FEED_FAULT` | 공급·벨트·밀대가 정지하고 D4가 비어 있으며 밀대 복귀가 추정될 때 공급 오류를 해제합니다. 보관 중인 `cmdId`로 재요청하면 기존 `DONE` 또는 `ERR`를 반환합니다. |
 
 `STATE?`에는 `auxPulseOutput`(D5·D6 출력 활성), `auxLoadOccupied`(D10 원판 감지), `ngExitBlocked`(D12 원판 감지), `ngExitCount`(D12 감지 후 해제된 누적 횟수)를 반환합니다. 출력 활성은 실제 모터 회전 확인이 아닙니다. 12/1 사용자가 **D12는 원판을 치우면 HIGH**라고 정정했습니다. D12 감지 레벨은 LOW입니다. 12/2 교체한 D10은 감지 LOW·제거 HIGH를 확인해 자동 코드도 LOW로 변경했습니다. 앞서 두 센서 모두 감지 HIGH로 적었던 D12 기록은 잘못된 해석이었습니다. 후속 실물 시험에서 D10 점유 변화, D12 비움·한 번 통과와 누적 횟수 1 증가를 확인했습니다. 12/2 R2 단독 실물 시험에서 수거함까지 한 장 배출과 카운트 0→1을 확인했습니다. 원문과 확인 범위는 [진행기록](docs/진행기록.md#2026-12-02)을 따릅니다.
 
 성공 후 `STATE?`에서 `fault:null`, `activeCmdId:null`, `returnState:ESTIMATED`를 확인합니다. 마지막 공급 결과와 적용 레시피는 유지됩니다. UNO는 최근 해제 요청 4건의 결과를 보관하고, 다섯 번째 새 ID부터 가장 오래된 결과를 덮어씁니다. 보관에서 밀려난 ID가 다시 들어오면 새 요청으로 검사합니다.
+
+### H-013 고정부 USB 연동 초안
+
+[PR #112의 R1 회신](https://github.com/smlee11-hash/Moble-Final-Team-Project/pull/112)에 맞춰 기존 자동 실행본에 아래 기능을 반영한 로컬 작업본입니다. R1·R5·R7의 실제 연동과 이번 펌웨어의 실물 동시 구동은 아직 확인 전입니다. 이전 `R2_Gate_Integrated_Test`의 `TEST_GATE_*` 명령은 이 자동 실행본에서 사용하지 않습니다.
+
+| 명령 | 처리 |
+|---|---|
+| `AUX_CLAMP_OPEN` | NG 벨트 출력 OFF에서 열기. 3초 완료 판단 후 `DONE`, `clampState:OPEN`, `clampBasis:ESTIMATED` |
+| `AUX_CLAMP_CLOSE` | NG 벨트 출력 OFF에서 닫기. 3초 완료 판단 후 `DONE`, `clampState:CLOSED`, `clampBasis:ESTIMATED` |
+| `AUX_CLAMP_STOP` | NG 벨트를 먼저 정지하고 마지막 지시 각도 유지. 중단된 이동은 `ERR / CLAMP_STOPPED`, STOP 자체는 `DONE`, `clampState:UNKNOWN`, `clampBasis:UNKNOWN` |
+| `STATE?` | 기존 필드에 `clampState`, `clampBasis`, `clampActiveCmdId` 추가. `targetCmdId`로 공급 또는 고정부 명령의 `targetStatus` 조회 |
+
+- **기동 시 서보 자동 이동 없음.** 고정부는 `UNKNOWN`이며 NG 벨트 가동을 거부합니다. R1은 벨트 정지·펜 복귀·작업자 승인 확인 후 새 ID로 열기 한 번을 요청해야 합니다. 이 승인과 펜 복귀 판단은 R1·R7이 담당하며 R2 USB에서 이를 확인한 것으로 간주하지 않습니다. 중단 후에도 별도 승인 복구·운전 시작이 필요합니다.
+- A0(왼쪽)·A1(오른쪽), 닫힘 170°·160°, 열림 68°·58°, 25 ms마다 1° 이동을 유지합니다. Timer2로 서보 펄스를 만들며 Timer1 주 벨트와 Timer0 NG PWM·`millis()`는 유지합니다. 위치 센서가 없어 `OPEN`·`CLOSED`는 항상 시간 기반 **추정**입니다. 부팅 직후의 램프 시작 각도는 실제 위치 피드백이 아닙니다.
+- 명령 ID는 최대 64바이트입니다. ACK 후 완료 또는 ERR를 반환합니다. 3초가 지나도 지시 각도 이동을 끝내지 못한 경우 `CLAMP_TIMEOUT`과 `UNKNOWN`으로 보류합니다. 정상 이동은 약 2.55초, 나머지는 3초까지 대기합니다. R1의 ACK 대기 1.5초·전체 5초 제한은 R1이 관리합니다.
+- UNO RAM 한계로 **최근 고정부 요청 2건**의 명령·최종 결과를 보관하며 진행 중인 항목은 보관에서 제외하지 않습니다. 보관된 같은 ID·같은 명령은 재동작하지 않고 기존 결과를 반환하며 다른 명령은 `CMD_ID_CONFLICT`입니다. 과거 완료 응답의 상태와 현재 `STATE?`의 상태는 다를 수 있으므로 둘 다 대조합니다. 보관에서 밀린 ID는 조회 시 `UNKNOWN`이며 재전송하지 않고 R1 보류·승인 복구 경로를 사용합니다. 재시작 시 기록은 초기화됩니다. 무기한 결과 보관은 지원하지 않습니다.
+- 이동 중 다른 이동 요청은 `CLAMP_BUSY`, NG 출력 ON에서 열기·닫기는 `BELT_RUNNING`입니다. 거부된 요청도 보관 중에는 같은 결과를 반환합니다. 새 시도에는 새 ID를 사용합니다. 주 벨트·공급기에는 고정부 인터록을 추가하지 않아 기존 동작을 유지합니다.
+- `AUX_STOP`은 NG 벨트만 정지합니다. 고정부 이동까지 중단하려면 `AUX_CLAMP_STOP`을 사용합니다. STOP은 서보 펄스·전원을 끄지 않으며 마지막 지시 각도를 유지합니다. USB 단절 감지·작업자 승인·펜 복귀 확인은 R1·R7의 연동 구현이 필요합니다.
+- 기존 공급기 `activeCmdId`와 고정부 `clampActiveCmdId`는 분리합니다. STATE는 송신 시작 전 상태를 담고, UART 송신 중에도 센서·공급기·고정부 진행을 처리합니다. 큰 STATE JSON 풀 대신 필드를 순차 출력하고 요청 해석과 응답의 메모리 사용 구간을 분리했습니다.
+- R1의 마킹 순서는 벨트 정지 → CAM2 정지 확인 → 닫기 → CAM2 정지 재확인 → 마킹 → 펜 복귀 → 열기 → 배출입니다. R2가 CAM2·펜 상태를 대신 확인하지 않습니다.
+
+```json
+{"cmdId":"clamp-open-1","cmd":"AUX_CLAMP_OPEN"}
+{"cmdId":"clamp-query-1","cmd":"STATE?","targetCmdId":"clamp-open-1"}
+```
+
+ArduinoJson **6.21.5**를 유지합니다. AVR 직접 컴파일·링크 및 USB 모의 시험을 확인했으며, Arduino CLI 전체 빌드·전처리·업로드는 실행 환경의 설치 경로 접근 제한으로 확인하지 못했습니다. 추가 실물 시험은 이번 작업에서 수행하지 않았습니다.
 
 ### 콘솔 단독 점검과 레시피 선행 조건
 
@@ -102,6 +129,7 @@ WPF 수동 점검은 브로커 연결만으로 시작되지 않습니다. R1의 
 
 ## 지금 되는 것
 
+- H-013 고정부 열기·닫기·중단, 확장 STATE, 64바이트 ID와 보관 중 중복 요청 처리를 구현했습니다. AVR 직접 빌드와 NG/공급 고장 해제/고정부 USB 모의 시험을 통과한 로컬 변경이며, 실물 통합 검증 완료를 뜻하지 않습니다.
 - LCD `2004A-V1.3` 20×4와 `HW-061`의 I²C 주소 `0x3F`를 확인했고, 별도 단독 시험에서 `INSPECTING`·`OK`·`NG`·`UNKNOWN` 문자 표시를 사용자가 실물 확인했습니다. 실제 CAM1 판정 전달과 자동 펌웨어 통합은 아직입니다. 현재 보드의 LCD 시험 코드는 자동 운전용이 아니므로 통합 시험 전 해당 펌웨어를 다시 업로드해야 합니다. [전달 규격 협의 H-012](../../docs/협의/2026-12-03_LCD_판정전달/요청.md)
 - 최신 자동 실행본의 UNO 업로드, R1의 USB 상태 조회와 연결 표시, 빈 주 벨트 시험의 가동·정지 출력 응답을 확인했습니다. 실제 벨트 선속도는 별도로 측정합니다.
 - 이전 시험본에서는 D4의 원판 없음 → 있음 → 제거, 원판 한 장 `FEED`, D4 통과, 밀대 복귀와 이어진 벨트 정지를 실물에서 확인했습니다. 최신 자동 실행본의 공급 성공은 아직 확인 전입니다.
@@ -110,6 +138,7 @@ WPF 수동 점검은 브로커 연결만으로 시작되지 않습니다. R1의 
 
 ## 아직 안 되는 것·남은 일
 
+- H-013 고정부 펌웨어의 실제 업로드·동시 부하, R1 제어 순서·시간 제한과 R7 작업자 승인 경로, R5의 닫기 전후 두 차례 정지 확인을 맞춘 통합 시험이 남아 있습니다. R1에 최근 결과 2건 보관 범위와 NG 벨트에 한정한 인터록을 전달해 확인받습니다. 실제 막대 위치의 CAM2 판정은 후속입니다.
 - R1과 CAM1 검사 시작·판정의 USB 전달 규격, 원판 식별·지연 결과 처리, 표시 초기화·통신 단절 정책을 합의한 뒤 LCD를 기존 자동 코드에 통합합니다. 통합 후 UNO 메모리와 모터·센서·USB 동작, 실제 CAM1과 LCD 표시 일치를 확인합니다. LCD 단독 시험 소스와 설치 방법은 아직 저장소에 포함하지 않았습니다.
 - 밀대 복귀 위치 반복성과 원점 감지 방식, D7에서 CAM1 검사 시작으로 이어지는 실물 연동, CAM3 픽업 상태 연동을 확인합니다.
 - 이전 NG 단독 시험에서는 소리만 나고 벨트가 움직이지 않았으나, 12/1 자동 코드 시험에서 실제 가동·정지를 사용자 확인했습니다. 과거 미동작 원인과 해결 조치는 미확인입니다. 12/2 원판 한 장의 실제 이송·배출·카운트 +1까지 확인했으며, 반복 안정성과 전체 NG 자동 연동은 별도 확인입니다. 원문은 [진행기록](docs/진행기록.md#2026-12-02)을 따릅니다.

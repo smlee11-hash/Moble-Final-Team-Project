@@ -2,6 +2,8 @@
 #include <avr/interrupt.h>
 #include <ArduinoJson.h>
 #include <string.h>
+#include "R2UsbRequest.h"
+#include "R2ClampTimer2.h"
 
 // Command literals stay in flash on UNO to leave RAM for the expanded STATE.
 #ifdef __AVR__
@@ -178,13 +180,17 @@ bool validText(JsonString value, byte maximumBytes) {
 }
 
 void checkFeed();
+void checkClamp();
 
 struct SerialReplyWriter {
   size_t write(uint8_t value) {
-    while (Serial.availableForWrite() == 0) {
+    // Service motion for every byte, including writers/backends that release
+    // a TX slot while availableForWrite() is checked.
+    do {
       checkSensors();
       checkFeed();
-    }
+      checkClamp();
+    } while (Serial.availableForWrite() == 0);
     return Serial.write(value);
   }
 
@@ -363,7 +369,16 @@ void handleClearFeedFault(const char* id) {
   replyClearFeedFault(id, result.error);
 }
 
+#include "R2Clamp.h"
+
 void handleBelt(const char* id, bool mainBelt, bool run) {
+  // Only the NG/AUX belt is interlocked; main feed stays independent.
+  if (!mainBelt && run && clampState != ClampState::Open) {
+    stopAux();
+    replyAck(id);
+    replyClampError(id, CLAMP_TEXT("CLAMP_NOT_OPEN"));
+    return;
+  }
   if (mainBelt && !run) {
     stopMain();
     cancelFeed();
@@ -416,38 +431,15 @@ void addRecipe(JsonDocument& reply) {
   }
 }
 
-void handleRecipe(const char* id, const JsonDocument& request) {
-  if (mainPulseOutput() || auxPulseOutput() || feedRunning()) {
-    replyError(id, "BELT_RUNNING");
-    return;
-  }
-
-  const JsonString lot = request["lotNo"].as<JsonString>();
-  const JsonVariantConst recipeId = request["recipeId"];
-  const JsonVariantConst version = request["recipeVersion"];
-  const JsonVariantConst speed = request["params"]["belt_speed_mm_s"];
-  if (!validText(lot, MAX_LOT_BYTES) || !recipeId.is<long>() || recipeId.as<long>() <= 0 ||
-      !version.is<long>() || version.as<long>() <= 0 || !speed.is<float>()) {
-    replyError(id, "INVALID_RECIPE");
-    return;
-  }
-
-  const float speedMmS = speed.as<float>();
-  if (!(speedMmS >= MIN_SPEED_MM_S && speedMmS <= MAX_SPEED_MM_S) ||
-      speedMmS != static_cast<byte>(speedMmS)) {
-    replyError(id, "SPEED_OUT_OF_RANGE");
-    return;
-  }
-
-  replyAck(id);
-  strcpy(appliedLot, lot.c_str());
-  appliedRecipeId = recipeId.as<long>();
-  appliedRecipeVersion = version.as<long>();
-  appliedSpeed = static_cast<byte>(speedMmS);
-  OCR1A = speedToCompare(speedMmS);
-
+void handleRecipe(const R2UsbRequest& request) {
+  replyAck(request.id);
+  strcpy(appliedLot, request.lot);
+  appliedRecipeId = request.recipeId;
+  appliedRecipeVersion = request.recipeVersion;
+  appliedSpeed = request.speed;
+  OCR1A = speedToCompare(request.speed);
   StaticJsonDocument<JSON_OBJECT_SIZE(8)> reply;
-  reply["cmdId"] = id;
+  reply["cmdId"] = request.id;
   reply["status"] = "DONE";
   addRecipe(reply);
   reply["mainPulseOutput"] = mainPulseOutput();
@@ -455,107 +447,129 @@ void handleRecipe(const char* id, const JsonDocument& request) {
   writeReply(reply);
 }
 
-// STATE is serialized only after this parser has returned, so its JSON pool
-// does not share the UNO stack with the request document.
-bool handleRequestOrReadState(const char*& stateId, const char*& stateTarget) {
+// Destroy the request pool before serializing any response, to leave stack
+// room for 64-byte IDs, replay records, and the AVR interrupt handlers.
+void parseRequest(R2UsbRequest& parsed) {
   StaticJsonDocument<JSON_OBJECT_SIZE(8) + JSON_OBJECT_SIZE(2)> request;
   if (deserializeJson(request, inputLine, inputLength, DeserializationOption::NestingLimit(3)) ||
       !request.is<JsonObject>()) {
-    replyError(nullptr, "INVALID_JSON");
-    return false;
+    parsed.error = "INVALID_JSON"; return;
   }
-
-  const JsonString requestId = request["cmdId"].as<JsonString>();
-  const char* id = requestId.c_str();
-  const JsonString commandValue = request["cmd"].as<JsonString>();
-  if (!validText(requestId, MAX_ID_BYTES) || !validText(commandValue, 16)) {
-    replyError(validText(requestId, MAX_ID_BYTES) ? id : nullptr, "INVALID_REQUEST");
-    return false;
+  const JsonString id = request["cmdId"].as<JsonString>();
+  const JsonString command = request["cmd"].as<JsonString>();
+  if (!validText(id, MAX_ID_BYTES) || !validText(command, 16)) {
+    parsed.id = validText(id, MAX_ID_BYTES) ? id.c_str() : nullptr;
+    parsed.error = "INVALID_REQUEST"; return;
   }
-  const char* command = commandValue.c_str();
-  const bool mainRun = COMMAND_EQUALS(command, "MAIN_RUN");
-  const bool auxRun = COMMAND_EQUALS(command, "AUX_RUN");
-  const bool auxStop = COMMAND_EQUALS(command, "AUX_STOP");
-  if (mainRun || auxRun || auxStop || COMMAND_EQUALS(command, "MAIN_STOP")) {
-    if (request.size() != 2) {
-      replyError(id, "INVALID_REQUEST");
-    } else {
-      handleBelt(id, !(auxRun || auxStop), mainRun || auxRun);
+  parsed.id = id.c_str();
+  parsed.command = command.c_str();
+  if (COMMAND_EQUALS(parsed.command, "STATE?")) {
+    const JsonString target = request["targetCmdId"].as<JsonString>();
+    if (request.containsKey("targetCmdId") && !validText(target, MAX_ID_BYTES))
+      parsed.error = "INVALID_REQUEST";
+    else parsed.target = target.c_str();
+    return;
+  }
+  if (COMMAND_EQUALS(parsed.command, "APPLY_RECIPE")) {
+    if (mainPulseOutput() || auxPulseOutput() || feedRunning()) {
+      parsed.error = "BELT_RUNNING"; return;
     }
-    return false;
-  }
-  if (COMMAND_EQUALS(command, "FEED")) {
-    if (request.size() == 2) {
-      handleFeed(id);
-    } else {
-      replyError(id, "INVALID_REQUEST");
+    const JsonString lot = request["lotNo"].as<JsonString>();
+    const JsonVariantConst recipeId = request["recipeId"], version = request["recipeVersion"];
+    const JsonVariantConst speed = request["params"]["belt_speed_mm_s"];
+    if (!validText(lot, MAX_LOT_BYTES) || !recipeId.is<long>() || recipeId.as<long>() <= 0 ||
+        !version.is<long>() || version.as<long>() <= 0 || !speed.is<float>()) {
+      parsed.error = "INVALID_RECIPE"; return;
     }
-    return false;
-  }
-  if (COMMAND_EQUALS(command, "CLEAR_FEED_FAULT")) {
-    if (request.size() == 2) {
-      handleClearFeedFault(id);
-    } else {
-      replyError(id, "INVALID_REQUEST");
+    const float speedMmS = speed.as<float>();
+    if (!(speedMmS >= MIN_SPEED_MM_S && speedMmS <= MAX_SPEED_MM_S) ||
+        speedMmS != static_cast<byte>(speedMmS)) {
+      parsed.error = "SPEED_OUT_OF_RANGE"; return;
     }
-    return false;
+    parsed.lot = lot.c_str(); parsed.recipeId = recipeId.as<long>();
+    parsed.recipeVersion = version.as<long>(); parsed.speed = static_cast<byte>(speedMmS);
+    return;
   }
-  if (COMMAND_EQUALS(command, "APPLY_RECIPE")) {
-    handleRecipe(id, request);
-    return false;
-  }
-  if (!COMMAND_EQUALS(command, "STATE?")) {
-    replyError(id, "UNSUPPORTED_COMMAND");
-    return false;
-  }
-
-  const JsonString targetId = request["targetCmdId"].as<JsonString>();
-  const char* target = targetId.c_str();
-  if (request.containsKey("targetCmdId") && !validText(targetId, MAX_ID_BYTES)) {
-    replyError(id, "INVALID_REQUEST");
-    return false;
-  }
-
-  // Zero-copy parsing leaves both strings in inputLine, valid until next RX.
-  stateId = id;
-  stateTarget = target;
-  return true;
+  const bool supported = COMMAND_EQUALS(parsed.command, "MAIN_RUN") ||
+      COMMAND_EQUALS(parsed.command, "MAIN_STOP") || COMMAND_EQUALS(parsed.command, "AUX_RUN") ||
+      COMMAND_EQUALS(parsed.command, "AUX_STOP") || COMMAND_EQUALS(parsed.command, "FEED") ||
+      COMMAND_EQUALS(parsed.command, "CLEAR_FEED_FAULT") ||
+      COMMAND_EQUALS(parsed.command, "AUX_CLAMP_OPEN") || COMMAND_EQUALS(parsed.command, "AUX_CLAMP_CLOSE") ||
+      COMMAND_EQUALS(parsed.command, "AUX_CLAMP_STOP");
+  if (!supported) parsed.error = "UNSUPPORTED_COMMAND";
+  else if (request.size() != 2) parsed.error = "INVALID_REQUEST";
 }
 
 void replyState(const char* id, const char* target) {
-  StaticJsonDocument<JSON_OBJECT_SIZE(19)> reply;
-  reply["cmdId"] = id;
-  reply["type"] = "STATE";
-  reply["exitBlocked"] = exitBlocked;
-  reply["mainPulseOutput"] = mainPulseOutput();
-  reply["auxPulseOutput"] = auxPulseOutput();
-  reply["auxLoadOccupied"] = auxLoadOccupied;
-  reply["ngExitCount"] = ngExitCount;
-  reply["ngExitBlocked"] = ngExitBlocked;
-  reply["pusherOutput"] = pusherOutput();
-  reply["returnState"] = returnEstimated ? "ESTIMATED" : "UNKNOWN";
-  reply["activeCmdId"] = feedRunning() ? static_cast<const char*>(feedId) : nullptr;
-  reply["fault"] = feedFault;
-  addRecipe(reply);
-  if (target) {
-    reply["targetCmdId"] = target;
-    if (strcmp(target, feedId) != 0) {
-      reply["targetStatus"] = "UNKNOWN";
-    } else if (feedRunning()) {
-      reply["targetStatus"] = "RUNNING";
-      reply["exitPassed"] = exitPassed;
-    } else {
-      reply["targetStatus"] = feedError ? "ERR" : "DONE";
-      reply["exitPassed"] = exitPassed;
-    }
+  // Snapshot before the first byte: a full TX buffer still services all motion.
+  const bool flags[] = {exitBlocked, mainPulseOutput(), auxPulseOutput(), auxLoadOccupied,
+      ngExitBlocked, pusherOutput(), returnEstimated, feedRunning(), exitPassed};
+  const unsigned long count = ngExitCount;
+  const char* fault = feedFault;
+  const char* feedFailure = feedError;
+  const ClampState state = clampState;
+  const byte active = clampActive, record = findClampRecord(target);
+  const ClampResult result = record == NO_CLAMP_COMMAND ? ClampResult::Empty : clampRecords[record].result;
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), id);
+  reply.text(CLAMP_TEXT("type"), CLAMP_TEXT("STATE"));
+  reply.field(CLAMP_TEXT("exitBlocked"), flags[0]);
+  reply.field(CLAMP_TEXT("mainPulseOutput"), flags[1]);
+  reply.field(CLAMP_TEXT("auxPulseOutput"), flags[2]);
+  reply.field(CLAMP_TEXT("auxLoadOccupied"), flags[3]);
+  reply.field(CLAMP_TEXT("ngExitCount"), count);
+  reply.field(CLAMP_TEXT("ngExitBlocked"), flags[4]);
+  reply.field(CLAMP_TEXT("pusherOutput"), flags[5]);
+  reply.text(CLAMP_TEXT("returnState"), flags[6] ? CLAMP_TEXT("ESTIMATED") : CLAMP_TEXT("UNKNOWN"));
+  reply.field(CLAMP_TEXT("activeCmdId"), flags[7] ? static_cast<const char*>(feedId) : nullptr);
+  reply.field(CLAMP_TEXT("fault"), fault);
+  const bool recipe = appliedLot[0] != '\0';
+  reply.field(CLAMP_TEXT("lotNo"), recipe ? static_cast<const char*>(appliedLot) : nullptr);
+  if (recipe) {
+    reply.field(CLAMP_TEXT("recipeId"), appliedRecipeId);
+    reply.field(CLAMP_TEXT("recipeVersion"), appliedRecipeVersion);
+    reply.field(CLAMP_TEXT("belt_speed_mm_s"), static_cast<unsigned long>(appliedSpeed));
+  } else {
+    reply.field(CLAMP_TEXT("recipeId"), static_cast<const char*>(nullptr));
+    reply.field(CLAMP_TEXT("recipeVersion"), static_cast<const char*>(nullptr));
+    reply.field(CLAMP_TEXT("belt_speed_mm_s"), static_cast<const char*>(nullptr));
   }
-  writeReply(reply);
+  reply.text(CLAMP_TEXT("clampState"), clampStateText(state));
+  reply.text(CLAMP_TEXT("clampBasis"), clampBasisText(state));
+  reply.field(CLAMP_TEXT("clampActiveCmdId"),
+      active == NO_CLAMP_COMMAND ? nullptr : static_cast<const char*>(clampRecords[active].id));
+  if (target) {
+    reply.field(CLAMP_TEXT("targetCmdId"), target);
+    if (record != NO_CLAMP_COMMAND) {
+      reply.text(CLAMP_TEXT("targetStatus"), result == ClampResult::Running ? CLAMP_TEXT("RUNNING") :
+          result == ClampResult::Done ? CLAMP_TEXT("DONE") : CLAMP_TEXT("ERR"));
+    } else if (strcmp(target, feedId) == 0) {
+      reply.text(CLAMP_TEXT("targetStatus"), flags[7] ? CLAMP_TEXT("RUNNING") :
+          feedFailure ? CLAMP_TEXT("ERR") : CLAMP_TEXT("DONE"));
+      reply.field(CLAMP_TEXT("exitPassed"), flags[8]);
+    } else reply.text(CLAMP_TEXT("targetStatus"), CLAMP_TEXT("UNKNOWN"));
+  }
+  reply.end();
 }
 
 void handleRequest() {
-  const char* id = nullptr;
-  const char* target = nullptr;
-  if (handleRequestOrReadState(id, target)) replyState(id, target);
+  R2UsbRequest request;
+  parseRequest(request);
+  if (request.error) { replyError(request.id, request.error); return; }
+  const char* command = request.command;
+  if (COMMAND_EQUALS(command, "STATE?")) { replyState(request.id, request.target); return; }
+  if (COMMAND_EQUALS(command, "AUX_CLAMP_OPEN")) { handleClamp(request.id, ClampCommand::Open); return; }
+  if (COMMAND_EQUALS(command, "AUX_CLAMP_CLOSE")) { handleClamp(request.id, ClampCommand::Close); return; }
+  if (COMMAND_EQUALS(command, "AUX_CLAMP_STOP")) { handleClamp(request.id, ClampCommand::Stop); return; }
+  if (findClampRecord(request.id) != NO_CLAMP_COMMAND) {
+    replyClampError(request.id, CLAMP_TEXT("CMD_ID_CONFLICT")); return;
+  }
+  if (COMMAND_EQUALS(command, "APPLY_RECIPE")) { handleRecipe(request); return; }
+  if (COMMAND_EQUALS(command, "FEED")) { handleFeed(request.id); return; }
+  if (COMMAND_EQUALS(command, "CLEAR_FEED_FAULT")) { handleClearFeedFault(request.id); return; }
+  const bool main = COMMAND_EQUALS(command, "MAIN_RUN") || COMMAND_EQUALS(command, "MAIN_STOP");
+  const bool run = COMMAND_EQUALS(command, "MAIN_RUN") || COMMAND_EQUALS(command, "AUX_RUN");
+  handleBelt(request.id, main, run);
 }
 
 void setup() {
@@ -589,14 +603,19 @@ void setup() {
   ngExitPassageStarted = false;
   ngExitCount = 0;
   Serial.begin(115200);
+  beginClamp();
 }
 
 void loop() {
   checkSensors();
   checkFeed();
+  checkClamp();
   if (feedResultPending) {
     feedResultPending = false;
     replyFeedResult();
+  }
+  for (byte i = 0; i < CLAMP_CACHE_SIZE; ++i) {
+    if (clampRecords[i].pending) replyClampResult(i);
   }
   if (Serial.available() == 0) return;
 
