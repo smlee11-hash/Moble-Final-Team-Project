@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -99,13 +99,20 @@ public sealed partial class CommandService : ObservableObject
     private readonly List<SentCommand> _restored = [];
 
     private readonly Func<DateTimeOffset> _now;
+    private readonly Func<TimeSpan, Task> _delay;
 
     /// <param name="journal">W25: 보낸 명령 기록 파일 (없으면 기록 안 함).</param>
     /// <param name="clock">기록의 지금 시각 (시험에서 시간 흐름을 넣으려고). 없으면 DateTimeOffset.Now.</param>
+    /// <param name="delay">
+    /// 접수·완료 대기와 결과 조회 대기를 기다리기. 기본 Task.Delay(실제 시간, 지금과 같음).
+    /// 시험은 가상 시계를 넣어 PC·CI 부하와 상관없이 같은 순서로 돌린다 (StartLotService와 같은 방식, #116 CI 대응).
+    /// </param>
     public CommandService(ILineSource source, LineStore store, IUiDispatcher ui, IOptions<LineOptions> options,
-        ILogger<CommandService>? logger = null, ICommandJournal? journal = null, Func<DateTimeOffset>? clock = null)
+        ILogger<CommandService>? logger = null, ICommandJournal? journal = null, Func<DateTimeOffset>? clock = null,
+        Func<TimeSpan, Task>? delay = null)
     {
         _now = clock ?? (() => DateTimeOffset.Now);
+        _delay = delay ?? (t => Task.Delay(t));
         _log = logger ?? NullLogger<CommandService>.Instance;
         _source = source;
         _store = store;
@@ -303,7 +310,7 @@ public sealed partial class CommandService : ObservableObject
         var ackSec = _options.AckTimeoutSec;
         var doneSec = Math.Max(_options.DoneTimeoutFor(sent.Cmd), ackSec);
 
-        await Task.Delay(TimeSpan.FromSeconds(ackSec));
+        await _delay(TimeSpan.FromSeconds(ackSec));
         _ui.Post(() =>
         {
             if (!IsCurrent(sent) || sent.Acked || sent.IsFinal || sent.Querying) return;
@@ -322,7 +329,7 @@ public sealed partial class CommandService : ObservableObject
             UpdatePause();
         });
 
-        await Task.Delay(TimeSpan.FromSeconds(doneSec - ackSec));
+        await _delay(TimeSpan.FromSeconds(doneSec - ackSec));
         _ui.Post(() =>
         {
             if (!IsCurrent(sent)) return;   // 완료·거부로 이미 끝남
@@ -383,7 +390,7 @@ public sealed partial class CommandService : ObservableObject
 
     private async Task WaitQueryAsync(SentCommand sent, int no, string why)
     {
-        await Task.Delay(TimeSpan.FromSeconds(_options.AckTimeoutSec));
+        await _delay(TimeSpan.FromSeconds(_options.AckTimeoutSec));
         _ui.Post(() =>
         {
             if (!IsCurrent(sent) || !sent.Querying || sent.QueryNo != no) return;

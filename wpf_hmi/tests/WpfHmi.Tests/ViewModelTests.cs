@@ -46,8 +46,9 @@ internal sealed class Rig
 
     /// <param name="r1StateV2">Line:R1StateV2 (R1 신규 상태 표시, A단계).</param>
     /// <param name="commandOptions">명령 대기 시간 (없으면 ACK·완료 60 s — 시간 초과가 시험 중에 안 나게).</param>
+    /// <param name="delay">명령 대기 시간 기다리기 (가상 시계 <see cref="StartLotTests.VirtualDelay"/>). 없으면 실제 시간.</param>
     public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true, bool r1StateV2 = false,
-        LineOptions? commandOptions = null)
+        LineOptions? commandOptions = null, Func<TimeSpan, Task>? delay = null)
     {
         _r1StateV2 = r1StateV2;
         var lineOpts = Options.Create(new LineOptions { Operator = "테스트", R1StateV2 = r1StateV2 });
@@ -61,7 +62,7 @@ internal sealed class Rig
         Commands = new CommandService(Source, Store, ui, Options.Create(commandOptions ?? new LineOptions
         {
             AckTimeoutSec = 60, DoneTimeoutSec = new() { ["Default"] = 60 }, Operator = "테스트",
-        }));
+        }), delay: delay);
         Dialog = new FakeDialog(dialogAnswer);
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
         AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer, lineOpts);
