@@ -14,16 +14,24 @@ public class W14Tests
         var line = new FakeLine(Pipe.Quiet());
         Pipe.Run(line, src, 3);                                            // 켜짐(BOOTING) → 운전
         FakeLineTests.PauseUntilPaused(line);                              // 수동은 일시정지·정지 가능 상태에서만
-        Pipe.Send(line, src, Cmds.SetMode, ("mode", "MANUAL"));
-        Assert.Equal(ControlMode.Manual, line.Mode);
+        Send(line, src, Cmds.SetMode, ("mode", "MANUAL"));
+        Assert.True(line.Mode == ControlMode.Manual, $"모드 {line.Mode}, 운전 상태 {line.Run}");
         return (line, src);
+    }
+
+    /// <summary>명령 번호를 매번 새로 (Pipe·FakeLineTests의 "P{n}" 번호와 겹치면 가짜 라인이 같은 명령으로 보고 이전 결과를 돌려줌).</summary>
+    private static void Send(FakeLine line, StubSource src, string cmd, params (string, string)[] args)
+    {
+        var c = new LineCommand("W14-" + Guid.NewGuid().ToString("N"), DateTimeOffset.Now, "작업자A", cmd, args.ToDictionary(a => a.Item1, a => a.Item2));
+        foreach (var m in line.Handle(c)) src.Push(m);
+        Pipe.Run(line, src, 0.5);
     }
 
     private static CommandAck Speed(FakeLine line, StubSource src, string value)
     {
         var acks = new List<CommandAck>();
         src.MessageReceivedHook(m => { if (m is AckMessage a && a.Ack.Status != AckStatus.Ack) acks.Add(a.Ack); });
-        Pipe.Send(line, src, Cmds.Manual, ("device", "mainbelt"), ("action", "speed"), ("value", value));
+        Send(line, src, Cmds.Manual, ("device", "mainbelt"), ("action", "speed"), ("value", value));
         return acks.Last();
     }
 
