@@ -150,6 +150,14 @@ public static class DisplayText
     public static string StartLotBlocked(string? reason) => Prefixed("착수 보류", reason);
     /// <summary>W2: 진행 중 로트가 있고 다음 로트 예약이 없음 — 보류 아님.</summary>
     public const string LotInProgressNoNext = "현재 로트 진행 중 · 다음 로트 예약 없음";
+    /// <summary>
+    /// W20: 진행 중 로트도 예약도 없음 — "착수 보류"(노랑) 대신 할 일을 먼저. R1 사유가 있으면 뒤에 붙임
+    /// (12-01 11:15 실물: lot "" · nextLot null · "기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요.").
+    /// </summary>
+    public const string NextLotNeeded = "다음 로트 예약 필요 · MES 웹에서 다음 로트를 예약";
+    public static string NextLotNeededWith(string? reason)
+        => string.IsNullOrWhiteSpace(reason) || reason.Contains("예약") ? NextLotNeeded   // 예약 안내는 같은 말이라 붙이지 않음
+            : $"{NextLotNeeded} (라인 컨트롤러: {reason.Trim()})";
     /// <summary>W2: [착수] 아래 한 줄 — 무엇을 하는 버튼인지.</summary>
     public static string StartLotHint(string? nextLot)
         => LineStateInfo.LotOrNull(nextLot) is { } n ? $"MES 예약 로트 {n} 를 장비에 적용" : "MES 예약 로트 없음 · MES 웹에서 다음 로트를 예약";
