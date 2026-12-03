@@ -330,13 +330,19 @@ public sealed partial class MesService
 
     public const string LotMismatch = "LOT_MISMATCH";
 
-    /// <summary>cycleId로 찾은 기존 처리 건의 원래 로트 (재점검 ②). 처리 건이 없거나(새 처리 건) 로트를 모르는 처리 건이면 null → 지금 규칙(lotNo·진행 중 로트)</summary>
+    /// <summary>cycleId로 찾은 기존 처리 건의 원래 로트 (재점검 ②).
+    ///  ① 원판 기록이 있으면 그 원판의 로트
+    ///  ② 원판 기록이 없어도(투입 이력만 있는 처리 건 등) 같은 cycleId를 확인되는 lotNo와 함께 먼저 보낸 기록의 로트 (LotOfCycle)
+    /// 둘 다 없으면(새 처리 건 · 로트를 모르는 처리 건) null → 지금 규칙(lotNo · 진행 중 로트)</summary>
     private static Lot? CycleLotOf(Tx t, JsonObject p)
     {
         if (CycleOf(p) is not { } cyc) return null;
         var lotId = t.Scalar<long?>("SELECT lot_id FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc });
-        return lotId == null ? null : t.One<Lot>("SELECT * FROM lots WHERE id=@lotId", new { lotId });
+        return lotId != null ? t.One<Lot>("SELECT * FROM lots WHERE id=@lotId", new { lotId }) : LotOfCycle(t, cyc);
     }
+
+    /// <summary>투입(EXIT_IR) 중 로트 투입 수에 넣지 않은 보고 표시 (로트 귀속 미확인 · 이미 센 처리 건의 재보고). 중복 판정은 이 표시가 없는 투입만 '센 것'으로 봄</summary>
+    public const string NotCounted = "NOT_COUNTED";
 
     /// <summary>lotNo가 있는 이벤트를 저장할 로트 (재점검 ②): 기존 처리 건이면 그 원래 로트. lotNo의 로트와 다르면
     /// 불일치는 경고 알람(LOT_MISMATCH, 바로 해제 · 기록용)과 로그로만 남기고 처리 기준으로 쓰지 않음. 원판 행의 lot_id는 그대로.
@@ -476,6 +482,12 @@ public sealed partial class MesService
 
     public const string ReceivedOnly = "RECEIVED_ONLY";
 
+    /// <summary>지금 처리 중인 이벤트에 표시(note)를 남김</summary>
+    private void MarkEvent(Tx t, string note)
+    {
+        if (_curEventId.HasValue) t.Exec("UPDATE events SET note=@note WHERE id=@e", new { note, e = _curEventId });
+    }
+
     /// <summary>lotNo 없이 온 예전 보고: 같은 cycleId를 lotNo와 함께 보낸 기록에서 원래 로트를 찾음. 못 찾으면 null(귀속 미확인).
     /// 지금 진행 중인 로트나 같은 번호의 다른 처리 건으로 짐작하지 않음</summary>
     private static Lot? LotOfCycle(Tx t, string cyc) => t.One<Lot>("""
@@ -492,7 +504,11 @@ public sealed partial class MesService
     {
         var no = p.Int("disc");
         Lot? lot; string? check;
-        if (LotNoOf(p) is { } ln)
+        if (LotNoOf(p) != null && _cycleLot is { } orig)
+        {   // 투입 이력 등으로 원래 로트가 정해진 처리 건 → 수신 lotNo가 달라도 원래 로트 (응답은 ResolveLot에서 원래 로트로 정함) — 재점검 ②
+            lot = orig; check = null;
+        }
+        else if (LotNoOf(p) is { } ln)
         {   // _lotNoReply·_lotStatus는 ResolveLot에서 이미 정함
             lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln });
             check = lot is { Status: "RUN" or "DONE" } ? null : "UNKNOWN_LOT";
@@ -534,20 +550,26 @@ public sealed partial class MesService
         switch (name)
         {
             case "EXIT_IR":
-                if ((p.Int("value") ?? 1) == 1 && lot != null)
-                {
-                    if (_cycleLot != null && t.Scalar<long>("""
-                            SELECT COUNT(*) FROM events WHERE name='EXIT_IR' AND id<>@e AND CASE WHEN json_valid(payload)
-                              THEN COALESCE(json_extract(payload,'$.cycleId'), json_extract(payload,'$.cycle_id')) END = @cyc
-                            """, new { e = _curEventId, cyc = CycleOf(p) }) > 0)
-                    {   // 이미 투입을 센 기존 처리 건의 늦은 투입 보고 → 어느 로트의 투입 수도 올리지 않음 (재점검 ②)
-                        text = "투입 (출구 IR) — 이미 투입 기록된 처리 건, 투입 수 유지";
-                        break;
-                    }
-                    t.Exec("UPDATE lots SET fed_count=fed_count+1 WHERE id=@Id", lot);   // 기존 처리 건이면 원래 로트(_cycleLot)
-                    text = "투입 (출구 IR)";
-                    Dirty("kpi");
+                if ((p.Int("value") ?? 1) != 1) break;
+                if (lot == null)
+                {   // 로트 귀속 미확인(UNASSIGNED) → 저장만 하고 투입 수에 넣지 않음. 나중에 같은 처리 건 투입 보고가 오면 그때 셈
+                    MarkEvent(t, NotCounted);
+                    text = "투입 (출구 IR) — 로트 귀속 확인 필요, 투입 수 안 올림";
+                    break;
                 }
+                if (CycleOf(p) is { } fedCyc && t.Scalar<long>("""
+                        SELECT COUNT(*) FROM events WHERE name='EXIT_IR' AND id<>@e AND COALESCE(note,'')<>@nc
+                          AND CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.value'), 1) END = 1
+                          AND CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.cycleId'), json_extract(payload,'$.cycle_id'), json_extract(payload,'$.runId')) END = @fedCyc
+                        """, new { e = _curEventId, nc = NotCounted, fedCyc }) > 0)
+                {   // 이미 투입 수에 센 처리 건의 늦은(재)투입 보고 → 어느 로트의 투입 수도 올리지 않음 (재점검 ②)
+                    MarkEvent(t, NotCounted);
+                    text = "투입 (출구 IR) — 이미 투입을 센 처리 건, 투입 수 유지";
+                    break;
+                }
+                t.Exec("UPDATE lots SET fed_count=fed_count+1 WHERE id=@Id", lot);   // 기존 처리 건이면 원래 로트(_cycleLot)
+                text = "투입 (출구 IR)";
+                Dirty("kpi");
                 break;
 
             case "INSPECTED" or "INSPECT_FAIL":

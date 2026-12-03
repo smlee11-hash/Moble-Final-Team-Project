@@ -1434,6 +1434,60 @@ public sealed class MesServiceTests : IDisposable
         Assert.Equal(((2, 2), (1, 0)), (last[lotA], last[lotB]));
     }
 
+    [Fact]
+    public async Task H014_recheck2_exit_ir_only_cycle_keeps_original_lot_for_late_exit_ir_and_removal()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "EXIT_IR", eventId = "x1", cycleId = "c-1", lotNo = lotA, value = 1 });   // 검사 기록 없이 투입 이력만 남음
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        Assert.Equal(((1, 0), (0, 0)), ((await ApiLots())[lotA], (await ApiLots())[lotB]));
+
+        // 늦은(재)투입 보고: 새 eventId + 현재 로트 번호 → 원래 로트로 응답, 어느 로트도 안 오름
+        await V2(new { @event = "EXIT_IR", eventId = "x1-late", cycleId = "c-1", lotNo = lotB, value = 1 });
+        Assert.Equal((lotA, "ASSIGNED"), (SavedFor("x1-late").Str("lotNo"), SavedFor("x1-late").Str("lotStatus")));
+        Assert.Equal(LotIdOf(lotA), LotIdOfEvent("x1-late"));
+        var mid = await ApiLots();
+        Assert.Equal(((1, 0), (0, 0)), (mid[lotA], mid[lotB]));
+
+        // 이어 온 제거도 원래 로트에 저장·응답
+        await V2(new { @event = "DISC_REMOVED", eventId = "r1", cycleId = "c-1", lotNo = lotB, discNo = 1 });
+        Assert.Equal((lotA, "ASSIGNED"), (SavedFor("r1").Str("lotNo"), SavedFor("r1").Str("lotStatus")));
+        Assert.Equal(LotIdOf(lotA), LotIdOfEvent("r1"));
+        var after = await ApiLots();
+        Assert.Equal(((1, 0), (0, 0)), (after[lotA], after[lotB]));   // 제거 건(NONE)은 검사 수에 안 들어감
+        using var t = T();
+        var d = DiscOfCycle(t, "c-1");
+        Assert.Equal(("REMOVED", (long?)LotIdOf(lotA), (string?)null), (d.State, d.LotId, d.LotCheck));
+    }
+
+    [Fact]
+    public async Task H014_recheck2_unassigned_first_exit_ir_is_not_treated_as_duplicate()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await V2(new { @event = "EXIT_IR", eventId = "x0", cycleId = "c-0", lotNo = lotB, value = 1 });   // 현재 로트 투입 1
+        Assert.Equal((1, 0), (await ApiLots())[lotB]);
+
+        // 첫 보고는 모르는 lotNo → UNASSIGNED로 저장만 (투입 수 안 올림)
+        await V2(new { @event = "EXIT_IR", eventId = "x1", cycleId = "c-1", lotNo = "L-NOPE", value = 1 });
+        Assert.Equal("UNASSIGNED", SavedFor("x1").Str("lotStatus"));
+        using (var t = T())
+            Assert.Equal(MesService.NotCounted, t.Scalar<string>("SELECT note FROM events WHERE json_extract(payload,'$.eventId')='x1'"));
+        var mid = await ApiLots();
+        Assert.Equal(((0, 0), (1, 0)), (mid[lotA], mid[lotB]));
+
+        // 다음 보고(새 eventId·올바른 lotNo)는 중복이 아님 → 투입 1 → 2
+        await V2(new { @event = "EXIT_IR", eventId = "x2", cycleId = "c-1", lotNo = lotB, value = 1 });
+        Assert.Equal((lotB, "ASSIGNED", false), (SavedFor("x2").Str("lotNo"), SavedFor("x2").Str("lotStatus"), SavedFor("x2").Bool("duplicate")));
+        Assert.Equal(LotIdOf(lotB), LotIdOfEvent("x2"));
+        var after = await ApiLots();
+        Assert.Equal(((0, 0), (2, 0)), (after[lotA], after[lotB]));
+
+        // 그 뒤 같은 처리 건의 재보고는 이미 센 건 → 2 유지
+        await V2(new { @event = "EXIT_IR", eventId = "x3", cycleId = "c-1", lotNo = lotB, value = 1 });
+        Assert.Equal((2, 0), (await ApiLots())[lotB]);
+    }
+
     // ═════════════ H-015-R6-1 (2026-12-03): NG 수거함 비움 — 비움 보고 ts 기준으로 수거함 수량을 DB에서 다시 계산 ═════════════
     /// <summary>한국 시각 12월 3일 hh:mm:ss를 R1처럼 UTC 문자열로 (회신_R1: ts는 UTC 표현)</summary>
     private static string Kst(int h, int m, int s = 0) =>
