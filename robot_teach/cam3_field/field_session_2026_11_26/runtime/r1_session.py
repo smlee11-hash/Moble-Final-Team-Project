@@ -40,6 +40,9 @@ class R1Session:
         self.broker, self.disc_reader, self.link_factory = broker, disc_reader, link_factory
         self.station = Station(broker.publish)
         self.station_clearance = station_clearance
+        self.early_station_empty = bool(getattr(args, 'early_station_empty', False)
+                                       and station_clearance is not None
+                                       and getattr(station_clearance, 'camera_valid', True))
         self.generation = broker.generation
         self.link = self.job = None
         self.faulted = self.standby = False
@@ -56,6 +59,19 @@ class R1Session:
         self.last_recovery_report = -math.inf
         self.message = (f"R1 recovery {self.recovery.slot}: verify CENTER and press G."
                         if self.recovery else "R1: press G at CENTER to confirm standby.")
+
+    def set_early_station_empty(self, enabled, now):
+        """Local O key: change report timing only at confirmed idle CENTER."""
+        if (self.job is not None or self.maintenance or self.recovery is not None
+                or not self.snapshot(now)['atStandby']):
+            raise ValueError('O: wait for confirmed CENTER and empty gripper; no active transfer/recovery.')
+        if enabled and (self.station_clearance is None
+                        or not getattr(self.station_clearance, 'camera_valid', True)):
+            raise ValueError('Early tray EMPTY remains OFF: camera/reference settings must match.')
+        if self.station_clearance is not None:
+            self.station_clearance.reset()
+        self.early_station_empty = bool(enabled)
+        self.message = 'Early tray EMPTY: '+('ON' if self.early_station_empty else 'OFF')
 
     def arm(self):
         if self.link is not None or self.faulted:
@@ -353,7 +369,7 @@ class R1Session:
         early_empty = False
         if self.station_clearance is not None:
             status = self.snapshot(now)
-            eligible = (status['healthy'] and status['busy'] and self.job is not None
+            eligible = (self.early_station_empty and status['healthy'] and status['busy'] and self.job is not None
                         and self.job.lift_confirmed and not self.maintenance)
             if eligible:
                 early_empty = self.station_clearance.observe(frame, now if captured is None else captured, now)

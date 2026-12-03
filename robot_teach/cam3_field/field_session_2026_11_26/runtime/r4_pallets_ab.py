@@ -439,14 +439,15 @@ def draw_alignment_marks(cv2, image, points, scale):
             cv2.line(image, start, end, (0, 225, 255), 2, cv2.LINE_AA)
 
 
-def paint(cv2, frame, records, selected, message, order="AB", alignment_marks=()):
+def paint(cv2, frame, records, selected, message, order="AB", alignment_marks=(), early_station_empty=False):
     import numpy as np
     shown = records["A"].vision.adjust(frame).copy()
     colors = {core.EMPTY: (50, 240, 50), core.OCCUPIED: (0, 180, 255), core.UNKNOWN: (150, 150, 150)}
     lines = [message, "SETUP %s | TAB select | A ROI | E empty | R reload" % selected,
              "1-4 occupied | G arm | N next | Q stop"]
     if order=='R1':
-        lines=[message,'G arm | C CENTER + OPEN | R rearm R1 | Q stop']
+        lines=[message,'G arm | C CENTER + OPEN | R rearm R1 | Q stop',
+               'O: early tray EMPTY '+('ON' if early_station_empty else 'OFF')+' | CENTER idle only']
     for name, record in records.items():
         vision, scene = record.vision, record.scene
         box = vision.regions.get("A")
@@ -591,7 +592,7 @@ def camera_window(args):
                         if not station_clearance.validate_camera(camera):
                             print('R1_STATION_CLEARANCE: '+station_clearance.reason, flush=True)
                         else:
-                            print('R1_STATION_CLEARANCE: fresh full-tray monitoring enabled after confirmed lift.', flush=True)
+                            print('R1_STATION_CLEARANCE: reference ready; early reporting requires explicit opt-in.', flush=True)
                     except (OSError, ValueError, KeyError) as error:
                         station_clearance = None
                         print('R1_STATION_CLEARANCE disabled: '+str(error), flush=True)
@@ -600,6 +601,7 @@ def camera_window(args):
                 line = R1Session(args, records, ng.data, broker, reader,
                                  recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
                                  station_clearance=station_clearance)
+                print('R1_EARLY_STATION_EMPTY: '+('ON' if line.early_station_empty else 'OFF')+' | O toggles at idle CENTER.', flush=True)
             except (OSError, ValueError):
                 broker.close()
                 raise
@@ -677,7 +679,7 @@ def camera_window(args):
                 if line.job and line.job.slot:
                     selected = line.job.slot[0]
                 cv2.imshow(title, paint(cv2, frame, records, selected, line.message,
-                                        "R1", alignment_marks))
+                                        "R1", alignment_marks, early_station_empty=line.early_station_empty))
                 code = cv2.waitKey(1) & 255
                 if code in (27, ord("q"), ord("Q")):
                     break
@@ -686,6 +688,10 @@ def camera_window(args):
                         line.arm()
                     except (OSError, ValueError, RuntimeError) as exc:
                         line.message = str(exc)
+                if code in (ord('o'),ord('O')):
+                    try:
+                        line.set_early_station_empty(not line.early_station_empty, now)
+                    except (ValueError, RuntimeError) as exc:line.message=str(exc)
                 if code in (ord('c'),ord('C'),ord('r'),ord('R')):
                     try:
                         if code in (ord('c'),ord('C')):line.request_center()
@@ -782,6 +788,7 @@ def main(argv=None):
     parser.add_argument('--serial-device', help='Pi serial device for the R1 field launcher')
     parser.add_argument('--mqtt-host', help='enable R1-controlled A/B/NG')
     parser.add_argument('--mqtt-port', type=int, default=1883)
+    parser.add_argument('--early-station-empty',action='store_true',help='Opt in to pre-CENTER empty reports; default OFF. O toggles at idle CENTER.')
     parser.add_argument('--sticker-config', type=Path)
     args=parser.parse_args(argv)
     if args.mqtt_host and (not args.live or not args.sticker_config or not args.serial_device
