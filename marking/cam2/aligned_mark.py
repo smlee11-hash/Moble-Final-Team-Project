@@ -1,5 +1,6 @@
 """Mark recorded points or CAM2 defects, raise the pen, and park."""
 from dataclasses import dataclass
+from functools import partial
 import math
 import time
 import numpy as np
@@ -8,7 +9,7 @@ from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
 from r5.geometry import DIES, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, PEN_Z_FEED_MM_MIN, MotionError
-from r5.vision import Detection, detect, pose_drift_mm, verify_circles
+from r5.vision import Detection, detect_near_calibration, pose_drift_mm, verify_circles
 from r5.workflow import stable_capture, stable_inspection
 
 
@@ -109,6 +110,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
+    detector = partial(detect_near_calibration, calibration=calibration)
     with ready_session(plotter, origin) as (start, (_, wco)):
         bounds = plotter.servo_z_range()
         initial_z = work_xyz(start)
@@ -141,14 +143,14 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                 if verify_before_approach and (index == 0 or return_between_targets):
                     # Confirm the fiducials at park, where the holder leaves them visible.
                     _, _, approach = stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
-                                                    newer_than=time.monotonic())
+                                                    newer_than=time.monotonic(), detector=detector)
                     if check_target:
                         check_target(target, approach.pose)
                 report(f"{target['die']} 위치로 이동")
                 rim = target['circle_work_mm']
                 above_point(plotter, rim[0], up, feed, wco)
                 if verify_before_approach:
-                    landing = detect(fresh_frame(camera, plotter, newer_than=time.monotonic()))
+                    landing = detector(fresh_frame(camera, plotter, newer_than=time.monotonic()))
                     if landing is not None:
                         if pose_drift_mm(detection.pose, landing.pose) > .35:
                             raise MotionError('원판이 이동했습니다. 새 위치를 측정한 뒤 다시 시작하세요.')
@@ -156,7 +158,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                             check_target(target, landing.pose)
                 elif interlock:
                     stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
-                                   newer_than=time.monotonic())
+                                   newer_than=time.monotonic(), detector=detector)
                 else:
                     fresh_frame(camera, plotter)
                 move_z(plotter, down, wco, before_send=interlock, expected_position=(rim[0], up))
@@ -182,7 +184,8 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
         dies = [target['die'] for target in targets]
         try:
             after, _, verified_pose = stable_capture(camera, timeout=2, reference=detection.pose,
-                                                    stop=plotter.cancel, newer_than=time.monotonic())
+                                                    stop=plotter.cancel, newer_than=time.monotonic(),
+                                                    detector=detector)
             if camera.error or not calibration.usable(camera.binding(), wco):
                 raise MotionError('카메라 또는 보정이 바뀌어 원형 마킹을 확인할 수 없습니다.')
             checks = verify_circles(before, detection.pose, after, verified_pose.pose, targets)
@@ -197,8 +200,9 @@ def mark_point(camera, plotter, calibration, reference, die, xy, park, up, down,
         raise MotionError('카메라 설정이 바뀌었습니다. 중심점을 다시 측정하세요.')
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
+    detector = partial(detect_near_calibration, calibration=calibration)
     before, _, detection = stable_capture(camera, timeout=3, reference=reference.pose,
-                                          stop=plotter.cancel, newer_than=time.monotonic())
+                                          stop=plotter.cancel, newer_than=time.monotonic(), detector=detector)
     targets = targets_for(detection.pose, [die])
     targets[0]['work_mm'] = xy
     targets[0]['sticker_mm'] = transform(
@@ -213,9 +217,12 @@ def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, rep
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     report('CAM2 원판 감지 대기 · 30초' if reference is None else '정지한 원판의 불량을 판정 중입니다.')
+    detector = partial(detect_near_calibration, calibration=calibration)
     before, stamp, detection = stable_capture(camera, timeout=30 if reference is None else 3,
-                                              reference=reference, stop=plotter.cancel, newer_than=newer_than)
-    inspection, before, detection = stable_inspection(camera,before,stamp,detection,plotter.cancel)
+                                              reference=reference, stop=plotter.cancel, newer_than=newer_than,
+                                              detector=detector)
+    inspection, before, detection = stable_inspection(camera, before, stamp, detection, plotter.cancel,
+                                                      detector=detector)
     if inspection.state != 'NG':
         return MarkResult(plotter.query(), inspection.state, [], inspection.reason, inspection=inspection)
     if interlock:
@@ -254,9 +261,12 @@ def scan_wafer_map(setup, reference=None):
             raise MotionError('펜을 올리고 플로터를 기록된 대기 위치에 놓으세요.')
     if not setup.calibration.usable(setup.camera.binding(), setup.origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
+    detector = partial(detect_near_calibration, calibration=setup.calibration)
     before, stamp, detection = stable_capture(setup.camera, timeout=4, reference=reference,
-                                              stop=setup.plotter.cancel, newer_than=time.monotonic())
-    inspection, before, detection = stable_inspection(setup.camera, before, stamp, detection, setup.plotter.cancel)
+                                              stop=setup.plotter.cancel, newer_than=time.monotonic(),
+                                              detector=detector)
+    inspection, before, detection = stable_inspection(setup.camera, before, stamp, detection,
+                                                      setup.plotter.cancel, detector=detector)
     if inspection.state == 'REVIEW_REQUIRED':
         raise MotionError(f'판정 보류 · {inspection.reason}')
     try:

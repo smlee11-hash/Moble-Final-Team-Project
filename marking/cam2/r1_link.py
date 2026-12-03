@@ -1,6 +1,7 @@
 """Receive R1 commands without tying up the GUI or the MQTT network loop."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import json
 import math
@@ -15,7 +16,7 @@ from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
 from r5.preview import PreviewDetector
-from r5.vision import detect, pose_drift_mm
+from r5.vision import detect, detect_near_calibration, pose_drift_mm
 from r5.workflow import stable_capture
 
 
@@ -173,7 +174,8 @@ class R1Link:
         self.arrival = self.last_position = None
         self.last_submit = self.last_detection = self.last_false = 0.
         self.outside_calibration = False
-        self.detector = PreviewDetector(detector=detect)
+        detector = partial(detect_near_calibration, calibration=setup.calibration)
+        self.detector = PreviewDetector(detector=detector)
         self.permit.set()
         self.show_state('플로터 대기 좌표와 CAM2 확인 중')
         self.launch('poll', {}, self.read_position, setup)
@@ -386,6 +388,9 @@ class R1Link:
         if frame is None:
             return 'ZONE_UNCONFIRMED'
         try:
+            if self.setup and detect_near_calibration(frame, self.setup.calibration) is not None:
+                return 'ZONE_BUSY'
+            # Keep the full-frame occupancy check for wafers outside the search area.
             if detect(frame) is not None:
                 return 'ZONE_BUSY'
         except Exception:
@@ -420,7 +425,9 @@ class R1Link:
     def check_position_and_stop(self, setup, request_time):
         self.guard()
         self.read_position(setup)
-        return stable_capture(setup.camera, timeout=3, stop=setup.plotter.cancel, newer_than=request_time)
+        detector = partial(detect_near_calibration, calibration=setup.calibration)
+        return stable_capture(setup.camera, timeout=3, stop=setup.plotter.cancel, newer_than=request_time,
+                              detector=detector)
 
     def stop_reply(self, body, stopped, reason=''):
         arrival_id = body.get('arrivalId')
@@ -485,8 +492,9 @@ class R1Link:
     def run_mark(self, setup, stop_pose, points):
         self.guard()
         self.read_position(setup)
+        detector = partial(detect_near_calibration, calibration=setup.calibration)
         frame, _, detection = stable_capture(setup.camera, reference=stop_pose, stop=setup.plotter.cancel,
-                                              newer_than=time.monotonic())
+                                              newer_than=time.monotonic(), detector=detector)
         self.guard()
 
         def guard_marking():

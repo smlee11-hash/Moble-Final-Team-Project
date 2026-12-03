@@ -119,6 +119,25 @@ def detect(frame):
     return best
 
 
+def detect_near_calibration(frame, calibration, margin_px=120):
+    """Detect at native resolution around the calibrated area, returning full-frame coordinates."""
+    if frame is None or frame.ndim != 3:
+        return None
+    height, width = frame.shape[:2]
+    points = np.asarray(calibration.pixel_points)
+    x0, y0 = np.maximum(np.floor(points.min(axis=0)).astype(int) - margin_px, 0)
+    x1, y1 = np.minimum(np.ceil(points.max(axis=0)).astype(int) + margin_px + 1, (width, height))
+    if x0 >= x1 or y0 >= y1:
+        return None
+    found = detect(frame[y0:y1, x0:x1])
+    if found is None:
+        return None
+    offset = np.array([x0, y0])
+    pose = found.pose.copy()
+    pose[:2, 2] += offset
+    return Detection(pose, found.fiducials + offset, found.score)
+
+
 def pose_drift_mm(a,b):
     pixels_a=transform(a,FIDS);pixels_b=transform(b,FIDS)
     scale=max(.1,np.linalg.norm(a[:2,0]))

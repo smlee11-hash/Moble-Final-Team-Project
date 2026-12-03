@@ -9,7 +9,7 @@ from engine import ready_session
 from r1_link import MarkSetup
 from r5.geometry import transform
 from r5.plotter import MotionError
-from r5.vision import EmptyStationView, detect, pose_drift_mm
+from r5.vision import EmptyStationView, detect_near_calibration, pose_drift_mm
 
 
 class StandaloneMarker:
@@ -70,7 +70,7 @@ class StandaloneMarker:
         for frame, stamp in self.frames():
             if stamp <= armed_at:
                 continue
-            found = detect(frame)
+            found = detect_near_calibration(frame, setup.calibration)
             if empty_view is None:
                 if found is not None:
                     raise MotionError('원판을 빼고 빈 작업대에서 다시 시작하세요.')

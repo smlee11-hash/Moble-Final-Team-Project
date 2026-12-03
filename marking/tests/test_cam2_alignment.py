@@ -14,7 +14,7 @@ from r5.defects import Inspection
 from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
 from r5.plotter import MotionError, SerialPlotter
 from r5.preview import detect_preview
-from r5.vision import detect, synthetic_frame, verify_marks
+from r5.vision import detect, detect_near_calibration, synthetic_frame, verify_marks
 from r5.workflow import stable_capture
 from test_station import Emulator
 
@@ -32,6 +32,19 @@ def small_wafer_frame():
     frame = np.full((1080, 1920, 3), 90, np.uint8)
     frame[470:566, 850:970] = cv2.resize(specimen, (120, 96), interpolation=cv2.INTER_AREA)
     return frame
+
+
+WORK_ZONE_PIXELS = [(800, 430), (1020, 430), (1020, 640), (800, 640)]
+
+
+def bright_background_frames():
+    specimen, _ = synthetic_frame(angle=0)
+    tile = cv2.resize(specimen, (150, 120), interpolation=cv2.INTER_AREA)
+    empty = np.full((1080, 1920, 3), 30, np.uint8)
+    empty[60:420, 40:560] = 255
+    occupied = empty.copy()
+    occupied[470:590, 850:1000] = (tile * .55).astype(np.uint8)
+    return empty, occupied
 
 
 class ModalZController(Emulator):
@@ -71,10 +84,29 @@ class ModalZController(Emulator):
 
 
 class Cam2AlignmentTests(unittest.TestCase):
+    def test_work_zone_ignores_bright_background_and_restores_pixels_and_work_coordinates(self):
+        _, frame = bright_background_frames()
+        clean = frame.copy()
+        clean[60:420, 40:560] = 30
+        calibration = Calibration.fit(WORK_ZONE_PIXELS, [(-13, 13), (13, 13), (13, -13), (-13, -13)], {}, [])
+
+        self.assertIsNone(detect(frame))
+        original = detect(clean)
+        found = detect_near_calibration(frame, calibration)
+        np.testing.assert_allclose(found.fiducials, original.fiducials, atol=.05)
+        np.testing.assert_allclose(found.pose, original.pose, atol=.05)
+        np.testing.assert_allclose(
+            calibration.project(transform(found.pose, list(DIES.values()))),
+            calibration.project(transform(original.pose, list(DIES.values()))),
+            atol=.01,
+        )
+
     def test_r1_reports_arrival_from_original_frame_and_rejects_occupied_recipe_zone(self):
         frame = small_wafer_frame()
         self.assertIsNotNone(detect(frame))
         self.assertIsNone(detect_preview(frame))
+        _, frame = bright_background_frames()
+        self.assertIsNone(detect(frame))
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)
         link.online = True
@@ -82,8 +114,15 @@ class Cam2AlignmentTests(unittest.TestCase):
         link.launch = Mock()
         link.publish = Mock(return_value=True)
         link.camera_frame = Mock(side_effect=lambda: (frame, time.monotonic()))
+        calibration = Calibration.fit(WORK_ZONE_PIXELS, [(-13, 13), (13, 13), (13, -13), (-13, -13)], {}, [])
+        link.arm(SimpleNamespace(calibration=calibration))
+        outside = np.full_like(frame, 90)
+        outside[80:176, 100:220] = small_wafer_frame()[470:566, 850:970]
+        self.assertIsNone(detect_near_calibration(outside, calibration))
+        link.camera_frame = Mock(side_effect=lambda: (outside, time.monotonic()))
         self.assertEqual(link.recipe_zone_error(), 'ZONE_BUSY')
-        link.arm(SimpleNamespace(calibration=Mock()))
+        link.camera_frame = Mock(side_effect=lambda: (frame, time.monotonic()))
+        self.assertEqual(link.recipe_zone_error(), 'ZONE_BUSY')
         link.last_position = {'xy': (0., 0.)}
 
         deadline = time.monotonic() + 3.
@@ -280,12 +319,12 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
 
-    def test_standalone_uses_original_frame_to_start_on_a_small_wafer(self):
-        frame = small_wafer_frame()
-        empty = np.full_like(frame, 90)
-        pixels = [(800, 430), (1020, 430), (1020, 640), (800, 640)]
+    def test_standalone_uses_work_zone_to_start_with_a_bright_background(self):
+        empty, frame = bright_background_frames()
         corners = [(-13, 13), (13, 13), (13, -13), (-13, -13)]
-        self.setup.calibration = Calibration.fit(pixels, corners, self.camera.binding(), self.setup.origin[1])
+        self.setup.calibration = Calibration.fit(
+            WORK_ZONE_PIXELS, corners, self.camera.binding(), self.setup.origin[1],
+        )
         marker = StandaloneMarker(self.setup)
         start = time.monotonic()
         sample = [(empty, start+.1), (empty, start+.9)]
@@ -296,7 +335,9 @@ class WaferMapContactTests(unittest.TestCase):
                 marker.run_session(Mock())
 
         mark.assert_called_once()
-        np.testing.assert_allclose(mark.call_args.kwargs['reference'], detect(frame).pose)
+        np.testing.assert_allclose(
+            mark.call_args.kwargs['reference'], detect_near_calibration(frame, self.setup.calibration).pose,
+        )
 
     def r1_link(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
@@ -305,6 +346,23 @@ class WaferMapContactTests(unittest.TestCase):
         link.permit.set()
         link.connected.set()
         return link
+
+    def test_r1_confirms_stop_in_work_zone_with_a_bright_background(self):
+        _, frame = bright_background_frames()
+        calibration = Calibration.fit(
+            WORK_ZONE_PIXELS, [(-13, 13), (13, 13), (13, -13), (-13, -13)],
+            self.camera.binding(), self.setup.origin[1],
+        )
+        calibration.check((910, 535), (0, 0))
+        self.setup.calibration = calibration
+        self.camera.snapshot.side_effect = lambda *_: (frame, time.monotonic())
+        link = self.r1_link()
+
+        captured, _, found = link.check_position_and_stop(self.setup, time.monotonic())
+
+        self.assertIs(captured, frame)
+        self.assertIsNone(detect(frame))
+        np.testing.assert_allclose(found.pose, detect_near_calibration(frame, calibration).pose)
 
     def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
         link = self.r1_link()
@@ -338,11 +396,12 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
         link = self.r1_link()
 
-        def detect_then_fail(frame):
-            self.camera.error = 'Camera capture failed'
-            return detect(frame)
+        def detect_then_fail(frame, calibration):
+            if self.plotter.xy != self.setup.park:
+                self.camera.error = 'Camera capture failed'
+            return detect_near_calibration(frame, calibration)
 
-        with patch('aligned_mark.detect', side_effect=detect_then_fail):
+        with patch('aligned_mark.detect_near_calibration', side_effect=detect_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
         self.assert_no_contact()
@@ -368,11 +427,12 @@ class WaferMapContactTests(unittest.TestCase):
         self.assert_no_contact()
 
     def test_camera_fault_after_landing_frame_blocks_contact(self):
-        def detect_then_fail(frame):
-            self.camera.error = 'Camera capture failed'
-            return detect(frame)
+        def detect_then_fail(frame, calibration):
+            if self.plotter.xy != self.setup.park:
+                self.camera.error = 'Camera capture failed'
+            return detect_near_calibration(frame, calibration)
 
-        with patch('aligned_mark.detect', side_effect=detect_then_fail):
+        with patch('aligned_mark.detect_near_calibration', side_effect=detect_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
