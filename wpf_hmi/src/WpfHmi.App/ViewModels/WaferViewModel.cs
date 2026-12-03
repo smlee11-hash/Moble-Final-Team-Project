@@ -110,10 +110,17 @@ public sealed partial class WaferViewModel : PageViewModel
     private bool _lotPicked;
     private bool _settingLot;
 
+    /// <summary>
+    /// W19: 작업자가 고른 로트 키 (null = 전체 로트). MES 조회 실패로 목록이 잠깐 비거나 그 로트가 빠져도 이 값은 지우지 않아,
+    /// 다시 연결돼 목록에 그 로트가 돌아오면 원래 선택으로 복원한다.
+    /// </summary>
+    private string? _wantedLot;
+
     partial void OnSelectedLotChanged(DiscLotChoice? value)
     {
         if (_settingLot) return;
         _lotPicked = true;
+        _wantedLot = value?.Key;
         if (!_holdReload) _ = ReloadAsync();
     }
 
@@ -129,12 +136,17 @@ public sealed partial class WaferViewModel : PageViewModel
     {
         IReadOnlyList<LotSummary> lots;
         try { lots = await _mes.GetLotsAsync(); }
-        catch (MesUnavailableException) { lots = []; }   // 로트 목록을 못 받아도 원판 목록은 보임 (전체 로트)
+        catch (MesUnavailableException)
+        {
+            // W19: 로트 목록을 못 받으면 고르기 칸·선택은 그대로 둠 (예전: 목록을 비워 "전체 로트"로 돌아가고 재연결 뒤에도 안 돌아옴)
+            if (Lots.Count > 1 || SelectedLot is not null) return;
+            lots = [];
+        }
         var want = new List<DiscLotChoice> { new(null, AllLotsText) };
         want.AddRange(lots.Select(l => new DiscLotChoice(l.Key, l.Running ? $"{l.LotNo} (진행 중)" : l.LotNo)));
         if (!want.SequenceEqual(Lots))
         {
-            var keep = SelectedLot?.Key;
+            var keep = _lotPicked ? _wantedLot : SelectedLot?.Key;
             _settingLot = true;
             Lots.Clear();
             foreach (var c in want) Lots.Add(c);
@@ -146,6 +158,7 @@ public sealed partial class WaferViewModel : PageViewModel
             var current = lots.FirstOrDefault(l => l.Running);   // 진행 중 로트가 없으면 전체 (끝난 로트 하나로 좁히면 다른 로트 원판이 안 보임)
             SetLot(Lots.FirstOrDefault(c => c.Key == current?.Key) ?? Lots[0]);
         }
+        else if (Lots.FirstOrDefault(c => c.Key == _wantedLot) is { } wanted && !ReferenceEquals(wanted, SelectedLot)) SetLot(wanted);   // W19 복원
         else if (SelectedLot is null) SetLot(Lots[0]);
     }
     partial void OnOnlyNgChanged(bool value) { if (!_holdReload) _ = ReloadAsync(); }
