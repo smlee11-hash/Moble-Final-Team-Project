@@ -1,0 +1,33 @@
+{"event": "CORRECTION", "t": 59.296999999904074, "ts": "2026-12-03T05:57:30.040453+00:00", "goal": "A1", "angleDeg": -1.2875010907485809, "offsetMm": [-3.637968182106789, 3.315085736141924]}
+{"event": "BROKER_EVENT", "t": 75.53099999995902, "ts": "2026-12-03T05:57:46.273201+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-A1", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 76.18699999991804, "ts": "2026-12-03T05:57:46.944433+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-A1", "slot": "A1", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 76.20299999997951, "ts": "2026-12-03T05:57:46.945433+00:00", "goal": "A1", "cmdId": "local-20261203_145630-A1"}
+{"event": "CORRECTION", "t": 82.23399999993853, "ts": "2026-12-03T05:57:52.982441+00:00", "goal": "A2", "angleDeg": -1.3686139126328603, "offsetMm": [-1.4562022629289118, 2.4174054756473424]}
+{"event": "BROKER_EVENT", "t": 97.51599999994505, "ts": "2026-12-03T05:58:08.271610+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-A2", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 98.23399999993853, "ts": "2026-12-03T05:58:08.980482+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-A2", "slot": "A2", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 98.23399999993853, "ts": "2026-12-03T05:58:08.980482+00:00", "goal": "A2", "cmdId": "local-20261203_145630-A2"}
+{"event": "CORRECTION", "t": 435.7029999999795, "ts": "2026-12-03T06:03:46.450279+00:00", "goal": "A3", "angleDeg": -0.4319963525942084, "offsetMm": [-2.9607743856434467, 0.2801103700573435]}
+{"event": "BROKER_EVENT", "t": 452.125, "ts": "2026-12-03T06:04:02.879389+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-A3", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 452.84399999992456, "ts": "2026-12-03T06:04:03.596343+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-A3", "slot": "A3", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 452.84399999992456, "ts": "2026-12-03T06:04:03.596343+00:00", "goal": "A3", "cmdId": "local-20261203_145630-A3"}
+{"event": "CORRECTION", "t": 471.0469999999041, "ts": "2026-12-03T06:04:21.797204+00:00", "goal": "A4", "angleDeg": -0.43091028405180953, "offsetMm": [-1.534946624648427, -0.6557707081979629]}
+{"event": "BROKER_EVENT", "t": 490.125, "ts": "2026-12-03T06:04:40.880888+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-A4", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 490.8279999999795, "ts": "2026-12-03T06:04:41.572291+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-A4", "slot": "A4", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 490.8279999999795, "ts": "2026-12-03T06:04:41.572291+00:00", "goal": "A4", "cmdId": "local-20261203_145630-A4"}
+{"event": "CORRECTION", "t": 495.280999999959, "ts": "2026-12-03T06:04:46.031658+00:00", "goal": "B1", "angleDeg": 0.7120000015011706, "offsetMm": [-0.22009119959614054, 0.06199236245834783]}
+{"event": "BROKER_EVENT", "t": 509.71899999992456, "ts": "2026-12-03T06:05:00.475913+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-B1", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 510.4529999999795, "ts": "2026-12-03T06:05:01.201280+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-B1", "slot": "B1", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 510.4529999999795, "ts": "2026-12-03T06:05:01.201280+00:00", "goal": "B1", "cmdId": "local-20261203_145630-B1"}
+{"event": "CORRECTION", "t": 527.265999999945, "ts": "2026-12-03T06:05:18.021879+00:00", "goal": "B2", "angleDeg": 0.7120000015011706, "offsetMm": [0.7519010575223604, 0.03626022455598665]}
+{"event": "BROKER_EVENT", "t": 542.9529999999795, "ts": "2026-12-03T06:05:33.701334+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-B2", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 543.655999999959, "ts": "2026-12-03T06:05:34.398226+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-B2", "slot": "B2", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 543.655999999959, "ts": "2026-12-03T06:05:34.398226+00:00", "goal": "B2", "cmdId": "local-20261203_145630-B2"}
+{"event": "CORRECTION", "t": 551.4689999999246, "ts": "2026-12-03T06:05:42.214016+00:00", "goal": "B3", "angleDeg": 0.7120000015011706, "offsetMm": [-0.24633736112627957, -1.1128993532574043]}
+{"event": "BROKER_EVENT", "t": 568.155999999959, "ts": "2026-12-03T06:05:58.898353+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-B3", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 568.8589999999385, "ts": "2026-12-03T06:05:59.607205+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-B3", "slot": "B3", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 568.8589999999385, "ts": "2026-12-03T06:05:59.607205+00:00", "goal": "B3", "cmdId": "local-20261203_145630-B3"}
+{"event": "CORRECTION", "t": 574.0939999999246, "ts": "2026-12-03T06:06:04.842134+00:00", "goal": "B4", "angleDeg": 0.7120000015011706, "offsetMm": [0.7193267628197759, -0.877601023179519]}
+{"event": "BROKER_EVENT", "t": 593.9529999999795, "ts": "2026-12-03T06:06:24.704319+00:00", "topic": "line/r4/reply", "body": {"cmdId": "local-20261203_145630-B4", "status": "DONE"}}
+{"event": "BROKER_EVENT", "t": 594.655999999959, "ts": "2026-12-03T06:06:25.398188+00:00", "topic": "line/r4/event", "body": {"type": "SLOT_VERIFIED", "cmdId": "local-20261203_145630-B4", "slot": "B4", "state": "OCCUPIED", "angleResult": "UNKNOWN"}}
+{"event": "DESTINATION_COMPLETE", "t": 594.655999999959, "ts": "2026-12-03T06:06:25.398188+00:00", "goal": "B4", "cmdId": "local-20261203_145630-B4"}
+{"event": "TRIAL_COMPLETE", "t": 594.875, "ts": "2026-12-03T06:06:25.632203+00:00", "sequence": ["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4"], "centerAndOpen": true}

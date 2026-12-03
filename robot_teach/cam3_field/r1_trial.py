@@ -26,6 +26,8 @@ def parser():
                         help="also check TCP and SSH helper availability, without robot commands")
     result.add_argument("--field-session", action="store_true",
                         help="use the final CAM3 A/B/NG runtime with R1")
+    result.add_argument("--early-station-empty", action="store_true",
+                        help="opt in to pre-CENTER empty reports; default OFF, O toggles at idle CENTER")
     result.add_argument("--field-config", type=Path,
                         help="local copy of the final A/B setup with matching camera references")
     result.add_argument("--profile", type=Path, default=RUNTIME / "r4_feed_profile_fixed_pick.json")
@@ -184,6 +186,8 @@ def live_command(args):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.early_station_empty and not args.field_session:
+            raise ValueError("--early-station-empty requires --field-session.")
         if args.field_config and not args.field_session:
             raise ValueError("--field-config requires --field-session.")
         if args.field_session:

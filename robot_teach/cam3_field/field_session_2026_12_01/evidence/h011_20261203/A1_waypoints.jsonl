@@ -1,0 +1,12 @@
+{"event": "READY", "t": 14.891000000061467, "utc": "2026-12-03T10:35:48.578884+09:00"}
+{"event": "AT_PICK_ABOVE", "t": 25.20400000002701, "utc": "2026-12-03T10:35:58.891639+09:00"}
+{"event": "MOTION_START", "waypoint": "PALLET_ABOVE", "t": 25.60999999998603, "utc": "2026-12-03T10:35:59.299405+09:00"}
+{"event": "MOTION_END", "waypoint": "PALLET_ABOVE", "t": 27.188000000081956, "utc": "2026-12-03T10:36:00.872595+09:00"}
+{"event": "MOTION_START", "waypoint": "PALLET_PLACE", "t": 27.25, "utc": "2026-12-03T10:36:00.933471+09:00"}
+{"event": "MOTION_END", "waypoint": "PALLET_PLACE", "t": 28.20400000002701, "utc": "2026-12-03T10:36:01.894917+09:00"}
+{"event": "MOTION_START", "waypoint": "PALLET_ABOVE", "t": 29.625, "utc": "2026-12-03T10:36:03.318595+09:00"}
+{"event": "MOTION_END", "waypoint": "PALLET_ABOVE", "t": 30.42200000002049, "utc": "2026-12-03T10:36:04.105005+09:00"}
+{"event": "MOTION_START", "waypoint": "CENTER", "t": 30.45400000002701, "utc": "2026-12-03T10:36:04.142982+09:00"}
+{"event": "MOTION_END", "waypoint": "CENTER", "t": 32.34400000004098, "utc": "2026-12-03T10:36:06.033903+09:00"}
+{"event": "AT_CENTER", "t": 32.39100000006147, "utc": "2026-12-03T10:36:06.078871+09:00"}
+{"event": "TEST_FINISHED", "returnedToCenter": true, "t": 33.438000000081956, "utc": "2026-12-03T10:36:07.117351+09:00"}

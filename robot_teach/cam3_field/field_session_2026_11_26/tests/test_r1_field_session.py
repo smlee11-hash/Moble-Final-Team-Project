@@ -174,7 +174,7 @@ def test_latest_teaching_is_the_default_and_paths_are_logged(capsys):
     assert args.camera==0
     for dock,record in records.items():
         assert '12-01-12' in str(record.profile_path)
-        assert record.field.pick_joints==[115.83,-3.33,-105.55,20.21,2.37,65.91]
+        assert record.field.pick_joints==[113.2,-2.02,-105.73,20.21,3.51,62.66]
         assert record.field.above==[115.66,-2.9,-64.51,-22.06,2.1,64.68]
         assert record.field.pallet_limit==30
         assert record.field.certified(record.checks)
