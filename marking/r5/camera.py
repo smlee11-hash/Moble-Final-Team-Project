@@ -17,7 +17,7 @@ def fourcc_name(value):
 class Camera:
     def __init__(self):
         self.lock=threading.Lock();self.frame=None;self.timestamp=0.;self.source='none';self.error=''
-        self.stop_event=threading.Event();self.thread=None;self.index=None;self.ink=[]
+        self.stop_event=threading.Event();self.thread=None;self.index=None;self.ink=[];self.circles=[]
         self.requests=queue.Queue();self.metadata={};self.revision=0;self.frame_times=deque(maxlen=61)
         self.virtual_wafer_present=True
 
@@ -98,8 +98,9 @@ class Camera:
                 with self.lock:self.metadata=metadata;self.frame=frame;self.timestamp=time.monotonic()
             while not self.stop_event.is_set():
                 if simulated:
-                    with self.lock:ink=list(self.ink);present=self.virtual_wafer_present
-                    frame,_=synthetic_frame(ink,specimen=specimen,wafer_present=present)
+                    with self.lock:
+                        ink, circles, present = list(self.ink), list(self.circles), self.virtual_wafer_present
+                    frame,_=synthetic_frame(ink,specimen=specimen,wafer_present=present,circles=circles)
                     if self.stop_event.wait(.04):break
                 else:
                     # VideoCapture operations stay on the capture thread.
@@ -155,13 +156,19 @@ class Camera:
     def add_ink(self,xy):
         with self.lock:self.ink.append(list(xy))
 
+    def add_circle(self, path):
+        with self.lock:self.circles.append(path)
+
     def clear_ink(self):
-        with self.lock:self.ink.clear()
+        with self.lock:
+            self.ink.clear()
+            self.circles.clear()
 
     def toggle_virtual_wafer(self):
         with self.lock:
             self.virtual_wafer_present=not self.virtual_wafer_present
             self.ink.clear()
+            self.circles.clear()
             return self.virtual_wafer_present
 
     def close(self):

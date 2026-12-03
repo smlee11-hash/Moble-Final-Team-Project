@@ -48,6 +48,9 @@ class BenchCamera:
     def add_ink(self, xy):
         self.camera.add_ink(xy)
 
+    def add_circle(self, path):
+        self.camera.add_circle(path)
+
     def toggle_virtual_wafer(self):
         return self.camera.toggle_virtual_wafer()
 
@@ -72,6 +75,11 @@ class BenchPlotter(FakePlotter):
     def test_pen_z(self, target):
         self.send(f'G53 G1 Z{target:.3f} F{PEN_Z_FEED_MM_MIN}')
         self.z = target
+        return self.query()
+
+    def trace_xy(self, xy, feed, wco):
+        self.send(circle_segment(xy, feed, wco))
+        self.xy = list(xy)
         return self.query()
 
     def servo_z_range(self):
@@ -102,6 +110,14 @@ class G54Plotter(SerialPlotter):
         if self.motion_wco is not None:
             check_status(status, self.motion_wco, require_idle=False)
         return status
+
+    def trace_xy(self, xy, feed, wco):
+        self.send(circle_segment(xy, feed, wco))
+        return self.idle(timeout=4, expected=xy, reject_active_pins=True)
+
+
+def circle_segment(xy, feed, wco):
+    return f'G53 G1 X{xy[0]+wco[0]:.3f} Y{xy[1]+wco[1]:.3f} F{feed:.2f}'
 
 def check_status(status, expected_wco=None, require_idle=True):
     if (require_idle and status.get('state') != 'Idle') or status.get('pins'):
