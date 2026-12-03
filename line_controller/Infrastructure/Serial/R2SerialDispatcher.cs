@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 namespace LineController;
 
@@ -17,10 +18,12 @@ internal sealed class R2SerialDispatcher : IDisposable
 
     public bool? Connected => Volatile.Read(ref _connection).Connected;
 
-    public async Task<R2Reply> ExchangeAsync(string id, string command, string json, TimeSpan timeout, CancellationToken token)
+    public async Task<R2Reply> ExchangeAsync(string id, string command, string json, TimeSpan timeout,
+        CancellationToken token, TimeSpan? ackTimeout = null)
     {
         token.ThrowIfCancellationRequested();
-        var request = new Request(id, command, json);
+        var request = new Request(id, command, json, ackTimeout.HasValue);
+        long started = Stopwatch.GetTimestamp();
         lock (_connectionGate)
         {
             if (_connection.Connected is not true)
@@ -29,7 +32,19 @@ internal sealed class R2SerialDispatcher : IDisposable
         }
         try
         {
-            return await request.Response.Task.WaitAsync(timeout, token).ConfigureAwait(false);
+            if (request.Accepted is { } accepted && ackTimeout is { } limit)
+            {
+                // 고정부는 접수와 최종 응답의 제한 시간이 다르다. 접수를 놓쳐도 실행을 반복하지 않는다.
+                var first = await Task.WhenAny(accepted.Task, request.Response.Task).WaitAsync(limit, token)
+                    .ConfigureAwait(false);
+                if (first == request.Response.Task)
+                    return await request.Response.Task.ConfigureAwait(false);
+            }
+            var remaining = timeout - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero && !request.Response.Task.IsCompleted)
+                throw new TimeoutException();
+            return await request.Response.Task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, token)
+                .ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -44,6 +59,7 @@ internal sealed class R2SerialDispatcher : IDisposable
 
     private void Run(Func<IR2SerialLink> open, CancellationToken token)
     {
+        long usbSession = 0;
         while (!token.IsCancellationRequested)
         {
             var waiting = new Dictionary<string, Request>(StringComparer.Ordinal);
@@ -58,7 +74,7 @@ internal sealed class R2SerialDispatcher : IDisposable
                 lock (_connectionGate)
                     Volatile.Write(ref _connection, new(true, null));
 
-                RunConnected(link, waiting, token);
+                RunConnected(link, waiting, ++usbSession, token);
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException
                 or TimeoutException)
@@ -84,7 +100,7 @@ internal sealed class R2SerialDispatcher : IDisposable
         }
     }
 
-    private void RunConnected(IR2SerialLink link, Dictionary<string, Request> waiting, CancellationToken token)
+    private void RunConnected(IR2SerialLink link, Dictionary<string, Request> waiting, long usbSession, CancellationToken token)
     {
         var buffer = new byte[256];
         var framer = new R2ReplyFramer();
@@ -112,7 +128,10 @@ internal sealed class R2SerialDispatcher : IDisposable
                 if (framer.ReadByte(buffer[i]) is not { CmdId: { } id } reply || !waiting.TryGetValue(id, out var request))
                     continue;
                 if (reply.Status == "ACK")
+                {
+                    request.Accepted?.TrySetResult();
                     Console.WriteLine($"[R2 → R1] ACK · {id}");
+                }
                 else if (reply.Status == "ERR")
                 {
                     waiting.Remove(id);
@@ -121,7 +140,7 @@ internal sealed class R2SerialDispatcher : IDisposable
                 else if (R2SerialSession.IsFinalReply(request.Command, reply))
                 {
                     waiting.Remove(id);
-                    request.Response.TrySetResult(reply);
+                    request.Response.TrySetResult(reply with { UsbSession = usbSession });
                 }
             }
         }
@@ -136,8 +155,9 @@ internal sealed class R2SerialDispatcher : IDisposable
 
     private sealed record Connection(bool? Connected, string? Issue);
 
-    private sealed record Request(string Id, string Command, string Json)
+    private sealed record Request(string Id, string Command, string Json, bool TrackAck)
     {
         public TaskCompletionSource<R2Reply> Response { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? Accepted { get; } = TrackAck ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
     }
 }

@@ -7,6 +7,9 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         session.Query(null, token, responseTimeout);
 
+    public R2Reply QueryPrevious(string targetCmdId, CancellationToken token) =>
+        session.Query(targetCmdId, token, TimeSpan.FromMilliseconds(500));
+
     public R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token) =>
         session.SetMainBeltSpeed(id, speedMmPerSecond, token);
 
@@ -21,6 +24,9 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
 
     public R2Reply Execute(string id, string command, CancellationToken token) =>
         ExecuteAsync(id, command, token).GetAwaiter().GetResult();
+
+    public Task<R2Reply> ExecuteClampAsync(string id, string command, CancellationToken token) =>
+        session.ExecuteAsync(id, command, token, TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(1500));
 
     public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {

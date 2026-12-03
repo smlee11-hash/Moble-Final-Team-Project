@@ -36,9 +36,10 @@ internal static class IntegratedLineEntry
             bool feedFaultFixture = loopback && Environment.GetEnvironmentVariable("R1_TEST_FEED_FAULT") == "1";
             bool slowFeedFixture = loopback && Environment.GetEnvironmentVariable("R1_TEST_SLOW_FEED") == "1";
             string? interruptedFeedFixture = loopback ? Environment.GetEnvironmentVariable("R1_TEST_INTERRUPTED_FEED") : null;
+            string? clampFixture = loopback ? Environment.GetEnvironmentVariable("R1_TEST_AUX_CLAMP") : null;
             IIntegratedR2 r2 = serial is null
                 ? new IntegratedMockR2(settings.R2Ready, settings.R2StartSucceeds, simAuxLoad, ngExitFixture,
-                    feedFaultFixture, slowFeedFixture, interruptedFeedFixture)
+                    feedFaultFixture, slowFeedFixture, interruptedFeedFixture, clampFixture)
                 : new IntegratedSerialR2(new R2SerialSession(serial, timeout));
             // 기존 모의 시험 자료는 레시피 필드가 생기기 전 형식이다. 루프백에서 그 시험을 돌릴 때만 예외를 둔다.
             bool legacyFixture = serial is null && settings.Host is ("localhost" or "127.0.0.1" or "::1") &&

@@ -82,6 +82,17 @@ bool passed = false;
 
 try
 {
+    if (args.Contains("--aux-clamp-only"))
+    {
+        await Wait("line/link", j => LinkIsConnected(j, "R1", true));
+        process.Kill();
+        await process.WaitForExitAsync(token);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+        await VerifyAuxClamp();
+        Console.WriteLine("PASS H-013: CIRCLE lot, operator recovery, two fresh stop checks, lost/unknown clamp results and discharge interlock");
+        passed = true;
+        return;
+    }
     await Wait("line/equip/cam1", j => Str(j, "sub") == "검사 대기");
     var initialState = seen.First(x => x.Topic == "line/state").Body;
     Assert(HasCounters((await ReadRetained("line/counters"))["line/counters"], 0, 0, 0, 0), "Initial counters are retained zeroes");
@@ -502,6 +513,9 @@ try
     await VerifyLongFeedKeepsStateCurrent();
     await VerifyUnavailableR2UsbAtStartup();
     await VerifyPlacementRecoveryAfterRobotReturn();
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    await VerifyAuxClamp();
+    Console.WriteLine("PASS integrated MQTT: CIRCLE recipe, operator clamp recovery, two CAM2 stop checks, lost/unknown clamp results");
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, explicit R5 fault distinct from connection and recipe status, ALARM_ACK while active");
     Console.WriteLine("PASS integrated MQTT: program uptime refreshes in IDLE and PAUSED and continues across new runs and WPF reconnect");
@@ -2057,7 +2071,7 @@ async Task VerifyUnavailableR2UsbAtStartup()
 
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
     string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null, bool feedFaultFixture = false,
-    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null)
+    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null)
 {
     allowFeed = true;
     markingReady = true;
@@ -2071,7 +2085,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     robotReady = true;
     robotBusyId = null;
     pass = 0;
-    expectRobotAlarm = r2Port is not null || feedFaultFixture;
+    expectRobotAlarm = r2Port is not null || feedFaultFixture || clampFixture is not null;
     string dir = Path.Combine(logDir, name);
     info.Environment["R1_LOG_DIR"] = dir;
     info.Environment["R1_MES_PENDING_DIR"] = Path.Combine(dir, "mes-pending");
@@ -2100,6 +2114,10 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
         info.Environment.Remove("R1_TEST_INTERRUPTED_FEED");
     else
         info.Environment["R1_TEST_INTERRUPTED_FEED"] = interruptedFeedFixture;
+    if (clampFixture is null)
+        info.Environment.Remove("R1_TEST_AUX_CLAMP");
+    else
+        info.Environment["R1_TEST_AUX_CLAMP"] = clampFixture;
     if (r2Port is not null)
         info.ArgumentList.Add(r2Port);
     using var trial = Process.Start(info)!;
@@ -3017,6 +3035,127 @@ async Task VerifyFirstLotClearanceRecovery()
     {
         recoveryInspectionLot = recoveryMarkingLot = null;
     }
+}
+
+async Task VerifyAuxClamp()
+{
+    const string alarmCode = "AUX_CLAMP_UNCONFIRMED";
+    foreach (string fixture in new[] { "recover", "close-ack-lost", "close-lost", "close-unconfirmed", "open-unconfirmed" })
+    {
+        string lot = $"LOT-CLAMP-{fixture}";
+        var recipe = new { id = 1, name = "CIRCLE-TEST", version = 1, belt_speed_mm_s = 25,
+            @params = new { inspect = new { open_px = 7 }, marking = "CIRCLE" } };
+        bool useLotStart = fixture == "recover";
+        await Send("mes/lot", new { lot_no = useLotStart ? null : lot, status = "RUN", recipe,
+            next_lot = useLotStart ? new { lot_no = lot, status = "PENDING", recipe } : null }, retain: true);
+        await WithFreshLine($"clamp-{fixture}", async dir =>
+        {
+            string suffix = fixture;
+            if (useLotStart)
+            {
+                string startId = $"clamp-lot-{suffix}";
+                await WaitLotStartAllowed(lot);
+                await Command(startId, "START_LOT", lot);
+                var inspection = await Wait("line/r3/cmd", j => Str(j, "cmd") == "APPLY_RECIPE" && Str(j, "lotNo") == lot);
+                var marking = await Wait("line/r5/cmd", j => Str(j, "cmd") == "APPLY_RECIPE" && Str(j, "lotNo") == lot);
+                Assert(Str(marking.GetProperty("params"), "marking") == "CIRCLE", "R5 must receive the MES CIRCLE recipe");
+                await Send("line/r3/reply", new { cmdId = Str(inspection, "cmdId"), status = "DONE", lotNo = lot,
+                    recipeId = 1, recipeVersion = 1 });
+                await Send("line/r5/reply", new { cmdId = Str(marking, "cmdId"), status = "DONE", lotNo = lot,
+                    recipeId = 1, recipeVersion = 1 });
+                await WaitLotActivation(startId, lot);
+                recoveryInspectionLot = recoveryMarkingLot = lot;
+                await Send("mes/lot", new { lot_no = lot, status = "RUN", recipe, next_lot = (string?)null }, retain: true);
+                await SendLotActivated(startId, lot);
+                await WaitAck(startId, "DONE");
+
+                var alarm = await Wait("line/alarm", j => HasClampCondition(j, "AUX_CLAMP_OPEN_REQUIRED"));
+                var approval = new { alarmId = Str(alarm[0], "alarmId") };
+                await Operate("clamp-run-blocked", "RUN", "ERR");
+                await Operate("clamp-stale-alarm", "CONFIRM_AUX_CLAMP_OPEN", "ERR", new { alarmId = "old" });
+                penParked = false;
+                await Wait("line/alarm", j => !HasClampCondition(j, "AUX_CLAMP_OPEN_REQUIRED") &&
+                    HasClampCondition(j, "PEN_NOT_PARKED"));
+                await Operate("clamp-pen-down", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+                Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == 0 && R2CommandCount(dir, "MAIN_RUN") == 0,
+                    "An old approval or unparked pen must not move the clamp or belt");
+                penParked = true;
+                await Wait("line/alarm", j => HasClampCondition(j, "AUX_CLAMP_OPEN_REQUIRED"));
+                const string approveId = "clamp-approved";
+                var request = new { cmdId = approveId, cmd = "CONFIRM_AUX_CLAMP_OPEN", args = approval,
+                    ts = DateTimeOffset.UtcNow, user = "test" };
+                await Send("line/cmd", request);
+                await WaitAck(approveId, "ACK");
+                await Send("line/cmd", request);
+                await Operate("clamp-duplicate-different-id", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+                await WaitAck(approveId, "DONE");
+                await Send("line/cmd/result/get", new { cmdId = approveId });
+                var query = await Wait("line/cmd/result", j => Str(j, "cmdId") == approveId);
+                Assert(Str(query, "status") == "DONE" && query.GetProperty("found").GetBoolean() &&
+                    R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 && R2CommandCount(dir, "MAIN_RUN") == 0,
+                    "Approval recovery must be queryable and move the clamp once without starting the belt");
+                await Wait("line/state", j => Str(j, "run") == "IDLE" && !j.GetProperty("runHold").GetBoolean());
+            }
+            await Operate($"clamp-run-{suffix}", "RUN");
+            await Fed(1, dir);
+            await Inspect(1, true);
+            string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+            await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
+            await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
+            await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+            string arrivalId = $"clamp-arrival-{suffix}";
+            await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId, discNo = 1 });
+            var before = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP" && Str(j, "arrivalId") == arrivalId);
+            Assert(R2CommandCount(dir, "AUX_STOP") == 1 && R2CommandCount(dir, "AUX_CLAMP_CLOSE") == 0,
+                "The auxiliary belt must stop before the first CAM2 check and before closing the clamp");
+            int from = seen.Count;
+            await StopConfirmed(before);
+            if (fixture == "close-unconfirmed")
+            {
+                await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == alarmCode);
+                Assert(!seen.Skip(from).Any(row => Str(row.Body, "cmd") is "CHECK_DISC_STOP" or "MARK") &&
+                    R2CommandCount(dir, "AUX_CLAMP_CLOSE") == 1 && R2CommandCount(dir, "AUX_RUN") == 1,
+                    "An unknown close result must neither repeat the motion nor release marking");
+                return;
+            }
+            var after = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP" && Str(j, "arrivalId") == arrivalId);
+            Assert(Str(before, "cmdId") != Str(after, "cmdId") && R2CommandCount(dir, "AUX_CLAMP_CLOSE") == 1,
+                "The second check must have a fresh ID after one confirmed close");
+            await StopConfirmed(before);
+            await Checkpoint($"clamp-stale-stop-{suffix}");
+            Assert(!seen.Skip(from).Any(row => Str(row.Body, "cmd") == "MARK"),
+                "The first stop result cannot authorize marking after closing");
+            await StopConfirmed(after);
+            string? markId = Str(await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK"), "cmdId");
+            await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
+            await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId, results = new[] { new { die = "D2", result = "OK" } } });
+            int openCount = useLotStart ? 1 : 0;
+            await Checkpoint($"clamp-await-pen-{suffix}");
+            Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == openCount && R2CommandCount(dir, "AUX_RUN") == 1,
+                "Marking DONE and verification must still wait for the pen to park");
+            await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = markId });
+            if (fixture == "open-unconfirmed")
+            {
+                await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == alarmCode);
+                Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 && R2CommandCount(dir, "AUX_RUN") == 1,
+                    "An unknown open result must prevent discharge and automatic reopen");
+                return;
+            }
+            await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "lotNo") == lot);
+            Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == openCount + 1 && R2CommandCount(dir, "AUX_RUN") == 2,
+                "The auxiliary belt must discharge only after confirmed reopening");
+
+            Task StopConfirmed(JsonElement check) => Send("line/r5/reply",
+                new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });
+        }, start: false, verifyActiveRecipe: useLotStart, ngExitFixture: "pass", clampFixture: fixture);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+        recoveryInspectionLot = recoveryMarkingLot = null;
+    }
+
+    static bool HasClampCondition(JsonElement alarms, string code) =>
+        alarms.GetArrayLength() == 1 && Str(alarms[0], "code") == "AUX_CLAMP_UNCONFIRMED" &&
+        alarms[0].TryGetProperty("clearBlockReasons", out var reasons) &&
+        reasons.EnumerateArray().Any(reason => Str(reason, "code") == code);
 }
 
 async Task VerifyNgExitSensor()

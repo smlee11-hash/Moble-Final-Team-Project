@@ -44,6 +44,7 @@ WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답�
 
 - `line/state`의 `runHold:true`와 `runHoldReason`은 운전 보류와 화면 표시 이유입니다. `mesStorage`에는 저장 대기·충돌 건수, 지연, 로컬 한도 경고와 투입 보류 사유가 들어갑니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `mesStorageState`를 확인합니다.
 - `restartRecovery`가 있으면 WPF는 작업자의 현장 확인을 안내합니다. [복구 확인]의 `CONFIRM_RESTART_RECOVERY` 요청에는 화면이 받은 `restartRecovery.id`를 `args.recoveryId`로 보냅니다. 복구 완료 뒤 운전 시작은 별도 `RUN`입니다.
+- **고정부 열기 승인 · H-016-R7-1 R1 구현, R7 연동 대기.** `line/alarm`의 `AUX_CLAMP_UNCONFIRMED` 알람에 `AUX_CLAMP_OPEN_REQUIRED`가 있을 때 기존 [복구 확인]을 사용합니다. 확인창의 [예]로 `line/cmd`에 `CONFIRM_AUX_CLAMP_OPEN`과 현재 알람의 문자열 `args.alarmId`를 보냅니다. 응답은 같은 `cmdId`의 `ACK` 뒤 `DONE` 또는 사유가 있는 `ERR`입니다. `DONE`은 R2 열기 완료와 최신 `OPEN` 보고를 대조했다는 뜻입니다. 응답 유실 시 원래 ID를 기존 토픽으로 조회합니다. [토픽·대기 시간·완료 조건](../../docs/협의/2026-12-03_고정부_열기승인/요청.md#통신-규격--r1-확정) · [요청·응답·조회 예제](r1-r7-mqtt-examples.json)
 - `line/discs`는 현재 원판의 위치 배열입니다. 재검으로 보조 벨트 입구 정지가 확인되면 `location:"AUX_BELT"`, `pos:0`으로 표시합니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `lineDiscs`를 확인합니다.
 - `line/counters`는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. `line/discs`·`line/counters`·`line/pallets`는 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.
 

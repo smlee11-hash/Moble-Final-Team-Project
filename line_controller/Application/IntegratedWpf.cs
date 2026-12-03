@@ -80,6 +80,7 @@ internal sealed partial class IntegratedLine
         _recipeObservations.Remove("r2");
         long requestedAt = Stopwatch.GetTimestamp();
         var reply = r2.State(token, timeout);
+        _clampReported |= reply.ClampState is not null;
         if (_mainStopUnconfirmed && reply.MainPulseOutput == false)
         {
             ConfirmBeltStopped("MAIN");

@@ -46,13 +46,14 @@ internal sealed partial class IntegratedLine
             "ALARM_ACK" => AcknowledgeOperatorAlarm(command, token),
             "MAG_REFILLED" or "BIN_EMPTIED" => ReportOperatorWork(command, token),
             "DISC_REMOVED" => ReportOperatorRemoval(command, token),
+            "CONFIRM_AUX_CLAMP_OPEN" => ConfirmAuxClampOpen(command, token),
             "CONFIRM_RESTART_RECOVERY" => ConfirmRestartRecovery(command, token),
             "SET_MODE" => ChangeControlMode(command, token),
             "MANUAL" => ExecuteManualAction(command, token),
             _ => "지원하지 않는 작업자 명령입니다.",
         };
-        if (_pendingPusherRecovery?.Command.CmdId == command.CmdId)
-            return; // 밀대 후퇴와 최신 상태 확인까지 원래 요청의 ACK를 유지한다.
+        if (_pendingPusherRecovery?.Command.CmdId == command.CmdId || _clampMotion?.OperatorCmdId == command.CmdId)
+            return; // 밀대·고정부의 동작 결과와 최신 상태 확인까지 원래 요청의 ACK를 유지한다.
         Reply(command.CmdId!, reason is null ? AckStatus.Done : AckStatus.Err, reason);
     }
 

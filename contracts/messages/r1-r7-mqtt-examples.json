@@ -219,6 +219,61 @@
       }
     }
   },
+  "auxClampOpenRequiredAlarm": {
+    "topic": "line/alarm",
+    "payload": [
+      {
+        "alarmId": "A-019",
+        "code": "AUX_CLAMP_UNCONFIRMED",
+        "level": "ALARM",
+        "ts": "2026-12-03T18:09:59+09:00",
+        "title": "NG 고정부 위치 확인 필요",
+        "detail": "부팅 직후 열림 상태를 확인하세요.",
+        "acknowledged": true,
+        "clearBlockReasons": [
+          {"code": "AUX_CLAMP_OPEN_REQUIRED", "reason": "막대 주변을 확인한 뒤 열기를 승인하세요."}
+        ]
+      }
+    ]
+  },
+  "confirmAuxClampOpenRequest": {
+    "topic": "line/cmd",
+    "payload": {
+      "cmdId": "W20261203T181000-ab12-1",
+      "ts": "2026-12-03T18:10:00+09:00",
+      "user": "현장 작업자",
+      "cmd": "CONFIRM_AUX_CLAMP_OPEN",
+      "args": {"alarmId": "A-019"}
+    }
+  },
+  "confirmAuxClampOpenAck": {
+    "topic": "line/cmd/ack",
+    "payload": {"cmdId": "W20261203T181000-ab12-1", "status": "ACK"}
+  },
+  "confirmAuxClampOpenDone": {
+    "topic": "line/cmd/ack",
+    "payload": {"cmdId": "W20261203T181000-ab12-1", "status": "DONE"}
+  },
+  "confirmAuxClampOpenErr": {
+    "topic": "line/cmd/ack",
+    "payload": {
+      "cmdId": "W20261203T181000-ab12-1",
+      "status": "ERR",
+      "reason": "플로터 펜이 대기 위치인지 확인하세요."
+    }
+  },
+  "confirmAuxClampOpenResultGet": {
+    "topic": "line/cmd/result/get",
+    "payload": {"cmdId": "W20261203T181000-ab12-1"}
+  },
+  "confirmAuxClampOpenResultDone": {
+    "topic": "line/cmd/result",
+    "payload": {"cmdId": "W20261203T181000-ab12-1", "found": true, "status": "DONE"}
+  },
+  "confirmAuxClampOpenResultMissing": {
+    "topic": "line/cmd/result",
+    "payload": {"cmdId": "W20261203T181000-ab12-1", "found": false}
+  },
   "mesStorageState": {
     "topic": "line/state",
     "payload": {

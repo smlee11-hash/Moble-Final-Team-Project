@@ -2,7 +2,7 @@ namespace LineController;
 
 internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? auxLoadScenario = null,
     string? ngExitFixture = null, bool feedFaultFixture = false, bool slowFeedFixture = false,
-    string? interruptedFeedFixture = null) : IIntegratedR2
+    string? interruptedFeedFixture = null, string? clampFixture = null) : IIntegratedR2
 {
     private bool _main;
     private bool _aux;
@@ -17,6 +17,9 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private string? _simulatedFeedId;
     private TaskCompletionSource<R2Reply>? _interruptedFeed;
     private bool _returnUnknown;
+    private sealed record ClampSample(string? State, string? ActiveId = null, string? LastDoneId = null);
+    private ClampSample _clamp = new(clampFixture switch { null => null, "recover" => "UNKNOWN", _ => "OPEN" });
+    private bool _reportedClampRunning;
 
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null)
     {
@@ -40,14 +43,62 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         _ => null,
     };
 
-    private R2Reply Snapshot() =>
-        new(null, "STATE", null, null, null, null, null, false, false,
+    private R2Reply Snapshot()
+    {
+        var clamp = Volatile.Read(ref _clamp);
+        return new(null, "STATE", null, null, null, null, null, false, false,
             ready && !_returnUnknown ? "ESTIMATED" : "UNKNOWN", _main, _aux || (_main && auxLoadScenario == "moving"),
             Volatile.Read(ref _simulatedFeedId), _feedFault, null, null,
             _recipe?.LotNo, _recipe?.RecipeId, _recipe?.Version, AuxLoadOccupied,
             ngExitFixture is null ? null : _ngExitCount, ngExitFixture is null ? null : _ngExitBlocked,
-            BeltSpeedMmPerSecond: _beltSpeed)
+            BeltSpeedMmPerSecond: _beltSpeed, ClampState: clamp.State,
+            ClampBasis: clamp.State switch { null => null, "OPEN" or "CLOSED" => "ESTIMATED", _ => "UNKNOWN" },
+            ClampActiveCmdId: clamp.ActiveId)
         { RecipeStatusReported = true };
+    }
+
+    public R2Reply? QueryPrevious(string targetCmdId, CancellationToken token)
+    {
+        if (clampFixture is null)
+            return null;
+        var state = State(token);
+        var clamp = Volatile.Read(ref _clamp);
+        if (clampFixture == "close-ack-lost" && state.ClampState == "CLOSED" && targetCmdId == clamp.LastDoneId &&
+            !_reportedClampRunning)
+        {
+            _reportedClampRunning = true;
+            return state with { TargetCmdId = targetCmdId, TargetStatus = "RUNNING",
+                ClampState = "CLOSING", ClampBasis = "UNKNOWN", ClampActiveCmdId = targetCmdId };
+        }
+        return state with { TargetCmdId = targetCmdId, TargetStatus = targetCmdId == clamp.LastDoneId ? "DONE" : "UNKNOWN" };
+    }
+
+    public async Task<R2Reply> ExecuteClampAsync(string id, string command, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (clampFixture is null)
+            throw new InvalidOperationException("모의 고정부가 연결되지 않았습니다.");
+        if (command == "AUX_CLAMP_STOP")
+        {
+            _aux = false;
+            Volatile.Write(ref _clamp, new("UNKNOWN"));
+            return Snapshot() with { CmdId = id, Status = "DONE" };
+        }
+        if (_aux)
+            throw new InvalidOperationException("모의 보조 벨트가 구동 중입니다.");
+        bool open = command == "AUX_CLAMP_OPEN";
+        var moving = new ClampSample(open ? "OPENING" : "CLOSING", id);
+        Volatile.Write(ref _clamp, moving);
+        // 요청이 처리 중일 때 중복 승인과 장비 조회가 들어오는 상황을 시험한다.
+        await Task.Delay(350, token).ConfigureAwait(false);
+        bool unconfirmed = clampFixture == (open ? "open-unconfirmed" : "close-unconfirmed");
+        var finished = unconfirmed ? new ClampSample("UNKNOWN") : new ClampSample(open ? "OPEN" : "CLOSED", LastDoneId: id);
+        if (Interlocked.CompareExchange(ref _clamp, finished, moving) != moving)
+            throw new InvalidOperationException("모의 고정부 동작이 중단됐습니다.");
+        if (unconfirmed || !open && clampFixture is ("close-lost" or "close-ack-lost"))
+            throw new TimeoutException("모의 고정부 완료 응답 유실");
+        return Snapshot() with { CmdId = id, Status = "DONE" };
+    }
 
     public bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
         CancellationToken token, TimeSpan? responseTimeout = null)
@@ -92,6 +143,8 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
                 return state with { Belt = "MAIN", PulseOutput = _main };
             case "AUX_RUN":
             case "AUX_STOP":
+                if (command == "AUX_RUN" && clampFixture is not null && state.ClampState != "OPEN")
+                    throw new InvalidOperationException("모의 고정부 열림을 먼저 확인하세요.");
                 _aux = command == "AUX_RUN";
                 if (_aux && ngExitFixture is not null && id.EndsWith("-aux-discharge", StringComparison.Ordinal))
                 {

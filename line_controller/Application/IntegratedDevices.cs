@@ -326,6 +326,12 @@ internal sealed partial class IntegratedLine
                 }
                 break;
             case "AUX_DISC_STOPPED" when id is not null && arrivalId is not null:
+                if (UseAuxClamp && reject.IsCurrentStopCheck(id, arrivalId) && !body.IsTrue("stopped"))
+                {
+                    Alarm(body.Str("reason") ?? "CAM2의 원판 정지를 확인하지 못했습니다.", token, ClampAlarmCode,
+                        auxiliaryFirst: true, affectedWafer: wafer);
+                    return;
+                }
                 reject.ReportDiscStopped(id, arrivalId, body.IsTrue("stopped"));
                 break;
             case "PEN_CLEAR" when id is not null:
@@ -401,9 +407,17 @@ internal sealed partial class IntegratedLine
             StepAux(wafer, reject, transfer, true, token);
         }
         if (reject.TryStopAtMark() is { } stop)
-            StepAux(wafer, reject, stop, false, token);
-        if (reject.TryCheckDiscStopped() is { } check)
+            StepAux(wafer, reject, stop, false, token, requireStopReply: UseAuxClamp);
+        if (reject.TryCheckDiscStopped(UseAuxClamp) is { } check)
+        {
+            RecordWaferProgress(wafer);
             Send("line/r5/cmd", new { cmdId = check, cmd = "CHECK_DISC_STOP", arrivalId = reject.MarkArrivalId });
+        }
+        if (allowMark && reject.TryBeginClampClose())
+            MoveClampForWafer(wafer, open: false, token);
+        if (allowMark && reject.RequiresClosedClampForMark &&
+            (!ClampAt(LatestClampState, "CLOSED") || LatestClampState?.AuxPulseOutput != false))
+            throw new ClampPositionException("마킹 전 고정부 닫힘과 보조 벨트 정지를 확인하지 못했습니다.");
         if (allowMark && Ready("r5") && reject.TryRequestMark() is { } mark)
         {
             RecordWaferProgress(wafer);
@@ -422,6 +436,8 @@ internal sealed partial class IntegratedLine
         }
         if (_localMesWriteError is not null)
             return;
+        if ((allowMark || allowDischarge) && reject.TryBeginClampOpen())
+            MoveClampForWafer(wafer, open: true, token);
         if (allowDischarge && reject.TryStartDischarge() is { } discharge)
         {
             WatchNgExit(wafer, token);
@@ -432,9 +448,10 @@ internal sealed partial class IntegratedLine
             StepAux(wafer, reject, discharged, false, token);
     }
 
-    private void StepAux(SingleWaferCycle wafer, RejectWaferCycle reject, string id, bool run, CancellationToken token)
+    private void StepAux(SingleWaferCycle wafer, RejectWaferCycle reject, string id, bool run, CancellationToken token,
+        bool requireStopReply = false)
     {
-        Belt("AUX", run, id, token);
+        Belt("AUX", run, id, token, requireStopReply);
         reject.ReportBeltOutput(id, run);
         // R2의 AUX_RUN 완료로 출력이 확인된 때부터, 마킹하러 가는 원판에만 제한 시간을 적용한다.
         if (run && reject.AwaitingMarkArrival)
