@@ -71,7 +71,7 @@ void failFeed(std::string_view id) {
 }
 
 void expectState(std::string_view feed, const char* fault) {
-  StaticJsonDocument<1024> reply;
+  StaticJsonDocument<2048> reply;
   readLastReply(send(std::string(R"({"cmdId":"state","cmd":"STATE?","targetCmdId":")") +
                     std::string(feed) + R"("})"), reply);
   require(reply.containsKey("fault") && reply.containsKey("activeCmdId"), "STATE must report both fields.");
