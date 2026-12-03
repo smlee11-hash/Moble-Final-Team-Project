@@ -581,8 +581,25 @@ def camera_window(args):
             pocket_empty = PocketEmptyCheck(folder, frame_size, records)
             broker = Broker(args.mqtt_host, args.mqtt_port)
             try:
+                from r4_station_clearance import StationClearance
+                station_clearance = None
+                clearance_path = Path(__file__).with_name('r4_station_clearance.npz')
+                if clearance_path.is_file():
+                    try:
+                        station_clearance = StationClearance.load(
+                            clearance_path, records['A'].vision, frame_size, args.camera, args.backend)
+                        if not station_clearance.validate_camera(camera):
+                            print('R1_STATION_CLEARANCE: '+station_clearance.reason, flush=True)
+                        else:
+                            print('R1_STATION_CLEARANCE: fresh full-tray monitoring enabled after confirmed lift.', flush=True)
+                    except (OSError, ValueError, KeyError) as error:
+                        station_clearance = None
+                        print('R1_STATION_CLEARANCE disabled: '+str(error), flush=True)
+                else:
+                    print('R1_STATION_CLEARANCE: no unobscured reference; standby-only empty reports.', flush=True)
                 line = R1Session(args, records, ng.data, broker, reader,
-                                 recovery_store=recovery_store, recovery_pocket_empty=pocket_empty)
+                                 recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
+                                 station_clearance=station_clearance)
             except (OSError, ValueError):
                 broker.close()
                 raise
@@ -656,7 +673,7 @@ def camera_window(args):
             if line is None or line.needs_vision():
                 for record in records.values():record.observe(frame,captured)
             if line:
-                line.tick(frame, now)
+                line.tick(frame, now, captured=captured)
                 if line.job and line.job.slot:
                     selected = line.job.slot[0]
                 cv2.imshow(title, paint(cv2, frame, records, selected, line.message,

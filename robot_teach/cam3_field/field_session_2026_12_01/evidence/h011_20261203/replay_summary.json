@@ -1,0 +1,31 @@
+{
+  "scope": "recorded video replay, not live MQTT publication",
+  "routes": {
+    "NG": {
+      "recording": "102657",
+      "lift": 13.420999999972992,
+      "center": 24.79599999997299,
+      "firstThreeFreshClear": 17.43700000003446,
+      "leadSeconds": 7.358999999938533,
+      "emptyReportCandidates": [
+        17.43700000003446,
+        19.43700000003446,
+        21.45299999997951
+      ],
+      "firstReocclusion": 23.46799999999348,
+      "mode": "recorded-video replay, no MQTT publication"
+    },
+    "A1": {
+      "recording": "A1_retry_103531",
+      "lift": 25.20400000002701,
+      "center": 32.39100000006147,
+      "firstThreeFreshClear": null,
+      "leadSeconds": null,
+      "emptyReportCandidates": [],
+      "firstReocclusion": null,
+      "mode": "recorded-video replay, no MQTT publication"
+    }
+  },
+  "nextWafer25or60mmPerSecondVerified": false,
+  "sourceCapture": "2026-12-03; full video remains local; waypoint files are selected events, not the full raw logs"
+}
