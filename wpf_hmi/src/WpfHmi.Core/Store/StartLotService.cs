@@ -54,9 +54,14 @@ public sealed partial class StartLotService : ObservableObject
     private QueryWhy _why;
     private bool _answered;      // 이번 조회에 답이 옴
 
+    /// <param name="delay">
+    /// W22 (R7-13): 대기 시간 기다리기. 기본 Task.Delay(실제 시간). 시험은 가상 시계를 넣어 PC 부하와 상관없이 같은 순서로 돌린다
+    /// (예전 1초 기준 시험은 0.15~0.2 s 여유라 전체 시험 중 가끔 실패).
+    /// </param>
     public StartLotService(ILineSource source, LineStore store, CommandService commands, IUiDispatcher ui,
-        IOptions<LineOptions> options, ILogger<StartLotService>? logger = null)
+        IOptions<LineOptions> options, ILogger<StartLotService>? logger = null, Func<TimeSpan, Task>? delay = null)
     {
+        _delay = delay ?? (t => Task.Delay(t));
         _source = source;
         _store = store;
         _commands = commands;
@@ -232,9 +237,11 @@ public sealed partial class StartLotService : ObservableObject
         Notify();
     }
 
+    private readonly Func<TimeSpan, Task> _delay;
+
     private async Task AfterAsync(double sec, int gen, Action action)
     {
-        await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, sec)));
+        await _delay(TimeSpan.FromSeconds(Math.Max(0, sec))).ConfigureAwait(false);   // 화면 반영은 아래 _ui.Post가 함
         _ui.Post(() => { if (gen == _gen) action(); });
     }
 

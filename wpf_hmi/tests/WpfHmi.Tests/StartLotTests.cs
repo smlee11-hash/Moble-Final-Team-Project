@@ -30,7 +30,44 @@ public class StartLotTests
     // Cmds 이름이 Kit 속성과 겹쳐서
     private static class Cmds_ { public const string StartLot = WpfHmi.Core.Models.Cmds.StartLot; }
 
-    private static Kit Make(double ackSec = 60, double doneAfterAckSec = 60, double defaultDoneSec = 60, StubSource? src = null)
+    /// <summary>
+    /// W22 (R7-13): 가상 시계. 착수 서비스의 대기를 실제 시간 대신 이것으로 — Advance로 시간을 넘기면 그때까지의 대기가 순서대로 끝남.
+    /// </summary>
+    internal sealed class VirtualDelay
+    {
+        private readonly List<(double Due, TaskCompletionSource Tcs)> _waits = [];
+        public double Now { get; private set; }
+        public Task Delay(TimeSpan t)
+        {
+            var tcs = new TaskCompletionSource();
+            lock (_waits) _waits.Add((Now + t.TotalSeconds, tcs));
+            return tcs.Task;
+        }
+        public void Advance(double toSec)
+        {
+            while (true)
+            {
+                (double Due, TaskCompletionSource Tcs) next;
+                lock (_waits)
+                {
+                    var due = _waits.Where(w => w.Due <= toSec).OrderBy(w => w.Due).ToList();
+                    if (due.Count == 0) break;
+                    next = due[0];
+                    _waits.Remove(next);
+                }
+                Now = next.Due;
+                // xUnit의 동기화 컨텍스트가 있으면 이어지는 일이 스레드 풀로 미뤄짐 → 잠깐 비워 여기서 바로 실행 (순서 고정)
+                var ctx = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(null);
+                try { next.Tcs.SetResult(); }
+                finally { SynchronizationContext.SetSynchronizationContext(ctx); }
+            }
+            Now = toSec;
+        }
+    }
+
+    private static Kit Make(double ackSec = 60, double doneAfterAckSec = 60, double defaultDoneSec = 60, StubSource? src = null,
+        VirtualDelay? clock = null)
     {
         src ??= new StubSource();
         var ui = new ImmediateDispatcher();
@@ -42,7 +79,7 @@ public class StartLotTests
             DoneTimeoutSec = new() { ["Default"] = defaultDoneSec }, Operator = "테스트",
         });
         var cmds = new CommandService(src, store, ui, opts);
-        var lot = new StartLotService(src, store, cmds, ui, opts);
+        var lot = new StartLotService(src, store, cmds, ui, opts, delay: clock is null ? null : clock.Delay);
         var main = new MainViewModel(store, cmds, new FakeDialog(true), null, lot);
         return new Kit(src, store, cmds, lot, main);
     }
@@ -212,19 +249,22 @@ public class StartLotTests
     }
 
     [Fact]
-    public async Task ACK_뒤_완료_대기_시간이_지나면_조회하고_기록이_없으면_미확인()
+    public void ACK_뒤_완료_대기_시간이_지나면_조회하고_기록이_없으면_미확인()
     {
         // ACK를 제때 받음 → 완료 대기는 보낸 시각이 아니라 ACK 시각부터
-        var k2 = Make(ackSec: 0.4, doneAfterAckSec: 0.6);
+        // W22 (R7-13): 예전엔 실제 시간(Task.Delay 250·450 ms, 여유 0.15~0.2 s)이라 전체 시험 중 PC 부하로 가끔 실패 → 가상 시계
+        var clock = new VirtualDelay();
+        var k2 = Make(ackSec: 0.4, doneAfterAckSec: 0.6, clock: clock);
         k2.State(RunState.Idle, "L-001", "L-002");
         k2.Lot.Start();
-        await Task.Delay(250);
+        clock.Advance(0.25);
         k2.Ack(AckStatus.Ack);                                                           // 보낸 뒤 0.25 s에 ACK
-        await Task.Delay(450);                                                           // 보낸 뒤 0.7 s (> 0.6), ACK 뒤 0.45 s (< 0.6)
+        clock.Advance(0.7);                                                              // 보낸 뒤 0.7 s (> 0.6), ACK 뒤 0.45 s (< 0.6)
         Assert.Equal(StartLotPhase.Acked, k2.Lot.Phase);                                 // 아직 완료 대기
         Assert.Empty(k2.Src.Queried);
         k2.Src.Answer = id => new CommandResult(id, false);
-        await Until(() => k2.Lot.Phase == StartLotPhase.Unconfirmed);
+        clock.Advance(0.86);                                                             // ACK 뒤 0.61 s → 조회
+        Assert.Equal(StartLotPhase.Unconfirmed, k2.Lot.Phase);
         Assert.Single(k2.Src.Queried);
         Assert.Contains("기록 없음", k2.Main.StartLotText);
         Assert.Equal(1, k2.StartLotSent);
