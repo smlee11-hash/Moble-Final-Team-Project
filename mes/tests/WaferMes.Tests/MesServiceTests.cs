@@ -1590,4 +1590,179 @@ public sealed class MesServiceTests : IDisposable
         await mes2.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "BIN_EMPTIED", eventId = "BIN_EMPTIED-W1310-1", ts = Kst(13, 10), user = "현장 작업자" }));
         Assert.Equal(0, mes2.BinCount);
     }
+
+    // ═════════════ 시험 전 필수 (2026-12-04): 옛 cycleId 결과 현재 원판 보호 · 늦은 검사 때 먼저 온 수거 반영 ═════════════
+    // R1 정상 흐름(line_controller RecordMes): OK = EXIT_IR → INSPECTED → SLOT_VERIFIED → DISC_COMPLETED
+    //                                         NG = EXIT_IR → INSPECTED → MARK_RESULT(NG 다이) → AUX_DISCHARGED → AUX_EMPTY(cycleId 없음) → DISC_COMPLETED
+    private async Task OkFlow(string cyc, string lotNo, int no, string slot = "A1")
+    {
+        await V2(new { @event = "EXIT_IR", eventId = $"{cyc}-EXIT_IR", cycleId = cyc, lotNo, recipeVersion = 1, equip = "feeder", value = 1 });
+        await V2(new { @event = "INSPECTED", eventId = $"{cyc}-INSPECTION_RESULT", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, result = "OK", dies = OkDies() });
+        await V2(new { @event = "SLOT_VERIFIED", eventId = $"{cyc}-SLOT_VERIFIED", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, equip = "robot", palletId = "P1", dock = "A", slot, occupied = true, angleResult = "OK" });
+        await V2(new { @event = "DISC_COMPLETED", eventId = $"{cyc}-DISC_COMPLETED", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, outcome = "LOADED" });
+    }
+
+    private async Task NgFlow(string cyc, string lotNo, int no, bool dischargeFirst = false)
+    {
+        var inspected = new { @event = "INSPECTED", eventId = $"{cyc}-INSPECTION_RESULT", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, result = "NG", dies = NgDies() };
+        var discharged = new { @event = "AUX_DISCHARGED", eventId = $"{cyc}-AUX_DISCHARGED", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no };
+        await V2(new { @event = "EXIT_IR", eventId = $"{cyc}-EXIT_IR", cycleId = cyc, lotNo, recipeVersion = 1, equip = "feeder", value = 1 });
+        if (dischargeFirst) await V2(discharged);
+        await V2(inspected);
+        if (!dischargeFirst) await V2(new { @event = "MARK_RESULT", eventId = $"{cyc}-MARK_RESULT-D2", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, markRequestId = "m-1", die = "D2", result = "OK", source = "CAM2" });   // CIRCLE 마킹 확인
+        if (!dischargeFirst) await V2(discharged);
+        await V2(new { @event = "AUX_EMPTY", eventId = $"{cyc}-AUX_EMPTY", lotNo, recipeVersion = 1 });   // R1: 라인 단위 비움 (cycleId·discNo 없음)
+        await V2(new { @event = "DISC_COMPLETED", eventId = $"{cyc}-DISC_COMPLETED", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, outcome = "OK" });
+    }
+
+    [Fact]
+    public async Task PreTest_normal1_ok_flow_loads_disc_and_counts_lot()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await OkFlow("c-1", lotB, 5);
+        using (var t = T())
+        {
+            var d = DiscOfCycle(t, "c-1");
+            Assert.Equal(("IN_PALLET", "OK", (int?)1, (long?)LotIdOf(lotB)), (d.State, d.Result, d.SlotNo, d.LotId));
+        }
+        var lots = await ApiLots();
+        Assert.Equal(((0, 0), (1, 1)), (lots[lotA], lots[lotB]));
+        Assert.Equal(0, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task PreTest_normal2_ng_flow_marks_and_bins_disc()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await NgFlow("c-1", lotB, 5);
+        using (var t = T())
+        {
+            var d = DiscOfCycle(t, "c-1");
+            Assert.Equal(("IN_BIN", "NG", (long?)LotIdOf(lotB)), (d.State, d.Result, d.LotId));
+            Assert.Equal("OK", t.Scalar<string>("SELECT result FROM marks WHERE disc_id=@id AND die='D2'", new { id = d.Id }));
+            Assert.Equal(d.Id, t.Scalar<long>("SELECT disc_id FROM events WHERE name='AUX_DISCHARGED'"));
+        }
+        var lots = await ApiLots();
+        Assert.Equal(((0, 0), (1, 1)), (lots[lotA], lots[lotB]));
+        Assert.Equal(1, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task PreTest_1_1_late_results_of_old_cycle_do_not_change_current_disc_with_same_number()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "EXIT_IR", eventId = "old-EXIT_IR", cycleId = "c-old", lotNo = lotA, recipeVersion = 1, value = 1 });   // 옛 처리 건: 검사 행 없음
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await V2(new { @event = "EXIT_IR", eventId = "new-EXIT_IR", cycleId = "c-new", lotNo = lotB, recipeVersion = 1, value = 1 });
+        await V2(new { @event = "INSPECTED", eventId = "new-INSPECTED", cycleId = "c-new", lotNo = lotB, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        var before = await ApiLots();
+
+        // 같은 원판 번호 5의 옛 처리 건(A로트) 결과가 늦게 옴
+        await V2(new { @event = "MARK_RESULT", eventId = "old-MARK", cycleId = "c-old", lotNo = lotA, recipeVersion = 1, discNo = 5, die = "D2", result = "OUTSIDE" });
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "old-SLOT", cycleId = "c-old", lotNo = lotA, recipeVersion = 1, discNo = 5, palletId = "P1", dock = "A", slot = "A1", occupied = true, angleResult = "OK" });
+        await V2(new { @event = "AUX_EMPTY", eventId = "old-EMPTY", cycleId = "c-old", lotNo = lotA, recipeVersion = 1, discNo = 5 });
+
+        using (var t = T())
+        {
+            var d = DiscOfCycle(t, "c-new");
+            Assert.Equal(("INSPECTED", "OK", (int?)null, (string?)null, (long?)LotIdOf(lotB)), (d.State, d.Result, d.SlotNo, d.PalletCode, d.LotId));
+            Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM marks WHERE disc_id=@id", new { id = d.Id }));
+            Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM pallet_slots"));
+            Assert.Null(t.One<Disc>("SELECT * FROM discs WHERE cycle_id='c-old'"));   // 옛 처리 건 원판 행도 새로 만들지 않음
+            var evs = t.Q<long?>("SELECT disc_id FROM events WHERE name IN ('MARK_RESULT','SLOT_VERIFIED','AUX_EMPTY') ORDER BY id");
+            Assert.Equal(3, evs.Count);            // 이벤트 이력은 남음
+            Assert.All(evs, Assert.Null);          // 어느 원판에도 연결하지 않음
+        }
+        var after = await ApiLots();
+        Assert.Equal(((1, 0), (1, 1)), (after[lotA], after[lotB]));
+        Assert.Equal(before[lotA], after[lotA]);
+        Assert.Equal(before[lotB], after[lotB]);
+        Assert.Equal(0, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task PreTest_1_2_id_mismatch_of_old_cycle_does_not_make_current_disc_unknown()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "old-INSPECTED", cycleId = "c-old", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "NG", dies = NgDies() });   // 옛 검사 행 있음
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await V2(new { @event = "INSPECTED", eventId = "new-INSPECTED", cycleId = "c-new", lotNo = lotB, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        var before = await ApiLots();
+
+        await V2(new { @event = "ID_MISMATCH", eventId = "old-MISMATCH", cycleId = "c-old", lotNo = lotA, recipeVersion = 1, discNo = 5, assigned = 5 });
+        await V2(new { @event = "ID_MISMATCH", eventId = "ghost-MISMATCH", cycleId = "c-ghost", lotNo = lotB, recipeVersion = 1, discNo = 5, assigned = 5 });   // 기록 없는 처리 건
+
+        using (var t = T())
+        {
+            var cur = DiscOfCycle(t, "c-new");
+            Assert.Equal(("INSPECTED", "OK", (string?)null), (cur.State, cur.Result, cur.UnknownReason));
+            var old = DiscOfCycle(t, "c-old");
+            Assert.Equal(("LOST", "NG"), (old.State, old.Result));   // 옛 원판도 그대로 (끝난 원판 → 수신 이력만)
+            Assert.Equal(MesService.ReceivedOnly, t.Scalar<string>("SELECT note FROM events WHERE json_extract(payload,'$.eventId')='old-MISMATCH'"));
+            Assert.Null(t.Scalar<long?>("SELECT disc_id FROM events WHERE json_extract(payload,'$.eventId')='ghost-MISMATCH'"));
+        }
+        var after = await ApiLots();
+        Assert.Equal(((0, 1), (0, 1)), (after[lotA], after[lotB]));
+        Assert.Equal(before[lotA], after[lotA]);
+        Assert.Equal(before[lotB], after[lotB]);
+        Assert.Equal(0, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task PreTest_2_1_discharge_before_inspection_bins_disc_when_inspection_arrives()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await V2(new { @event = "EXIT_IR", eventId = "c-1-EXIT_IR", cycleId = "c-1", lotNo = lotB, recipeVersion = 1, value = 1 });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "c-1-AUX_DISCHARGED", cycleId = "c-1", lotNo = lotB, recipeVersion = 1, discNo = 5 });
+        Assert.Equal(0, _mes.BinCount);   // 처리 건이 아직 없음 → 이력만
+
+        await V2(new { @event = "INSPECTED", eventId = "c-1-INSPECTION_RESULT", cycleId = "c-1", lotNo = lotB, recipeVersion = 1, discNo = 5, result = "NG", dies = NgDies() });
+        using (var t = T())
+        {
+            var d = DiscOfCycle(t, "c-1");
+            Assert.Equal(("IN_BIN", "NG", (long?)LotIdOf(lotB)), (d.State, d.Result, d.LotId));
+            Assert.Equal(d.Id, t.Scalar<long>("SELECT disc_id FROM events WHERE name='AUX_DISCHARGED'"));
+            Assert.Equal(t.Scalar<DateTime>("SELECT ts FROM events WHERE name='AUX_DISCHARGED'"), d.FinishedAt);   // 수거 시각 = 수거 이벤트 시각
+        }
+        var lots = await ApiLots();
+        Assert.Equal(((0, 0), (1, 1)), (lots[lotA], lots[lotB]));
+        Assert.Equal(1, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task PreTest_2_2_late_inspection_matches_normal_order_and_resend_keeps_bin_once()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        var lotB = await ReserveAndActivate("w-2", "r1-2");
+        await NgFlow("c-2", lotB, 6, dischargeFirst: true);   // 배출 → 늦은 검사
+        Assert.Equal(1, _mes.BinCount);
+
+        // 같은 이벤트 재전송 (같은 eventId · 새 eventId 모두)
+        await V2(new { @event = "INSPECTED", eventId = "c-2-INSPECTION_RESULT", cycleId = "c-2", lotNo = lotB, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        await V2(new { @event = "INSPECTED", eventId = "c-2-INSPECTION_RESULT-r", cycleId = "c-2", lotNo = lotB, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "c-2-AUX_DISCHARGED", cycleId = "c-2", lotNo = lotB, recipeVersion = 1, discNo = 6 });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "c-2-AUX_DISCHARGED-r", cycleId = "c-2", lotNo = lotB, recipeVersion = 1, discNo = 6 });
+        Assert.Equal(1, _mes.BinCount);
+        Assert.Equal((0, 0), (await ApiLots())[lotA]);
+        Assert.Equal((1, 1), (await ApiLots())[lotB]);
+
+        await NgFlow("c-1", lotB, 5);   // 정상 순서 (검사 → 마킹 → 배출)
+        Assert.Equal(2, _mes.BinCount);
+        using (var t = T())
+        {
+            Disc late = DiscOfCycle(t, "c-2"), normal = DiscOfCycle(t, "c-1");
+            Assert.Equal((normal.State, normal.Result, normal.LotId, normal.LotCheck, normal.BinEstimated, normal.OnHold),
+                         (late.State, late.Result, late.LotId, late.LotCheck, late.BinEstimated, late.OnHold));
+            Assert.Equal(("IN_BIN", "NG"), (late.State, late.Result));
+            DateTime FirstDischargeTs(string cyc) => t.Scalar<DateTime>("SELECT ts FROM events WHERE name='AUX_DISCHARGED' AND json_extract(payload,'$.cycleId')=@cyc ORDER BY id LIMIT 1", new { cyc });
+            Assert.Equal(FirstDischargeTs("c-2"), late.FinishedAt);
+            Assert.Equal(FirstDischargeTs("c-1"), normal.FinishedAt);
+            Assert.Equal(2, t.Scalar<long>("SELECT COUNT(DISTINCT disc_id) FROM events WHERE name IN ('AUX_DISCHARGED','AUX_EMPTY') AND disc_id IS NOT NULL"));
+        }
+        var lots = await ApiLots();
+        Assert.Equal(((0, 0), (2, 2)), (lots[lotA], lots[lotB]));
+    }
 }
