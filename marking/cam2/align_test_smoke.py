@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, CHECK_ROW, OUTER_ROWS, POINTS, Reference
 from aligned_mark import CIRCLE_DIAMETER_MM
+from engine import BenchPlotter
 from r5.geometry import transform
 
 
@@ -26,6 +27,25 @@ def run(app, folder):
         raise RuntimeError(window.status.text())
 
     try:
+        window.mode.setCurrentIndex(1)
+        assert not window.port.isReadOnly()
+        window.port.setText('invalid')
+        with patch('align_test.G54Plotter') as connect:
+            window.plotter_button.click()
+            assert not window.busy and 'COM 번호' in window.status.text()
+            connect.assert_not_called()
+        window.port.setText(' com42 ')
+        with patch('align_test.G54Plotter', return_value=BenchPlotter()) as connect:
+            window.plotter_button.click()
+            wait_for(lambda: window.plotter is not None and not window.busy)
+            connect.assert_called_once_with('COM42', 115200)
+        assert window.port.isReadOnly()
+        assert window.plotter_port_path.read_text(encoding='utf-8').strip() == 'COM42'
+        window.close()
+        window = AlignmentWindow(folder/'camera_settings.json')
+        window.show()
+        assert window.port.text() == 'COM42' and window.port.isReadOnly()
+
         window.camera_button.click()
         wait_for(lambda: window.camera is not None and window.camera.binding()['width']>0)
         window.measure.click()
@@ -86,7 +106,7 @@ def run(app, folder):
         wait_for(lambda: not window.busy)
         assert '대기 위치 복귀 · CAM2 원형 자국 확인' in window.status.text(),window.status.text()
         assert window.plotter.xy==park and window.plotter.z==0.
-        assert window.port.isReadOnly() and window.port.text() == 'COM5'
+        assert window.port.isReadOnly()
         assert sum(cmd.startswith('G53 G1 X') for cmd in window.plotter.commands) == 24
         assert window.plotter.commands[-2] == 'G53 G1 Z0.000 F100'
         window.camera.camera.clear_ink()
@@ -102,6 +122,7 @@ def run(app, folder):
         assert len((folder/'mapping.csv').read_text(encoding='utf-8-sig').splitlines())==len(POINTS)+1
         window.grab().save(str(folder/'alignment.png'))
         result={'simulated':True,'die_centres':4,'jog_mm':[1,0],'recorded_pairs':len(window.work),
+                'plotter_port_checked_and_restored':True,
                 'occluded_pair_verified_after_jog':True,
                 'recorded_g54_z':window.heights,'selected_point_mark':True,
                 'automatic_detect_mark_raise_park_and_verify':True,'park_g54':park,

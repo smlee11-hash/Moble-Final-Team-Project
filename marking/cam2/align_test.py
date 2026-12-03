@@ -8,6 +8,7 @@ import csv
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -48,6 +49,7 @@ OUTER_ROWS = range(CHECK_ROW+1, len(POINTS))
 DEFAULT_BELT_ROWS = (365, 750)  # 1920×1080 원본 화면에서 추정한 초기 위치
 PREVIEW_TONE = np.rint(255 * (np.arange(256) / 255) ** 1.15).astype(np.uint8)
 PREVIEW_SHARPEN = np.array([[0., -.10, 0.], [-.10, 1.40, -.10], [0., -.10, 0.]], dtype=np.float32)
+COM_PORT = re.compile(r'COM[1-9][0-9]*')
 
 
 @dataclass
@@ -105,6 +107,7 @@ class AlignmentWindow(QMainWindow):
         super().__init__()
         self.settings = CameraSettings.load(settings_path)
         self.settings_folder = settings_path.parent
+        self.plotter_port_path = self.settings_folder / 'plotter_port.txt'
         self.preview_key = None
         self.camera = self.plotter = None
         self.reference = self.origin = None
@@ -155,9 +158,14 @@ class AlignmentWindow(QMainWindow):
         self.camera_button = QPushButton('CAM2 연결')
         self.camera_button.clicked.connect(self.toggle_camera)
         connection.addWidget(self.camera_button)
-        self.port = QLineEdit('COM5')
-        self.port.setReadOnly(True)
-        self.port.setToolTip('실제 플로터의 USB 포트는 COM5입니다.')
+        try:
+            saved_port = self.plotter_port_path.read_text(encoding='utf-8').strip().upper()
+        except (OSError, UnicodeError):
+            saved_port = ''
+        connection.addWidget(QLabel('플로터 포트'))
+        self.port = QLineEdit(saved_port if COM_PORT.fullmatch(saved_port) else '')
+        self.port.setPlaceholderText('COM 번호')
+        self.port.setToolTip('장치 관리자에서 확인한 플로터의 COM 번호를 입력하세요.')
         self.port.setMaximumWidth(80)
         connection.addWidget(self.port)
         self.plotter_button = QPushButton('플로터 연결')
@@ -579,7 +587,7 @@ class AlignmentWindow(QMainWindow):
         path = self.profile_path()
         names = list(POINTS)
         profile = AlignmentProfile(
-            self.reference.binding, self.profile_camera_settings(), self.port.text().strip().upper(),
+            self.reference.binding, self.profile_camera_settings(), '' if self.simulated else self.port.text(),
             self.reference.pose.tolist(), {names[row]: list(point) for row, point in self.work.items()},
             list(setup.origin[1]), setup.up, setup.down, list(setup.park), self.feed.value(),
             self.reference.belt_rows,
@@ -595,8 +603,9 @@ class AlignmentWindow(QMainWindow):
     def load_alignment(self):
         path, camera, plotter = self.profile_path(), self.camera, self.plotter
         camera_settings = self.profile_camera_settings()
-        port = self.port.text().strip().upper()
-        if not self.simulated and QMessageBox.question(
+        simulated = self.simulated
+        port = self.port.text()
+        if not simulated and QMessageBox.question(
                 self, '저장한 마킹 설정 확인',
                 '플로터 원점 복귀가 끝났고 카메라·플로터의 설치 위치와 카메라 초점이 보정 당시와 같은지 확인하세요.\n'
                 '빈 벨트에서도 불러올 수 있습니다. 시험용 원판이 있다면 보정한 자리와 방향에 놓으세요.'
@@ -605,7 +614,7 @@ class AlignmentWindow(QMainWindow):
 
         def load():
             profile = AlignmentProfile.load(path, POINTS)
-            if profile.camera_settings != camera_settings or profile.port != port:
+            if profile.camera_settings != camera_settings or (not simulated and profile.port != port):
                 raise MotionError('저장할 때와 같은 카메라 설정과 플로터 포트로 연결하세요.')
             if profile.camera != camera.binding():
                 raise MotionError('저장한 카메라와 현재 영상 설정이 다릅니다. 영상 연결을 확인하세요.')
@@ -665,6 +674,7 @@ class AlignmentWindow(QMainWindow):
         pending = self.pending_pair is not None
         self.mode.setEnabled(idle and self.camera is None and self.plotter is None and self.r1.client is None)
         self.camera_number.setEnabled(idle and self.camera is None and not self.simulated)
+        self.port.setReadOnly(not idle or self.plotter is not None or self.simulated)
         self.camera_button.setEnabled(idle)
         self.plotter_button.setEnabled(idle)
         self.camera_button.setText('CAM2 연결 해제' if self.camera else 'CAM2 연결')
@@ -804,9 +814,14 @@ class AlignmentWindow(QMainWindow):
             self.execute('플로터 연결 해제 중', self.plotter.close, self.plotter_closed)
             return
         simulated = self.simulated
+        port = self.port.text().strip().upper()
+        if not simulated and not COM_PORT.fullmatch(port):
+            self.status.setText('장치 관리자에서 확인한 플로터의 COM 번호를 입력하세요.')
+            self.port.setFocus()
+            return
 
         def connect():
-            plotter = BenchPlotter() if simulated else G54Plotter('COM5', 115200)
+            plotter = BenchPlotter() if simulated else G54Plotter(port, 115200)
             try:
                 with ready_session(plotter) as (status, _):
                     return plotter, status
@@ -817,6 +832,14 @@ class AlignmentWindow(QMainWindow):
         def done(result):
             self.plotter, status = result
             self.set_position(status)
+            if not simulated:
+                self.port.setText(port)
+                try:
+                    self.settings_folder.mkdir(parents=True, exist_ok=True)
+                    self.plotter_port_path.write_text(port + '\n', encoding='utf-8')
+                except OSError:
+                    self.status.setText('플로터 Idle · COM 번호 설정 저장 실패')
+                    return
             self.status.setText('플로터 Idle · 수동 XY 이동 준비')
 
         self.standalone_clear.setChecked(False)

@@ -235,6 +235,7 @@ class Cam2AlignmentTests(unittest.TestCase):
             subprocess.run([sys.executable, str(MARKING / 'cam2/align_test.py'), '--self-test', folder],
                            cwd=MARKING, check=True, timeout=50)
             result = json.loads((Path(folder) / 'self_test.json').read_text(encoding='utf-8'))
+            self.assertTrue(result['plotter_port_checked_and_restored'])
             self.assertTrue(result['profile_survives_window_restart'])
             self.assertTrue(result['profile_loads_without_wafer'])
             self.assertTrue(result['belt_extension_preserves_side_lines_and_restores_without_wafer'])
