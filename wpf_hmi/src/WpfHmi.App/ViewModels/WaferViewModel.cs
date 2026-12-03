@@ -374,12 +374,17 @@ public sealed partial class WaferViewModel : PageViewModel
     private bool CanRemove() => RemoveEligible && Removals.BlockReason is null;
 
     /// <summary>진행 중 원판이고 아직 안 보냄(보내는 중·제거 확인됨 아님) — R1 상태로 막는 것(W23)은 빼고.</summary>
-    private bool RemoveEligible => Selected is { Record.OnLine: true } s && !Removals.IsRemoved(RemoveKey(s)) && !Removals.IsBusy(RemoveKey(s));
+    private bool RemoveEligible => Selected is { Record.OnLine: true } s && !Removals.IsRemoved(RemoveKey(s)) && !Removals.IsBusy(RemoveKey(s))
+                                   && Tracked(s) != false;
+
+    /// <summary>W21: R1이 지금 추적 중인 원판인가 (null = 모름 → 막지 않음).</summary>
+    private bool? Tracked(DiscRow s) => Removals.TrackedByR1(s.Record.No, s.Record.Lot, s.Record.CycleId);
 
     /// <summary>W23 (R7-17): 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
     /// W12 (11-30 화면 점검 4-1): 처리 끝난 원판이면 그 이유도 한 줄 (꺼진 버튼마다 이유).
     public string RemoveBlockedText
         => Selected is { Record.OnLine: false } ? BlockedPrefix + FinishedDiscText
+            : Selected is { } t && !Removals.IsRemoved(RemoveKey(t)) && Tracked(t) == false ? BlockedPrefix + DiscRemovals.NotTrackedText
             : RemoveEligible && Removals.BlockReason is { } r ? BlockedPrefix + r : "";
     public bool HasRemoveBlocked => RemoveBlockedText.Length > 0;
     public const string BlockedPrefix = "지금 누를 수 없음: ";

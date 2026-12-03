@@ -118,6 +118,7 @@ public sealed partial class LineStore : ObservableObject
         foreach (var e in _equip.Values) e.Received = false;
         R1ExtrasReceived = false;   // R1 신규 필드도 다시 받기 전까지 미확인 (예전 값이 되살아나지 않게)
         PalletsReceived = false;    // 교체용 빈 팔레트 수도 (Codex 점검 ④)
+        DiscsReceived = false;      // W21: R1이 추적 중인 원판 목록도
         AlarmsReceived = false;     // 알람 [확인됨]도
     }
 
@@ -127,6 +128,9 @@ public sealed partial class LineStore : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PalletsKnown))]
     private bool _palletsReceived;
+
+    /// <summary>W21: line/discs를 (MQTT 재접속·R1 복귀 뒤) 다시 받음. 끊기면 false — 그동안은 R1 추적 원판을 모름.</summary>
+    [ObservableProperty] private bool _discsReceived;
 
     /// <summary>line/alarm을 (MQTT 재접속·R1 복귀 뒤) 다시 받음. 끊기면 false. R1 끊김 중 받은 것은 치지 않음.</summary>
     [ObservableProperty]
@@ -222,7 +226,10 @@ public sealed partial class LineStore : ObservableObject
                 Pallets = m.Pallets;
                 if (LineControllerOnline != false) PalletsReceived = true;   // 유지 발행 재수신이면 복원
                 break;
-            case DiscsMessage m: Discs = m.Discs; break;
+            case DiscsMessage m:
+                Discs = m.Discs;
+                if (LineControllerOnline != false) DiscsReceived = true;
+                break;
             case EquipMessage m:
                 // R7-04: R1 끊김(false) 중 받은 설비 상태는 무시 (State·Status·Received 모두 그대로).
                 // 예전 값이 "받음"이 되면 R1 복귀 뒤 새 값 없이 표시되고, 예전 Down이면 흐름 띠에 빨간 칸이 생김.
