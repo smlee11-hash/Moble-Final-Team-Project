@@ -174,9 +174,10 @@ internal sealed partial class IntegratedLine
         log.Write("active-recipe-unconfirmed", new { lotNo = repair.Lot.Number, reason });
     }
 
-    private void RecordFinishedDuringRecipeStop()
+    private void RecordFinishedDuringDeviceStop()
     {
         // 정지 요청 전에 지시한 로봇 이송의 완료는 계속 받는다. 새 픽업과 마킹 명령은 발행하지 않는다.
+        RecordFinishedPallet();
         if (_auxiliaryWafer is { Completed: true } auxiliary)
         {
             RecordWaferCompletion(auxiliary);

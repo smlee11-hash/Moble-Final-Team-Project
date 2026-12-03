@@ -197,23 +197,21 @@ public class LiveKpiTests
     }
 
     [Fact]
-    public async Task 라인이_RUN_계열이_아니면_같은_로트여도_미확인()
+    public async Task 같은_로트면_알람_대기_중에도_값을_보이고_켜지는_중에만_미확인()
     {
+        // W9 (12-01 실물): R1은 ALARM·IDLE 중에도 line/state.lot을 유지하고 MES도 같은 로트를 RUN으로 줌 → 값 표시
         var svc = Service(Http(new StubMes().OnKpi("kpi.json")));
         var kit = new Kit(svc);
         await svc.RefreshAsync();
 
-        foreach (var run in new[] { RunState.Idle, RunState.Booting, RunState.Alarm, RunState.EStop })
+        foreach (var run in new[] { RunState.Running, RunState.Paused, RunState.Draining, RunState.Idle, RunState.Alarm, RunState.EStop })
         {
             kit.Lot(SampleLot, run);                                    // 로트 이름은 그대로, 상태만 바뀜 → 바로 다시 판단
-            Assert.Equal((U, U, U), kit.Three);
-            Assert.Contains("진행 중 로트 없음", kit.Main.KpiNote);
-        }
-        foreach (var run in new[] { RunState.Running, RunState.Paused, RunState.Draining })
-        {
-            kit.Lot(SampleLot, run);
             Assert.Equal(("53.3", "20.4", "51"), kit.Three);
         }
+        kit.Lot(SampleLot, RunState.Booting);
+        Assert.Equal((U, U, U), kit.Three);
+        Assert.Contains("진행 중 로트 없음", kit.Main.KpiNote);
     }
 
     [Fact]

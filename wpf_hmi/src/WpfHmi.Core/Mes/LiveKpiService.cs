@@ -28,6 +28,23 @@ public sealed class LiveKpiService : IDisposable
         _ui = ui;
         _o = options.Value;
         _clock = clock ?? (() => DateTime.Now);
+        // W9 (#106 Codex 점검): MES 헬스 검사가 끊김을 확인하면 KPI 조회 실패를 기다리지 않고 바로 미확인 (마지막 갱신 시각은 그대로)
+        if (mes is Http.HttpMesClient http)
+            http.Status.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MesStatus.Online) && http.Status.Online == false) Forget();
+            };
+    }
+
+    /// <summary>값만 미확인으로 (MES 끊김 확인). 다음 조회가 성공하면 다시 채움.</summary>
+    private void Forget()
+    {
+        lock (_gate)
+        {
+            if (Current is null) return;
+            Current = null;
+        }
+        _ui.Post(() => Changed?.Invoke());
     }
 
     /// <summary>마지막 조회 결과. null = 미확인 (아직 못 받음·실패·시간 초과·로트 바뀐 직후).</summary>

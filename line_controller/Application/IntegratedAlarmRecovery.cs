@@ -7,7 +7,8 @@ internal sealed partial class IntegratedLine
 {
     private static bool SupportsAutomaticAlarmClear(string code) =>
         code is "COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
-            "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE";
+            "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE" or
+            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm;
 
     private AlarmClearBlockReason[] ReadAlarmClearBlockReasons(ActiveAlarm alarm)
     {

@@ -58,9 +58,8 @@ internal sealed partial class IntegratedLine
     private void HoldMesDisc(string id, string? cycleId, string? runId, int disc)
     {
         // MES의 cycleId로 한 번의 투입을 식별한다. 이전 형식은 같은 번호의 과거 작업과 현재 작업을 구분할 수 있을 때만 적용한다.
-        var candidates = new[] { Wafer, _auxiliaryWafer }.OfType<SingleWaferCycle>()
-            .Where(wafer => !wafer.Completed &&
-                (wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo) == disc &&
+        var candidates = ActiveWafers
+            .Where(wafer => (wafer.Arrival?.DiscNo ?? wafer.Inspection?.DiscNo) == disc &&
                 (cycleId is null ? runId is not null && runId == _runId
                     : wafer.CycleId == cycleId && (runId is null || runId == _runId)))
             .ToArray();

@@ -14,6 +14,12 @@ public sealed class FakeOptions
     /// <summary>시뮬 한 걸음 (ms).</summary>
     public int TickMs { get; set; } = 100;
 
+    /// <summary>
+    /// W14: 수동 점검 주 벨트 속도 허용 범위 (mm/s, 정수). 결정사항 11-25 "10~60 mm/s 정수" — 화면(LineOptions.MainBeltSpeedMin/Max)과 같은 값.
+    /// </summary>
+    public int ManualSpeedMin { get; set; } = 10;
+    public int ManualSpeedMax { get; set; } = 60;
+
     /// <summary>시간 배속 (1 = 실제 속도).</summary>
     public double SpeedFactor { get; set; } = 1.0;
 

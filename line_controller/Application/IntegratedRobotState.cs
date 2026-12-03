@@ -11,6 +11,7 @@ internal sealed partial class IntegratedLine
     private RobotState? _robotState;
     private string? _activeRobotCommand;
     private long _robotCommandChangedAt;
+    private long _activeRobotBusyAt;
 
     // 실물에서 로봇 경로가 도크별로 분리되는지 검증하기 전에는 AGV 진입 허가 중에 새 로봇 이송을 지시하지 않는다.
     private bool CanRequestRobotPickup => _dockReservation?.GrantedRequestId is null && !_dockPaused && RobotAtStandby;
@@ -20,7 +21,7 @@ internal sealed partial class IntegratedLine
         _robotState is { Healthy: true, Ready: true, Busy: false, AtStandby: true, ActiveCmdId: null } state &&
         state.RequestedAt >= _robotCommandChangedAt && state.ValidUntil > DateTimeOffset.UtcNow;
 
-    private void ReportRobotState(JsonElement body, long requestedAt, DateTimeOffset receivedAt)
+    private void ReportRobotState(JsonElement body, long requestedAt, DateTimeOffset receivedAt, long receivedTimestamp)
     {
         // 픽업 송신이나 DONE 전에 보낸 조회는 그 뒤의 작업 상태를 확인하는 근거로 쓰지 않는다.
         if (requestedAt < _robotCommandChangedAt)
@@ -43,7 +44,11 @@ internal sealed partial class IntegratedLine
             busy, body.IsTrue("atStandby"), activeId.GetString(), body.IsTrue("gripperEmpty"));
         if (_robotState is { Healthy: true, Busy: true, ActiveCmdId: { } runningCommand } &&
             runningCommand == _activeRobotCommand)
-            Wafer?.ReportRobotTransfer(runningCommand);
+        {
+            if (_activeRobotBusyAt == 0)
+                _activeRobotBusyAt = receivedTimestamp;
+            WaferForRobotCommand(runningCommand)?.ReportRobotTransfer(runningCommand);
+        }
     }
 
     private void InvalidateRobotSlots()
@@ -67,6 +72,11 @@ internal sealed partial class IntegratedLine
     {
         _activeRobotCommand = id;
         _robotCommandChangedAt = Stopwatch.GetTimestamp();
+        _activeRobotBusyAt = 0;
+        // 이송 중 CAM3가 팔레트 가림을 보고할 수 있다. 공급용 후보를 기억하고 실제 적재 직전에는 새 빈칸 보고를 확인한다.
+        _nextSlotDuringTransfer = allowConcurrentFeed && id is not null
+            ? _slots.Values.FirstOrDefault(slot => AvailableFeedSlot(slot) && IsCamSlotEmpty(slot.SlotId))
+            : null;
     }
 
     private (string Code, string Reason)? RobotFault()

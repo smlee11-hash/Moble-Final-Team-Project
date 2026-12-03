@@ -189,4 +189,41 @@ public class StartLotGateTests
         var none = (StateMessage)WpfHmi.Core.Sources.Mqtt.LineMapper.Map("line/state", System.Text.Encoding.UTF8.GetBytes(Missing))!;
         Assert.Null(none.Extras!.StartLotAllowed);
     }
+
+    // ---------- W20: 로트·예약 모두 없을 때 ----------
+
+    // 12-01 11:15:08 R1 line/state 원문 (R1 재시작 직후, 착수 전)
+    private const string NoLotNoNext1201 = """{"run":"IDLE","mode":"AUTO","recipe":"","recipeVersion":0,"lot":"","uptimeSec":0,"nextLot":null,"runHold":true,"startLotAllowed":false,"startLotBlockReason":"기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요."}""";
+    // 12-01 11:19:47 착수 직후: 진행 중 로트 있음 · 예약 없음 (W2)
+    private const string LotNoNext1201 = """{"run":"IDLE","mode":"AUTO","recipe":"TRIAL25","recipeVersion":1,"lot":"L-261201-111340","uptimeSec":0,"nextLot":null,"startLotAllowed":false,"startLotBlockReason":"MES에서 다음 로트를 예약해 주세요."}""";
+
+    [Fact]
+    public void W20_로트도_예약도_없으면_착수_보류가_아니라_다음_로트_예약_필요()
+    {
+        var rig = Make(v2: true);
+        rig.State(NoLotNoNext1201);
+        Assert.Equal("다음 로트 예약 필요 · MES 웹에서 다음 로트를 예약 (라인 컨트롤러: 기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요.)",
+            rig.Main.StartLotText);
+        Assert.Equal(Tone.Neutral, rig.Main.StartLotTone);                // 노랑 아님
+        Assert.DoesNotContain("착수 보류", rig.Main.StartLotText);
+        Assert.False(rig.CanStart);
+    }
+
+    [Fact]
+    public void W20_진행_중_로트가_있으면_W2_문구_그대로()
+    {
+        var rig = Make(v2: true);
+        rig.State(LotNoNext1201);
+        Assert.Equal(DisplayText.LotInProgressNoNext, rig.Main.StartLotText);
+        Assert.Equal(Tone.Neutral, rig.Main.StartLotTone);
+    }
+
+    [Fact]
+    public void W20_예약이_있는데_막혔으면_착수_보류_노랑_그대로()
+    {
+        var rig = Make(v2: true);
+        rig.State(Blocked);
+        Assert.StartsWith("착수 보류", rig.Main.StartLotText);
+        Assert.Equal(Tone.Warn, rig.Main.StartLotTone);
+    }
 }
