@@ -205,7 +205,8 @@ public static class DisplayText
     public const string AuxClampQueryingText = "고정부 열기 결과 조회 중";
     public const string AuxClampDoneText = "고정부 열기 완료 · 알람 해제와 운전 가능 여부는 라인 상태로 확인 → 운전은 [운전]을 따로";
     public const string AuxClampUnconfirmedText = "고정부 열기 결과 미확인";
-    public const string AuxClampChangedText = "고정부 열기 · 보내지 않음: 확인창을 보는 동안 알람·조건이 바뀜 — 지금 알람을 다시 보고 누르세요";
+    /// <summary>확인창을 연 뒤 연결·알람이 한 번이라도 바뀜 → [예] 무효 (#116 점검 ②).</summary>
+    public const string AuxClampChangedText = "고정부 열기 · 보내지 않음: 확인창을 연 뒤 상태가 바뀌어 다시 확인해 주세요";
     public static string AuxClampRejected(string? reason) => $"고정부 열기 거부: {(string.IsNullOrWhiteSpace(reason) ? "이유 없음" : reason.Trim())}";
     /// <summary>결과 미확인 뒤 할 일 — 승인 명령은 다시 보내지 않음.</summary>
     public static string AuxClampUnconfirmed(string? why)

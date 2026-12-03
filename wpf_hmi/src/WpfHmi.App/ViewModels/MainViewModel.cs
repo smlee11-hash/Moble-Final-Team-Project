@@ -43,7 +43,7 @@ public sealed partial class MainViewModel : PageViewModel
         Kpis = [_input, _ok, _ng, _unknown, _yield, _tput, _oee, _uptime];
         _store.PropertyChanged += OnStoreChanged;
         _store.AlarmsChanged += UpdateNextAction;
-        _store.AlarmsChanged += UpdateRecovery;   // 고정부 알람·남은 조건 (H-016-R7-1)
+        _store.AlarmsChanged += OnAlarmsForRecovery;   // 고정부 알람·남은 조건·승인 잠금 (H-016-R7-1)
         _commands.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand));
@@ -284,6 +284,8 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
+        if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline) or nameof(LineStore.AlarmsKnown))
+            _clampEpoch++;   // 끊김·재연결 → 열려 있는 고정부 확인창 무효 (#116 점검 ②)
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)
             or nameof(LineStore.AlarmsKnown) or nameof(LineStore.LineControllerOnline)) UpdateRecovery();
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
@@ -532,6 +534,36 @@ public sealed partial class MainViewModel : PageViewModel
     // ---------- 고정부 열기 승인 (H-016-R7-1, R1 #114 · docs/협의/2026-12-03_고정부_열기승인/요청.md) ----------
     private SentCommand? _clampCmd;
 
+    /// <summary>line/alarm을 받을 때마다 +1 (같은 내용이어도). 승인 잠금 해제 기준.</summary>
+    private long _alarmSeq;
+
+    /// <summary>
+    /// 내 승인의 결과가 정해졌을 때(같은 번호 DONE·ERR, 또는 결과 미확인)의 <see cref="_alarmSeq"/>. null = 아직 처리 중.
+    /// 결과가 정해진 뒤 line/alarm이 새로 와야 다시 승인 가능 (#116 점검 ①: R1은 PENDING을 사유가 바뀔 때만 발행 → PENDING 재수신에 기대지 않음).
+    /// </summary>
+    private long? _clampSettledAt;
+
+    /// <summary>연결·R1 연결·알람 수신이 바뀔 때마다 +1. 확인창을 연 뒤 한 번이라도 바뀌면 그 창의 [예]는 무효 (#116 점검 ②).</summary>
+    private long _clampEpoch;
+
+    /// <summary>결과가 정해짐: 완료 · 거부 · 결과 미확인. 결과 조회 중·조회 답 ACK(처리 중)는 아직 아님.</summary>
+    private static bool ClampSettled(SentCommand c) => c.Done || c.Status is "거부" or "결과 미확인";
+
+    /// <summary>승인 잠금: 보낸 뒤 결과가 정해지기 전, 또는 정해진 뒤 새 line/alarm을 아직 못 받음.</summary>
+    private bool ClampLocked => _clampCmd is not null && (_clampSettledAt is not { } at || _alarmSeq <= at);
+
+    private void OnAlarmsForRecovery()
+    {
+        _alarmSeq++;
+        _clampEpoch++;
+        UpdateRecovery();
+    }
+
+    private void NoteClampSettled(SentCommand sent)
+    {
+        if (_clampSettledAt is null && ClampSettled(sent)) _clampSettledAt = _alarmSeq;
+    }
+
     /// <summary>이번 연결에서 받은 최신 line/alarm의 고정부 알람 (R1·MQTT 끊김 뒤 알람을 다시 받기 전이면 null).</summary>
     private ActiveAlarm? ClampAlarm => _store.AlarmsKnown
         ? _store.ActiveAlarms.FirstOrDefault(a => a.Code == AuxClampCodes.Unconfirmed) : null;
@@ -544,34 +576,40 @@ public sealed partial class MainViewModel : PageViewModel
 
     /// <summary>
     /// 켬: MQTT 연결 + R1 연결(●) + 이번 연결의 알람에 AUX_CLAMP_UNCONFIRMED(ID 있음) + AUX_CLAMP_OPEN_REQUIRED,
-    /// AUX_CLAMP_RECOVERY_PENDING 아님, 내가 보낸 승인 결과를 기다리는 중 아님.
+    /// AUX_CLAMP_RECOVERY_PENDING 아님, 내 승인이 잠겨 있지 않음(<see cref="ClampLocked"/>).
     /// </summary>
     private bool CanOpenClamp() => Online && LineControllerOnline && ClampAlarm is { } a
         && !string.IsNullOrWhiteSpace(a.AlarmId) && Has(a, AuxClampCodes.OpenRequired) && !Has(a, AuxClampCodes.RecoveryPending)
-        && _clampCmd is not { IsFinal: false };
+        && !ClampLocked;
 
-    /// <summary>확인창(기본 [아니요]) → [예] 직전에 알람 ID·조건이 그대로일 때만 CONFIRM_AUX_CLAMP_OPEN 한 번. 운전은 따로 [운전].</summary>
+    /// <summary>
+    /// 확인창(기본 [아니요]) → CONFIRM_AUX_CLAMP_OPEN 한 번. 운전은 따로 [운전].
+    /// 창을 열 때 승인 기준값(연결·알람 수신 순번 <see cref="_clampEpoch"/>, 알람 ID·조건)을 저장하고, 창이 열린 동안
+    /// 끊김·재연결·알람 갱신(같은 ID·같은 내용이어도)이 한 번이라도 있었으면 [예]는 무효 (#116 점검 ②).
+    /// </summary>
     private void ConfirmClampOpen()
     {
         if (!CanOpenClamp() || ClampAlarm is not { } before) return;
+        var epoch = _clampEpoch;
         var key = ClampKey(before);
         if (!_dialog.Confirm(DisplayText.AuxClampConfirmTitle, DisplayText.AuxClampConfirmMessage)) return;
-        // 확인창을 보는 동안 MQTT로 알람이 바뀌었거나(다른 ID·남은 조건) R1이 끊겼으면 보내지 않음
-        if (Kind != RecoveryKind.AuxClamp || !CanOpenClamp() || ClampAlarm is not { } now || ClampKey(now) != key)
+        if (_clampEpoch != epoch || Kind != RecoveryKind.AuxClamp || !CanOpenClamp() || ClampAlarm is not { } now || ClampKey(now) != key)
         {
             SetClampStatus(DisplayText.AuxClampChangedText, Tone.Warn);
             _store.AddNote("명령", $"{DisplayText.AuxClampChangedText} (알람 {before.AlarmId})", Tone.Warn);
             return;
         }
         var alarmId = now.AlarmId;
-        var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, new Dictionary<string, string> { ["alarmId"] = alarmId });
-        _clampCmd = sent;
+        _clampSettledAt = null;
+        var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, new Dictionary<string, string> { ["alarmId"] = alarmId },
+            beforeSend: s => _clampCmd = s);   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
         _store.AddNote("명령", $"고정부 열기 승인 보냄 · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
         // 이벤트 기록: 받음 · 결과 미확인 · 늦게 온 완료·거부를 바뀔 때마다 한 줄 (같은 문구는 한 번)
         string? logged = null;
         sent.PropertyChanged += (_, e) =>
         {
             if (!ReferenceEquals(_clampCmd, sent)) return;
+            NoteClampSettled(sent);
             UpdateClampStatus();
             var settled = sent.IsFinal && sent.Status != "결과 확인 중"   // 조회 답을 기다리는 중간 상태는 남기지 않음
                 && e.PropertyName is nameof(SentCommand.Done) or nameof(SentCommand.Failed) or nameof(SentCommand.Unconfirmed) or nameof(SentCommand.Reason);
@@ -583,6 +621,7 @@ public sealed partial class MainViewModel : PageViewModel
             }
             ConfirmRecoveryCommand.NotifyCanExecuteChanged();
         };
+        NoteClampSettled(sent);
         UpdateClampStatus();
         ConfirmRecoveryCommand.NotifyCanExecuteChanged();
     }
