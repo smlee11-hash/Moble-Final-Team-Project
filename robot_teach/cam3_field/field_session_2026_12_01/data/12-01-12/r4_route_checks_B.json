@@ -1,5 +1,5 @@
 {
-  "profile": "e6a0d228a208a991d55081f3308cfe472b3a0f6ef8b58e5775e349c0ff830a61",
+  "profile": "5801190b6802a1b7fdea5ec068c23e31654309d528233923a628edd72a4b0a29",
   "slots": [
     "1",
     "2",
@@ -7,7 +7,7 @@
     "4"
   ],
   "sourceProfileDigest": "6cad97d69b9343adf4947eb26e15367cb18ebf5d52f9be0ae079c2ea67601656",
-  "pickupRouteEvidence": "../../evidence/PICK_latest_open_empty_speed40_20261201_142939.log",
+  "pickupRouteEvidence": "../../evidence/PICK_roundtrip_20261203.log",
   "latestPerSlotCycles": [
     {
       "slot": "1",
@@ -28,14 +28,21 @@
         -16.88
       ],
       "source": {
-        "kind": "completion-event",
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
         "event": {
-          "event": "SLOT_VERIFIED",
-          "slot": "B1",
-          "state": "OCCUPIED",
-          "at": "2026-12-01T14:34:00.116210"
-        },
-        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+          "event": "BROKER_EVENT",
+          "t": 510.4529999999795,
+          "ts": "2026-12-03T06:05:01.201280+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-B1",
+            "slot": "B1",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     },
     {
@@ -57,9 +64,21 @@
         -35.7
       ],
       "source": {
-        "kind": "operator-confirmation",
-        "file": "../../evidence/operator_confirmation_B2_B4.json",
-        "date": "2026-12-01"
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
+        "event": {
+          "event": "BROKER_EVENT",
+          "t": 543.655999999959,
+          "ts": "2026-12-03T06:05:34.398226+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-B2",
+            "slot": "B2",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     },
     {
@@ -81,9 +100,21 @@
         -10.29
       ],
       "source": {
-        "kind": "operator-confirmation",
-        "file": "../../evidence/operator_confirmation_B2_B4.json",
-        "date": "2026-12-01"
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
+        "event": {
+          "event": "BROKER_EVENT",
+          "t": 568.8589999999385,
+          "ts": "2026-12-03T06:05:59.607205+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-B3",
+            "slot": "B3",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     },
     {
@@ -105,11 +136,25 @@
         -32.65
       ],
       "source": {
-        "kind": "operator-confirmation",
-        "file": "../../evidence/operator_confirmation_B2_B4.json",
-        "date": "2026-12-01"
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
+        "event": {
+          "event": "BROKER_EVENT",
+          "t": 594.655999999959,
+          "ts": "2026-12-03T06:06:25.398188+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-B4",
+            "slot": "B4",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     }
   ],
-  "review": "New route acceptance from today actual trial and operator confirmation; older route check hashes were not reused."
+  "review": "New PICK round trip confirmed without contact by operator; all eight destinations verified occupied and final CENTER/open observed on 2026-12-03. External R1 MQTT integration not tested by this local upstream trial.",
+  "pickupOperatorConfirmedNoContact": true,
+  "latestTransferEvidence": "../../evidence/AB_new_PICK_20261203.jsonl"
 }

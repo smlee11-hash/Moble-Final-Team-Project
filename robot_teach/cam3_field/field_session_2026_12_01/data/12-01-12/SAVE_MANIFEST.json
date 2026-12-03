@@ -4,12 +4,12 @@
   "date": "2026-12-01",
   "latestPick": {
     "PICK": [
-      115.83,
-      -3.33,
-      -105.55,
+      113.2,
+      -2.02,
+      -105.73,
       20.21,
-      2.37,
-      65.91
+      3.51,
+      62.66
     ],
     "PICK_ABOVE": [
       115.66,
@@ -24,32 +24,57 @@
     "A": "r4_feed_profile_A_saved.json",
     "B": "r4_feed_profile_B_saved.json"
   },
-  "verification": "A/B all eight slots physically checked: A1-A4 and B1 have completion/occupancy events; B2-B4 confirmed by the operator on 2026-12-01. Quantitative placement/notch error and latest-profile R1 integration remain unverified.",
-  "integration": "R1 --field-session defaults to r4_pallets_ab_120112.json using these saved profiles and references; fake R1/Pi checks passed; real R1 integration retest pending.",
+  "verification": "New PICK round trip confirmed without contact by operator; all eight destinations verified occupied and final CENTER/open observed on 2026-12-03. External R1 MQTT integration not tested by this local upstream trial.",
+  "integration": "R1 --field-session default r4_pallets_ab_120112.json uses the updated saved PICK in both A/B profiles. External R1 MQTT retest pending.",
   "hashes": {
     "A_taught_poses.json": "9498be3c0008f23ab0c333f6dd27356570cfa3f83e02e908b07ba7dac41108f2",
     "B_down3_calculation.json": "17e413a84af63b68e58d077d65d6bcaf466c4e99e1e85913b0da2247e709f485",
     "cam3_alignment_marks.json": "cb6c0f1968798936ba4ae9f6d5efb25902379f498c7cffc6600e94f417b4383c",
-    "PICK_and_ABOVE_taught.json": "9987dbab294c8a591cbd69cf93dea41d0e6d05ca551127abd87cb1c6dc0d241b",
+    "PICK_and_ABOVE_taught.json": "5b361adafc57284fd613dbb0b9ee8bbbc7dfd10132ab7af382b7449e62333892",
     "r4_camera_references.npz": "445838f9933d6c40846dd0e090d6b9cbc05ddea692691c6b3fcc5d77230536d3",
     "r4_camera_references_B.npz": "8ad82770a26619131294fa50720e1712fbc09001c725fe67c62f6a27859c35d8",
-    "r4_feed_profile_A_saved.json": "d290a83b1cd08e1725db17ebf73017b1d97407c2c8bed5ea978df51e3af79282",
-    "r4_feed_profile_B_saved.json": "d68f8ac055ae889e70425a1d1b3906960432a30201d9f5a5ed86421c4e4b2aa4",
+    "r4_feed_profile_A_saved.json": "3eea93255cd6782967baf74ee6af939dd13b84088d5dad63d8e0a646c3244ba6",
+    "r4_feed_profile_B_saved.json": "d19fb40b15765712e84d5c41caf2177225073455b1be1c685bcb0cc7d71d71cc",
     "history/before_A1_PICK_20261201_123330/A_taught_poses.json": "dfa0c846f9a86cdbf24c159f6d5cacf83baeb886fa0ef487129e75756478ed8c",
     "history/before_A1_PICK_20261201_123330/PICK_and_ABOVE_taught.json": "cea082d177378405af8edbbb364d2032345370d0c4b02090e040766b7fe7949b",
     "history/before_PICK_ABOVE_20261201_123657/PICK_and_ABOVE_taught.json": "7c075ce09bbff78ab752f7658179665f97d3e4fab843f6d0a0103884c022ed4e",
     "history/before_PICK_retry_20261201_124022/PICK_and_ABOVE_taught.json": "acf3457a21842b53097dec275136314a0877359a6392a5ba6b87aa9f6c003101",
     "history/before_PICK_retry_20261201_141240/PICK_and_ABOVE_taught.json": "c1342fbe90da1d3703eb75787ce3e19244a47ac855845680f6eb9080e173a75d",
     "history/before_PICK_retry_20261201_142719/PICK_and_ABOVE_taught.json": "0ae55ea977c4183e6aa0c3c2587f149b4896201da9d124e3406506f98b4e24d8",
-    "r4_route_checks_A.json": "efee2f2aed71d793d1c07dee21ddfe370aaaa9ec9c26945a7b1268f50d27df44",
-    "r4_route_checks_B.json": "11da4d74ba8e661aa7acaf5a576800b6d2aec7643b1eac0da3b901344b017ae3",
-    "r4_ng_conveyor_teaching.json": "89967353a26ab82d110d7c5e8bdff176562851654b9abedfddc73db6576bdbc5",
-    "history/before_NG_reteach_20261201/r4_ng_conveyor_teaching.json": "d5250b1350e2030202980a8677e457faf293a0184d4eee8b3e54380dfafc525c"
+    "r4_route_checks_A.json": "526b547e837ee594233a06bb12bffa04f6944359735b53ae88c2cc2e514840cd",
+    "r4_route_checks_B.json": "49aa32d23eed1dcc8a1a49995d2de00d026351538a9e747af2faaae48f62465a",
+    "r4_ng_conveyor_teaching.json": "e44c65ccf8261842f423932e58fc1cb990de11656bb59659af04f9b42e7cf55d",
+    "history/before_NG_reteach_20261201/r4_ng_conveyor_teaching.json": "d5250b1350e2030202980a8677e457faf293a0184d4eee8b3e54380dfafc525c",
+    "history/before_PICK_NG_20261203/PICK_and_ABOVE_taught.json": "9987dbab294c8a591cbd69cf93dea41d0e6d05ca551127abd87cb1c6dc0d241b",
+    "history/before_PICK_NG_20261203/r4_feed_profile_A_saved.json": "d290a83b1cd08e1725db17ebf73017b1d97407c2c8bed5ea978df51e3af79282",
+    "history/before_PICK_NG_20261203/r4_feed_profile_B_saved.json": "d68f8ac055ae889e70425a1d1b3906960432a30201d9f5a5ed86421c4e4b2aa4",
+    "history/before_PICK_NG_20261203/r4_ng_conveyor_teaching.json": "89967353a26ab82d110d7c5e8bdff176562851654b9abedfddc73db6576bdbc5",
+    "history/before_PICK_NG_20261203/r4_route_checks_A.json": "efee2f2aed71d793d1c07dee21ddfe370aaaa9ec9c26945a7b1268f50d27df44",
+    "history/before_PICK_NG_20261203/r4_route_checks_B.json": "11da4d74ba8e661aa7acaf5a576800b6d2aec7643b1eac0da3b901344b017ae3"
   },
-  "updatedDate": "2026-12-02",
+  "updatedDate": "2026-12-03",
   "NG": {
     "teaching": "r4_ng_conveyor_teaching.json",
-    "runtimeTeaching": "../../../field_session_2026_11_26/runtime/r4_ng_conveyor_teaching.json",
-    "verification": "Actual one-wafer pickup -> NG conveyor -> CENTER on 2026-12-02; final original placement accepted by operator. A/B/PICK remain the saved 12-01-12 values. R1 MQTT handoff retest is separate."
+    "poses": {
+      "PLACE": [
+        -48.33,
+        -2.28,
+        -93.51,
+        7.64,
+        0.35,
+        173.32
+      ],
+      "ABOVE": [
+        -50.09,
+        -1.23,
+        -75.32,
+        -5.71,
+        0.52,
+        174.81
+      ]
+    },
+    "verification": "Actual one-wafer transfer with current saved PICK and new NG PLACE/ABOVE completed 2026-12-03; LOAD_DONE and stationary CENTER recorded; operator accepted. External R1 MQTT handoff not tested in this local trial.",
+    "evidence": "../../evidence/NG_final_20261203.jsonl",
+    "runtimeTeaching": "../../../field_session_2026_11_26/runtime/r4_ng_conveyor_teaching.json"
   }
 }

@@ -16,7 +16,7 @@ R1 현장 실행본에서 파지·들어 올림 확인 뒤 받침 ROI를 계속 
 
 ## 확정 NG 컨베이어 티칭
 
-NG PLACE·ABOVE 재티칭값을 `12-01-12` 묶음과 R1 runtime에 반영했다. 실제 한 장 이송·CENTER 복귀 및 작업자의 최종 위치 선택을 확인했다. 팔레트 A/B·PICK은 기존 `12-01-12`를 유지한다. [저장 위치·시험 범위](cam3_field/field_session_2026_12_01/README.md#ng-티칭-최종-확정)
+NG PLACE·ABOVE 재티칭값을 `12-01-12` 묶음과 R1 runtime에 반영했다. 실제 한 장 이송·CENTER 복귀 및 작업자의 최종 위치 선택을 확인했다. PICK과 NG PLACE·ABOVE는 12월 3일 확정값이며, A/B 놓기·접근 좌표와 카메라 보정 기준은 유지한다. [저장 위치·시험 범위](cam3_field/field_session_2026_12_01/README.md#ng-티칭-최종-확정)
 
 ## 11월 26일 현장 A/B·NG 실행본
 
