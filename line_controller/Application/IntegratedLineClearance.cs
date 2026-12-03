@@ -7,7 +7,7 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private const string LineClearanceState = "line-clearance";
-    private readonly HashSet<string> _unfinishedCycles = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _unfinishedCycles = new(StringComparer.Ordinal);
     private bool _clearanceSaved;
     private bool _controlledStop;
     private RestartRecoveryStatus? _restartRecovery;
@@ -26,9 +26,9 @@ internal sealed partial class IntegratedLine
     private string? _lastClearanceReason;
 
     private sealed record LineClearance(bool ConfirmedEmpty, bool CoverageKnown, string[] UnfinishedCycles,
-        RestartRecoveryCheck? LastRestartCheck = null);
+        RestartRecoveryCheck? LastRestartCheck = null, Dictionary<string, string?>? LotNosByCycle = null);
     private sealed record RestartRecoveryCheck(string CmdId, string User, DateTimeOffset ConfirmedAt, string[] CycleIds,
-        bool MesRemovalsPending = false);
+        bool MesRemovalsPending = false, Dictionary<string, string?>? LotNosByCycle = null);
 
     public void RestoreLineClearance()
     {
@@ -42,7 +42,9 @@ internal sealed partial class IntegratedLine
 
         _clearanceSaved = clearance.ConfirmedEmpty;
         _coverageKnown = clearance.CoverageKnown;
-        _unfinishedCycles.UnionWith(cycles);
+        // 이전 실행본의 비움 기록에는 처리 건 ID만 있다. 모르는 로트는 현재 로트로 채우지 않는다.
+        foreach (string cycleId in cycles)
+            _unfinishedCycles.TryAdd(cycleId, clearance.LotNosByCycle?.GetValueOrDefault(cycleId));
         _lastRestartCheck = clearance.LastRestartCheck;
         if (_unfinishedCycles.Count != 0)
             _restartRecovery = new(NewId(), _unfinishedCycles.Count);
@@ -50,7 +52,8 @@ internal sealed partial class IntegratedLine
     }
 
     private void SaveLineClearance(bool confirmedEmpty) => PersistLineClearance(new(confirmedEmpty,
-        confirmedEmpty || _coverageKnown, _unfinishedCycles.Order(StringComparer.Ordinal).ToArray(), _lastRestartCheck));
+        confirmedEmpty || _coverageKnown, _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(),
+        _lastRestartCheck, _unfinishedCycles));
 
     private void PersistLineClearance(LineClearance record)
     {
@@ -108,7 +111,8 @@ internal sealed partial class IntegratedLine
 
         // 실물 확인을 받은 복구 기록과 미완료 목록 해제를 같은 파일에 먼저 저장한다.
         var check = new RestartRecoveryCheck(command.CmdId!, command.User!, DateTimeOffset.UtcNow,
-            _unfinishedCycles.Order(StringComparer.Ordinal).ToArray(), MesRemovalsPending: true);
+            _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(), MesRemovalsPending: true,
+            LotNosByCycle: new Dictionary<string, string?>(_unfinishedCycles, StringComparer.Ordinal));
         PersistLineClearance(new(true, true, [], check));
         _lastRestartCheck = check;
         _unfinishedCycles.Clear();
@@ -128,18 +132,20 @@ internal sealed partial class IntegratedLine
         {
             foreach (string cycleId in check.CycleIds)
             {
-                // MES는 기존 처리 건을 cycleId로 찾는다. 재시작으로 알 수 없게 된 원판 번호·로트는 추정하지 않는다.
+                // MES는 cycleId로 처리 건을 찾고 투입 시 저장한 lotNo로 이력을 남긴다.
+                // 구버전 복구나 로트 없는 시험 원판은 번호를 추정하지 않고 lotNo를 생략한다.
                 // 전송 전에 로컬에 저장하고, 도중에 재시작해도 같은 이벤트 ID와 본문으로 이어서 처리한다.
                 string eventId = $"{cycleId}-RECOVERY_DISC_REMOVED";
                 pendingMes.SaveIfAbsent(eventId, JsonSerializer.SerializeToElement(new
                 {
-                    @event = "DISC_REMOVED", eventId, cycleId, ts = check.ConfirmedAt, user = check.User,
+                    @event = "DISC_REMOVED", eventId, cycleId,
+                    lotNo = check.LotNosByCycle?.GetValueOrDefault(cycleId), ts = check.ConfirmedAt, user = check.User,
                     detail = "재시작 복구 중 작업자 원판 제거 확인",
                 }, LineMessageJson.Options));
             }
             var saved = check with { MesRemovalsPending = false };
             PersistLineClearance(new(_clearanceSaved, _coverageKnown,
-                _unfinishedCycles.Order(StringComparer.Ordinal).ToArray(), saved));
+                _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(), saved, _unfinishedCycles));
             _lastRestartCheck = saved;
             return true;
         }
@@ -151,10 +157,10 @@ internal sealed partial class IntegratedLine
         }
     }
 
-    private void BeforeWaferMotion(string? newCycleId = null)
+    private void BeforeWaferMotion(string? newCycleId = null, string? lotNo = null)
     {
         // FEED 응답이 오기 전에 종료돼도 원판이 장비 안에 남을 수 있다. 명령보다 먼저 기록한다.
-        bool added = newCycleId is not null && _unfinishedCycles.Add(newCycleId);
+        bool added = newCycleId is not null && _unfinishedCycles.TryAdd(newCycleId, lotNo);
         if (_clearanceSaved || added)
             SaveLineClearance(false);
         // 자동·수동 운전에서 원판을 움직일 수 있는 명령을 보내기 전에 완료 표시를 지운다.

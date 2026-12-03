@@ -529,7 +529,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
         _cam1ZoneEmpty = false;
         _cycleProgress = DateTimeOffset.UtcNow;
-        BeforeWaferMotion(next.CycleId);
+        BeforeWaferMotion(next.CycleId, lot.Number);
         try
         {
             log.Write("r2-request", new { id = next.FeedCmdId, command = "FEED" });

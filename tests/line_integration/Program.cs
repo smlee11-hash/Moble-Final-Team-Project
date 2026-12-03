@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using MQTTnet;
 using MQTTnet.Protocol;
@@ -1514,11 +1515,14 @@ async Task VerifyInterruptedFeedRecovery()
 async Task VerifyLineClearanceRestart()
 {
     const string trial = "line-clearance-restart";
+    const string feedLot = "LOT-CLEARANCE";
+    const string activeLotAfterRestart = "LOT-CLEARANCE-CURRENT";
+    const string legacyCycle = "legacy-cycle-without-lot";
     const string station = "line/r4/event";
     const string marking = "line/r5/event";
     string? removalEventId = null;
     string? pendingRemoval = null;
-    await SendLot("LOT-CLEARANCE");
+    await SendLot(feedLot);
     await WithFreshLine(trial, async dir =>
     {
         await Fed(1, dir);
@@ -1573,10 +1577,20 @@ async Task VerifyLineClearanceRestart()
         var unconfirmed = ReadClearance(dir);
         Assert(!unconfirmed.GetProperty("confirmedEmpty").GetBoolean() &&
             unconfirmed.GetProperty("unfinishedCycles").GetArrayLength() == 1, "New FEED must persist its unfinished cycle before motion");
+        string cycleId = unconfirmed.GetProperty("unfinishedCycles")[0].GetString()!;
+        Assert(Str(unconfirmed.GetProperty("lotNosByCycle"), cycleId) == feedLot,
+            "New FEED must persist its original lot before motion");
         await Inspect(1, false, sendArrival: false);
         await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
     }, start: false);
 
+    // 예전 복구 기록처럼 처리 건 ID만 있는 원판도 같은 파일에서 읽을 수 있어야 한다.
+    string clearanceFile = Directory.GetFiles(Path.Combine(logDir, trial, "mes-pending"),
+        "line-clearance.state", SearchOption.AllDirectories).Single();
+    var priorClearance = JsonNode.Parse(File.ReadAllText(clearanceFile))!.AsObject();
+    priorClearance["unfinishedCycles"]!.AsArray().Add(legacyCycle);
+    File.WriteAllText(clearanceFile, priorClearance.ToJsonString());
+    await SendLot(activeLotAfterRestart);
     await WithFreshLine(trial, async dir =>
     {
         await WaitRobotPoll("clearance-incomplete-restart");
@@ -1585,17 +1599,17 @@ async Task VerifyLineClearanceRestart()
         await Command("clearance-incomplete-run", "RUN");
         var error = await WaitAck("clearance-incomplete-run", "ERR");
         Assert(Str(error, "reason")!.Contains("원판의 위치") && R2CommandCount(dir, "MAIN_RUN") == 2 &&
-            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 1,
+            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 2,
             "CAM1-only disc remains unresolved after restart, even if visible zones report clear");
-        await SendReservation("LOT-CLEARANCE", "LOT-CLEARANCE-NEXT");
-        await Wait("line/state", j => Str(j, "nextLot") == "LOT-CLEARANCE-NEXT");
+        await SendReservation(activeLotAfterRestart, "LOT-CLEARANCE-NEXT");
+        await Wait("line/state", j => Str(j, "lot") == activeLotAfterRestart && Str(j, "nextLot") == "LOT-CLEARANCE-NEXT");
         await Command("clearance-incomplete-lot", "START_LOT", "LOT-CLEARANCE-NEXT");
         var lotError = await WaitAck("clearance-incomplete-lot", "ERR");
         Assert(Str(lotError, "reason")!.Contains("기존 원판"), "An unresolved cycle must prevent START_LOT after restart");
 
         var recovery = (await ReadRetained("line/state"))["line/state"].GetProperty("restartRecovery");
         string recoveryId = Str(recovery, "id")!;
-        Assert(recovery.GetProperty("unfinishedCount").GetInt32() == 1, "Restart clearance must show one unresolved cycle");
+        Assert(recovery.GetProperty("unfinishedCount").GetInt32() == 2, "Restart clearance must show both unresolved cycles");
         await ConfirmRecovery("clearance-stale-request", "from-previous-session");
         await WaitAck("clearance-stale-request", "ERR");
 
@@ -1604,7 +1618,7 @@ async Task VerifyLineClearanceRestart()
         await ConfirmRecovery("clearance-occupied-request", recoveryId);
         var occupied = await WaitAck("clearance-occupied-request", "ERR");
         Assert(Str(occupied, "reason") == "CAM3 픽업 받침에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요." &&
-            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 1,
+            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 2,
             "Operator recovery must reject known physical occupancy and preserve the record");
 
         await Send(station, new { type = "STATION_EMPTY" });
@@ -1625,10 +1639,11 @@ async Task VerifyLineClearanceRestart()
         var check = saved.GetProperty("lastRestartCheck");
         Assert(saved.GetProperty("confirmedEmpty").GetBoolean() && saved.GetProperty("unfinishedCycles").GetArrayLength() == 0 &&
             Str(check, "user") == "test" && check.GetProperty("confirmedAt").TryGetDateTimeOffset(out _) &&
-            check.GetProperty("cycleIds").GetArrayLength() == 1 &&
+            check.GetProperty("cycleIds").GetArrayLength() == 2 &&
             LogOccurrenceCount(dir, "\"kind\":\"restart-recovery-confirmed\"") == 1 && R2CommandCount(dir, "MAIN_RUN") == 2,
             "Confirmed recovery persists the operator and cycle without automatic motion or duplicate confirmation");
-        string cycleId = check.GetProperty("cycleIds")[0].GetString()!;
+        string cycleId = check.GetProperty("cycleIds").EnumerateArray()
+            .Select(id => id.GetString()!).Single(id => id != legacyCycle);
         removalEventId = $"{cycleId}-RECOVERY_DISC_REMOVED";
         await Wait("line/mes/cmd", j => Str(j, "cmd") == "STATE?");
         await Checkpoint("clearance-removal-saved-offline");
@@ -1636,8 +1651,14 @@ async Task VerifyLineClearanceRestart()
             .Select(File.ReadAllText).Single(payload => payload.Contains(removalEventId, StringComparison.Ordinal));
         using var removal = JsonDocument.Parse(pendingRemoval);
         Assert(Str(removal.RootElement, "event") == "DISC_REMOVED" && Str(removal.RootElement, "cycleId") == cycleId &&
+            Str(removal.RootElement, "lotNo") == feedLot &&
             !seen.Any(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == removalEventId),
-            "Recovered wafer removal must be saved locally while MES is unavailable and use the original cycle ID");
+            "Recovered wafer removal must keep the original cycle and lot while MES is unavailable");
+        using var legacyRemoval = JsonDocument.Parse(Directory.EnumerateFiles(Path.Combine(dir, "mes-pending"), "*.json",
+            SearchOption.AllDirectories).Select(File.ReadAllText).Single(payload =>
+                payload.Contains($"{legacyCycle}-RECOVERY_DISC_REMOVED", StringComparison.Ordinal)));
+        Assert(Str(legacyRemoval.RootElement, "cycleId") == legacyCycle && !legacyRemoval.RootElement.TryGetProperty("lotNo", out _),
+            "Legacy recovery must not assign the current lot to a wafer with no known lot");
     }, start: false);
 
     storageMesWritable = true;
