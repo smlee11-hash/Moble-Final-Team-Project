@@ -24,7 +24,7 @@ public class KpiSourceTests : KpiFieldBase
         var client = Http(mes);
         var svc = new LiveKpiService(client, new ImmediateDispatcher(),
             Options.Create(new MesOptions { TimeoutSec = 3, KpiPollSec = 5 }), () => Now);
-        var (src, main) = Main(svc);
+        var (src, main) = MainVm(svc);
         State(src, RunState.Alarm, Lot1201);
         await svc.RefreshAsync();
 

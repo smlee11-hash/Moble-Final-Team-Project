@@ -23,7 +23,7 @@ public class KpiLotMatchTests : KpiFieldBase
     {
         var svc = new LiveKpiService(Http(RealRun()), new ImmediateDispatcher(),
             Options.Create(new MesOptions { TimeoutSec = 3, KpiPollSec = 5 }), () => Now);
-        var (src, main) = Main(svc);
+        var (src, main) = MainVm(svc);
         State(src, run, Lot1201);
         await svc.RefreshAsync();
         Assert.DoesNotContain("진행 중 로트 없음", main.KpiNote);
@@ -33,11 +33,35 @@ public class KpiLotMatchTests : KpiFieldBase
     }
 
     [Fact]
+    public async Task W9_MES_헬스_검사가_끊김을_확인하면_KPI_조회_실패를_기다리지_않고_바로_미확인()
+    {
+        // #106 Codex 재현: 같은 로트 RUN 값(수율 100.0 · 0.9장/분 · OEE 18)을 보인 뒤 HTTP 헬스 실패(MesStatus.Online=false) →
+        // 예전엔 다음 KPI 조회가 실패할 때까지 숫자가 남았음
+        var client = Http(RealRun());
+        var svc = new LiveKpiService(client, new ImmediateDispatcher(),
+            Options.Create(new MesOptions { TimeoutSec = 3, KpiPollSec = 5 }), () => Now);
+        var (src, main) = MainVm(svc);
+        State(src, RunState.Alarm, Lot1201);
+        await svc.RefreshAsync();
+        Assert.Equal("18", Tiles(main)["OEE"]);
+
+        client.Status.ReportFail();                                        // 헬스 검사 실패 (KPI 조회는 아직 안 함)
+        Assert.Equal(DisplayText.UnknownText, Tiles(main)["OEE"]);
+        Assert.Equal(DisplayText.UnknownText, Tiles(main)["수율"]);
+        Assert.Equal(DisplayText.UnknownText, Tiles(main)["처리량"]);
+        Assert.Contains("미확인", main.KpiNote);
+
+        client.Status.ReportOk(Now);                                       // 다시 연결 → 다음 조회에서 값
+        await svc.RefreshAsync();
+        Assert.Equal("18", Tiles(main)["OEE"]);
+    }
+
+    [Fact]
     public async Task W9_라인_로트가_비면_진행_중_로트_없음()
     {
         var svc = new LiveKpiService(Http(RealRun()), new ImmediateDispatcher(),
             Options.Create(new MesOptions { TimeoutSec = 3, KpiPollSec = 5 }), () => Now);
-        var (src, main) = Main(svc);
+        var (src, main) = MainVm(svc);
         State(src, RunState.Idle, "");                                     // 12-01 11:15:08 — 착수 전 lot ""
         await svc.RefreshAsync();
         Assert.Contains("진행 중 로트 없음", main.KpiNote);
@@ -57,7 +81,7 @@ public abstract class KpiFieldBase
 
     private protected static StubMes RealRun() => new StubMes().On("/api/kpi", "kpi_1201_run.json").On("/api/holds", "holds.json").On("/api/lots", "lots.json");
 
-    private protected static (StubSource Src, MainViewModel Main) Main(LiveKpiService kpi)
+    private protected static (StubSource Src, MainViewModel Main) MainVm(LiveKpiService kpi)
     {
         var src = new StubSource();
         var ui = new ImmediateDispatcher();
