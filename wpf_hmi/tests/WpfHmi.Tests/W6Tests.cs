@@ -111,7 +111,7 @@ public class StatsViewModelTests
         var rig = new Rig();
         rig.Stats.Show(Sample());
         Assert.Equal("71", rig.Stats.OeeText);
-        Assert.Equal(["92", "81", "95"], rig.Stats.OeeParts.Select(p => p.ValueText));
+        Assert.Equal(["92 %", "81 %", "95 %"], rig.Stats.OeeParts.Select(p => p.ValueText));
         Assert.Equal("불량 종류 (많은 순, 다이 11개)", rig.Stats.DefectTitle);
         Assert.Equal(["끊김", "브리지", "패드누락", "기타"], rig.Stats.Defects.Select(d => d.Label));
         Assert.Equal(Tone.Neutral, rig.Stats.Defects[^1].Tone);   // 기타는 회색

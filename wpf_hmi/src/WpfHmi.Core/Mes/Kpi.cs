@@ -36,14 +36,15 @@ public sealed record KpiExtra(
     string? OeeBasis, double? IdealCycleSec);
 
 /// <summary>
-/// ⑤ 한 로트의 통계. Lot이 null이면 로트 없음 (숫자는 모두 0).
+/// ⑤ 한 로트의 통계. Lot이 null이면 로트 없음 (개수는 0).
+/// OEE 4개 값이 null이면 MES가 안 줌 = "— 데이터 없음" (0 %와 구분, W8).
 /// BucketSec = 수율 구간 길이 (가짜 5분, 진짜 MES는 로트 길이에 따라 60 s 이상).
 /// EquipWindowSec = 설비 시간을 본 기간, EquipWholeLot = 그 기간이 로트 전체인지 (가짜는 최근 15분).
 /// </summary>
 public sealed record KpiReport(
     LotSummary? Lot,
     int Inspected, int Ok, int Ng, int Unknown,
-    double OeePct, double AvailPct, double PerfPct, double QualPct,
+    double? OeePct, double? AvailPct, double? PerfPct, double? QualPct,
     IReadOnlyList<DefectCount> Defects,
     IReadOnlyDictionary<string, int> DefectsByDie,
     IReadOnlyList<YieldBucket> YieldBuckets, double BucketSec,

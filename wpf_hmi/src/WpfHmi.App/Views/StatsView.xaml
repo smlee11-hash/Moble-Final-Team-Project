@@ -82,7 +82,7 @@
                 <TextBlock Text="OEE (설비 종합 효율)" Style="{StaticResource T.CardTitle}" />
                 <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                     <TextBlock Text="{Binding OeeText}" Style="{StaticResource T.Num}" FontSize="44" FontWeight="Bold" />
-                    <TextBlock Text="%" Style="{StaticResource T.Unit}" FontSize="20" VerticalAlignment="Bottom" Margin="6,0,0,8" />
+                    <TextBlock Text="{Binding OeeUnit}" Style="{StaticResource T.Unit}" FontSize="20" VerticalAlignment="Bottom" Margin="6,0,0,8" />
                 </StackPanel>
                 <TextBlock Text="= 가용률 × 성능 × 품질" Style="{StaticResource T.Sub}" Margin="0,0,0,10" />
                 <ItemsControl ItemsSource="{Binding OeeParts}">
@@ -91,7 +91,7 @@
                             <StackPanel Margin="0,0,0,10">
                                 <DockPanel>
                                     <TextBlock DockPanel.Dock="Right" Style="{StaticResource T.Num}" FontWeight="Bold">
-                                        <Run Text="{Binding ValueText, Mode=OneWay}" /> <Run Text="%" FontWeight="Normal" />
+                                        <Run Text="{Binding ValueText, Mode=OneWay}" />
                                     </TextBlock>
                                     <TextBlock Text="{Binding Label}" Style="{StaticResource T.Base}" FontSize="13" />
                                 </DockPanel>
@@ -224,6 +224,8 @@
                     <TextBlock Text="  ■ 고장·알람" Foreground="{StaticResource B.Ng}" FontSize="12" />
                     <TextBlock Text="   (오른쪽 = 가동 비율, 마우스를 올리면 시간)" Style="{StaticResource T.Sub}" FontSize="11" />
                 </StackPanel>
+                <TextBlock Text="{Binding EquipNote}" Style="{StaticResource T.Sub}" Margin="0,0,0,6"
+                           Visibility="{Binding HasEquipNote, Converter={StaticResource BoolToVis}}" />
                 <!-- 진짜 MES는 설비 7개 → 칸이 작으면 스크롤 -->
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding EquipRows}">
