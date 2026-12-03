@@ -364,9 +364,16 @@ public sealed partial class WaferViewModel : PageViewModel
     private bool RemoveEligible => Selected is { Record.OnLine: true } s && !Removals.IsRemoved(RemoveKey(s)) && !Removals.IsBusy(RemoveKey(s));
 
     /// <summary>W23 (R7-17): 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
-    public string RemoveBlockedText => RemoveEligible && Removals.BlockReason is { } r ? BlockedPrefix + r : "";
+    /// W12 (11-30 화면 점검 4-1): 처리 끝난 원판이면 그 이유도 한 줄 (꺼진 버튼마다 이유).
+    public string RemoveBlockedText
+        => Selected is { Record.OnLine: false } ? BlockedPrefix + FinishedDiscText
+            : RemoveEligible && Removals.BlockReason is { } r ? BlockedPrefix + r : "";
     public bool HasRemoveBlocked => RemoveBlockedText.Length > 0;
     public const string BlockedPrefix = "지금 누를 수 없음: ";
+    public const string FinishedDiscText = "처리가 끝난 원판 (라인에 없음 — 팔레트·수거함·제거됨)";
+
+    /// <summary>W12: [마킹 확인 사진]·[판정 다시 보기]가 꺼진 이유 (늘 보임).</summary>
+    public const string PhotoBlockedText = "[마킹 확인 사진]·[판정 다시 보기]: 사진 저장 위치·형식이 아직 정해지지 않음 (R3·R5·R6 협의 대기)";
 
     /// <summary>원판 뺌 신호: 손으로 뺀 원판을 대기열에서 지움 (신호표 4-4-1). 확인 창 2항목. cycleId가 있으면 cycleId로, 없을 때만 disc.</summary>
     [RelayCommand(CanExecute = nameof(CanRemove))]

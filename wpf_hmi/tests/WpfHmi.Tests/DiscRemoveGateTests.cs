@@ -186,7 +186,7 @@ public class DiscRemoveGateTests
     }
 
     [Fact]
-    public async Task 끝난_원판에는_이유_줄을_보이지_않는다()
+    public async Task 끝난_원판에는_로봇_잠금_대신_끝난_원판_이유를_보인다()
     {
         var rig = new Rig();
         Equip(rig, "robot", RobotDown);
@@ -195,6 +195,7 @@ public class DiscRemoveGateTests
         await wafer.ReloadAsync();
         wafer.Selected = wafer.Rows.Single();
         Assert.False(wafer.DiscRemovedCommand.CanExecute(null));
-        Assert.False(wafer.HasRemoveBlocked);
+        // W12 뒤: 로봇 잠금 이유(W23)는 안 보이고, 끝난 원판이라는 이유만
+        Assert.Equal(WaferViewModel.BlockedPrefix + WaferViewModel.FinishedDiscText, wafer.RemoveBlockedText);
     }
 }
