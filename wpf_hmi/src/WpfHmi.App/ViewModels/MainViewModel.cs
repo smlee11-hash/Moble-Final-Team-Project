@@ -534,14 +534,14 @@ public sealed partial class MainViewModel : PageViewModel
     // ---------- 고정부 열기 승인 (H-016-R7-1, R1 #114 · docs/협의/2026-12-03_고정부_열기승인/요청.md) ----------
     private SentCommand? _clampCmd;
 
-    /// <summary>line/alarm을 받을 때마다 +1 (같은 내용이어도). 승인 잠금 해제 기준.</summary>
+    /// <summary>line/alarm을 받을 때마다 +1 (같은 내용이어도). DONE 뒤 잠금 해제 기준.</summary>
     private long _alarmSeq;
 
     /// <summary>
-    /// 내 승인의 결과가 정해졌을 때(같은 번호 DONE·ERR, 또는 결과 미확인)의 <see cref="_alarmSeq"/>. null = 아직 처리 중.
-    /// 결과가 정해진 뒤 line/alarm이 새로 와야 다시 승인 가능 (#116 점검 ①: R1은 PENDING을 사유가 바뀔 때만 발행 → PENDING 재수신에 기대지 않음).
+    /// 내 승인의 DONE을 받았을 때의 <see cref="_alarmSeq"/>. null = DONE 아직 없음.
+    /// DONE 뒤에는 R1이 열림 뒤 알람을 바꿔 발행하므로 line/alarm이 새로 와야 다시 판정.
     /// </summary>
-    private long? _clampSettledAt;
+    private long? _clampDoneAt;
 
     /// <summary>연결·R1 연결·알람 수신이 바뀔 때마다 +1. 확인창을 연 뒤 한 번이라도 바뀌면 그 창의 [예]는 무효 (#116 점검 ②).</summary>
     private long _clampEpoch;
@@ -549,8 +549,16 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>결과가 정해짐: 완료 · 거부 · 결과 미확인. 결과 조회 중·조회 답 ACK(처리 중)는 아직 아님.</summary>
     private static bool ClampSettled(SentCommand c) => c.Done || c.Status is "거부" or "결과 미확인";
 
-    /// <summary>승인 잠금: 보낸 뒤 결과가 정해지기 전, 또는 정해진 뒤 새 line/alarm을 아직 못 받음.</summary>
-    private bool ClampLocked => _clampCmd is not null && (_clampSettledAt is not { } at || _alarmSeq <= at);
+    /// <summary>
+    /// 결과별 승인 잠금 (#116 점검·재점검):
+    /// · 보냄·결과 조회 중·조회 답 ACK(처리 중) → 잠금 (R1은 PENDING을 사유가 바뀔 때만 발행 → PENDING 재수신에 기대지 않음)
+    /// · DONE → 새 line/alarm을 받을 때까지 잠금
+    /// · ERR·결과 미확인(found:false·조회 무응답) → 잠금 없음 = WPF가 가진 최신 알람으로 바로 다시 판정 (<see cref="CanOpenClamp"/>).
+    ///   R1은 조건이 그대로면 승인 가능 알람을 다시 발행하지 않으므로 새 알람을 기다리면 영원히 잠김.
+    /// 어느 경우든 자동 재전송 없음 — 작업자가 다시 누르면 새 확인창·새 cmdId.
+    /// </summary>
+    private bool ClampLocked => _clampCmd is { } c
+        && (!ClampSettled(c) || _clampDoneAt is { } at && _alarmSeq <= at);
 
     private void OnAlarmsForRecovery()
     {
@@ -561,7 +569,7 @@ public sealed partial class MainViewModel : PageViewModel
 
     private void NoteClampSettled(SentCommand sent)
     {
-        if (_clampSettledAt is null && ClampSettled(sent)) _clampSettledAt = _alarmSeq;
+        if (_clampDoneAt is null && sent.Done) _clampDoneAt = _alarmSeq;   // 결과 미확인 뒤 늦게 온 DONE도
     }
 
     /// <summary>이번 연결에서 받은 최신 line/alarm의 고정부 알람 (R1·MQTT 끊김 뒤 알람을 다시 받기 전이면 null).</summary>
@@ -600,7 +608,7 @@ public sealed partial class MainViewModel : PageViewModel
             return;
         }
         var alarmId = now.AlarmId;
-        _clampSettledAt = null;
+        _clampDoneAt = null;
         var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, new Dictionary<string, string> { ["alarmId"] = alarmId },
             beforeSend: s => _clampCmd = s);   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
         _store.AddNote("명령", $"고정부 열기 승인 보냄 · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
