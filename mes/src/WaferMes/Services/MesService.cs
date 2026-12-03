@@ -440,12 +440,22 @@ public sealed partial class MesService
     private Disc? ActiveDisc(Tx t, int? no) => no == null ? null : t.One<Disc>(
         "SELECT * FROM discs WHERE disc_no=@no AND state NOT IN @fin ORDER BY id DESC LIMIT 1", new { no, fin = DiscState.Final });
 
-    /// <summary>처리 건 ID(v2 cycleId · 예전 runId)가 오면 그것으로 (이미 끝난 원판의 늦은 결과도 찾음), 없으면 번호로 라인 안의 원판을 찾음</summary>
+    /// <summary>처리 건 ID(v2 cycleId · 예전 runId)가 오면 그것으로 (이미 끝난 원판의 늦은 결과도 찾음), 없으면 번호로 라인 안의 원판을 찾음.
+    /// v2 cycleId가 왔는데 그 처리 건 기록이 아직 없으면 같은 번호의 다른(현재) 원판을 찾지 않음 → null (이벤트 이력만, 경고 로그)</summary>
     private Disc? DiscOf(Tx t, JsonObject p)
     {
-        if (CycleOf(p) is { } cyc && t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc }) is { } d) return d;
+        if (CycleOf(p) is { } cyc && CycleDisc(t, cyc) is { } d) return d;
+        if (V2CycleOf(p) is { } v2) { WarnNoCycle(p, v2); return null; }
         return ActiveDisc(t, p.Int("disc"));
     }
+
+    private static Disc? CycleDisc(Tx t, string cyc) => t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc });
+
+    /// <summary>이벤트에 직접 적힌 cycleId (예전 형식 runId는 뺌 — 예전 형식은 지금 동작 그대로 번호로 찾음)</summary>
+    private static string? V2CycleOf(JsonObject p) => p.Str("cycleId") ?? p.Str("cycle_id");
+
+    private static void WarnNoCycle(JsonObject p, string cyc) =>
+        Console.Error.WriteLine($"[MES] 이벤트 {EventIdOf(p) ?? "-"} {p.Str("name")}: 처리 건 {cyc} 기록 없음 → 같은 번호({p.Int("disc")?.ToString() ?? "-"}) 원판을 바꾸지 않고 이력만 남김");
 
     private void SaveDisc(Tx t, Disc d) => t.Exec("""
         UPDATE discs SET result=@Result, unknown_reason=@UnknownReason, state=@State, station_angle_deg=@StationAngleDeg,
@@ -580,12 +590,20 @@ public sealed partial class MesService
                 Touch(t, d, text);
                 // 이미 라인 밖으로 빠진 원판의 늦은 검사는 연속 불량(SPC) 판단에 넣지 않음
                 if (!again && !afterRemoval && d.Result is "OK" or "NG") SpcCheck(t, lot, d, now);
+                if (EarlyDischarge(t, d) is { } binText) text += $" · 먼저 온 수거 반영 → {binText}";
                 break;
             }
 
             case "ID_MISMATCH":
             {
-                var d = ActiveDisc(t, p.Int("assigned") ?? no);
+                Disc? d;
+                if (V2CycleOf(p) is { } mc)
+                {   // cycleId가 오면 그 처리 건만 (같은 번호의 현재 원판을 UNKNOWN으로 바꾸지 않음). 끝난 원판이면 수신 이력만
+                    d = CycleDisc(t, mc);
+                    if (d == null) { WarnNoCycle(p, mc); break; }
+                    if (DiscState.Final.Contains(d.State)) { text = ReceiveOnly(t, d, "번호 불일치"); break; }
+                }
+                else d = ActiveDisc(t, p.Int("assigned") ?? no);
                 if (d != null) { d.Result = "UNKNOWN"; d.UnknownReason = "ID_MISMATCH"; Touch(t, d, "번호 불일치 → UNKNOWN"); }
                 break;
             }
@@ -897,6 +915,29 @@ public sealed partial class MesService
         Touch(t, d, "수거함" + (d.BinEstimated ? " · 추정" : ""));   // 이 수거 이벤트를 처리 건에 연결 → 수거 시각 = 이벤트 ts
         RecountBin(t);   // 가장 최근 비움보다 이른 수거(늦게 도착)는 이력만 남고 현재 수량에 안 들어감 (H-015-R6-1)
         return $"수거함 ({BinCount}/{O.Line.BinMax})" + (d.BinEstimated ? " · 추정" : "");
+    }
+
+    /// <summary>검사 결과보다 먼저 온 수거(같은 cycleId의 AUX_DISCHARGED · AUX_EMPTY, 처리 건이 없어 이력만 남은 것)를
+    /// 검사로 처리 건이 생기거나 갱신될 때 반영: 정상 순서와 같이 원판 IN_BIN, 수거 이벤트를 처리 건에 연결(수거 시각 = 그 이벤트 ts), 수거함 재계산.
+    /// 이미 수거·적재·제거 등으로 끝난 원판이면 아무것도 안 함 → 재전송해도 두 번 세지 않음</summary>
+    private string? EarlyDischarge(Tx t, Disc d)
+    {
+        if (d.CycleId is not { } cyc || d.State == DiscState.InBin || DiscState.Settled(d.State)) return null;
+        var eid = t.Scalar<long?>("""
+            SELECT id FROM events WHERE name IN ('AUX_DISCHARGED','AUX_EMPTY') AND disc_id IS NULL AND COALESCE(note,'') <> @ro
+              AND CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.cycleId'), json_extract(payload,'$.cycle_id')) END = @cyc
+            ORDER BY id LIMIT 1
+            """, new { ro = ReceivedOnly, cyc });
+        if (eid == null) return null;
+        var ev = JsonNode.Parse(t.Scalar<string>("SELECT payload FROM events WHERE id=@eid", new { eid }) ?? "{}") as JsonObject ?? new JsonObject();
+        d.State = DiscState.InBin;
+        d.FinishedAt = t.Scalar<DateTime>("SELECT ts FROM events WHERE id=@eid", new { eid });
+        d.BinEstimated = ev.Bool("estimated") ?? false;
+        t.Exec("UPDATE events SET disc_id=@d, lot_id=COALESCE(lot_id,@l) WHERE id=@eid", new { d = d.Id, l = d.LotId, eid });
+        var label = "수거함" + (d.BinEstimated ? " · 추정" : "");
+        Touch(t, d, label);
+        RecountBin(t);
+        return $"{label} ({BinCount}/{O.Line.BinMax})";
     }
 
     /// <summary>R1 MARK_RESULT 결과 값: OK · MISSING(점 누락) · OUTSIDE(다이 밖) · UNKNOWN(확인 불가). 모르는 값은 UNKNOWN</summary>
