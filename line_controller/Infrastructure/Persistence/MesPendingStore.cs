@@ -71,6 +71,8 @@ internal sealed class MesPendingStore : IDisposable
     public bool HasUnsent => _retrySchedule.Min?.RetryAt == DateTimeOffset.MinValue;
     public long AvailableFreeBytes => _volume.AvailableFreeSpace;
 
+    public bool Contains(string eventId) => _pending.ContainsKey(eventId);
+
     public IEnumerable<JsonElement> ReadDue(DateTimeOffset now, int maximum)
     {
         // 아직 보내지 않은 것부터 처리한다. 50건씩 읽어 오래된 미응답 건만 반복 발행하는 상황을 막는다.

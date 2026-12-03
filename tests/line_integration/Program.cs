@@ -490,6 +490,7 @@ try
     await VerifyRecheckAfterAuxEntry();
     await VerifyLineClearanceRestart();
     await VerifyOperatorManual();
+    await VerifyBinReportReplay();
     await VerifyOperatorRemoval();
     await VerifyFeedFaultRecovery();
     await VerifyInterruptedFeedRecovery();
@@ -1281,9 +1282,12 @@ async Task VerifyOperatorManual()
     {
         await WaitRobotPoll("manual-ready");
         await Operate("manual-report-refilled", "MAG_REFILLED");
+        int firstReportMessage = seen.Count;
         await Operate("manual-report-bin", "BIN_EMPTIED");
-        var bin = (await ReadRetained("line/equip/bin"))["line/equip/bin"];
-        Assert(Str(bin, "sub") == "작업자 비움 확인", "NG bin clearance must be attributed to the operator");
+        // DONE과 설비 상태는 별도 메시지다. DONE을 기다리는 동안 이미 읽은 새 상태도 인정한다.
+        bool IsBinReport(JsonElement body) => Str(body, "sub") == "작업자 비움 확인";
+        if (!seen.Skip(firstReportMessage).Any(row => row.Topic == "line/equip/bin" && IsBinReport(row.Body)))
+            await Wait("line/equip/bin", IsBinReport);
         await Operate("manual-on", "SET_MODE", args: new { mode = "MANUAL" });
         await Operate("manual-run-auto", "RUN", "ERR");
         // WPF 검사를 우회해도 허용 범위 밖의 값과 잘못된 문자열이 R2에 전달되지 않아야 한다.
@@ -1361,6 +1365,65 @@ async Task VerifyOperatorManual()
             LogOccurrenceCount(dir, "\"kind\":\"r2-manual-speed-restored\"") == 1,
             "AUTO selection must restore the active recipe and keep the belt stopped");
     }, start: false);
+}
+
+async Task VerifyBinReportReplay()
+{
+    const string trial = "operator-bin-report-replay";
+    const string cmdId = "operator-bin-empty";
+    const string eventId = "BIN_EMPTIED-operator-bin-empty";
+    DateTimeOffset reportedAt = DateTimeOffset.UtcNow.AddSeconds(-8);
+    var command = new { cmdId, ts = reportedAt, user = "현장 작업자", cmd = "BIN_EMPTIED" };
+    string? savedBody = null;
+    bool IsReport(JsonElement body) => Str(body, "event") == "BIN_EMPTIED" && Str(body, "eventId") == eventId;
+
+    await SendLot("LOT-BIN-REPORT");
+    try
+    {
+        storageMesWritable = false;
+        await WithFreshLine(trial, async dir =>
+        {
+            int firstReportMessage = seen.Count;
+            await Send("line/cmd", command);
+            await WaitAck(cmdId, "DONE");
+            await Send("line/cmd", command);
+            await WaitAck(cmdId, "DONE");
+
+            // MES가 닫혀 있어도 WPF에는 보고 처리 결과가 먼저 오고, 원래 시각이 담긴 파일 한 건이 남아야 한다.
+            savedBody = Directory.EnumerateFiles(Path.Combine(dir, "mes-pending"), "*.json", SearchOption.AllDirectories)
+                .Select(File.ReadAllText).Single(body => body.Contains(eventId, StringComparison.Ordinal));
+            using var stored = JsonDocument.Parse(savedBody);
+            var report = stored.RootElement;
+            Assert(IsReport(report) && report.GetProperty("ts").GetDateTimeOffset() == reportedAt &&
+                Str(report, "user") == command.user &&
+                !seen.Skip(firstReportMessage).Any(row => row.Topic == "line/mes/event" && IsReport(row.Body)),
+                "A bin-empty report must keep the worker's time and wait for MES without a duplicate");
+        }, start: false);
+        await Wait("line/link", links => LinkIsConnected(links, "R1", false));
+
+        storageMesWritable = true;
+        int firstReplayMessage = seen.Count;
+        await WithFreshLine(trial, async dir =>
+        {
+            await Send("line/cmd", command);
+            await WaitAck(cmdId, "DONE");
+            var replay = seen.Skip(firstReplayMessage).FirstOrDefault(row =>
+                row.Topic == "line/mes/event" && IsReport(row.Body)).Body;
+            if (replay.ValueKind == JsonValueKind.Undefined)
+                replay = await Wait("line/mes/event", IsReport);
+            Assert(replay.GetRawText() == savedBody, "Replaying after reconnect must use the same payload and timestamp");
+            await Checkpoint("operator-bin-mes-saved");
+            Assert(!Directory.EnumerateFiles(Path.Combine(dir, "mes-pending"), "*.json", SearchOption.AllDirectories)
+                .Any(path => File.ReadAllText(path).Contains(eventId, StringComparison.Ordinal)),
+                "MES storage confirmation must clear the bin-empty report from the outbox");
+        }, start: false);
+        await Wait("line/link", links => LinkIsConnected(links, "R1", false));
+    }
+    finally
+    {
+        storageMesWritable = true;
+    }
+    Console.WriteLine("PASS integrated MQTT: operator bin-empty report keeps its original time through delayed MES delivery");
 }
 
 async Task VerifyOperatorRemoval()

@@ -113,6 +113,16 @@ internal sealed partial class IntegratedLine
         }
         else
         {
+            string eventId = $"BIN_EMPTIED-{command.CmdId}";
+            // R1을 다시 켜도 MES 저장을 기다리는 같은 작업자 보고를 새로 만들지 않는다.
+            if (pendingMes.Contains(eventId) || _mesWriteRecovery.Any(entry => entry.EventId == eventId))
+                return null;
+
+            // WPF가 버튼을 눌렀을 때의 시각을 담아, 지연 뒤에도 R6가 그 뒤에 수거된 원판을 구분할 수 있게 한다.
+            StoreMesEvent(eventId, JsonSerializer.SerializeToElement(new
+            {
+                @event = "BIN_EMPTIED", eventId, ts = command.Ts!.Value.ToUniversalTime(), user = command.User,
+            }, LineMessageJson.Options));
             _binEmptyReported = true;
             _binConfirmed = false;
             EmitEvent("OPERATOR", detail: "NG 수거함 비움 확인", user: command.User);
