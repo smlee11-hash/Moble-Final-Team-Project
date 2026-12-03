@@ -39,6 +39,9 @@ public static class AlarmCatalog
             "보조 벨트 정지 확인 → 원판 위치 확인 후 제거 → 오른쪽 [원판 뺌]", ReplacesR1Text: true),
         new("R5_UNHEALTHY", AlarmLevel.Alarm, "마킹 장치(CAM2·플로터) 이상",
             "펜이 올라가 대기 위치인지 확인 → CAM2 프로그램에서 R1 자동 운전 다시 켜기", ReplacesR1Text: true),
+        //  · AUX_CLAMP_UNCONFIRMED: NG 고정부 위치 불명 (부팅 직후·닫힘·열림 실패, R1 #114 IntegratedAuxClamp.cs 8행, H-016-R7-1)
+        new(AuxClampCodes.Unconfirmed, AlarmLevel.Alarm, "NG 고정부 위치 확인 필요",
+            "막대 주변 손·공구·걸린 원판 확인 → 운전 화면 [복구 확인]으로 고정부 열기 승인 (원판을 뺐으면 [원판 뺌])", ReplacesR1Text: true),
 
         // ▲ 경고 (기록하고 운전 계속)
         new("STATION_DELAY", AlarmLevel.Warn, "받침 도착 지연", "계속 반복되면 받침 표면·벨트 끝 높이 확인 (R2)"), // TODO(R1): 코드 이름

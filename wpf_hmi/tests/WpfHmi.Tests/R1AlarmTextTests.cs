@@ -69,9 +69,10 @@ public class R1AlarmTextTests
     }
 
     [Fact]
-    public void 전용_문구는_두_코드에만_있고_화면설계용_코드는_R1_문구를_바꾸지_않는다()
+    public void 전용_문구는_정한_코드에만_있고_화면설계용_코드는_R1_문구를_바꾸지_않는다()
     {
-        Assert.Equal(["AUX_MARK_ARRIVAL_TIMEOUT", "R5_UNHEALTHY"],
+        // #103 두 코드 + H-016-R7-1 고정부 알람(AUX_CLAMP_UNCONFIRMED: 조치를 운전 화면 [복구 확인]으로 안내)
+        Assert.Equal(["AUX_CLAMP_UNCONFIRMED", "AUX_MARK_ARRIVAL_TIMEOUT", "R5_UNHEALTHY"],
             AlarmCatalog.All.Where(a => a.ReplacesR1Text).Select(a => a.Code).Order().ToArray());
         Assert.Null(AlarmCatalog.ReplacementFor("STATION_ARRIVE_FAIL"));
         Assert.Null(AlarmCatalog.ReplacementFor("R1_FAULT"));

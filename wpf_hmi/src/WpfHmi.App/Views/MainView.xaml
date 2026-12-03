@@ -223,11 +223,16 @@
                         <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
                                    Text="{Binding RunBlockedText}" Foreground="{StaticResource B.WarnText}"
                                    Visibility="{Binding RunBlockedText, Converter={StaticResource NotEmptyToVis}}" />
-                        <!-- 재시작 복구 확인: line/state에 restartRecovery가 있을 때만 (Line:R1StateV2). 복구 뒤 운전은 따로 [운전] -->
+                        <!-- [복구 확인] 하나에 두 경로: 재시작 복구(line/state restartRecovery, Line:R1StateV2) 먼저,
+                             없으면 NG 고정부 열기 승인(line/alarm AUX_CLAMP_UNCONFIRMED + AUX_CLAMP_OPEN_REQUIRED, H-016-R7-1). 운전은 따로 [운전] -->
                         <Button Content="복구 확인" Style="{StaticResource Btn}" Margin="0,8,0,0" Command="{Binding ConfirmRecoveryCommand}"
                                 Visibility="{Binding ShowRecoveryConfirm, Converter={StaticResource BoolToVis}}"
-                                ToolTip="재시작 전 미완료 원판의 위치를 현장에서 확인하고 치운 뒤 누름 (CONFIRM_RESTART_RECOVERY). 운전은 복구 완료 뒤 [운전]"
+                                ToolTip="재시작 복구: 미완료 원판 위치를 확인하고 치운 뒤 누름. 고정부 알람: 막대 주변을 확인하고 열기 승인. 남은 조건은 알람 화면에. 운전은 복구 뒤 [운전]"
                                 ToolTipService.ShowOnDisabled="True" />
+                        <!-- 고정부 열기 승인 진행: 확인 중 · 완료 · 거부+사유 · 결과 미확인 -->
+                        <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
+                                   Text="{Binding ClampStatusText}" Foreground="{Binding ClampStatusTone, Converter={StaticResource FgBrush}}"
+                                   Visibility="{Binding ClampStatusText, Converter={StaticResource NotEmptyToVis}}" />
                         <!-- 로트 착수 (11-19): 대기 로트가 있고 IDLE일 때만. 착수 완료 뒤 운전은 따로 [운전] -->
                         <DockPanel Margin="0,8,0,0">
                             <Button DockPanel.Dock="Right" Content="결과 다시 확인" Style="{StaticResource Btn}" Margin="8,0,0,0"
