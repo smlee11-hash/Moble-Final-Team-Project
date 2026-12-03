@@ -1234,4 +1234,107 @@ public sealed class MesServiceTests : IDisposable
         Assert.Equal(2, t2.Scalar<long>("SELECT COUNT(*) FROM events WHERE disc_id=@Id", d2));   // 제거 이력 1건 + 검사 이력 1건
         Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='DISC_REMOVED'"));
     }
+
+    // ═════════════ H-015-R6-1 (2026-12-03): NG 수거함 비움 — 비움 보고 ts 기준으로 수거함 수량을 DB에서 다시 계산 ═════════════
+    /// <summary>한국 시각 12월 3일 hh:mm:ss를 R1처럼 UTC 문자열로 (회신_R1: ts는 UTC 표현)</summary>
+    private static string Kst(int h, int m, int s = 0) =>
+        new DateTimeOffset(2026, 12, 3, h, m, s, TimeSpan.FromHours(9)).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'+00:00'");
+
+    private async Task NgInspected(string lotNo, string cyc, int no) =>
+        await V2(new { @event = "INSPECTED", eventId = $"{cyc}-INSPECTED", cycleId = cyc, lotNo, recipeVersion = 1, discNo = no, result = "NG", dies = NgDies() });
+    private async Task Discharged(string lotNo, string cyc, int no, string ts) =>
+        await V2(new { @event = "AUX_DISCHARGED", eventId = $"{cyc}-AUX_DISCHARGED", cycleId = cyc, lotNo, discNo = no, ts });
+    private async Task BinEmptied(string eventId, string ts) =>
+        await V2(new { @event = "BIN_EMPTIED", eventId, ts, user = "현장 작업자" });
+
+    [Fact]
+    public async Task H015_bin_emptied_after_five_discharges_gives_zero_and_keeps_history()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        for (var i = 1; i <= 5; i++) { await NgInspected(lotA, $"c-{i}", i); await Discharged(lotA, $"c-{i}", i, Kst(12, 50 + i)); }
+        Assert.Equal(5, _mes.BinCount);
+
+        await BinEmptied("BIN_EMPTIED-W1300-1", Kst(13, 0));
+        var saved = SavedFor("BIN_EMPTIED-W1300-1");
+        Assert.False(saved.Bool("duplicate"));
+        Assert.Equal(0, _mes.BinCount);
+
+        // 로트 불량 합계·수거 집계(KpiCalc)와 원판별 수거 이력은 그대로
+        long lotId;
+        using (var t = T()) lotId = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotA", new { lotA })!.Id;
+        var k = JsonNode.Parse(Json.Ser(_mes.Kpi(lotId)))!.AsObject()["counts"]!.AsObject();
+        Assert.Equal((5, 5), (k.Int("ng"), k.Int("in_bin")));
+        using var t2 = T();
+        Assert.Equal(5, t2.Scalar<long>("SELECT COUNT(*) FROM discs WHERE state='IN_BIN'"));
+        Assert.Equal(5, t2.Scalar<long>("SELECT COUNT(DISTINCT disc_id) FROM events WHERE name='AUX_DISCHARGED' AND disc_id IS NOT NULL"));
+        Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='BIN_EMPTIED'"));
+    }
+
+    [Fact]
+    public async Task H015_late_bin_emptied_keeps_discs_discharged_after_button_press()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await NgInspected(lotA, "c-1", 1); await Discharged(lotA, "c-1", 1, Kst(12, 58));   // 비움 전에 들어간 원판
+        await NgInspected(lotA, "c-2", 2); await Discharged(lotA, "c-2", 2, Kst(13, 1));
+        await NgInspected(lotA, "c-3", 3); await Discharged(lotA, "c-3", 3, Kst(13, 2));
+        Assert.Equal(3, _mes.BinCount);
+
+        await BinEmptied("BIN_EMPTIED-W1300-1", Kst(13, 0));   // 13:00에 누른 비움 보고가 13:03에 도착
+        Assert.Equal(2, _mes.BinCount);                        // 13:01·13:02 수거 2장 유지
+        Assert.False(SavedFor("BIN_EMPTIED-W1300-1").Bool("duplicate"));
+    }
+
+    [Fact]
+    public async Task H015_discharge_older_than_processed_bin_emptied_is_history_only()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await NgInspected(lotA, "c-1", 1);
+        await BinEmptied("BIN_EMPTIED-W1300-1", Kst(13, 0));
+        Assert.Equal(0, _mes.BinCount);
+
+        await Discharged(lotA, "c-1", 1, Kst(12, 59));   // 비움 처리 뒤 12:59 수거가 늦게 도착
+        Assert.Equal(0, _mes.BinCount);                  // 현재 수량 유지
+        Assert.False(SavedFor("c-1-AUX_DISCHARGED").Bool("duplicate"));
+        using (var t = T())
+        {
+            var d = DiscOfCycle(t, "c-1");
+            Assert.Equal("IN_BIN", d.State);             // 원판 수거 이력은 기록
+            Assert.Equal(d.Id, t.Scalar<long>("SELECT disc_id FROM events WHERE name='AUX_DISCHARGED'"));
+        }
+
+        await NgInspected(lotA, "c-2", 2);
+        await Discharged(lotA, "c-2", 2, Kst(13, 5));    // 비움 뒤 수거는 셈
+        Assert.Equal(1, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task H015_old_bin_emptied_duplicate_and_restart_keep_latest_empty_time()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await NgInspected(lotA, "c-1", 1); await Discharged(lotA, "c-1", 1, Kst(13, 1));
+        await BinEmptied("BIN_EMPTIED-W1300-1", Kst(13, 0));
+        var lotB = await ReserveAndActivate("w-2", "r1-2");   // 수거함은 여러 로트에서 같이 씀
+        await NgInspected(lotB, "c-2", 2); await Discharged(lotB, "c-2", 2, Kst(13, 2));
+        Assert.Equal(2, _mes.BinCount);
+
+        await BinEmptied("BIN_EMPTIED-W1200-1", Kst(12, 0));   // 과거 비움이 늦게 도착 → 가장 최근 비움 시각(13:00) 그대로
+        Assert.Equal(2, _mes.BinCount);
+        await BinEmptied("BIN_EMPTIED-W1300-1", Kst(13, 0));   // 같은 eventId 재전송 → 한 번만 저장
+        Assert.True(SavedFor("BIN_EMPTIED-W1300-1").Bool("duplicate"));
+        await Discharged(lotA, "c-1", 1, Kst(13, 1));          // 같은 수거 재전송 → 다시 세지 않음
+        Assert.Equal(2, _mes.BinCount);
+        using (var t = T())
+        {
+            Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='BIN_EMPTIED'"));
+            Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='AUX_DISCHARGED'"));
+        }
+
+        // MES 재시작: 저장된 비움 시각과 수거 이력에서 같은 수량
+        var mes2 = new MesService(_o, new Db(_o.Database), _out, new LiveHub(), () => _t);
+        Assert.Equal(2, mes2.BinCount);
+        await mes2.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "BIN_EMPTIED", eventId = "BIN_EMPTIED-W1300-1", ts = Kst(13, 0), user = "현장 작업자" }));
+        Assert.Equal(2, mes2.BinCount);
+        await mes2.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "BIN_EMPTIED", eventId = "BIN_EMPTIED-W1310-1", ts = Kst(13, 10), user = "현장 작업자" }));
+        Assert.Equal(0, mes2.BinCount);
+    }
 }

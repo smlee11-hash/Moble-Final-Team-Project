@@ -57,10 +57,21 @@ public sealed partial class MesService
         var ids = t.Q<string>("SELECT cmd_id FROM agv_tasks").Concat(t.Q<string>("SELECT cmd_id FROM holds WHERE cmd_id IS NOT NULL"))
             .Concat(t.Q<string>("SELECT release_cmd_id FROM holds WHERE release_cmd_id IS NOT NULL"));   // 재시작 후 명령 ID가 겹치지 않게
         _cmdSeq = ids.Select(i => CmdNo().Match(i ?? "")).Where(m => m.Success).Select(m => int.Parse(m.Groups[1].Value)).DefaultIfEmpty(0).Max();
-        var lastEmpty = t.Scalar<DateTime?>("SELECT MAX(ts) FROM events WHERE name='BIN_EMPTIED'");
-        BinCount = (int)(t.Scalar<long?>("SELECT COUNT(*) FROM discs WHERE state='IN_BIN'" + (lastEmpty.HasValue ? " AND finished_at > @t" : ""),
-            new { t = lastEmpty }) ?? 0);
+        RecountBin(t);   // 재시작: 저장된 비움 시각·수거 이력에서 다시 계산 (H-015-R6-1)
     }
+
+    /// <summary>NG 수거함 현재 수량 (H-015-R6-1): 가장 최근 BIN_EMPTIED의 ts(작업자가 버튼 누른 시각)보다 늦은 수거 시각을 가진
+    /// 처리 건을 한 번씩 셈. 전체 로트에 걸쳐 계산. 수거 시각 = 원판에 연결된 수거 이벤트(AUX_DISCHARGED · 원판 지정 AUX_EMPTY)의 ts.
+    /// 수신 이력만 남긴 늦은 수거(RECEIVED_ONLY)는 빼고, 같은 처리 건은 disc_id로 한 번만.
+    /// 원판 상태(IN_BIN)로 세지 않는 이유: 수거 뒤 회수·늦은 이송 보고로 상태가 바뀌어도 수거 사실은 그대로이기 때문.
+    /// 비움 수신 · 수거 수신 · 생성자(재시작) 복원이 모두 이 함수를 씀</summary>
+    private void RecountBin(Tx t) =>
+        BinCount = (int)(t.Scalar<long?>("""
+            SELECT COUNT(DISTINCT e.disc_id) FROM events e
+            WHERE e.name IN ('AUX_DISCHARGED','AUX_EMPTY') AND e.disc_id IS NOT NULL
+              AND COALESCE(e.note,'') <> @ro
+              AND e.ts > COALESCE((SELECT MAX(b.ts) FROM events b WHERE b.name='BIN_EMPTIED'), '')
+            """, new { ro = ReceivedOnly }) ?? 0);
 
     [GeneratedRegex(@"^M(\d+)$")] private static partial Regex CmdNo();
     public DateTime Now => _now();
@@ -620,8 +631,13 @@ public sealed partial class MesService
             }
 
             case "BIN_EMPTIED":
-                BinCount = 0;
+            {   // H-015-R6-1: 0으로 만들지 않고 저장된 비움 시각(가장 최근 ts) 이후의 수거 건을 다시 셈.
+                // 비움 보고가 늦게 와도 그 사이 수거된 원판은 남고, 과거 비움이 늦게 와도 MAX(ts)라 기준 시각은 그대로
+                RecountBin(t);
+                Dirty("kpi");
+                text = $"수거함 비움 (남은 {BinCount}/{O.Line.BinMax})";
                 break;
+            }
 
             case "PALLET_FULL":
             {
@@ -807,10 +823,9 @@ public sealed partial class MesService
         if (d.State == DiscState.Removed) return ReceiveOnly(t, d, "수거");   // 제거 확정 뒤 늦게 온 수거 → 수거 수 안 올림 (H-014-R6-1)
         d.State = DiscState.InBin; d.FinishedAt = now;
         d.BinEstimated = p.Bool("estimated") ?? false;   // 수거함이 카메라 시야 밖이면 R1이 추정으로 보냄
-        BinCount++;
-        var text = $"수거함 ({BinCount}/{O.Line.BinMax})" + (d.BinEstimated ? " · 추정" : "");
-        Touch(t, d, text);
-        return text;
+        Touch(t, d, "수거함" + (d.BinEstimated ? " · 추정" : ""));   // 이 수거 이벤트를 처리 건에 연결 → 수거 시각 = 이벤트 ts
+        RecountBin(t);   // 가장 최근 비움보다 이른 수거(늦게 도착)는 이력만 남고 현재 수량에 안 들어감 (H-015-R6-1)
+        return $"수거함 ({BinCount}/{O.Line.BinMax})" + (d.BinEstimated ? " · 추정" : "");
     }
 
     /// <summary>R1 MARK_RESULT 결과 값: OK · MISSING(점 누락) · OUTSIDE(다이 밖) · UNKNOWN(확인 불가). 모르는 값은 UNKNOWN</summary>
