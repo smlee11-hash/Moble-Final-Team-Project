@@ -8,10 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 from r5.defects import Inspection
 from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
 from r5.plotter import MotionError, SerialPlotter
+from r5.preview import detect_preview
 from r5.vision import detect, synthetic_frame, verify_marks
 from r5.workflow import stable_capture
 from test_station import Emulator
@@ -23,6 +25,13 @@ with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from engine import BenchPlotter
     from r1_link import EVENT, REPLY, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
+
+
+def small_wafer_frame():
+    specimen, _ = synthetic_frame(angle=0)
+    frame = np.full((1080, 1920, 3), 90, np.uint8)
+    frame[470:566, 850:970] = cv2.resize(specimen, (120, 96), interpolation=cv2.INTER_AREA)
+    return frame
 
 
 class ModalZController(Emulator):
@@ -62,6 +71,31 @@ class ModalZController(Emulator):
 
 
 class Cam2AlignmentTests(unittest.TestCase):
+    def test_r1_reports_arrival_from_original_frame_and_rejects_occupied_recipe_zone(self):
+        frame = small_wafer_frame()
+        self.assertIsNotNone(detect(frame))
+        self.assertIsNone(detect_preview(frame))
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        link.online = True
+        link.connected.set()
+        link.launch = Mock()
+        link.publish = Mock(return_value=True)
+        link.camera_frame = Mock(side_effect=lambda: (frame, time.monotonic()))
+        self.assertEqual(link.recipe_zone_error(), 'ZONE_BUSY')
+        link.arm(SimpleNamespace(calibration=Mock()))
+        link.last_position = {'xy': (0., 0.)}
+
+        deadline = time.monotonic() + 3.
+        while not link.publish.called and time.monotonic() < deadline:
+            link.observe()
+            time.sleep(.01)
+
+        self.assertIsNotNone(link.arrival)
+        link.publish.assert_called_once_with(
+            EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': link.arrival.id, 'discNo': None},
+        )
+
     def test_r1_logs_outside_calibration_once_without_reporting_arrival(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)
@@ -245,6 +279,24 @@ class WaferMapContactTests(unittest.TestCase):
     def assert_no_contact(self):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
+
+    def test_standalone_uses_original_frame_to_start_on_a_small_wafer(self):
+        frame = small_wafer_frame()
+        empty = np.full_like(frame, 90)
+        pixels = [(800, 430), (1020, 430), (1020, 640), (800, 640)]
+        corners = [(-13, 13), (13, 13), (13, -13), (-13, -13)]
+        self.setup.calibration = Calibration.fit(pixels, corners, self.camera.binding(), self.setup.origin[1])
+        marker = StandaloneMarker(self.setup)
+        start = time.monotonic()
+        sample = [(empty, start+.1), (empty, start+.9)]
+        sample.extend((frame, start+t) for t in (1., 1.11, 1.22, 1.33))
+
+        with patch.object(marker, 'frames', return_value=iter(sample)), patch.object(marker, 'guard'):
+            with patch('standalone_mark.mark_defects', return_value=SimpleNamespace(state='NO_DEFECT')) as mark:
+                marker.run_session(Mock())
+
+        mark.assert_called_once()
+        np.testing.assert_allclose(mark.call_args.kwargs['reference'], detect(frame).pose)
 
     def r1_link(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())

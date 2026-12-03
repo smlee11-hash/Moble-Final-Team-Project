@@ -14,8 +14,8 @@ from aligned_mark import mark_detected
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
-from r5.preview import PreviewDetector, detect_preview
-from r5.vision import pose_drift_mm
+from r5.preview import PreviewDetector
+from r5.vision import detect, pose_drift_mm
 from r5.workflow import stable_capture
 
 
@@ -173,7 +173,7 @@ class R1Link:
         self.arrival = self.last_position = None
         self.last_submit = self.last_detection = self.last_false = 0.
         self.outside_calibration = False
-        self.detector = PreviewDetector()
+        self.detector = PreviewDetector(detector=detect)
         self.permit.set()
         self.show_state('플로터 대기 좌표와 CAM2 확인 중')
         self.launch('poll', {}, self.read_position, setup)
@@ -386,7 +386,7 @@ class R1Link:
         if frame is None:
             return 'ZONE_UNCONFIRMED'
         try:
-            if detect_preview(frame) is not None:
+            if detect(frame) is not None:
                 return 'ZONE_BUSY'
         except Exception:
             return 'ZONE_UNCONFIRMED'
