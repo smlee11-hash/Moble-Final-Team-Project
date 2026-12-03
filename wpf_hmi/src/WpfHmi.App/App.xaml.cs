@@ -44,7 +44,17 @@ public partial class App : Application
         catch (Exception ex)
         {
             _log.LogCritical(ex, "시작 실패");
-            MessageBox.Show($"화면을 시작하지 못했습니다.\n\n{ex.Message}\n\n기록: {_fileLog?.CurrentPath ?? "(로그 폴더 없음)"}",
+            if (_fileLog is null)
+            {
+                // W14: 로그 준비 전 실패(설정 파일 오류 등) → 로그 폴더를 만들어 거기에 남기고 그 경로를 보임 (예전: "(로그 폴더 없음)")
+                try
+                {
+                    _fileLog = FileLoggerProvider.ForStartupFailure(e.Args, AppContext.BaseDirectory);
+                    _fileLog.CreateLogger("App").LogCritical(ex, "시작 실패");
+                }
+                catch (Exception logEx) when (logEx is IOException or UnauthorizedAccessException) { _fileLog = null; }
+            }
+            MessageBox.Show($"화면을 시작하지 못했습니다.\n\n{ex.Message}\n\n기록: {_fileLog?.CurrentPath ?? "(로그 폴더를 만들 수 없음)"}",
                 "웨이퍼 검사 라인", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
