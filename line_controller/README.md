@@ -75,6 +75,8 @@ dotnet run --project .\line_controller\LineController.csproj -- --r2-feed COM6
 
 마킹 위치로 이동하는 NG 원판은 `AUX_RUN DONE`부터 CAM2 도착을 10초 기다립니다. 미도착이면 보조 벨트부터 정지를 요청하고 `AUX_MARK_ARRIVAL_TIMEOUT`을 알립니다. 최신 R5 상태가 `healthy:false`이거나 진행 중인 마킹 명령이 실패하면 `R5_UNHEALTHY`로 마킹 장치 이상을 알립니다.
 
+[수거함 비움] 보고는 작업자가 버튼을 누른 시각과 원래 이벤트 ID를 담아 MES에 `BIN_EMPTIED`로 전달합니다. MES 저장 확인까지 R1이 원본을 보관합니다. 수신 순서가 바뀌어도 최신 비움 이후 수거량이 유지되는지는 R6 반영본에서 확인합니다. [수거함 비움 협의](../docs/협의/2026-12-03_NG수거함_비움_MES연동/요청.md)
+
 한 장씩 처리하는 통합 초안으로 공급·검사·정상 적재·불량 마킹·수거·팔레트 교체와 MES 저장 확인을 모의 MQTT에서 검증했다. R4의 정상 여부와 신규 이송 준비를 구분하고, 진행 중 이송 ID를 대조한다. R1 생존 표시는 line/link의 owner R1 항목 하나로 발행한다.
 
 통합 실행의 운전 시작에는 MES의 `mes/lot`으로 받은 유효한 로트가 필요하다. 운전 중 로트가 바뀌면 진행 중인 원판은 기존 로트로 끝까지 처리하고, 작업자가 비우기를 요청해 정지가 확인된 뒤 새 로트와 레시피를 적용한다. [로트 연동 코드](Application/IntegratedMesLot.cs)
