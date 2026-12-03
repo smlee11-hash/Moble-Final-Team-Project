@@ -57,9 +57,13 @@ int main() {
   command("boot-run", "AUX_RUN"); expect("reason", "CLAMP_NOT_OPEN");
   command("main", "MAIN_RUN"); require(mainPulseOutput(), "Clamp interlock changed main belt");
 
-  // Exact 64-byte identifier, JSON escaping, and live sensor/state traffic.
-  std::string openId = "open-\"\\\n\t"; openId.resize(MAX_ID_BYTES, 'x');
+  // Exact 64-byte safe-ASCII identifier, and live sensor/state traffic.
+  std::string openId = "open-_.:"; openId.resize(MAX_ID_BYTES, 'x');
   command(openId, "AUX_CLAMP_OPEN"); expect("status", "ACK");
+#ifdef R2_CLAMP_HOST_TEST
+  require(hostFirstServoLeft == CLAMP_LEFT_OPEN && hostFirstServoRight == CLAMP_RIGHT_OPEN,
+      "First OPEN output an opposite-direction pulse");
+#endif
   const auto started = clampStartedAt;
   query(openId, std::string(MAX_ID_BYTES, 'q'));
   { StaticJsonDocument<2048> doc; last(doc);

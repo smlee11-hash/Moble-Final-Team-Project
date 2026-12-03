@@ -40,7 +40,12 @@ constexpr unsigned long PUSHER_RETRACT_MS = 2450;
 constexpr unsigned long PUSHER_DWELL_MS = 300;
 constexpr unsigned long EXIT_WAIT_MS = 2000;
 
-char inputLine[320];
+constexpr size_t INPUT_LINE_BYTES = 256;
+// Conservative bound including LF, with four 64-byte safe-ASCII IDs, a
+// 48-byte lot needing six-byte escapes, and maximum numeric/status fields.
+constexpr size_t MAX_STATE_WIRE_BYTES = 1010;
+static_assert(MAX_STATE_WIRE_BYTES <= 1024, "R1 reply framer limit exceeded");
+char inputLine[INPUT_LINE_BYTES];
 size_t inputLength = 0;
 bool discardLine = false;
 
@@ -70,12 +75,12 @@ bool sawExitBlocked = false;
 bool exitPassed = false;
 char feedId[MAX_ID_BYTES + 1] = {};
 bool feedResultPending = false;
-const char* feedError = nullptr;
-const char* feedFault = nullptr;
+R2Text feedError = nullptr;
+R2Text feedFault = nullptr;
 
 struct ClearFeedFaultResult {
   char id[MAX_ID_BYTES + 1];
-  const char* error;
+  R2Text error;
 };
 
 constexpr byte CLEAR_FEED_FAULT_CACHE_SIZE = 4;
@@ -179,6 +184,17 @@ bool validText(JsonString value, byte maximumBytes) {
     strlen(text) == value.size();
 }
 
+bool validCommandId(JsonString value) {
+  if (!validText(value, MAX_ID_BYTES)) return false;
+  for (size_t i = 0; i < value.size(); ++i) {
+    const char ch = value.c_str()[i];
+    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == ':'))
+      return false;
+  }
+  return true;
+}
+
 void checkFeed();
 void checkClamp();
 
@@ -200,25 +216,21 @@ struct SerialReplyWriter {
   }
 };
 
-void writeReply(const JsonDocument& reply) {
-  SerialReplyWriter writer;
-  serializeJson(reply, writer);
-  writer.write('\n');
-}
+#include "R2JsonStream.h"
 
-void replyError(const char* id, const char* reason) {
-  StaticJsonDocument<JSON_OBJECT_SIZE(3)> reply;
-  reply["cmdId"] = id;
-  reply["status"] = "ERR";
-  reply["reason"] = reason;
-  writeReply(reply);
+void replyError(const char* id, R2Text reason) {
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), id);
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("ERR"));
+  reply.text(CLAMP_TEXT("reason"), reason);
+  reply.end();
 }
 
 void replyAck(const char* id) {
-  StaticJsonDocument<JSON_OBJECT_SIZE(2)> reply;
-  reply["cmdId"] = id;
-  reply["status"] = "ACK";
-  writeReply(reply);
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), id);
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("ACK"));
+  reply.end();
 }
 
 bool feedRunning() {
@@ -235,21 +247,17 @@ void drivePusher(bool extend) {
 }
 
 void replyFeedResult() {
-  if (feedError) {
-    replyError(feedId, feedError);
-    return;
-  }
-
-  StaticJsonDocument<JSON_OBJECT_SIZE(5)> reply;
-  reply["cmdId"] = static_cast<const char*>(feedId);
-  reply["status"] = "DONE";
-  reply["exitPassed"] = exitPassed;
-  reply["pusherOutput"] = false;
-  reply["returnState"] = "ESTIMATED";
-  writeReply(reply);
+  if (feedError) { replyError(feedId, feedError); return; }
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), static_cast<const char*>(feedId));
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+  reply.field(CLAMP_TEXT("exitPassed"), exitPassed);
+  reply.field(CLAMP_TEXT("pusherOutput"), false);
+  reply.text(CLAMP_TEXT("returnState"), CLAMP_TEXT("ESTIMATED"));
+  reply.end();
 }
 
-void finishFeed(const char* error) {
+void finishFeed(R2Text error) {
   stopPusher();
   feedPhase = FeedPhase::Idle;
   feedError = error;
@@ -259,7 +267,7 @@ void finishFeed(const char* error) {
 
 void cancelFeed() {
   if (!feedRunning()) return;
-  finishFeed("FEED_CANCELED");
+  finishFeed(R2_TEXT("FEED_CANCELED"));
 }
 
 void checkFeed() {
@@ -301,7 +309,7 @@ void checkFeed() {
         finishFeed(nullptr);
       } else if (elapsed >= EXIT_WAIT_MS) {
         stopMain();
-        finishFeed("EXIT_TIMEOUT");
+        finishFeed(R2_TEXT("EXIT_TIMEOUT"));
       }
       break;
     case FeedPhase::Idle:
@@ -317,7 +325,7 @@ void handleFeed(const char* id) {
   }
   if (appliedLot[0] == '\0' || feedRunning() || !returnEstimated || feedFault ||
       !mainPulseOutput() || exitBlocked || rawExitBlocked) {
-    replyError(id, "NOT_READY");
+    replyError(id, R2_TEXT("NOT_READY"));
     return;
   }
 
@@ -333,25 +341,22 @@ void handleFeed(const char* id) {
   phaseStartedAt = millis();
 }
 
-const char* checkClearFeedFault() {
-  if (feedRunning()) return "FEED_ACTIVE";
+R2Text checkClearFeedFault() {
+  if (feedRunning()) return R2_TEXT("FEED_ACTIVE");
   if (mainPulseOutput() || auxPulseOutput())
-    return "BELT_RUNNING";
-  if (digitalRead(ACT_IN1_PIN) == HIGH || digitalRead(ACT_IN2_PIN) == HIGH) return "PUSHER_OUTPUT_ON";
-  if (exitBlocked || rawExitBlocked || digitalRead(EXIT_IR_PIN) == LOW) return "EXIT_BLOCKED";
-  if (!returnEstimated) return "RETURN_UNCONFIRMED";
+    return R2_TEXT("BELT_RUNNING");
+  if (digitalRead(ACT_IN1_PIN) == HIGH || digitalRead(ACT_IN2_PIN) == HIGH) return R2_TEXT("PUSHER_OUTPUT_ON");
+  if (exitBlocked || rawExitBlocked || digitalRead(EXIT_IR_PIN) == LOW) return R2_TEXT("EXIT_BLOCKED");
+  if (!returnEstimated) return R2_TEXT("RETURN_UNCONFIRMED");
   return nullptr;
 }
 
-void replyClearFeedFault(const char* id, const char* error) {
-  if (error) {
-    replyError(id, error);
-    return;
-  }
-  StaticJsonDocument<JSON_OBJECT_SIZE(2)> reply;
-  reply["cmdId"] = id;
-  reply["status"] = "DONE";
-  writeReply(reply);
+void replyClearFeedFault(const char* id, R2Text error) {
+  if (error) { replyError(id, error); return; }
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), id);
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+  reply.end();
 }
 
 void handleClearFeedFault(const char* id) {
@@ -393,12 +398,13 @@ void handleBelt(const char* id, bool mainBelt, bool run) {
     else startAux();
   }
 
-  StaticJsonDocument<JSON_OBJECT_SIZE(4)> reply;
-  reply["cmdId"] = id;
-  reply["status"] = "DONE";
-  reply["belt"] = mainBelt ? "MAIN" : "AUX";
-  reply["pulseOutput"] = mainBelt ? mainPulseOutput() : auxPulseOutput();
-  writeReply(reply);
+  const bool output = mainBelt ? mainPulseOutput() : auxPulseOutput();
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), id);
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+  reply.text(CLAMP_TEXT("belt"), mainBelt ? CLAMP_TEXT("MAIN") : CLAMP_TEXT("AUX"));
+  reply.field(CLAMP_TEXT("pulseOutput"), output);
+  reply.end();
 }
 
 uint16_t speedToCompare(float speed) {
@@ -417,20 +423,6 @@ uint16_t speedToCompare(float speed) {
   return static_cast<uint16_t>(halfUs * 2.0f + 0.5f) - 1;
 }
 
-void addRecipe(JsonDocument& reply) {
-  if (appliedLot[0] != '\0') {
-    reply["lotNo"] = static_cast<const char*>(appliedLot);
-    reply["recipeId"] = appliedRecipeId;
-    reply["recipeVersion"] = appliedRecipeVersion;
-    reply["belt_speed_mm_s"] = appliedSpeed;
-  } else {
-    reply["lotNo"] = nullptr;
-    reply["recipeId"] = nullptr;
-    reply["recipeVersion"] = nullptr;
-    reply["belt_speed_mm_s"] = nullptr;
-  }
-}
-
 void handleRecipe(const R2UsbRequest& request) {
   replyAck(request.id);
   strcpy(appliedLot, request.lot);
@@ -438,53 +430,60 @@ void handleRecipe(const R2UsbRequest& request) {
   appliedRecipeVersion = request.recipeVersion;
   appliedSpeed = request.speed;
   OCR1A = speedToCompare(request.speed);
-  StaticJsonDocument<JSON_OBJECT_SIZE(8)> reply;
-  reply["cmdId"] = request.id;
-  reply["status"] = "DONE";
-  addRecipe(reply);
-  reply["mainPulseOutput"] = mainPulseOutput();
-  reply["auxPulseOutput"] = auxPulseOutput();
-  writeReply(reply);
+  const bool mainOutput = mainPulseOutput(), auxOutput = auxPulseOutput();
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), request.id);
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+  reply.field(CLAMP_TEXT("lotNo"), static_cast<const char*>(appliedLot));
+  reply.field(CLAMP_TEXT("recipeId"), appliedRecipeId);
+  reply.field(CLAMP_TEXT("recipeVersion"), appliedRecipeVersion);
+  reply.field(CLAMP_TEXT("belt_speed_mm_s"), static_cast<unsigned long>(appliedSpeed));
+  reply.field(CLAMP_TEXT("mainPulseOutput"), mainOutput);
+  reply.field(CLAMP_TEXT("auxPulseOutput"), auxOutput);
+  reply.end();
 }
 
 // Destroy the request pool before serializing any response, to leave stack
 // room for 64-byte IDs, replay records, and the AVR interrupt handlers.
 void parseRequest(R2UsbRequest& parsed) {
-  StaticJsonDocument<JSON_OBJECT_SIZE(8) + JSON_OBJECT_SIZE(2)> request;
-  if (deserializeJson(request, inputLine, inputLength, DeserializationOption::NestingLimit(3)) ||
+  // APPLY_RECIPE has six root members and one member inside params.
+  StaticJsonDocument<JSON_OBJECT_SIZE(7)> request;
+  // The deepest valid request is the root object plus APPLY_RECIPE.params.
+  // Reject a third object level before allocating another parser stack frame.
+  if (deserializeJson(request, inputLine, inputLength, DeserializationOption::NestingLimit(2)) ||
       !request.is<JsonObject>()) {
-    parsed.error = "INVALID_JSON"; return;
+    parsed.error = R2_TEXT("INVALID_JSON"); return;
   }
   const JsonString id = request["cmdId"].as<JsonString>();
   const JsonString command = request["cmd"].as<JsonString>();
-  if (!validText(id, MAX_ID_BYTES) || !validText(command, 16)) {
-    parsed.id = validText(id, MAX_ID_BYTES) ? id.c_str() : nullptr;
-    parsed.error = "INVALID_REQUEST"; return;
+  if (!validCommandId(id) || !validText(command, 16)) {
+    parsed.id = validCommandId(id) ? id.c_str() : nullptr;
+    parsed.error = R2_TEXT("INVALID_REQUEST"); return;
   }
   parsed.id = id.c_str();
   parsed.command = command.c_str();
   if (COMMAND_EQUALS(parsed.command, "STATE?")) {
     const JsonString target = request["targetCmdId"].as<JsonString>();
-    if (request.containsKey("targetCmdId") && !validText(target, MAX_ID_BYTES))
-      parsed.error = "INVALID_REQUEST";
+    if (request.containsKey("targetCmdId") && !validCommandId(target))
+      parsed.error = R2_TEXT("INVALID_REQUEST");
     else parsed.target = target.c_str();
     return;
   }
   if (COMMAND_EQUALS(parsed.command, "APPLY_RECIPE")) {
     if (mainPulseOutput() || auxPulseOutput() || feedRunning()) {
-      parsed.error = "BELT_RUNNING"; return;
+      parsed.error = R2_TEXT("BELT_RUNNING"); return;
     }
     const JsonString lot = request["lotNo"].as<JsonString>();
     const JsonVariantConst recipeId = request["recipeId"], version = request["recipeVersion"];
     const JsonVariantConst speed = request["params"]["belt_speed_mm_s"];
     if (!validText(lot, MAX_LOT_BYTES) || !recipeId.is<long>() || recipeId.as<long>() <= 0 ||
         !version.is<long>() || version.as<long>() <= 0 || !speed.is<float>()) {
-      parsed.error = "INVALID_RECIPE"; return;
+      parsed.error = R2_TEXT("INVALID_RECIPE"); return;
     }
     const float speedMmS = speed.as<float>();
     if (!(speedMmS >= MIN_SPEED_MM_S && speedMmS <= MAX_SPEED_MM_S) ||
         speedMmS != static_cast<byte>(speedMmS)) {
-      parsed.error = "SPEED_OUT_OF_RANGE"; return;
+      parsed.error = R2_TEXT("SPEED_OUT_OF_RANGE"); return;
     }
     parsed.lot = lot.c_str(); parsed.recipeId = recipeId.as<long>();
     parsed.recipeVersion = version.as<long>(); parsed.speed = static_cast<byte>(speedMmS);
@@ -496,8 +495,8 @@ void parseRequest(R2UsbRequest& parsed) {
       COMMAND_EQUALS(parsed.command, "CLEAR_FEED_FAULT") ||
       COMMAND_EQUALS(parsed.command, "AUX_CLAMP_OPEN") || COMMAND_EQUALS(parsed.command, "AUX_CLAMP_CLOSE") ||
       COMMAND_EQUALS(parsed.command, "AUX_CLAMP_STOP");
-  if (!supported) parsed.error = "UNSUPPORTED_COMMAND";
-  else if (request.size() != 2) parsed.error = "INVALID_REQUEST";
+  if (!supported) parsed.error = R2_TEXT("UNSUPPORTED_COMMAND");
+  else if (request.size() != 2) parsed.error = R2_TEXT("INVALID_REQUEST");
 }
 
 void replyState(const char* id, const char* target) {
@@ -505,8 +504,8 @@ void replyState(const char* id, const char* target) {
   const bool flags[] = {exitBlocked, mainPulseOutput(), auxPulseOutput(), auxLoadOccupied,
       ngExitBlocked, pusherOutput(), returnEstimated, feedRunning(), exitPassed};
   const unsigned long count = ngExitCount;
-  const char* fault = feedFault;
-  const char* feedFailure = feedError;
+  R2Text fault = feedFault;
+  R2Text feedFailure = feedError;
   const ClampState state = clampState;
   const byte active = clampActive, record = findClampRecord(target);
   const ClampResult result = record == NO_CLAMP_COMMAND ? ClampResult::Empty : clampRecords[record].result;
@@ -522,7 +521,8 @@ void replyState(const char* id, const char* target) {
   reply.field(CLAMP_TEXT("pusherOutput"), flags[5]);
   reply.text(CLAMP_TEXT("returnState"), flags[6] ? CLAMP_TEXT("ESTIMATED") : CLAMP_TEXT("UNKNOWN"));
   reply.field(CLAMP_TEXT("activeCmdId"), flags[7] ? static_cast<const char*>(feedId) : nullptr);
-  reply.field(CLAMP_TEXT("fault"), fault);
+  if (fault) reply.text(CLAMP_TEXT("fault"), fault);
+  else reply.field(CLAMP_TEXT("fault"), static_cast<const char*>(nullptr));
   const bool recipe = appliedLot[0] != '\0';
   reply.field(CLAMP_TEXT("lotNo"), recipe ? static_cast<const char*>(appliedLot) : nullptr);
   if (recipe) {
@@ -622,7 +622,7 @@ void loop() {
   const char value = Serial.read();
   if (value == '\n') {
     if (discardLine) {
-      replyError(nullptr, "LINE_TOO_LONG");
+      replyError(nullptr, R2_TEXT("LINE_TOO_LONG"));
     } else if (inputLength > 0) {
       inputLine[inputLength] = '\0';
       handleRequest();

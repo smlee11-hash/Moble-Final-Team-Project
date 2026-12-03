@@ -101,6 +101,13 @@ void beginServoTimer2() {
 
 #else
 // Logic-only host test adapter; it does not simulate physical servo position.
+#ifdef R2_CLAMP_HOST_TEST
+int hostServoLeft = -1, hostServoRight = -1;
+int hostFirstServoLeft = -1, hostFirstServoRight = -1;
+void writeServoAngles(int left, int right) { hostServoLeft = left; hostServoRight = right; }
+void beginServoTimer2() { hostFirstServoLeft = hostServoLeft; hostFirstServoRight = hostServoRight; }
+#else
 void writeServoAngles(int, int) {}
 void beginServoTimer2() {}
+#endif
 #endif
