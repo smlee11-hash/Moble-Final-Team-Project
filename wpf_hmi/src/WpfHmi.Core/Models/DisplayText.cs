@@ -190,7 +190,40 @@ public static class DisplayText
         Cmds.Manual => "수동 조작",
         Cmds.StartLot => "착수",
         Cmds.ConfirmRestartRecovery => "복구 확인",
+        Cmds.ConfirmAuxClampOpen => AuxClampLabel,
         _ => cmd,
+    };
+
+    // ---------- NG 고정부 열기 승인 (H-016-R7-1, R1 #114) ----------
+    public const string AuxClampLabel = "고정부 열기";
+    public const string AuxClampConfirmTitle = "고정부 열기 확인";
+    /// <summary>요청.md "확인창" 문구 그대로.</summary>
+    public const string AuxClampConfirmMessage =
+        "[예]를 누르면 고정부 막대가 움직입니다. 막대 주변에 손이나 공구가 없고 원판이 걸려 있지 않은지 확인했습니까?";
+    public const string AuxClampSentText = "고정부 열기 요청 보냄 · 접수 대기";
+    public const string AuxClampCheckingText = "고정부 열기 확인 중";
+    public const string AuxClampQueryingText = "고정부 열기 결과 조회 중";
+    public const string AuxClampDoneText = "고정부 열기 완료 · 알람 해제와 운전 가능 여부는 라인 상태로 확인 → 운전은 [운전]을 따로";
+    public const string AuxClampUnconfirmedText = "고정부 열기 결과 미확인";
+    /// <summary>확인창을 연 뒤 연결·알람이 한 번이라도 바뀜 → [예] 무효 (#116 점검 ②).</summary>
+    public const string AuxClampChangedText = "고정부 열기 · 보내지 않음: 확인창을 연 뒤 상태가 바뀌어 다시 확인해 주세요";
+    public static string AuxClampRejected(string? reason) => $"고정부 열기 거부: {(string.IsNullOrWhiteSpace(reason) ? "이유 없음" : reason.Trim())}";
+    /// <summary>결과 미확인 뒤 할 일 — 승인 명령은 다시 보내지 않음.</summary>
+    public static string AuxClampUnconfirmed(string? why)
+        => $"{AuxClampUnconfirmedText} · 고정부·알람을 현장에서 확인 (자동으로 다시 보내지 않음){(string.IsNullOrWhiteSpace(why) ? "" : $" — {why}")}";
+
+    /// <summary>
+    /// 알람 해제에 남은 조건(clearBlockReasons) 한 줄. #114 고정부 경로 코드만 현장 말로 바꾸고, 모르는 코드는 R1 문구 그대로.
+    /// </summary>
+    public static string ClearBlockText(string code, string reason) => code switch
+    {
+        AuxClampCodes.OpenRequired => "막대 주변(손·공구·걸린 원판)을 확인한 뒤 운전 화면 [복구 확인]에서 고정부 열기 승인",
+        AuxClampCodes.RecoveryPending => "고정부 여는 중 · 결과 확인 대기 (승인 잠금)",
+        "AUX_CLAMP_STATE_UNCONFIRMED" => "고정부 위치 응답 없음 · 공급 장치(UNO) USB 연결 확인",
+        "AUX_CLAMP_MOTION_UNCONFIRMED" => "이전 고정부 동작이 멈췄는지 확인",
+        "PEN_NOT_PARKED" => "플로터 펜이 올라가 대기 위치에 있는지 확인",
+        "CAM2_NOT_READY" => "CAM2 마킹 장치 준비 안 됨 · CAM2 프로그램 확인",
+        _ => reason,
     };
 
     public static string Of(AlarmLevel l) => l switch

@@ -174,7 +174,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// 비면 숨김 (필드 생략 = 기존 조치 안내만).
     /// </summary>
     public IReadOnlyList<string> RemainingReasons => (Alarm.ClearBlockReasons ?? [])
-        .Where(r => !(AckDone && r.Code == AlarmAckRequiredCode)).Select(r => r.Reason).ToList();
+        .Where(r => !(AckDone && r.Code == AlarmAckRequiredCode)).Select(r => DisplayText.ClearBlockText(r.Code, r.Reason)).ToList();
     public bool HasRemaining => RemainingReasons.Count > 0;
     public const string AlarmAckRequiredCode = "ALARM_ACK_REQUIRED";
 
