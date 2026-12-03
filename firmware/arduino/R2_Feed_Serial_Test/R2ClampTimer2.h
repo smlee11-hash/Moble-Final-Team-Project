@@ -104,4 +104,3 @@ void beginServoTimer2() {
 void writeServoAngles(int, int) {}
 void beginServoTimer2() {}
 #endif
-
