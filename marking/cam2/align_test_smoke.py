@@ -6,6 +6,7 @@ import numpy as np
 from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, CHECK_ROW, OUTER_ROWS, POINTS, Reference
+from aligned_mark import CIRCLE_DIAMETER_MM
 from r5.geometry import transform
 
 
@@ -206,7 +207,7 @@ def run(app, folder):
         assert 'D1 마킹 확인' in window.status.text(), window.status.text()
         new_motion = window.plotter.commands[len(motion_before):]
         centre_x, centre_y = prepared.targets[0]['work_mm']
-        x, y = centre_x + 1. - park[0], centre_y - park[1]
+        x, y = centre_x + CIRCLE_DIAMETER_MM / 2 - park[0], centre_y - park[1]
         assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F600.00', new_motion
         assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F600.00', new_motion
         assert new_motion.count('G53 G1 Z-0.400 F100') == 1

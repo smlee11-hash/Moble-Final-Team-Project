@@ -19,7 +19,7 @@ from test_station import Emulator
 
 MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
-    from aligned_mark import WaferMap, mark_defects, mark_wafer_map, move_z
+    from aligned_mark import CIRCLE_DIAMETER_MM, WaferMap, mark_defects, mark_wafer_map, move_z
     from engine import BenchPlotter
     from r1_link import EVENT, REPLY, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
@@ -239,7 +239,7 @@ class WaferMapContactTests(unittest.TestCase):
     @staticmethod
     def rings(points):
         angles = np.linspace(0., 2*np.pi, 25)
-        offsets = np.column_stack((np.cos(angles), np.sin(angles)))
+        offsets = np.column_stack((np.cos(angles), np.sin(angles))) * (CIRCLE_DIAMETER_MM / 2)
         return [np.asarray(point) + offsets for point in points]
 
     def assert_no_contact(self):
@@ -394,13 +394,13 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertEqual(len(traces), 24 * len(points))
         outer_moves = [cmd for cmd in self.plotter.commands if not cmd.startswith('G53 G1 X')]
         self.assertEqual(outer_moves, [
-            '$J=G91 G21 X6.250 Y17.250 F30.00',
+            '$J=G91 G21 X6.000 Y17.250 F30.00',
             'G53 G1 Z-0.400 F100',
             'G53 G1 Z0.000 F100',
             '$J=G91 G21 X0.000 Y-10.500 F30.00',
             'G53 G1 Z-0.400 F100',
             'G53 G1 Z0.000 F100',
-            '$J=G91 G21 X-6.250 Y-6.750 F30.00',
+            '$J=G91 G21 X-6.000 Y-6.750 F30.00',
         ])
         self.assertEqual(self.plotter.xy, self.setup.park)
         self.assertEqual(self.plotter.z, self.setup.up)

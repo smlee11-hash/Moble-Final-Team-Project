@@ -139,6 +139,8 @@ def run(app, folder, broker):
         ], motion
         segments = [cmd for cmd in motion if cmd.startswith('G53 G1 X')]
         assert len(segments) == 24 and all(cmd.endswith(' F120.00') for cmd in segments), motion
+        xy = [(float(words[2][1:]), float(words[3][1:])) for words in map(str.split, segments)]
+        assert all(abs(max(axis) - min(axis) - 1.5) < .002 for axis in zip(*xy)), xy
         assert window.plotter.z == 0 and tuple(window.plotter.xy) == tuple(window.park)
 
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)

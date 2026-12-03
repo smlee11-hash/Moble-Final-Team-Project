@@ -218,7 +218,11 @@ def verify_circles(before, before_pose, after, after_pose, targets):
         rim = np.rint(np.asarray(target['circle_sticker_mm'][1:]) * [20, -20] + 300).astype(int)
         centre = np.rint(np.asarray(target['sticker_mm']) * [20, -20] + 300).astype(int)
         covered = nearby[rim[:, 1], rim[:, 0]] != 0
-        filled = np.count_nonzero(diff[centre[1]-3:centre[1]+4, centre[0]-3:centre[0]+4]) >= 20
+        # A printed trace can hide the very centre of a filled dot in the image difference.
+        radius = max(1, round(.55 * np.linalg.norm(rim - centre, axis=1).min()))
+        inner = np.zeros(diff.shape, np.uint8)
+        cv2.circle(inner, tuple(centre), radius, 255, -1)
+        filled = cv2.countNonZero(cv2.bitwise_and(diff, inner)) >= max(8, math.ceil(.1 * math.pi * radius**2))
         complete = all(section.sum() >= 4 for section in np.array_split(covered, 4)) and not filled
         around = np.zeros(diff.shape, np.uint8)
         cv2.fillConvexPoly(around, (die_polygon(target['die']) * [20,-20] + 300).round().astype(np.int32), 255)

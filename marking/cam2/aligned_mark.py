@@ -13,7 +13,7 @@ from r5.workflow import stable_capture, stable_inspection
 
 
 WAFER_MAP_POSITION_TOLERANCE_MM = .15
-CIRCLE_DIAMETER_MM = 2.
+CIRCLE_DIAMETER_MM = 1.5
 CIRCLE_SEGMENTS = 24
 CIRCLE_FEED_MAX = 120.
 
