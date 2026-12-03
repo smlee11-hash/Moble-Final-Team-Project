@@ -83,20 +83,20 @@ def run(app, folder):
         assert window.mark_button.isEnabled()
         window.mark_button.click()
         wait_for(lambda: not window.busy)
-        assert '대기 위치 복귀 · CAM2 새 점 확인' in window.status.text(),window.status.text()
+        assert '대기 위치 복귀 · CAM2 원형 자국 확인' in window.status.text(),window.status.text()
         assert window.plotter.xy==park and window.plotter.z==0.
-        assert window.plotter.commands[-5:]==['G53 G1 Z0.000 F100',
-                                              '$J=G91 G21 X-5.250 Y5.250 F60.00',
-                                              'G53 G1 Z-0.400 F100','G53 G1 Z0.000 F100',
-                                              '$J=G91 G21 X-9.750 Y-5.250 F60.00']
+        assert window.port.isReadOnly() and window.port.text() == 'COM5'
+        assert sum(cmd.startswith('G53 G1 X') for cmd in window.plotter.commands) == 24
+        assert window.plotter.commands[-2] == 'G53 G1 Z0.000 F100'
         window.camera.camera.clear_ink()
         cleaned_at=time.monotonic()
         wait_for(lambda: window.camera.snapshot(False)[1]>cleaned_at+.15)
         window.auto_mark_button.click()
         wait_for(lambda: not window.busy)
-        assert window.status.text()=='D1 마킹 · 펜 올림 확인 · 대기 위치 복귀 · CAM2 새 점 확인',window.status.text()
+        assert window.status.text()=='D1 마킹 · 펜 올림 확인 · 대기 위치 복귀 · CAM2 원형 자국 확인',window.status.text()
         assert all(abs(a-b)<.001 for a,b in zip(park,window.plotter.xy)) and window.plotter.z==0.
-        assert window.plotter.commands[-3:-1]==['G53 G1 Z-0.400 F100','G53 G1 Z0.000 F100']
+        assert sum(cmd.startswith('G53 G1 X') for cmd in window.plotter.commands) == 48
+        assert window.plotter.commands[-2] == 'G53 G1 Z0.000 F100'
         window.write_csv(folder/'mapping.csv')
         assert len((folder/'mapping.csv').read_text(encoding='utf-8-sig').splitlines())==len(POINTS)+1
         window.grab().save(str(folder/'alignment.png'))
@@ -205,26 +205,27 @@ def run(app, folder):
         wait_for(lambda: not window.busy)
         assert 'D1 마킹 확인' in window.status.text(), window.status.text()
         new_motion = window.plotter.commands[len(motion_before):]
-        x, y = (value - current for value, current in zip(prepared.targets[0]['work_mm'], park))
+        centre_x, centre_y = prepared.targets[0]['work_mm']
+        x, y = centre_x + 1. - park[0], centre_y - park[1]
         assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F600.00', new_motion
         assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F600.00', new_motion
         assert new_motion.count('G53 G1 Z-0.400 F100') == 1
         assert window.plotter.xy == park and window.plotter.z == 0.
         assert not window.mark_map_button.isEnabled() and window.prepared_map is None
 
-        add_ink = window.camera.add_ink
+        add_circle = window.camera.add_circle
 
-        def add_offset_ink(xy):
-            add_ink([xy[0] + 3., xy[1]])
+        def add_offset_circle(path):
+            add_circle([[x + 3., y] for x, y in path])
 
-        for draw in (lambda _: None, add_offset_ink):
+        for draw in (lambda _: None, add_offset_circle):
             window.camera.camera.clear_ink()
             cleaned_at = time.monotonic()
             wait_for(lambda: window.camera.snapshot(False)[1] > cleaned_at + .15)
             window.compute_map_button.click()
             wait_for(lambda: not window.busy)
             assert window.mark_map_button.isEnabled(), window.status.text()
-            with patch.object(window.camera, 'add_ink', side_effect=draw):
+            with patch.object(window.camera, 'add_circle', side_effect=draw):
                 window.mark_map_button.click()
                 wait_for(lambda: not window.busy)
             assert window.status.text().startswith('NG · 마킹 검증 실패'), window.status.text()

@@ -118,7 +118,7 @@ class StandaloneMarker:
             if result.state == 'REVIEW_REQUIRED':
                 raise MotionError(f'판정 보류 · {result.reason}')
             if result.state == 'VERIFY_FAILED':
-                raise MotionError('마킹 후 새 점을 확인하지 못했습니다. 원판을 확인하세요.')
+                raise MotionError('새 원형 자국을 확인하지 못했습니다. 원판을 확인하세요.')
             if result.state == 'NO_DEFECT':
                 report('정상 원판 · 마킹 생략 · 원판을 제거하세요.')
             else:

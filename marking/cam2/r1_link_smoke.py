@@ -83,7 +83,7 @@ def run(app, folder, broker):
         unapplied = dict(lotNo=None, recipeId=None, recipeVersion=None)
         state = expect(send('STATE?', 'unapplied'), ready=False, penClear=False)
         assert all(state[key] is None for key in unapplied)
-        recipe = dict(lotNo='L-TEST32', recipeId=3, recipeVersion=1, params={'marking': 'DOT'})
+        recipe = dict(lotNo='L-TEST32', recipeId=3, recipeVersion=1, params={'marking': 'CIRCLE'})
         identity = {key: recipe[key] for key in unapplied}
         expect(send('APPLY_RECIPE', 'unarmed', **recipe), status='ERR', reason='PLOTTER_NOT_READY')
         window.feed.setValue(600)
@@ -91,7 +91,7 @@ def run(app, folder, broker):
         wait(window.r1.available, 'Ready before wafer arrival')
         expect(send('APPLY_RECIPE', 'recipe', **recipe), status='DONE', **identity)
         expect(send('STATE?', 'applied'), ready=True, penClear=True, **identity)
-        expect(send('APPLY_RECIPE', 'unsupported', **{**recipe, 'params': {'marking': 'CIRCLE'}}),
+        expect(send('APPLY_RECIPE', 'unsupported', **{**recipe, 'params': {'marking': 'DOT'}}),
                status='ERR', reason='UNSUPPORTED_MARKING')
         expect(send('APPLY_RECIPE', 'recipe', **{**recipe, 'recipeVersion': 2}),
                status='ERR', reason='CMD_ID_CONFLICT')
@@ -134,7 +134,11 @@ def run(app, folder, broker):
         motion = window.plotter.commands[:]
         xy_moves = [command for command in motion if command.startswith('$J=')]
         assert len(xy_moves) == 2 and all(command.endswith(' F600.00') for command in xy_moves), motion
-        assert motion[-3:-1] == ['G53 G1 Z-0.400 F100', 'G53 G1 Z0.000 F100'], motion
+        assert [cmd for cmd in motion if cmd.startswith('G53 G1 Z')] == [
+            'G53 G1 Z-0.400 F100', 'G53 G1 Z0.000 F100'
+        ], motion
+        segments = [cmd for cmd in motion if cmd.startswith('G53 G1 X')]
+        assert len(segments) == 24 and all(cmd.endswith(' F120.00') for cmd in segments), motion
         assert window.plotter.z == 0 and tuple(window.plotter.xy) == tuple(window.park)
 
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)

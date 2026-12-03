@@ -20,6 +20,7 @@ from r5.workflow import stable_capture
 
 
 COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
+MARKING_MODE = 'CIRCLE'
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
 
@@ -326,7 +327,8 @@ class R1Link:
                                and time.monotonic() - self.last_poll <= 2.5)
             self.publish(REPLY, {'cmdId': cmd_id, 'healthy': healthy, 'ready': idle_parked,
                                  **self.applied_recipe,
-                                 'acceptsMark': idle_parked and not (self.task and self.task[0] == 'check') and
+                                 'acceptsMark': idle_parked and self.applied_recipe['lotNo'] is not None and
+                                 not (self.task and self.task[0] == 'check') and
                                  bool(self.arrival and self.arrival.stop_pose is not None
                                                                     and time.monotonic() <= self.arrival.stop_until),
                                  'activeCmdId': self.task[1]['cmdId'] if active else None, 'penClear': idle_parked,
@@ -365,7 +367,7 @@ class R1Link:
                 any(type(identity[key]) is not int or not 0 < identity[key] <= 2_147_483_647
                     for key in ('recipeId', 'recipeVersion')) or not isinstance(params, dict)):
             reason = 'INVALID_RECIPE'
-        elif params.get('marking') != 'DOT':
+        elif params.get('marking') != MARKING_MODE:
             reason = 'UNSUPPORTED_MARKING'
         elif self.arrival is not None or (self.task and self.task[0] in ('check', 'mark')):
             reason = 'ZONE_BUSY'
@@ -374,7 +376,6 @@ class R1Link:
         else:
             reason = self.recipe_zone_error()
             if reason is None:
-                # DOT is the station's existing pen-down / pen-up marking mode.
                 self.applied_recipe = identity
                 return {'cmdId': cmd_id, 'status': 'DONE', **identity}
         return {'cmdId': cmd_id, 'status': 'ERR', 'reason': reason}
@@ -439,12 +440,14 @@ class R1Link:
             points = mark_points(body)
             if not valid_id(body.get('arrivalId')):
                 raise ValueError('arrivalId가 필요합니다.')
-            signature = json.dumps([body['arrivalId'], body.get('discNo'), points],
+            signature = json.dumps([body['arrivalId'], body.get('discNo'), points, MARKING_MODE],
                                    sort_keys=True, allow_nan=False)
             row = self.db.execute('SELECT request, result FROM jobs WHERE id = ?', (cmd_id,)).fetchone()
             if row:
                 self.replay(cmd_id, signature, row)
                 return
+            if self.applied_recipe['lotNo'] is None:
+                raise MotionError('CIRCLE 레시피 적용을 확인하세요.')
             if (not self.available() or not arrival or body['arrivalId'] != arrival.id
                     or arrival.stop_pose is None or time.monotonic() > arrival.stop_until):
                 raise MotionError('같은 원판의 도착과 CAM2 정지 확인이 필요합니다.')

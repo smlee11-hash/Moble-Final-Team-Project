@@ -2,17 +2,20 @@
 from dataclasses import dataclass
 import math
 import time
+import numpy as np
 
 from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
 from r5.geometry import DIES, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, PEN_Z_FEED_MM_MIN, MotionError
-from r5.vision import Detection, detect, pose_drift_mm, verify_marks
+from r5.vision import Detection, detect, pose_drift_mm, verify_circles
 from r5.workflow import stable_capture, stable_inspection
 
 
 WAFER_MAP_POSITION_TOLERANCE_MM = .15
-WAFER_MAP_MARK_TOLERANCE_MM = 1.
+CIRCLE_DIAMETER_MM = 2.
+CIRCLE_SEGMENTS = 24
+CIRCLE_FEED_MAX = 120.
 
 
 @dataclass
@@ -81,11 +84,31 @@ def above_point(plotter, target, up, feed, wco):
     return status
 
 
+def circle_targets(calibration, detection, targets):
+    work_to_image = np.linalg.inv(calibration.matrix)
+    image_to_sticker = np.linalg.inv(detection.pose)
+    angles = np.linspace(0., 2 * math.pi, CIRCLE_SEGMENTS + 1)
+    offsets = np.column_stack((np.cos(angles), np.sin(angles))) * (CIRCLE_DIAMETER_MM / 2)
+    for target in targets:
+        work_ring = np.asarray(target['work_mm']) + offsets
+        pixels = transform(work_to_image, work_ring)
+        try:
+            calibration.project(pixels)
+        except ValueError as error:
+            raise MotionError(f"{target['die']} 원 둘레가 보정 영역 밖입니다.") from error
+        sticker_ring = transform(image_to_sticker, pixels)
+        if np.max(np.abs(sticker_ring - DIES[target['die']])) > 4.25:
+            raise MotionError(f"{target['die']} 원 둘레가 다이 경계를 벗어납니다.")
+        target['circle_work_mm'] = work_ring.tolist()
+        target['circle_sticker_mm'] = sticker_ring.tolist()
+
+
 def mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed,
-               report=lambda _: None, *, interlock=None, check_target=None, within_die=False,
-               verification_calibration=None, verify_before_approach=False, return_between_targets=False):
+               report=lambda _: None, *, calibration, interlock=None, check_target=None,
+               verify_before_approach=False, return_between_targets=False):
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
+    circle_targets(calibration, detection, targets)
     with ready_session(plotter, origin) as (start, (_, wco)):
         bounds = plotter.servo_z_range()
         initial_z = work_xyz(start)
@@ -94,7 +117,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
             raise MotionError('현재 또는 기록한 Z가 서보 기계 이동 범위를 벗어났습니다.')
         route = []
         for target in targets:
-            route.append(target['work_mm'])
+            route.append(target['circle_work_mm'][0])
             if return_between_targets:
                 route.append(park)
         if not return_between_targets:
@@ -122,7 +145,8 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     if check_target:
                         check_target(target, approach.pose)
                 report(f"{target['die']} 위치로 이동")
-                above_point(plotter, target['work_mm'], up, feed, wco)
+                rim = target['circle_work_mm']
+                above_point(plotter, rim[0], up, feed, wco)
                 if verify_before_approach:
                     landing = detect(fresh_frame(camera, plotter, newer_than=time.monotonic()))
                     if landing is not None:
@@ -135,12 +159,18 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                                    newer_than=time.monotonic())
                 else:
                     fresh_frame(camera, plotter)
-                expected_position = (target['work_mm'], up) if verify_before_approach else None
-                move_z(plotter, down, wco, before_send=interlock, expected_position=expected_position)
-                plotter.pause(1.)
+                move_z(plotter, down, wco, before_send=interlock, expected_position=(rim[0], up))
+                for xy in rim[1:]:
+                    if interlock:
+                        interlock()
+                    status = plotter.trace_xy(xy, min(feed, CIRCLE_FEED_MAX), wco)
+                    check_status(status, wco)
+                    xyz = work_xyz(status)
+                    if xyz is None or math.dist(xyz[:2], xy) > .14 or abs(xyz[2]-down) > .03:
+                        raise MotionError('원형 이동 중 XY 또는 펜 높이를 확인하지 못했습니다.')
                 move_z(plotter, up, wco)
                 if plotter.simulated:
-                    camera.add_ink(target['sticker_mm'])
+                    camera.add_circle(target['circle_sticker_mm'])
             report('펜 올림 확인 · 대기 위치 복귀 중')
             if interlock:
                 interlock()
@@ -153,32 +183,29 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
         try:
             after, _, verified_pose = stable_capture(camera, timeout=2, reference=detection.pose,
                                                     stop=plotter.cancel, newer_than=time.monotonic())
-            checks = verify_marks(before, detection.pose, after, verified_pose.pose, targets,
-                                  tolerance=WAFER_MAP_MARK_TOLERANCE_MM, within_die=within_die)
-            if verification_calibration:
-                if camera.error or not verification_calibration.usable(camera.binding(), wco):
-                    raise MotionError('카메라 또는 보정이 바뀌어 마킹 위치를 확인할 수 없습니다.')
-                for target, check in zip(targets, checks):
-                    if check['verified']:
-                        observed = transform(verified_pose.pose, [check['observed_sticker_mm']])
-                        [work_xy] = verification_calibration.project(observed)
-                        check['error_mm'] = math.dist(work_xy, target['work_mm'])
-                        if check['error_mm'] > WAFER_MAP_MARK_TOLERANCE_MM:
-                            check.update(verified=False, reason='OFFSET_EXCEEDED')
+            if camera.error or not calibration.usable(camera.binding(), wco):
+                raise MotionError('카메라 또는 보정이 바뀌어 원형 마킹을 확인할 수 없습니다.')
+            checks = verify_circles(before, detection.pose, after, verified_pose.pose, targets)
         except (MotionError, ValueError) as error:
             return MarkResult(result, 'VERIFY_FAILED', dies, str(error))
         return MarkResult(result, 'VERIFIED' if all(check['verified'] for check in checks)
                           else 'VERIFY_FAILED', dies, checks=checks)
 
 
-def mark_point(camera, plotter, reference, die, xy, park, up, down, origin, feed, report):
+def mark_point(camera, plotter, calibration, reference, die, xy, park, up, down, origin, feed, report):
     if camera.binding() != reference.binding:
         raise MotionError('카메라 설정이 바뀌었습니다. 중심점을 다시 측정하세요.')
+    if not calibration.usable(camera.binding(), origin[1]):
+        raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     before, _, detection = stable_capture(camera, timeout=3, reference=reference.pose,
                                           stop=plotter.cancel, newer_than=time.monotonic())
     targets = targets_for(detection.pose, [die])
     targets[0]['work_mm'] = xy
-    return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report)
+    targets[0]['sticker_mm'] = transform(
+        np.linalg.inv(detection.pose) @ np.linalg.inv(calibration.matrix), [xy]
+    )[0].tolist()
+    return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
+                      calibration=calibration, verify_before_approach=True)
 
 
 def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, report, *,
@@ -206,7 +233,7 @@ def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, re
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     targets = work_targets(calibration, detection, points)
     return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
-                      interlock=interlock, within_die=interlock is not None,
+                      calibration=calibration, interlock=interlock,
                       verify_before_approach=verify_before_approach)
 
 
@@ -270,5 +297,5 @@ def mark_wafer_map(setup, plan, report):
 
     return mark_route(setup.camera, setup.plotter, before, current.detection, plan.targets,
                       setup.park, setup.up, setup.down, setup.origin, setup.feed, report,
-                      interlock=guard, check_target=check_target, verification_calibration=setup.calibration,
+                      interlock=guard, check_target=check_target, calibration=setup.calibration,
                       verify_before_approach=True, return_between_targets=True)

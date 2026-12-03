@@ -125,7 +125,7 @@ def pose_drift_mm(a,b):
     return float(np.max(np.linalg.norm(pixels_a-pixels_b,axis=1))/scale)
 
 
-def synthetic_frame(ink=(), angle=14, shift=(0,0), specimen=None, wafer_present=True):
+def synthetic_frame(ink=(), angle=14, shift=(0,0), specimen=None, wafer_present=True, circles=()):
     image=np.full((800,1000,3),(233,239,236),np.uint8)
     center=np.array([500+shift[0],400+shift[1]],float);scale=17.
     theta=math.radians(angle)
@@ -166,6 +166,9 @@ def synthetic_frame(ink=(), angle=14, shift=(0,0), specimen=None, wafer_present=
         if i==0:cv2.circle(image,p(f),6,(255,255,252),-1,cv2.LINE_AA)
     ink_color=(20,20,190) if specimen is not None else (15,20,18)
     for xy in ink:cv2.circle(image,p(xy),10,ink_color,-1,cv2.LINE_AA)
+    for path in circles:
+        contour = transform(pose, path).round().astype(np.int32)
+        cv2.polylines(image, [contour], True, (20,20,190), 4, cv2.LINE_AA)
     return image,pose
 
 
@@ -198,13 +201,36 @@ def rectify(frame,pose):
     return cv2.warpPerspective(frame,h,(600,600))
 
 
-def verify_marks(before,before_pose,after,after_pose,targets,tolerance=1.,*,within_die=False):
+def new_ink(before, before_pose, after, after_pose):
     a=rectify(before,before_pose);b=rectify(after,after_pose)
     ga=cv2.cvtColor(a,cv2.COLOR_BGR2GRAY);gb=cv2.cvtColor(b,cv2.COLOR_BGR2GRAY)
     hue_a=np.ptp(a,axis=2).astype(np.int16);hue_b=np.ptp(b,axis=2).astype(np.int16)
     darkened=ga.astype(np.int16)-gb.astype(np.int16)>32
     colored=(hue_b-hue_a>35)&(np.max(np.abs(a.astype(np.int16)-b.astype(np.int16)),axis=2)>45)
-    diff=(darkened|colored).astype(np.uint8)*255
+    return (darkened|colored).astype(np.uint8)*255
+
+
+def verify_circles(before, before_pose, after, after_pose, targets):
+    diff = new_ink(before, before_pose, after, after_pose)
+    nearby = cv2.dilate(diff, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    results = []
+    for target in targets:
+        rim = np.rint(np.asarray(target['circle_sticker_mm'][1:]) * [20, -20] + 300).astype(int)
+        centre = np.rint(np.asarray(target['sticker_mm']) * [20, -20] + 300).astype(int)
+        covered = nearby[rim[:, 1], rim[:, 0]] != 0
+        filled = np.count_nonzero(diff[centre[1]-3:centre[1]+4, centre[0]-3:centre[0]+4]) >= 20
+        complete = all(section.sum() >= 4 for section in np.array_split(covered, 4)) and not filled
+        around = np.zeros(diff.shape, np.uint8)
+        cv2.fillConvexPoly(around, (die_polygon(target['die']) * [20,-20] + 300).round().astype(np.int32), 255)
+        has_ink = cv2.countNonZero(cv2.bitwise_and(diff, around)) >= 12
+        result = 'OK' if complete else 'UNKNOWN' if has_ink else 'MISSING'
+        results.append({'die': target['die'], 'verified': complete, 'result': result,
+                        'reason': 'CIRCLE_VERIFIED' if complete else 'CIRCLE_INCOMPLETE' if has_ink else 'NO_NEW_INK'})
+    return results
+
+
+def verify_marks(before,before_pose,after,after_pose,targets,tolerance=1.,*,within_die=False):
+    diff = new_ink(before, before_pose, after, after_pose)
     if within_die:
         return verify_die_marks(diff, targets)
     # Ignore outside the requested dies; no arbitrary forced 'success'.

@@ -108,7 +108,7 @@ class Cam2AlignmentTests(unittest.TestCase):
         link.camera_frame = Mock(side_effect=lambda: (empty, time.monotonic()))
         initial = dict(lotNo='L-OLD', recipeId=1, recipeVersion=2)
         next_recipe = dict(lotNo='L-NEW', recipeId=3, recipeVersion=1)
-        previous = dict(cmd='APPLY_RECIPE', cmdId='old', params={'marking': 'DOT'}, **initial)
+        previous = dict(cmd='APPLY_RECIPE', cmdId='old', params={'marking': 'CIRCLE'}, **initial)
         current = dict(previous, cmdId='new', **next_recipe)
 
         link.handle(previous)
@@ -138,7 +138,7 @@ class Cam2AlignmentTests(unittest.TestCase):
         occupied, _ = synthetic_frame()
         link.camera_frame = Mock(side_effect=lambda: (empty, time.monotonic()))
         previous = dict(cmd='APPLY_RECIPE', cmdId='old', lotNo='L-OLD',
-                        recipeId=1, recipeVersion=2, params={'marking': 'DOT'})
+                        recipeId=1, recipeVersion=2, params={'marking': 'CIRCLE'})
         link.handle(previous)
         link.publish.assert_called_with(REPLY, dict(cmdId='old', status='DONE',
                                                     lotNo='L-OLD', recipeId=1, recipeVersion=2))
@@ -236,6 +236,12 @@ class WaferMapContactTests(unittest.TestCase):
         scan.start()
         self.addCleanup(scan.stop)
 
+    @staticmethod
+    def rings(points):
+        angles = np.linspace(0., 2*np.pi, 25)
+        offsets = np.column_stack((np.cos(angles), np.sin(angles)))
+        return [np.asarray(point) + offsets for point in points]
+
     def assert_no_contact(self):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
@@ -255,9 +261,9 @@ class WaferMapContactTests(unittest.TestCase):
         covered = self.frame.copy()
         covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
         self.assertIsNone(detect(covered))
-        verified_frame, _ = synthetic_frame(angle=0, ink=list(points.values()))
+        verified_frame, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
         marked = []
-        self.camera.add_ink.side_effect = marked.append
+        self.camera.add_circle.side_effect = marked.append
 
         def snapshot(*_):
             if self.plotter.xy != self.setup.park:
@@ -268,7 +274,11 @@ class WaferMapContactTests(unittest.TestCase):
         result = link.run_mark(self.setup, self.pose, points)
 
         self.assertEqual(result.state, 'VERIFIED')
-        self.assertEqual(marked, list(points.values()))
+        self.assertEqual(len(marked), len(points))
+        for path, xy in zip(marked, points.values()):
+            np.testing.assert_allclose(np.mean(path[:-1], axis=0), xy, atol=.001)
+        traces = [cmd for cmd in self.plotter.commands if cmd.startswith('G53 G1 X')]
+        self.assertEqual(len(traces), 24 * len(points))
         self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 3)
         self.assertEqual(self.plotter.xy, self.setup.park)
         self.assertEqual(self.plotter.z, self.setup.up)
@@ -328,9 +338,9 @@ class WaferMapContactTests(unittest.TestCase):
         covered = self.frame.copy()
         covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
         self.assertIsNone(detect(covered))
-        frames = [synthetic_frame(angle=0, ink=list(points.values())[:count])[0] for count in range(3)]
+        frames = [synthetic_frame(angle=0, circles=self.rings(list(points.values())[:count]))[0] for count in range(3)]
         marked = []
-        self.camera.add_ink.side_effect = marked.append
+        self.camera.add_circle.side_effect = marked.append
 
         def snapshot(*_):
             frame = frames[len(marked)] if self.plotter.xy == self.setup.park else covered
@@ -341,7 +351,11 @@ class WaferMapContactTests(unittest.TestCase):
             result = mark_wafer_map(self.setup, self.plan, lambda _: None)
 
         self.assertEqual(result.state, 'VERIFIED')
-        self.assertEqual(marked, list(points.values()))
+        self.assertEqual(len(marked), len(points))
+        for path, xy in zip(marked, points.values()):
+            np.testing.assert_allclose(np.mean(path[:-1], axis=0), xy, atol=.001)
+        traces = [cmd for cmd in self.plotter.commands if cmd.startswith('G53 G1 X')]
+        self.assertEqual(len(traces), 24 * len(points))
         self.assertEqual(capture.call_count, 3)
         self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 4)
         self.assertEqual(self.plotter.xy, self.setup.park)
@@ -354,9 +368,9 @@ class WaferMapContactTests(unittest.TestCase):
         covered = self.frame.copy()
         covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
         self.assertIsNone(detect(covered))
-        marked_frame, _ = synthetic_frame(angle=0, ink=list(points.values()))
+        marked_frame, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
         marked = []
-        self.camera.add_ink.side_effect = marked.append
+        self.camera.add_circle.side_effect = marked.append
 
         def snapshot(*_):
             if self.plotter.xy != self.setup.park:
@@ -373,15 +387,20 @@ class WaferMapContactTests(unittest.TestCase):
             )
 
         self.assertEqual(result.state, 'VERIFIED')
-        self.assertEqual(marked, list(points.values()))
-        self.assertEqual(self.plotter.commands, [
-            '$J=G91 G21 X5.250 Y17.250 F30.00',
+        self.assertEqual(len(marked), len(points))
+        for path, xy in zip(marked, points.values()):
+            np.testing.assert_allclose(np.mean(path[:-1], axis=0), xy, atol=.001)
+        traces = [cmd for cmd in self.plotter.commands if cmd.startswith('G53 G1 X')]
+        self.assertEqual(len(traces), 24 * len(points))
+        outer_moves = [cmd for cmd in self.plotter.commands if not cmd.startswith('G53 G1 X')]
+        self.assertEqual(outer_moves, [
+            '$J=G91 G21 X6.250 Y17.250 F30.00',
             'G53 G1 Z-0.400 F100',
             'G53 G1 Z0.000 F100',
             '$J=G91 G21 X0.000 Y-10.500 F30.00',
             'G53 G1 Z-0.400 F100',
             'G53 G1 Z0.000 F100',
-            '$J=G91 G21 X-5.250 Y-6.750 F30.00',
+            '$J=G91 G21 X-6.250 Y-6.750 F30.00',
         ])
         self.assertEqual(self.plotter.xy, self.setup.park)
         self.assertEqual(self.plotter.z, self.setup.up)
@@ -392,6 +411,21 @@ class WaferMapContactTests(unittest.TestCase):
         with self.assertRaisesRegex(MotionError, 'G54 마킹 좌표가 바뀌었습니다'):
             mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assertFalse(self.plotter.commands)
+
+    def test_circle_crossing_die_edge_is_rejected_before_motion(self):
+        target = self.plan.targets[0]
+        target['work_mm'] = [DIES['D1'][0] + 3.8, DIES['D1'][1]]
+        with self.assertRaisesRegex(MotionError, '원 둘레가 다이 경계'):
+            mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assertFalse(self.plotter.commands)
+
+    def test_dot_at_correct_center_does_not_verify_as_circle(self):
+        after, _ = synthetic_frame(angle=0, ink=[DIES['D1']])
+        with patch('aligned_mark.stable_capture', side_effect=[(self.frame, 1., self.detection),
+                                                              (after, 2., self.detection)]):
+            result = mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assertEqual(result.state, 'VERIFY_FAILED')
+        self.assertEqual(result.checks[0]['result'], 'UNKNOWN')
 
     def test_same_die_mark_4_62_mm_away_fails(self):
         x, y = DIES['D1']

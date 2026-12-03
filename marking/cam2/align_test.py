@@ -1,4 +1,4 @@
-"""Measure matched coordinates and test a dot at a recorded G54 point."""
+"""Measure matched coordinates and draw circles at G54 targets."""
 from __future__ import annotations
 
 import argparse
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from aligned_mark import mark_defects, mark_point, mark_wafer_map, scan_wafer_map
+from aligned_mark import CIRCLE_DIAMETER_MM, mark_defects, mark_point, mark_wafer_map, scan_wafer_map
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
 from engine import BenchCamera, BenchPlotter, G54Plotter, fresh_frame, manual_step, ready_session, work_xyz
@@ -155,8 +155,9 @@ class AlignmentWindow(QMainWindow):
         self.camera_button = QPushButton('CAM2 연결')
         self.camera_button.clicked.connect(self.toggle_camera)
         connection.addWidget(self.camera_button)
-        self.port = QLineEdit()
-        self.port.setPlaceholderText('포트 입력')
+        self.port = QLineEdit('COM5')
+        self.port.setReadOnly(True)
+        self.port.setToolTip('실제 플로터의 USB 포트는 COM5입니다.')
         self.port.setMaximumWidth(80)
         connection.addWidget(self.port)
         self.plotter_button = QPushButton('플로터 연결')
@@ -335,7 +336,7 @@ class AlignmentWindow(QMainWindow):
         self.mark_clear = QCheckBox('펜 높이·서보 동작·XY 경로와 원판 고정을 확인했습니다.')
         self.mark_clear.toggled.connect(self.refresh)
         layout.addWidget(self.mark_clear)
-        self.mark_button = QPushButton('선택한 좌표에 1점 마킹 · 복귀')
+        self.mark_button = QPushButton('선택한 좌표에 원형 마킹 · 복귀')
         self.mark_button.clicked.connect(lambda: self.start_mark())
         layout.addWidget(self.mark_button)
         self.auto_mark_button = QPushButton('CAM2 불량 자동 마킹 · 1장')
@@ -372,7 +373,7 @@ class AlignmentWindow(QMainWindow):
         self.standalone_clear = QCheckBox('벨트 정지·원판 고정·펜 경로를 확인했습니다.')
         self.standalone_clear.toggled.connect(self.refresh)
         layout.addWidget(self.standalone_clear)
-        layout.addWidget(QLabel('계산 좌표 마킹의 이동·복귀는 XY 좌표 탭의 속도를 사용합니다.'))
+        layout.addWidget(QLabel(f'원 지름 {CIRCLE_DIAMETER_MM:g} mm · 이동·복귀는 XY 좌표 탭의 속도를 사용합니다.'))
         self.mark_map_button = QPushButton('계산 좌표 마킹')
         self.mark_map_button.clicked.connect(self.mark_prepared_map)
         layout.addWidget(self.mark_map_button)
@@ -449,7 +450,7 @@ class AlignmentWindow(QMainWindow):
             if result.state == 'VERIFIED':
                 self.status.setText(f'{", ".join(result.dies)} 마킹 확인 · 펜 상승 및 대기 위치 복귀')
             else:
-                detail = result.reason or '새 점이 없거나 목표 위치를 벗어났습니다.'
+                detail = result.reason or '목표 위치에 새 원형 자국을 확인하지 못했습니다.'
                 self.status.setText(f'NG · 마킹 검증 실패 · 대기 위치 복귀 · {detail}')
 
         self.execute('원판의 판정과 좌표를 새 영상에서 확인 중',
@@ -492,7 +493,7 @@ class AlignmentWindow(QMainWindow):
         self.mqtt_state = QLabel('MQTT 연결 대기')
         self.mqtt_state.setWordWrap(True)
         layout.addWidget(self.mqtt_state)
-        self.r1_clear = QCheckBox('대기 위치에서 펜이 떠 있고, 이동 경로와 작업대가 비었습니다.')
+        self.r1_clear = QCheckBox('펜 대기, 이동 경로와 R1·R2 고정부 연동을 확인했습니다.')
         self.r1_clear.setStyleSheet('QCheckBox {spacing: 6px;}')
         layout.addWidget(self.r1_clear)
         self.r1_button = QPushButton('R1 자동 운전 켜기')
@@ -537,7 +538,7 @@ class AlignmentWindow(QMainWindow):
         else:
             try:
                 if not self.simulated and not self.r1_clear.isChecked():
-                    raise MotionError('실물 펜 높이와 이동 경로 확인란을 체크하세요.')
+                    raise MotionError('실물 펜 높이, 이동 경로와 R1·R2 고정부 연동을 확인하세요.')
                 self.r1.arm(self.mark_setup())
                 self.invalidate_wafer_map()
             except (MotionError, ValueError) as error:
@@ -664,7 +665,6 @@ class AlignmentWindow(QMainWindow):
         pending = self.pending_pair is not None
         self.mode.setEnabled(idle and self.camera is None and self.plotter is None and self.r1.client is None)
         self.camera_number.setEnabled(idle and self.camera is None and not self.simulated)
-        self.port.setEnabled(idle and self.plotter is None and not self.simulated)
         self.camera_button.setEnabled(idle)
         self.plotter_button.setEnabled(idle)
         self.camera_button.setText('CAM2 연결 해제' if self.camera else 'CAM2 연결')
@@ -693,8 +693,8 @@ class AlignmentWindow(QMainWindow):
         can_mark = (idle and ready and not pending and self.park is not None and len(self.heights) == 2
                     and self.camera is not None and self.reference is not None and
                     (self.simulated or self.mark_clear.isChecked()))
-        self.mark_button.setEnabled(can_mark and target is not None)
         complete_points = all(i in self.work for i in calibration_rows(self.reference, self.work))
+        self.mark_button.setEnabled(can_mark and target is not None and complete_points and CHECK_ROW in self.work)
         self.auto_mark_button.setEnabled(can_mark and complete_points and CHECK_ROW in self.work)
         standalone = self.standalone
         self.standalone_clear.setEnabled(idle and not self.simulated)
@@ -803,13 +803,10 @@ class AlignmentWindow(QMainWindow):
             self.standalone_clear.setChecked(False)
             self.execute('플로터 연결 해제 중', self.plotter.close, self.plotter_closed)
             return
-        simulated, port = self.simulated, self.port.text().strip().upper()
-        if not simulated and not port:
-            self.status.setText('장치 관리자에서 플로터의 COM 포트를 확인해 입력하세요.')
-            return
+        simulated = self.simulated
 
         def connect():
-            plotter = BenchPlotter() if simulated else G54Plotter(port, 115200)
+            plotter = BenchPlotter() if simulated else G54Plotter('COM5', 115200)
             try:
                 with ready_session(plotter) as (status, _):
                     return plotter, status
@@ -902,7 +899,7 @@ class AlignmentWindow(QMainWindow):
         if not self.simulated and QMessageBox.question(
                 self, '실제 마킹',
                 (f'{name}\n' if automatic else
-                 f'{name}의 G54 X {xy[0]:.3f} / Y {xy[1]:.3f}에 점을 찍습니다.\n') +
+                 f'{name}의 G54 X {xy[0]:.3f} / Y {xy[1]:.3f}를 중심으로 원을 그립니다.\n') +
                 f'펜을 올린 뒤 대기 X {park[0]:.3f} / Y {park[1]:.3f}로 돌아갑니다.\n'
                 '원판이 고정됐고 마킹과 복귀 경로가 비었나요?'
         ) != QMessageBox.StandardButton.Yes:
@@ -911,7 +908,7 @@ class AlignmentWindow(QMainWindow):
         speed, origin, height_origin = self.feed.value(), self.origin, self.height_origin
         park_origin = self.park_origin
         try:
-            calibration = self.build_calibration() if automatic else None
+            calibration = self.build_calibration()
         except (MotionError, ValueError) as error:
             self.status.setText(str(error))
             return
@@ -923,8 +920,9 @@ class AlignmentWindow(QMainWindow):
                    for item in (height_origin,park_origin)):
                 raise MotionError('작업점, Z 높이, 대기점의 좌표 기준이 달라졌습니다. 다시 기록하세요.')
             if automatic:
-                return mark_defects(camera,plotter,calibration,park,up,down,origin,speed,self.progress.emit)
-            return mark_point(camera,plotter,reference,name,xy,park,up,down,origin,speed,self.progress.emit)
+                return mark_defects(camera,plotter,calibration,park,up,down,origin,speed,self.progress.emit,
+                                    verify_before_approach=True)
+            return mark_point(camera,plotter,calibration,reference,name,xy,park,up,down,origin,speed,self.progress.emit)
 
         def done(result):
             self.set_position(result.status)
@@ -934,10 +932,10 @@ class AlignmentWindow(QMainWindow):
                 self.status.setText(f'불량 판정 보류 · {result.reason}')
             else:
                 dies = ', '.join(result.dies)
-                verified = 'CAM2 새 점 확인' if result.state == 'VERIFIED' else '실제 점 위치 확인 필요'
+                verified = 'CAM2 원형 자국 확인' if result.state == 'VERIFIED' else '실제 원형 자국 확인 필요'
                 self.status.setText(f'{dies} 마킹 · 펜 올림 확인 · 대기 위치 복귀 · {verified}')
 
-        self.execute(f'{name} 1점 마킹 중',apply,done)
+        self.execute(f'{name} 원형 마킹 중',apply,done)
 
     def capture_centres(self):
         if self.work and QMessageBox.question(
