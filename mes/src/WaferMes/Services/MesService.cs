@@ -34,6 +34,7 @@ public sealed partial class MesService
     private Rec _rec;                                        // 방금 Record 결과 (새것 / 같은 내용 재전송 / 충돌)
     private JsonObject? _curP;                               // 지금 처리 중인 메시지 (원판 로트 귀속 확인용)
     private string? _lotNoReply, _lotStatus;                 // EVENT_SAVED에 붙일 로트 번호·귀속 결과 (ASSIGNED / UNASSIGNED)
+    private Lot? _cycleLot;                                  // 이 메시지의 cycleId가 가리키는 기존 처리 건의 원래 로트 (없으면 null = 새 처리 건 규칙)
     private bool _mqttWasConnected;                          // MES 자신이 브로커에서 끊긴 순간을 잡음 (R6-13)
     private bool _reconcile = true;                          // 다음 Tick에 반출된 팔레트의 원판 상태를 맞춤 (시작·재연결 때)
     private readonly List<(string Topic, object Body)> _after = [];   // 커밋이 끝난 뒤 보낼 응답·명령
@@ -167,6 +168,7 @@ public sealed partial class MesService
             _curEventId = null;
             _rec = Rec.New;
             _lotNoReply = _lotStatus = null;
+            _cycleLot = null;
             Normalize(p);
             if (topic is Topics.LineReq or Topics.LineMesCmd) { LastSeen["line"] = Now; OnRequest(ReqOf(p), now); return 0; }
             if (topic == Topics.LineMesLotActivate) { LastSeen["line"] = Now; ActivateLot(ReqOf(p), now, legacy: false); return 0; }
@@ -184,7 +186,7 @@ public sealed partial class MesService
                 Console.Error.WriteLine($"[MES] 이벤트 {eventId} 저장 실패: {ex.GetBaseException().Message}");
                 return 0;
             }
-            finally { _curP = null; }
+            finally { _curP = null; _cycleLot = null; }
             if (eventId != null)
             {
                 if (_rec == Rec.Conflict) Reply("EVENT_CONFLICT", ("eventId", eventId), ("reason", "같은 이벤트 ID에 다른 내용 — 처음 저장한 내용을 유지"));
@@ -206,6 +208,7 @@ public sealed partial class MesService
     {
         {
             using var t = Db.BeginWrite();
+            _cycleLot = CycleLotOf(t, p);   // 이미 있는 처리 건이면 원래 로트를 한 번만 정함 → 저장·처리·집계·응답이 같이 씀 (재점검 ②)
             var evEquip = parts is ["line", var eq0, "event"] ? eq0 : topic is Topics.LineEventAny or Topics.LineMesEvent ? EquipOf(p) : null;
             if (evEquip is { } equip)
             {
@@ -316,6 +319,7 @@ public sealed partial class MesService
         else key = Sha1($"{topic}|{name}|{Guid.NewGuid()}");
         // 처리 건을 지정한 제거·유실 보고는 지금 로트로 짐작하지 않음 → 원판의 원래 로트가 정해지면 그때 붙임 (H-014-R6-1)
         var lotId = LotNoOf(p) is { } ln ? EventLotOf(t, equip, ln, p)
+            : _cycleLot != null ? _cycleLot.Id
             : name is "DISC_REMOVED" or "DISC_LOST" && CycleOf(p) != null ? null : CurrentLot(t, false)?.Id;
         _curEventId = t.Insert("""
             INSERT INTO events(ts,topic,equip,name,disc_no,lot_id,payload,msg_key)
@@ -326,20 +330,25 @@ public sealed partial class MesService
 
     public const string LotMismatch = "LOT_MISMATCH";
 
-    /// <summary>lotNo가 있는 이벤트의 로트 (재점검 ②): cycleId로 찾은 기존 처리 건에 원래 로트가 있고 lotNo의 로트와 다르면
-    /// 이벤트는 처리 건의 원래 로트로 기록하고, 불일치는 경고 알람(LOT_MISMATCH, 바로 해제 · 기록용)과 로그로 남김. 원판 행의 lot_id는 그대로.
-    /// 처리 건이 없거나 로트를 모르는 처리 건이면 지금처럼 lotNo의 로트</summary>
+    /// <summary>cycleId로 찾은 기존 처리 건의 원래 로트 (재점검 ②). 처리 건이 없거나(새 처리 건) 로트를 모르는 처리 건이면 null → 지금 규칙(lotNo·진행 중 로트)</summary>
+    private static Lot? CycleLotOf(Tx t, JsonObject p)
+    {
+        if (CycleOf(p) is not { } cyc) return null;
+        var lotId = t.Scalar<long?>("SELECT lot_id FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc });
+        return lotId == null ? null : t.One<Lot>("SELECT * FROM lots WHERE id=@lotId", new { lotId });
+    }
+
+    /// <summary>lotNo가 있는 이벤트를 저장할 로트 (재점검 ②): 기존 처리 건이면 그 원래 로트. lotNo의 로트와 다르면
+    /// 불일치는 경고 알람(LOT_MISMATCH, 바로 해제 · 기록용)과 로그로만 남기고 처리 기준으로 쓰지 않음. 원판 행의 lot_id는 그대로.
+    /// 새 처리 건이면 지금처럼 lotNo의 로트</summary>
     private long? EventLotOf(Tx t, string? equip, string lotNo, JsonObject p)
     {
         var lotId = t.Scalar<long?>("SELECT id FROM lots WHERE lot_no=@lotNo", new { lotNo });
-        if (CycleOf(p) is not { } cyc) return lotId;
-        var d = t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc });
-        if (d?.LotId is not { } orig || orig == lotId) return lotId;
-        var origNo = t.Scalar<string?>("SELECT lot_no FROM lots WHERE id=@orig", new { orig });
-        var msg = $"이벤트 {EventIdOf(p) ?? "-"}: lotNo {lotNo} ≠ 처리 건 {cyc}의 원래 로트 {origNo} → 원래 로트로 기록";
-        RaiseAlarm(t, LotMismatch, "WARN", "MES", equip, p.Int("disc") ?? d.DiscNo, msg, autoClear: true);
+        if (_cycleLot is not { } orig || orig.Id == lotId) return lotId;
+        var msg = $"이벤트 {EventIdOf(p) ?? "-"}: lotNo {lotNo} ≠ 처리 건 {CycleOf(p)}의 원래 로트 {orig.LotNo} → 원래 로트로 처리";
+        RaiseAlarm(t, LotMismatch, "WARN", "MES", equip, p.Int("disc"), msg, autoClear: true);
         Console.Error.WriteLine($"[MES] {msg}");
-        return orig;
+        return orig.Id;
     }
 
     /// <summary>재전송 때 달라져도 되는 칸(보낸 시각·재시도 횟수)은 빼고 비교</summary>
@@ -369,6 +378,11 @@ public sealed partial class MesService
     /// 모르는 로트 번호면 null + '귀속 확인 필요'(UNASSIGNED).</summary>
     private Lot? ResolveLot(Tx t, JsonObject p, bool create)
     {
+        if (_cycleLot is { } orig)
+        {   // 이미 있는 처리 건: 수신 lotNo가 달라도 원래 로트로 처리·응답 (불일치는 EventLotOf에서 경고만) — 재점검 ②
+            if (LotNoOf(p) != null) { _lotNoReply = orig.LotNo; _lotStatus ??= "ASSIGNED"; }
+            return orig;
+        }
         if (LotNoOf(p) is not { } ln) return CurrentLot(t, create);
         _lotNoReply = ln;
         var lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln });
@@ -380,6 +394,12 @@ public sealed partial class MesService
     /// <summary>이미 있는 원판에 다른 로트 번호가 오면 '귀속 확인 필요'로 표시 (처음 로트는 그대로)</summary>
     private void CheckLot(Tx t, Disc d, string lotNo)
     {
+        if (_cycleLot is { } orig && d.LotId == orig.Id)
+        {   // 원래 로트가 정해진 처리 건: 수신 lotNo로 '귀속 확인 필요'를 만들지 않음 → 원래 로트 검사 수 유지 (재점검 ②)
+            _lotNoReply = orig.LotNo;
+            _lotStatus = d.LotCheck == null ? _lotStatus ?? "ASSIGNED" : "UNASSIGNED";
+            return;
+        }
         _lotNoReply = lotNo;
         var lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotNo", new { lotNo });
         string? bad = lot is not { Status: "RUN" or "DONE" } ? "UNKNOWN_LOT" : d.LotId != lot.Id ? "LOT_MISMATCH" : null;
@@ -516,7 +536,15 @@ public sealed partial class MesService
             case "EXIT_IR":
                 if ((p.Int("value") ?? 1) == 1 && lot != null)
                 {
-                    t.Exec("UPDATE lots SET fed_count=fed_count+1 WHERE id=@Id", lot);
+                    if (_cycleLot != null && t.Scalar<long>("""
+                            SELECT COUNT(*) FROM events WHERE name='EXIT_IR' AND id<>@e AND CASE WHEN json_valid(payload)
+                              THEN COALESCE(json_extract(payload,'$.cycleId'), json_extract(payload,'$.cycle_id')) END = @cyc
+                            """, new { e = _curEventId, cyc = CycleOf(p) }) > 0)
+                    {   // 이미 투입을 센 기존 처리 건의 늦은 투입 보고 → 어느 로트의 투입 수도 올리지 않음 (재점검 ②)
+                        text = "투입 (출구 IR) — 이미 투입 기록된 처리 건, 투입 수 유지";
+                        break;
+                    }
+                    t.Exec("UPDATE lots SET fed_count=fed_count+1 WHERE id=@Id", lot);   // 기존 처리 건이면 원래 로트(_cycleLot)
                     text = "투입 (출구 IR)";
                     Dirty("kpi");
                 }
