@@ -62,11 +62,55 @@ public class DiscTrackedTests
     }
 
     [Fact]
-    public async Task 걸린_알람의_cycleId와_같으면_line_discs에_없어도_추적_중이다()
+    public async Task 현재_목록이_확인되면_남은_알람만으로_다시_열지_않는다()
     {
-        var (rig, w) = await Open(New15());
-        Line(rig, Lot1201, "[]");                                          // R1이 원판 목록에서 뺐지만
-        rig.Json("line/alarm", Field1201.R4Unhealthy15);                    // #15 알람은 걸려 있음
+        // #106 Codex 점검: 12-01 18:14:08 #02 원판 뺌 DONE 뒤 R1은 line/discs:[]를 보내고 알람(ACK 필요)은 남겨 둠.
+        // 새로 켠 WPF가 갱신 전 MES 행(in_line)을 받으면 예전엔 알람 일치로 [원판 뺌]이 켜졌음
+        var (rig, w) = await Open(ListMes.Disc(2, onLine: true, cycleId: Field1201.Cycle02, lot: Lot1201));
+        Line(rig, Lot1201, "[]");
+        rig.Json("line/alarm", Field1201.R4PickFailed02);
+        w.Selected = w.Rows.Single();
+        Assert.False(w.DiscRemovedCommand.CanExecute(null));
+        Assert.Equal(WaferViewModel.BlockedPrefix + DiscRemovals.NotTrackedText, w.RemoveBlockedText);
+    }
+
+    [Fact]
+    public async Task 지난_로트의_번호만_같은_행은_알람이_있어도_열지_않는다()
+    {
+        var (rig, w) = await Open(ListMes.Disc(2, onLine: true, lot: Lot1130));   // cycleId 없는 지난 로트 #02
+        Line(rig, Lot1201, """[{"disc": 2, "location": "STATION", "pos": 0, "result": "OK"}]""");
+        rig.Json("line/alarm", Field1201.R4PickFailed02);                   // 지금 로트 #02 알람
+        w.Selected = w.Rows.Single();
+        Assert.False(w.DiscRemovedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task 재접속_뒤_line_discs가_line_state보다_먼저_와도_이전_로트로_잠그지_않는다()
+    {
+        // #106 Codex 점검 재현 순서: 이전 로트 상태 → 끊김 → 재접속 → 새 #02 line/discs → R1 connected:true → (나중에) 새 line/state
+        var (rig, w) = await Open(ListMes.Disc(2, onLine: true, cycleId: Field1201.Cycle02, lot: Lot1201));
+        Line(rig, Lot1130, "[]");                                          // 이전 로트
+        rig.Source.SetConnection(ConnectionState.Disconnected);
+        rig.Source.SetConnection(ConnectionState.Connected);
+        rig.Json("line/discs", """[{"disc": 2, "location": "STATION", "pos": 0, "result": "OK"}]""");
+        rig.Source.R1Link(true);
+        w.Selected = w.Rows.Single();
+        Assert.True(w.DiscRemovedCommand.CanExecute(null));                // 현재 로트를 다시 받기 전 = 모름 → 막지 않음 (R1이 판정)
+        Assert.Null(DiscRemovals.TrackedByR1Of(rig.Store, 2, Lot1201, Field1201.Cycle02));
+
+        rig.Source.Push(new StateMessage(new LineStateInfo(RunState.Alarm, ControlMode.Auto, "TRIAL25", 1, Lot1201, 60)));
+        Assert.True(DiscRemovals.TrackedByR1Of(rig.Store, 2, Lot1201, Field1201.Cycle02));
+        Assert.True(w.DiscRemovedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task 재접속_뒤_line_state만_오고_line_discs를_아직_못_받았으면_막지_않는다()
+    {
+        var (rig, w) = await Open(Old5());
+        Line(rig, Lot1201, "[]");
+        rig.Source.SetConnection(ConnectionState.Disconnected);
+        rig.Source.SetConnection(ConnectionState.Connected);
+        rig.Source.Push(new StateMessage(new LineStateInfo(RunState.Alarm, ControlMode.Auto, "TRIAL25", 1, Lot1201, 60)));
         w.Selected = w.Rows.Single();
         Assert.True(w.DiscRemovedCommand.CanExecute(null));
     }

@@ -23,7 +23,8 @@ public sealed class DiscRemovals
         store.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)
-                or nameof(LineStore.Discs) or nameof(LineStore.DiscsReceived) or nameof(LineStore.State)) Changed?.Invoke();
+                or nameof(LineStore.Discs) or nameof(LineStore.DiscsReceived) or nameof(LineStore.State)
+                or nameof(LineStore.R1ExtrasReceived)) Changed?.Invoke();
         };
         store.AlarmsChanged += () => Changed?.Invoke();
         foreach (var key in GateEquip.Select(g => g.Key))
@@ -107,20 +108,21 @@ public sealed class DiscRemovals
     // ===================== W21: 지금 R1이 추적 중인 원판인가 =====================
 
     /// <summary>
-    /// W21 (#87 점검): 맵 탭 "전체 로트" 보기에서 지난 로트의 미완료 원판(MES in_line)에도 [원판 뺌]이 켜졌음.
-    /// R1이 지금 추적 중인 원판만: ① 걸린 알람의 cycleId(또는 cycleId가 없을 때 원판 번호)와 같음, 또는
-    /// ② R1 line/discs에 그 번호가 있고 로트가 지금 라인 로트(line/state.lot)와 같음(로트를 모르면 번호만).
-    /// 값을 모르면(연결 끊김·R1 끊김·line/discs·line/state 못 받음) null = 막지 않음 (W23과 같은 원칙, R1이 최종 판정).
+    /// W21 (#87 점검): 맵 탭 "전체 로트" 보기에서 지난 로트의 미완료 원판(MES in_line)에도 [원판 뺌]이 켜졌음 → R1이 지금 추적 중인 원판만.
+    /// 추적 중 = 이번 연결에서 받은 R1 line/discs에 그 번호가 있고, 로트가 이번 연결에서 받은 line/state.lot과 같음(어느 한쪽 로트를 모르면 번호만).
+    /// #106 Codex 점검 반영:
+    ///  - 이번 연결의 line/state·line/discs를 둘 다 받기 전(재접속 직후 순서가 바뀌어 하나만 온 경우 포함)에는 null = 막지 않음 (R1이 판정).
+    ///    끊기면 LineStore가 두 "받음"을 지우므로 이전 로트와 새 목록을 섞어 대조하지 않는다.
+    ///  - 목록이 확인된 뒤에는 목록에 없는 원판을 남은 알람(ACK 대기)·갱신 전 MES 행만으로 다시 열지 않는다
+    ///    (12-01 #02: 원판 뺌 DONE 뒤 line/discs:[] + 알람 남음).
+    /// MQTT·R1 끊김이면 null.
     /// </summary>
     public bool? TrackedByR1(int disc, string? lot, string? cycleId) => TrackedByR1Of(_store, disc, lot, cycleId);
 
     public static bool? TrackedByR1Of(LineStore? store, int disc, string? lot, string? cycleId)
     {
         if (store is null || store.Connection != ConnectionState.Connected || store.LineControllerOnline == false) return null;
-        var cy = string.IsNullOrWhiteSpace(cycleId) ? null : cycleId.Trim();
-        if (store.ActiveAlarms.Any(a => cy is not null && a.CycleId == cy || (a.Disc == disc && (cy is null || string.IsNullOrWhiteSpace(a.CycleId)))))
-            return true;
-        if (!store.DiscsReceived || store.State is null) return null;
+        if (!store.DiscsReceived || !store.R1ExtrasReceived || store.State is null) return null;   // 이번 연결의 현재 로트·목록 둘 다 필요
         var lineLot = LineStateInfo.LotOrNull(store.State.Lot);
         var myLot = LineStateInfo.LotOrNull(lot) is { } l && l != "-" ? l : null;
         var lotMatches = lineLot is null || myLot is null || lineLot == myLot;
