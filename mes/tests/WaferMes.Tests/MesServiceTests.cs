@@ -1235,6 +1235,91 @@ public sealed class MesServiceTests : IDisposable
         Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='DISC_REMOVED'"));
     }
 
+    // ═════════════ H-014-R6-1 재점검 (PR #111 코멘트 ①②, 2026-12-03) ═════════════
+    [Fact]
+    public async Task H014_recheck_bin_disc_ignores_late_slot_verified()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "e2", cycleId = "c-2", lotNo = lotA, discNo = 6 });
+        DateTime? binnedAt;
+        using (var t = T()) binnedAt = DiscOfCycle(t, "c-2").FinishedAt;
+        Assert.Equal(1, _mes.BinCount);
+
+        Adv(10);   // 수거 완료 뒤 늦게 온 적재 확인
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e3", cycleId = "c-2", lotNo = lotA, discNo = 6, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "e4", cycleId = "c-2", lotNo = lotA, discNo = 6 });   // 같은 종류(수거) 재수신은 기존대로 한 번만
+        Assert.False(SavedFor("e3").Bool("duplicate"));
+        Assert.Equal(1, _mes.BinCount);
+        using var t2 = T();
+        var d = DiscOfCycle(t2, "c-2");
+        Assert.Equal(("IN_BIN", binnedAt, (string?)null, (int?)null), (d.State, d.FinishedAt, d.PalletCode, d.SlotNo));
+        Assert.Equal(0, t2.Scalar<long>("SELECT COUNT(*) FROM pallet_slots"));
+        Assert.Equal(MesService.ReceivedOnly, t2.Scalar<string>("SELECT note FROM events WHERE name='SLOT_VERIFIED'"));
+        Assert.Equal(d.Id, t2.Scalar<long>("SELECT disc_id FROM events WHERE name='SLOT_VERIFIED'"));
+    }
+
+    [Fact]
+    public async Task H014_recheck_pallet_disc_ignores_late_discharge_and_transport()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-1", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e2", cycleId = "c-1", lotNo = lotA, discNo = 5, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        DateTime? placedAt;
+        using (var t = T()) placedAt = DiscOfCycle(t, "c-1").FinishedAt;
+
+        Adv(10);   // 적재 완료 뒤 늦게 온 수거·보조 벨트 비움·이송 보고
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "e3", cycleId = "c-1", lotNo = lotA, discNo = 5 });
+        await V2(new { @event = "AUX_EMPTY", eventId = "e4", cycleId = "c-1", lotNo = lotA, discNo = 5 });
+        await V2(new { @event = "PICK_NG", eventId = "e5", cycleId = "c-1", lotNo = lotA, discNo = 5 });
+        await V2(new { @event = "RELEASED", eventId = "e6", cycleId = "c-1", lotNo = lotA, discNo = 5 });
+        Assert.Equal(0, _mes.BinCount);
+        using (var t2 = T())
+        {
+            var d = DiscOfCycle(t2, "c-1");
+            Assert.Equal(("IN_PALLET", "P1", (int?)1, placedAt), (d.State, d.PalletCode, d.SlotNo, d.FinishedAt));
+            Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM pallet_slots WHERE disc_id=@Id AND emptied_at IS NULL", d));
+            var notes = t2.Q<string?>("SELECT note FROM events WHERE name IN ('AUX_DISCHARGED','AUX_EMPTY','PICK_NG','RELEASED') ORDER BY id");
+            Assert.Equal(4, notes.Count);
+            Assert.All(notes, n => Assert.Equal(MesService.ReceivedOnly, n));
+        }
+
+        // 같은 종류(같은 칸 적재 확인) 재수신은 기존 동작 그대로
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e7", cycleId = "c-1", lotNo = lotA, discNo = 5, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        using var t3 = T();
+        var d2 = DiscOfCycle(t3, "c-1");
+        Assert.Equal(("IN_PALLET", "P1", (int?)1), (d2.State, d2.PalletCode, d2.SlotNo));
+        Assert.Equal(1, t3.Scalar<long>("SELECT COUNT(*) FROM pallet_slots WHERE disc_id=@Id AND emptied_at IS NULL", d2));
+        Assert.Null(t3.Scalar<string?>("SELECT note FROM events WHERE name='SLOT_VERIFIED' AND json_extract(payload,'$.eventId')='e7'"));
+        Assert.Equal(0, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task H014_recheck_event_keeps_disc_original_lot_on_lot_mismatch()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-1", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        await V2(new { @event = "INSPECTED", eventId = "e2", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "OK", dies = OkDies() });
+        var lotB = await ReserveAndActivate("w-2", "r1-2");   // 현재 로트 L-002
+
+        // L-001 처리 건에 현재 로트 L-002 번호가 잘못 붙어 옴
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e3", cycleId = "c-1", lotNo = lotB, discNo = 5, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        await V2(new { @event = "DISC_REMOVED", eventId = "r1", cycleId = "c-1", lotNo = lotB, discNo = 5 });
+        await V2(new { @event = "DISC_REMOVED", eventId = "r2", cycleId = "c-2", lotNo = lotB, discNo = 6 });
+        await V2(new { @event = "INSPECTED", eventId = "e9", cycleId = "c-9", lotNo = lotB, recipeVersion = 1, discNo = 7, result = "OK", dies = OkDies() });   // 새 처리 건은 lotNo 로트
+
+        using var t = T();
+        long a = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotA", new { lotA })!.Id, b = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotB", new { lotB })!.Id;
+        long LotOfEvent(string eid) => t.Scalar<long>("SELECT lot_id FROM events WHERE json_extract(payload,'$.eventId')=@eid", new { eid });
+        Assert.Equal((a, a, a), (LotOfEvent("e3"), LotOfEvent("r1"), LotOfEvent("r2")));
+        Assert.Equal(b, LotOfEvent("e9"));
+        Assert.Equal(((long?)a, (long?)a, (long?)b), (DiscOfCycle(t, "c-1").LotId, DiscOfCycle(t, "c-2").LotId, DiscOfCycle(t, "c-9").LotId));   // 원판 행 로트는 그대로
+        var mism = t.Q<Alarm>("SELECT * FROM alarms WHERE code=@c ORDER BY id", new { c = MesService.LotMismatch });
+        Assert.Equal(3, mism.Count);   // e3 · r1 · r2 각각 기록
+        Assert.All(mism, m => Assert.Contains(lotA, m.Message));
+        Assert.Contains("c-1", mism[0].Message);
+    }
+
     // ═════════════ H-015-R6-1 (2026-12-03): NG 수거함 비움 — 비움 보고 ts 기준으로 수거함 수량을 DB에서 다시 계산 ═════════════
     /// <summary>한국 시각 12월 3일 hh:mm:ss를 R1처럼 UTC 문자열로 (회신_R1: ts는 UTC 표현)</summary>
     private static string Kst(int h, int m, int s = 0) =>

@@ -315,13 +315,31 @@ public sealed partial class MesService
         }
         else key = Sha1($"{topic}|{name}|{Guid.NewGuid()}");
         // 처리 건을 지정한 제거·유실 보고는 지금 로트로 짐작하지 않음 → 원판의 원래 로트가 정해지면 그때 붙임 (H-014-R6-1)
-        var lot = LotNoOf(p) is { } ln ? t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln })
-            : name is "DISC_REMOVED" or "DISC_LOST" && CycleOf(p) != null ? null : CurrentLot(t, false);
+        var lotId = LotNoOf(p) is { } ln ? EventLotOf(t, equip, ln, p)
+            : name is "DISC_REMOVED" or "DISC_LOST" && CycleOf(p) != null ? null : CurrentLot(t, false)?.Id;
         _curEventId = t.Insert("""
             INSERT INTO events(ts,topic,equip,name,disc_no,lot_id,payload,msg_key)
             VALUES(@now,@topic,@equip,@name,@disc,@lot,@body,@key)
-            """, new { now, topic, equip, name = name.Length > 40 ? name[..40] : name, disc = p.Int("disc"), lot = lot?.Id, body, key });
+            """, new { now, topic, equip, name = name.Length > 40 ? name[..40] : name, disc = p.Int("disc"), lot = lotId, body, key });
         return true;
+    }
+
+    public const string LotMismatch = "LOT_MISMATCH";
+
+    /// <summary>lotNo가 있는 이벤트의 로트 (재점검 ②): cycleId로 찾은 기존 처리 건에 원래 로트가 있고 lotNo의 로트와 다르면
+    /// 이벤트는 처리 건의 원래 로트로 기록하고, 불일치는 경고 알람(LOT_MISMATCH, 바로 해제 · 기록용)과 로그로 남김. 원판 행의 lot_id는 그대로.
+    /// 처리 건이 없거나 로트를 모르는 처리 건이면 지금처럼 lotNo의 로트</summary>
+    private long? EventLotOf(Tx t, string? equip, string lotNo, JsonObject p)
+    {
+        var lotId = t.Scalar<long?>("SELECT id FROM lots WHERE lot_no=@lotNo", new { lotNo });
+        if (CycleOf(p) is not { } cyc) return lotId;
+        var d = t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc });
+        if (d?.LotId is not { } orig || orig == lotId) return lotId;
+        var origNo = t.Scalar<string?>("SELECT lot_no FROM lots WHERE id=@orig", new { orig });
+        var msg = $"이벤트 {EventIdOf(p) ?? "-"}: lotNo {lotNo} ≠ 처리 건 {cyc}의 원래 로트 {origNo} → 원래 로트로 기록";
+        RaiseAlarm(t, LotMismatch, "WARN", "MES", equip, p.Int("disc") ?? d.DiscNo, msg, autoClear: true);
+        Console.Error.WriteLine($"[MES] {msg}");
+        return orig;
     }
 
     /// <summary>재전송 때 달라져도 되는 칸(보낸 시각·재시도 횟수)은 빼고 비교</summary>
@@ -547,8 +565,9 @@ public sealed partial class MesService
             case "SLOT_VERIFIED":
             {
                 var d = DiscOf(t, p);
-                if (d is { State: DiscState.Removed })
-                {   // 제거 확정 뒤 늦게 온 적재 확인 → 팔레트 칸 점유를 바꾸지 않고 수신 이력만 (H-014-R6-1)
+                if (d != null && DiscState.Settled(d.State) && d.State != DiscState.InPallet)
+                {   // 수거·반출·제거·재검 분리로 끝난 뒤 늦게 온 적재 확인 → 상태·칸·완료 시각·팔레트 칸 점유를 바꾸지 않고 수신 이력만
+                    // (H-014-R6-1, 재점검 ①). 이미 적재된 원판의 같은 종류 재수신(IN_PALLET)은 기존대로
                     text = ReceiveOnly(t, d, "적재 확인");
                     break;
                 }
@@ -699,7 +718,8 @@ public sealed partial class MesService
                 {
                     var d = DiscOf(t, p);
                     if (d == null) break;
-                    if (d.State == DiscState.Removed && es.State != null) { text = ReceiveOnly(t, d, es.Text); break; }   // 제거된 원판의 늦은 이송 보고
+                    // 끝난 원판(적재·수거·반출·제거·재검 분리)의 늦은 이송 보고: 상태·칸을 바꾸는 보고(PICK_OK·RELEASED 등)는 수신 이력만 (재점검 ①)
+                    if (DiscState.Settled(d.State) && (es.State != null || name == "RELEASED")) { text = ReceiveOnly(t, d, es.Text); break; }
                     if (es.State != null) d.State = es.State;
                     if (name == "STATION_ARRIVED") d.StationAngleDeg = p.Dbl("angle_deg");
                     if (name == "PICK_OK") { d.PalletCode = PalletBy(t, p)?.Code ?? p.Str("pallet"); d.SlotNo = p.Int("slot"); }
@@ -820,7 +840,8 @@ public sealed partial class MesService
     private string Discharge(Tx t, Disc d, JsonObject p, DateTime now)
     {
         if (d.State == DiscState.InBin) return $"수거함 (이미 기록됨 · {BinCount}/{O.Line.BinMax})";
-        if (d.State == DiscState.Removed) return ReceiveOnly(t, d, "수거");   // 제거 확정 뒤 늦게 온 수거 → 수거 수 안 올림 (H-014-R6-1)
+        // 적재·반출·제거·재검 분리로 끝난 뒤 늦게 온 수거 → 상태·칸·완료 시각·수거 수를 바꾸지 않고 수신 이력만 (H-014-R6-1, 재점검 ①)
+        if (DiscState.Settled(d.State)) return ReceiveOnly(t, d, "수거");
         d.State = DiscState.InBin; d.FinishedAt = now;
         d.BinEstimated = p.Bool("estimated") ?? false;   // 수거함이 카메라 시야 밖이면 R1이 추정으로 보냄
         Touch(t, d, "수거함" + (d.BinEstimated ? " · 추정" : ""));   // 이 수거 이벤트를 처리 건에 연결 → 수거 시각 = 이벤트 ts
