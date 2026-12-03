@@ -59,6 +59,63 @@ public class DiscLotTests
         Assert.Equal("L-OLD", w.SelectedLot!.Key);
     }
 
+    // ---------- W19: MES 조회 실패 뒤 로트 선택 복원 ----------
+
+    [Fact]
+    public async Task W19_로트_목록_조회가_실패해도_고른_로트를_유지한다()
+    {
+        var (mes, w) = await Open();
+        w.SelectedLot = w.Lots.Single(l => l.Key == "L-OLD");
+        await w.ReloadAsync();
+        mes.LotsDown = true;                                           // MES 끊김
+        await w.ReloadAsync();
+        Assert.Equal("L-OLD", w.SelectedLot!.Key);                     // 예전: "전체 로트"로 돌아감
+        Assert.Equal(3, w.Lots.Count);
+        mes.LotsDown = false;                                          // 다시 연결
+        await w.ReloadAsync();
+        Assert.Equal("L-OLD", w.SelectedLot!.Key);
+        Assert.Equal(["L-OLD", "L-OLD"], w.Rows.Select(r => r.Lot));
+    }
+
+    [Fact]
+    public async Task W19_목록에서_잠깐_빠졌던_로트도_다시_오면_복원한다()
+    {
+        var (mes, w) = await Open();
+        w.SelectedLot = w.Lots.Single(l => l.Key == "L-OLD");
+        await w.ReloadAsync();
+        var old = mes.Lots.Single(l => l.Key == "L-OLD");
+        mes.Lots.Remove(old);                                          // MES가 잠깐 이 로트를 안 줌
+        await w.ReloadAsync();
+        Assert.Null(w.SelectedLot!.Key);                               // 없는 동안은 전체 로트
+        mes.Lots.Add(old);
+        await w.ReloadAsync();
+        Assert.Equal("L-OLD", w.SelectedLot!.Key);                     // 돌아오면 원래 선택
+    }
+
+    [Fact]
+    public async Task W19_작업자가_전체_로트를_고르면_전체로_남는다()
+    {
+        var (mes, w) = await Open();
+        w.SelectedLot = w.Lots[0];
+        await w.ReloadAsync();
+        mes.LotsDown = true;
+        await w.ReloadAsync();
+        mes.LotsDown = false;
+        await w.ReloadAsync();
+        Assert.Null(w.SelectedLot!.Key);
+    }
+
+    [Fact]
+    public async Task W19_처음부터_MES가_안_되면_전체_로트로_시작한다()
+    {
+        var mes = new ListMes(ListMes.Disc(1, onLine: false, lot: "L-A")) { LotsDown = true };
+        var rig = new Rig();
+        var w = new WaferViewModel(mes, rig.Commands, rig.Dialog, new ImmediateDispatcher());
+        await w.ReloadAsync();
+        Assert.Null(w.SelectedLot!.Key);
+        Assert.Single(w.Rows);
+    }
+
     [Fact]
     public async Task 진행_중_로트가_없으면_전체()
     {

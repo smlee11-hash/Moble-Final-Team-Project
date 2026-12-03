@@ -118,7 +118,7 @@ public class MainViewModelTests
         rig.Main.DrainCommand.Execute(null);
         var cmd = Assert.Single(rig.Source.Sent);
         Assert.Equal(Cmds.Drain, cmd.Cmd);
-        Assert.Equal("비우기 · 보냄", rig.Main.LastCommand!.Text);
+        Assert.Equal("비우고 정지 · 보냄", rig.Main.LastCommand!.Text);   // W10
         rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Err, "운전 또는 일시정지 중에만 비울 수 있습니다")));
         Assert.Equal(Tone.Warn, rig.Main.LastCommand.Tone);
     }

@@ -163,6 +163,9 @@
                         <Button Content="원판 뺌 신호" Style="{StaticResource Btn.Danger}" Command="{Binding DiscRemovedCommand}"
                                 ToolTip="손으로 뺀 원판을 라인 대기열에서 지움 (진행 중인 원판만 · 한 번 확인되면 잠김)" ToolTipService.ShowOnDisabled="True" />
                     </WrapPanel>
+                    <!-- W12: 꺼진 버튼의 이유 (사진 두 버튼은 늘 꺼짐) -->
+                    <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Sub}" FontSize="12" TextWrapping="Wrap"
+                               Text="{x:Static vm:WaferViewModel.PhotoBlockedText}" />
                     <!-- W23: 지금 누를 수 없는 이유 (R1이 보낸 로봇·벨트·공급기 상태) -->
                     <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
                                Foreground="{StaticResource B.WarnText}" Text="{Binding RemoveBlockedText}"

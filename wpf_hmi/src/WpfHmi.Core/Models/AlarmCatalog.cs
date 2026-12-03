@@ -22,12 +22,12 @@ public static class AlarmCatalog
         new("FEED_JAM", AlarmLevel.Alarm, "공급 걸림", "출구에 걸린 원판을 빼고 확인 (검사 전이라 원판 뺌 신호는 필요 없음)"),
         new("EXIT_STUCK", AlarmLevel.Alarm, "출구 센서 계속 막힘", "출구 원판을 빼고 확인"),
         new("CAM1_STALE", AlarmLevel.Alarm, "카메라1 영상 없음", "USB 연결 확인 → 영상이 들어오면 확인. 그동안 지나간 원판은 판정 불가"),
-        new("GATE_PASS", AlarmLevel.Alarm, "게이트 통과 실패", "원판을 게이트 뒤로 밀어 보냄 → 닫힌 뒤 확인 (뺐다면 원판 뺌 신호)", NeedsDiscRemoved: true),
-        new("STATION_ARRIVE_FAIL", AlarmLevel.Alarm, "받침 도착 실패", "걸린 원판을 빼고 [원판 뺌] 신호 → 확인", NeedsDiscRemoved: true),
-        new("PICK_FAIL", AlarmLevel.Alarm, "로봇 집기 2회 실패", "받침의 원판을 빼고 [원판 뺌] 신호 → 확인", NeedsDiscRemoved: true),
+        new("GATE_PASS", AlarmLevel.Alarm, "게이트 통과 실패", "원판을 게이트 뒤로 밀어 보냄 → 닫힌 뒤 [확인] (손으로 뺐다면 오른쪽 [원판 뺌])", NeedsDiscRemoved: true),
+        new("STATION_ARRIVE_FAIL", AlarmLevel.Alarm, "받침 도착 실패", "걸린 원판을 뺀 뒤 오른쪽 [원판 뺌] → [확인]", NeedsDiscRemoved: true),
+        new("PICK_FAIL", AlarmLevel.Alarm, "로봇 집기 2회 실패", "받침의 원판을 뺀 뒤 오른쪽 [원판 뺌] → [확인]", NeedsDiscRemoved: true),
         new("PLOTTER_FAULT", AlarmLevel.Alarm, "마킹 중 플로터 멈춤", "펜 올림 확인 → 리셋·원점 → 확인 (남은 다이만 다시 찍음)"),
         new("MARK_CAL", AlarmLevel.Alarm, "점 3장 연속 다이 밖", "시험지에 점 찍고 보정 다시 → 확인"),
-        new("BIN_FULL", AlarmLevel.Alarm, "보조 벨트 수거함 가득", "수거함을 비우고 [작업자 신호 → 수거함 비움]을 누른 뒤 확인", FixSignal: Cmds.BinEmptied),
+        new("BIN_FULL", AlarmLevel.Alarm, "보조 벨트 수거함 가득", "수거함을 비운 뒤 오른쪽 [수거함 비움] → [확인]", FixSignal: Cmds.BinEmptied),
         new("COMM_LOST", AlarmLevel.Alarm, "통신 끊김", "선·전원 확인 → 다시 연결되면 확인. 로봇이 원판을 든 채면 위치부터 확인"),
         new("ESTOP", AlarmLevel.Alarm, "비상정지 해제됨", "라인 위 원판·로봇·플로터 위치를 확인한 뒤 확인 → 일시정지 상태로 돌아감"), // TODO(R1): 코드 이름
         new("CAM2_NOT_FOUND", AlarmLevel.Alarm, "카메라2가 원판을 못 찾음", "보조 벨트 위 원판 위치 확인 후 확인"), // TODO(R1): 코드 이름
@@ -36,7 +36,7 @@ public static class AlarmCatalog
         //  · AUX_MARK_ARRIVAL_TIMEOUT: AUX_RUN DONE 뒤 10초 안에 CAM2 마킹 위치 도착 없음 → R1이 보조 벨트 먼저 정지 (문제 R1-28)
         //  · R5_UNHEALTHY: R5 최신 상태 healthy:false 또는 마킹 명령 ERR (문제 R1-30, 예전엔 ACTIVE_RECIPE_UNCONFIRMED로 보였음)
         new("AUX_MARK_ARRIVAL_TIMEOUT", AlarmLevel.Alarm, "CAM2 마킹 위치 미도착",
-            "보조 벨트 정지 확인 → 원판 위치 확인 후 제거 → [원판 뺌]", ReplacesR1Text: true),
+            "보조 벨트 정지 확인 → 원판 위치 확인 후 제거 → 오른쪽 [원판 뺌]", ReplacesR1Text: true),
         new("R5_UNHEALTHY", AlarmLevel.Alarm, "마킹 장치(CAM2·플로터) 이상",
             "펜이 올라가 대기 위치인지 확인 → CAM2 프로그램에서 R1 자동 운전 다시 켜기", ReplacesR1Text: true),
 
@@ -50,8 +50,8 @@ public static class AlarmCatalog
         new("MARK_OUTSIDE", AlarmLevel.Warn, "점이 다이 밖", "기록됨. 3장 연속이면 보정 알람"), // TODO(R1)
         new("SPC_ALARM", AlarmLevel.Warn, "같은 다이 위치 불량 연속", "스티커·검사 조건 확인. 공급 보류 여부는 TODO(R1·R6)"),
         new("NOTCH_ERROR", AlarmLevel.Warn, "노치 방향 오차 ±10° 초과", "적재 칸 확인 (R4)"), // TODO(R1)
-        new("MAG_EMPTY", AlarmLevel.Warn, "매거진 비었음", "원판을 보충하고 [작업자 신호 → 매거진 보충]", FixSignal: Cmds.MagRefilled),
-        new("NO_SPARE", AlarmLevel.Warn, "예비 빈 팔레트 없음", "빈 팔레트를 예비 자리에 놓고 [작업자 신호 → 빈 팔레트 반납]", FixSignal: Cmds.PalletReturned),
+        new("MAG_EMPTY", AlarmLevel.Warn, "매거진 비었음", "원판을 채운 뒤 오른쪽 [매거진 보충]", FixSignal: Cmds.MagRefilled),
+        new("NO_SPARE", AlarmLevel.Warn, "예비 빈 팔레트 없음", "빈 팔레트를 예비 자리에 놓은 뒤 오른쪽 [빈 팔레트 반납]", FixSignal: Cmds.PalletReturned),
     }.ToDictionary(a => a.Code);
 
     public static IReadOnlyCollection<AlarmInfo> All => Map.Values;

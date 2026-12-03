@@ -36,14 +36,15 @@ public sealed record KpiExtra(
     string? OeeBasis, double? IdealCycleSec);
 
 /// <summary>
-/// ⑤ 한 로트의 통계. Lot이 null이면 로트 없음 (숫자는 모두 0).
+/// ⑤ 한 로트의 통계. Lot이 null이면 로트 없음 (개수는 0).
+/// OEE 4개 값이 null이면 MES가 안 줌 = "— 데이터 없음" (0 %와 구분, W8).
 /// BucketSec = 수율 구간 길이 (가짜 5분, 진짜 MES는 로트 길이에 따라 60 s 이상).
 /// EquipWindowSec = 설비 시간을 본 기간, EquipWholeLot = 그 기간이 로트 전체인지 (가짜는 최근 15분).
 /// </summary>
 public sealed record KpiReport(
     LotSummary? Lot,
     int Inspected, int Ok, int Ng, int Unknown,
-    double OeePct, double AvailPct, double PerfPct, double QualPct,
+    double? OeePct, double? AvailPct, double? PerfPct, double? QualPct,
     IReadOnlyList<DefectCount> Defects,
     IReadOnlyDictionary<string, int> DefectsByDie,
     IReadOnlyList<YieldBucket> YieldBuckets, double BucketSec,
@@ -62,14 +63,16 @@ public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, do
     /// <summary>
     /// 운전 화면에 보여도 되는지 (#58 점검). MES /api/kpi는 진행 중 로트가 없으면 마지막 종료·대기 로트를 돌려줄 수 있고,
     /// MES 웹이 로트를 먼저 종료하면 R1이 같은 번호로 운전 중이어도 DONE이 온다 (R6-04).
-    /// → 라인(line/state)이 RUN 계열(운전·일시정지·비우기)이고 line/state.lot이 MES 응답 로트와 같고 MES lot.status가 RUN일 때만 Shown.
+    /// → line/state.lot이 있고 MES 응답 로트와 같고 MES lot.status가 RUN일 때만 Shown.
+    /// W9 (12-01 실물): 운전 상태는 보지 않는다. R1은 알람·대기(ALARM·IDLE) 중에도 진행 중 로트를 line/state.lot으로 보내고
+    /// MES도 같은 로트를 RUN으로 주는데, 예전엔 RUN 계열만 허용해 그동안 "진행 중 로트 없음"으로 보였음.
+    /// 끝난 로트는 MES lot.status(DONE)·로트 번호 대조로 가린다. line/state를 아직 못 받았거나(run null) 켜지는 중(BOOTING)이면 보이지 않음.
     /// </summary>
     public static LiveKpiMatch Match(LiveKpi? k, RunState? run, string? lineLot)
     {
         if (k is null) return LiveKpiMatch.NotReceived;
         var lot = LineStateInfo.LotOrNull(lineLot);
-        if (k.LotKey is null || lot is null || run is not (RunState.Running or RunState.Paused or RunState.Draining))
-            return LiveKpiMatch.NoLineLot;
+        if (k.LotKey is null || lot is null || run is null or RunState.Booting) return LiveKpiMatch.NoLineLot;
         if (!string.Equals(LineStateInfo.LotOrNull(k.LotNo), lot, StringComparison.Ordinal)) return LiveKpiMatch.OtherLot;
         return k.LotStatus?.Trim().ToUpperInvariant() switch
         {
@@ -85,7 +88,7 @@ public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, do
 public enum LiveKpiMatch
 {
     NotReceived,   // 아직 못 받음·실패·시간 초과
-    NoLineLot,     // 라인에 진행 중 로트 없음 (RUN 계열 아님·lot 없음) 또는 MES에 진행 중 로트 없음
+    NoLineLot,     // 라인 로트 없음(line/state.lot 없음·아직 못 받음·켜지는 중) 또는 MES에 진행 중 로트 없음
     OtherLot,      // MES 응답 로트 ≠ 라인 로트 (종료 로트·다음 로트 반영 전)
     MesLotDone,    // 같은 로트지만 MES lot.status = DONE (MES 로트 종료)
     MesLotPending, // 같은 로트지만 MES lot.status = PENDING (MES 로트 대기)

@@ -22,8 +22,11 @@ public sealed class DiscRemovals
         if (store is null) return;
         store.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)) Changed?.Invoke();
+            if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)
+                or nameof(LineStore.Discs) or nameof(LineStore.DiscsReceived) or nameof(LineStore.State)
+                or nameof(LineStore.R1ExtrasReceived)) Changed?.Invoke();
         };
+        store.AlarmsChanged += () => Changed?.Invoke();
         foreach (var key in GateEquip.Select(g => g.Key))
             if (store.Equip.TryGetValue(key, out var item))
                 item.PropertyChanged += OnEquipChanged;
@@ -101,6 +104,32 @@ public sealed class DiscRemovals
             .Select(g => g.Name).ToList();
         return moving.Count > 0 ? $"{string.Join("·", moving)} 동작 중 — 멈춘 뒤" : null;
     }
+
+    // ===================== W21: 지금 R1이 추적 중인 원판인가 =====================
+
+    /// <summary>
+    /// W21 (#87 점검): 맵 탭 "전체 로트" 보기에서 지난 로트의 미완료 원판(MES in_line)에도 [원판 뺌]이 켜졌음 → R1이 지금 추적 중인 원판만.
+    /// 추적 중 = 이번 연결에서 받은 R1 line/discs에 그 번호가 있고, 로트가 이번 연결에서 받은 line/state.lot과 같음(어느 한쪽 로트를 모르면 번호만).
+    /// #106 Codex 점검 반영:
+    ///  - 이번 연결의 line/state·line/discs를 둘 다 받기 전(재접속 직후 순서가 바뀌어 하나만 온 경우 포함)에는 null = 막지 않음 (R1이 판정).
+    ///    끊기면 LineStore가 두 "받음"을 지우므로 이전 로트와 새 목록을 섞어 대조하지 않는다.
+    ///  - 목록이 확인된 뒤에는 목록에 없는 원판을 남은 알람(ACK 대기)·갱신 전 MES 행만으로 다시 열지 않는다
+    ///    (12-01 #02: 원판 뺌 DONE 뒤 line/discs:[] + 알람 남음).
+    /// MQTT·R1 끊김이면 null.
+    /// </summary>
+    public bool? TrackedByR1(int disc, string? lot, string? cycleId) => TrackedByR1Of(_store, disc, lot, cycleId);
+
+    public static bool? TrackedByR1Of(LineStore? store, int disc, string? lot, string? cycleId)
+    {
+        if (store is null || store.Connection != ConnectionState.Connected || store.LineControllerOnline == false) return null;
+        if (!store.DiscsReceived || !store.R1ExtrasReceived || store.State is null) return null;   // 이번 연결의 현재 로트·목록 둘 다 필요
+        var lineLot = LineStateInfo.LotOrNull(store.State.Lot);
+        var myLot = LineStateInfo.LotOrNull(lot) is { } l && l != "-" ? l : null;
+        var lotMatches = lineLot is null || myLot is null || lineLot == myLot;
+        return lotMatches && store.Discs.Any(d => d.Disc == disc);
+    }
+
+    public const string NotTrackedText = "라인 컨트롤러가 지금 처리 중인 원판이 아님 (지난 로트·이미 정리된 원판)";
 
     /// <summary>R1 상태 문구 앞의 "■ " 표시는 뺌.</summary>
     private static string Trim(string status) => status.TrimStart('■', '▲', ' ');
