@@ -51,20 +51,47 @@ public static class DisplayText
 
     /// <summary>
     /// 운전 화면의 주 벨트 문구. 연결이 끊겼거나 아직 못 받았으면 "상태 미확인"이 먼저.
-    /// RUN = 출력 켜짐, IDLE = 출력 꺼짐, WARN = ▲ 경고 + sub, DOWN = sub (비면 상태 미확인).
+    /// RUN = 돌고 있음, IDLE = 멈춤 (W11: 예전 "출력 켜짐/꺼짐"은 현장에서 안 쓰는 말), WARN = ▲ 경고 + sub, DOWN = sub (비면 상태 미확인).
     /// </summary>
     public static string BeltText(bool connected, bool received, EquipState state, string? sub)
     {
         var s = string.IsNullOrWhiteSpace(sub) || sub == "-" ? null : sub.Trim();
         var text = !connected || !received ? UnknownStateText : state switch
         {
-            EquipState.Run => "출력 켜짐",
-            EquipState.Idle => "출력 꺼짐",
-            EquipState.Warn => s is null ? "▲ 경고" : $"▲ 경고 · {s}",
-            EquipState.Down => s ?? UnknownStateText,
+            EquipState.Run => BeltRunning,
+            EquipState.Idle => BeltStopped,
+            EquipState.Warn => s is null ? "▲ 경고" : $"▲ 경고 · {SiteWords(s)}",
+            EquipState.Down => s is null ? UnknownStateText : SiteWords(s),
             _ => UnknownStateText,
         };
         return $"주 벨트 · {text}";
+    }
+
+    public const string BeltRunning = "돌고 있음";
+    public const string BeltStopped = "멈춤";
+
+    /// <summary>
+    /// W11 (11-30 화면 점검 1-7·2-2): R1·가짜 라인이 보내는 장비 용어를 현장 말로. 12-01 R1 line/equip sub 원문 기준.
+    /// 모르는 문구는 그대로 (지어내지 않음).
+    /// </summary>
+    private static readonly (string From, string To)[] SiteWordMap =
+    [
+        ("펄스 출력 켜짐", BeltRunning),
+        ("펄스 출력 꺼짐", BeltStopped),
+        ("출력 미확인", "돌고 있는지 확인 안 됨"),
+        ("밀대 출력 켜짐", "밀대가 원판을 미는 중"),
+        ("USB 시리얼 통신 끊김", "공급 장치(UNO) 연결 끊김"),
+        ("매거진 바닥 IR 빔 → 공급 중지", "매거진에 원판이 없어 새 공급을 멈췄습니다"),
+    ];
+
+    /// <summary>앞의 "■ "·"▲ " 표시는 두고 뒤 문구만 바꿈. 완전히 같은 문구만 바꾼다.</summary>
+    public static string SiteWords(string text)
+    {
+        var mark = text.StartsWith("■ ") || text.StartsWith("▲ ") ? text[..2] : "";
+        var body = text[mark.Length..].Trim();
+        foreach (var (from, to) in SiteWordMap)
+            if (body == from) return mark + to;
+        return text;
     }
 
     // ---------- R1 신규 상태 (A단계, Line:R1StateV2, 읽기 전용) ----------

@@ -24,7 +24,7 @@ public class R1AlarmTextTests
     {
         var card = Card(AuxTimeout13);
         Assert.Equal("CAM2 마킹 위치 미도착 — 원판 #13", card.Title);
-        Assert.Equal("보조 벨트 정지 확인 → 원판 위치 확인 후 제거 → [원판 뺌]", card.Fix);
+        Assert.Equal("보조 벨트 정지 확인 → 원판 위치 확인 후 제거 → 오른쪽 [원판 뺌]"   /* W11 */, card.Fix);
         Assert.Equal("보조 벨트 구동 확인 후 10초 안에 CAM2 마킹 위치 도착을 확인하지 못했습니다.", card.Detail);   // R1 내용은 그대로
         Assert.True(card.HasDiscRemoved);                                  // W24 조건(원판·cycleId 있는 ■ 알람) 그대로
         Assert.Equal("#13 원판 뺌", card.DiscRemovedLabel);

@@ -42,7 +42,7 @@ public sealed partial class EquipItem(string key) : ObservableObject
 
     // R7-05: 화면 표시는 여기 한 곳에서 판정. 못 받았으면(처음·R1 끊김·MQTT 끊김) 끊기기 전 값 대신 "상태 미확인"·회색.
     /// <summary>화면용 한 줄 상태: 받았으면 Status, 아니면 "상태 미확인".</summary>
-    public string DisplayStatus => Received ? Status : DisplayText.UnknownStateText;
+    public string DisplayStatus => Received ? DisplayText.SiteWords(Status) : DisplayText.UnknownStateText;   // W11: 현장 말로
 
     /// <summary>화면용 색: 받았으면 Tone, 아니면 회색 (예전 Down 빨강·Warn 노랑이 남지 않게).</summary>
     public Tone DisplayTone => Received ? Tone : Tone.Neutral;
