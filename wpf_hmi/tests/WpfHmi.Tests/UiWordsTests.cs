@@ -86,7 +86,7 @@ public class UiWordsTests
     [InlineData("펄스 출력 켜짐", "돌고 있음")]
     [InlineData("펄스 출력 꺼짐", "멈춤")]
     [InlineData("■ 출력 미확인", "■ 돌고 있는지 확인 안 됨")]
-    [InlineData("밀대 출력 켜짐", "밀대가 원판을 미는 중")]
+    [InlineData("밀대 출력 켜짐", "밀대 동작 중")]
     [InlineData("■ USB 시리얼 통신 끊김", "■ 공급 장치(UNO) 연결 끊김")]
     [InlineData("매거진 바닥 IR 빔 → 공급 중지", "매거진에 원판이 없어 새 공급을 멈췄습니다")]
     // 이미 현장 말·모르는 문구는 그대로
@@ -101,7 +101,7 @@ public class UiWordsTests
         rig.Json("line/equip/mainbelt", """{"state": "RUN", "sub": "펄스 출력 켜짐"}""");
         rig.Json("line/equip/feeder", """{"state": "RUN", "sub": "밀대 출력 켜짐"}""");
         Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
-        Assert.Equal("밀대가 원판을 미는 중", rig.Store.Equip["feeder"].DisplayStatus);
+        Assert.Equal("밀대 동작 중", rig.Store.Equip["feeder"].DisplayStatus);
         Assert.Equal("밀대 출력 켜짐", rig.Store.Equip["feeder"].Status);    // 받은 원래 값은 그대로 둠
 
         rig.Json("line/equip/mainbelt", """{"state": "IDLE", "sub": "펄스 출력 꺼짐"}""");
