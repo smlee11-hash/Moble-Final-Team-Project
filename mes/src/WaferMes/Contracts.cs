@@ -85,6 +85,16 @@ public static class DiscState
     };
 
     public static string LabelOf(string s) => Label.GetValueOrDefault(s, s);
+
+    /// <summary>작업이 끝난 원판 (적재·수거·반출·제거·재검 분리). 늦게 온 제거·유실·적재·수거 보고로 상태·칸·완료 시각을 바꾸지 않음 (H-014-R6-1).
+    /// 유실(LOST)은 MES가 추정한 상태라 뒤에 온 작업자 제거로 바로잡을 수 있게 뺌</summary>
+    public static bool Settled(string s) => s is InPallet or InBin or Shipped or Removed or Separated;
+}
+
+/// <summary>원판 판정 값. NONE = 검사 결과 없이 작업자가 뺀 처리 건 (H-014-R6-1) — OK·NG·UNKNOWN 검사 수량에 넣지 않음</summary>
+public static class DiscResult
+{
+    public const string Ok = "OK", Ng = "NG", Unknown = "UNKNOWN", None = "NONE";
 }
 
 public static class Names

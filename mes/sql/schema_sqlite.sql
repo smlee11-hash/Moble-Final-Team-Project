@@ -45,7 +45,7 @@ CREATE INDEX IF NOT EXISTS ix_mark_disc ON marks (disc_id);
 
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, topic VARCHAR(80) NOT NULL, equip VARCHAR(20), name VARCHAR(40) NOT NULL,
-  disc_no INT, disc_id INTEGER, lot_id INTEGER, payload TEXT, msg_key VARCHAR(64) NOT NULL
+  disc_no INT, disc_id INTEGER, lot_id INTEGER, payload TEXT, msg_key VARCHAR(64) NOT NULL, note VARCHAR(40)
 );
 CREATE INDEX IF NOT EXISTS ix_event_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS ix_event_disc ON events (disc_id);

@@ -1103,4 +1103,135 @@ public sealed class MesServiceTests : IDisposable
         Assert.Equal(1, t.Scalar<long>("SELECT id FROM recipes ORDER BY id LIMIT 1"));   // 기본(첫) 레시피는 그대로 STD
         Assert.Equal("STD", t.One<Recipe>("SELECT * FROM recipes WHERE id=1")!.Name);
     }
+
+    // ═════════════ H-014-R6-1 (2026-12-03): 재시작 복구 제거 — 끝난 원판 유지 · 원래 로트 · 검사보다 먼저 온 제거 ═════════════
+    private Disc DiscOfCycle(Tx t, string cyc) => t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc", new { cyc })!;
+    private JsonObject SavedFor(string eventId) => On("mes/line/event/result", "EVENT_SAVED").Last(r => r.Str("eventId") == eventId);
+
+    [Fact]
+    public async Task H014_late_removal_keeps_settled_pallet_and_bin_discs()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-1", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e2", cycleId = "c-1", lotNo = lotA, discNo = 5, palletId = "P1", slot = "A1", angleErrDeg = 1.0 });
+        await V2(new { @event = "INSPECTED", eventId = "e3", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "e4", cycleId = "c-2", lotNo = lotA, discNo = 6 });
+        DateTime? placedAt, binnedAt;
+        using (var t = T()) { placedAt = DiscOfCycle(t, "c-1").FinishedAt; binnedAt = DiscOfCycle(t, "c-2").FinishedAt; }
+        Assert.Equal(1, _mes.BinCount);
+
+        Adv(30);   // R1 재시작 복구에서 작업자가 [복구 확인] → 늦게 온 제거
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-1-RECOVERY_DISC_REMOVED", cycleId = "c-1", lotNo = lotA, discNo = 5, user = "시험 작업자" });
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-2-RECOVERY_DISC_REMOVED", cycleId = "c-2", lotNo = lotA, discNo = 6, user = "시험 작업자" });
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-1-RECOVERY_DISC_REMOVED", cycleId = "c-1", lotNo = lotA, discNo = 5, user = "시험 작업자" });   // 같은 eventId 재전송
+
+        Assert.True(SavedFor("c-1-RECOVERY_DISC_REMOVED").Bool("duplicate"));
+        Assert.False(SavedFor("c-2-RECOVERY_DISC_REMOVED").Bool("duplicate"));
+        Assert.Equal(1, _mes.BinCount);
+        using var t2 = T();
+        var d5 = DiscOfCycle(t2, "c-1");
+        Assert.Equal(("IN_PALLET", "P1", 1, placedAt), (d5.State, d5.PalletCode, d5.SlotNo, d5.FinishedAt));
+        Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM pallet_slots WHERE disc_id=@Id AND emptied_at IS NULL", d5));
+        var d6 = DiscOfCycle(t2, "c-2");
+        Assert.Equal(("IN_BIN", binnedAt), (d6.State, d6.FinishedAt));
+        // 제거 보고는 한 건씩 남고, 상태 변경 없는 수신 이력으로 그 처리 건에 연결됨
+        var ev = t2.Q<EventRow>("SELECT * FROM events WHERE name='DISC_REMOVED' ORDER BY id");
+        Assert.Equal(2, ev.Count);
+        Assert.All(ev, e => Assert.Equal(MesService.ReceivedOnly, e.Note));
+        Assert.Equal((d5.Id, d6.Id), (ev[0].DiscId!.Value, ev[1].DiscId!.Value));
+    }
+
+    [Fact]
+    public async Task H014_removed_disc_ignores_late_slot_verified_and_aux_discharged()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-3", lotNo = lotA, recipeVersion = 1, discNo = 7, result = "OK", dies = OkDies() });
+        await V2(new { @event = "INSPECTED", eventId = "e2", cycleId = "c-4", lotNo = lotA, recipeVersion = 1, discNo = 8, result = "NG", dies = NgDies() });
+        await V2(new { @event = "DISC_REMOVED", eventId = "r3", cycleId = "c-3", lotNo = lotA, discNo = 7 });
+        await V2(new { @event = "DISC_REMOVED", eventId = "r4", cycleId = "c-4", lotNo = lotA, discNo = 8 });
+        DateTime? removed3, removed4;
+        using (var t = T()) { removed3 = DiscOfCycle(t, "c-3").FinishedAt; removed4 = DiscOfCycle(t, "c-4").FinishedAt; }
+
+        Adv(10);
+        await V2(new { @event = "SLOT_VERIFIED", eventId = "e5", cycleId = "c-3", lotNo = lotA, discNo = 7, palletId = "P1", slot = "A2", angleErrDeg = 1.0 });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "e6", cycleId = "c-4", lotNo = lotA, discNo = 8 });
+
+        Assert.Equal(0, _mes.BinCount);   // 수거 수 안 올림
+        using var t2 = T();
+        var d7 = DiscOfCycle(t2, "c-3");
+        Assert.Equal(("REMOVED", removed3), (d7.State, d7.FinishedAt));
+        Assert.Equal(0, t2.Scalar<long>("SELECT COUNT(*) FROM pallet_slots WHERE disc_id=@Id", d7));   // 팔레트 칸 점유 안 함
+        var d8 = DiscOfCycle(t2, "c-4");
+        Assert.Equal(("REMOVED", removed4), (d8.State, d8.FinishedAt));
+        Assert.Equal(MesService.ReceivedOnly, t2.Scalar<string>("SELECT note FROM events WHERE name='SLOT_VERIFIED'"));
+        Assert.Equal(MesService.ReceivedOnly, t2.Scalar<string>("SELECT note FROM events WHERE name='AUX_DISCHARGED'"));
+        Assert.Equal(d8.Id, t2.Scalar<long>("SELECT disc_id FROM events WHERE name='AUX_DISCHARGED'"));
+    }
+
+    [Fact]
+    public async Task H014_removal_goes_to_original_lot_and_cycle_only()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-1", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });
+        await V2(new { @event = "INSPECTED", eventId = "e2", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "OK", dies = OkDies() });
+        var lotB = await ReserveAndActivate("w-2", "r1-2");   // 현재 로트 L-002 (A 종료)
+        await V2(new { @event = "INSPECTED", eventId = "e3", cycleId = "c-9", lotNo = lotB, recipeVersion = 1, discNo = 5, result = "OK", dies = OkDies() });   // 같은 번호의 다른 처리 건
+        await V2(new { @event = "EXIT_IR", eventId = "e4", cycleId = "c-50", lotNo = lotB, value = 1 });   // 투입만 기록된 처리 건
+
+        await V2(new { @event = "DISC_REMOVED", eventId = "r1", cycleId = "c-1", lotNo = lotA, discNo = 5 });   // L-002 진행 중 L-001의 제거
+        await V2(new { @event = "DISC_REMOVED", eventId = "r2", cycleId = "c-2", discNo = 6 });                // lotNo 없는 예전 복구 기록
+        await V2(new { @event = "DISC_REMOVED", eventId = "r3", cycleId = "c-50" });                           // lotNo 없음 + 투입 기록의 로트
+        await V2(new { @event = "DISC_REMOVED", eventId = "r4", cycleId = "c-77", discNo = 5 });               // lotNo 없음 + 로트를 찾을 수 없음
+
+        Assert.Equal((lotB, "ASSIGNED"), (SavedFor("r3").Str("lotNo"), SavedFor("r3").Str("lotStatus")));
+        Assert.Equal("UNASSIGNED", SavedFor("r4").Str("lotStatus"));
+        using var t = T();
+        long a = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotA", new { lotA })!.Id, b = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotB", new { lotB })!.Id;
+        var c1 = DiscOfCycle(t, "c-1");
+        Assert.Equal(("REMOVED", (long?)a, (string?)null), (c1.State, c1.LotId, c1.LotCheck));
+        var c2 = DiscOfCycle(t, "c-2");
+        Assert.Equal(("REMOVED", (long?)a), (c2.State, c2.LotId));
+        Assert.Equal(("INSPECTED", (long?)b), (DiscOfCycle(t, "c-9").State, DiscOfCycle(t, "c-9").LotId));   // 같은 번호 다른 처리 건은 그대로
+        Assert.Equal(a, t.Scalar<long>("SELECT lot_id FROM events WHERE name='DISC_REMOVED' AND payload LIKE '%\"r1\"%'"));
+        Assert.Equal(a, t.Scalar<long>("SELECT lot_id FROM events WHERE name='DISC_REMOVED' AND payload LIKE '%\"r2\"%'"));   // 현재 로트(B)가 아님
+        var c50 = DiscOfCycle(t, "c-50");
+        Assert.Equal(("NONE", "REMOVED", (long?)b, (string?)null), (c50.Result, c50.State, c50.LotId, c50.LotCheck));
+        var c77 = DiscOfCycle(t, "c-77");
+        Assert.Equal(("NONE", (long?)null, "NO_LOT"), (c77.Result, c77.LotId, c77.LotCheck));
+        Assert.Null(t.Scalar<long?>("SELECT lot_id FROM events WHERE name='DISC_REMOVED' AND payload LIKE '%\"r4\"%'"));
+    }
+
+    [Fact]
+    public async Task H014_removal_before_inspection_survives_restart_and_links_late_inspection()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "DISC_REMOVED", eventId = "C-017-RECOVERY_DISC_REMOVED", cycleId = "C-017", lotNo = lotA, discNo = 4, user = "시험 작업자", detail = "재시작 복구 중 작업자 원판 제거 확인" });
+        var saved = SavedFor("C-017-RECOVERY_DISC_REMOVED");
+        Assert.Equal(("C-017", lotA, "ASSIGNED", false), (saved.Str("cycleId"), saved.Str("lotNo"), saved.Str("lotStatus"), saved.Bool("duplicate")));
+        DateTime? removedAt; long lotId;
+        using (var t = T())
+        {
+            var d = DiscOfCycle(t, "C-017");
+            Assert.Equal(("NONE", "REMOVED", 4), (d.Result, d.State, d.DiscNo));
+            removedAt = d.FinishedAt; lotId = d.LotId!.Value;
+            Assert.Contains("검사 기록 없음", Story.Of(_mes.DiscSummary(t, d)));
+        }
+        // 검사 결과가 아직 없음: 제거는 조회되고 OK·NG 검사 수량에는 안 들어감
+        var k = JsonNode.Parse(Json.Ser(_mes.Kpi(lotId)))!.AsObject()["counts"]!.AsObject();
+        Assert.Equal((0, 0, 0, 1), (k.Int("inspected"), k.Int("ok"), k.Int("ng"), k.Int("removed")));
+
+        // MES 재시작 뒤 같은 cycleId의 검사가 도착
+        Adv(5);
+        var mes2 = new MesService(_o, new Db(_o.Database), _out, new LiveHub(), () => _t);
+        await mes2.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "INSPECTED", eventId = "C-017-INSPECTED", cycleId = "C-017", lotNo = lotA, recipeVersion = 1, discNo = 4, result = "NG", dies = NgDies() }));
+        await mes2.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "DISC_REMOVED", eventId = "C-017-RECOVERY_DISC_REMOVED", cycleId = "C-017", lotNo = lotA, discNo = 4, user = "시험 작업자", detail = "재시작 복구 중 작업자 원판 제거 확인" }));
+        Assert.True(SavedFor("C-017-RECOVERY_DISC_REMOVED").Bool("duplicate"));
+        using var t2 = T();
+        Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM discs WHERE cycle_id='C-017'"));
+        var d2 = DiscOfCycle(t2, "C-017");
+        Assert.Equal(("NG", "REMOVED", removedAt, (long?)lotId), (d2.Result, d2.State, d2.FinishedAt, d2.LotId));
+        Assert.Equal(4, t2.Scalar<long>("SELECT COUNT(*) FROM die_results WHERE disc_id=@Id", d2));
+        Assert.Equal(2, t2.Scalar<long>("SELECT COUNT(*) FROM events WHERE disc_id=@Id", d2));   // 제거 이력 1건 + 검사 이력 1건
+        Assert.Equal(1, t2.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='DISC_REMOVED'"));
+    }
 }

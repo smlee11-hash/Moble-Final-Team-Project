@@ -54,7 +54,7 @@ public static class Api
             using var t = db.Begin();
             var lots = t.Q<Lot>("SELECT * FROM lots ORDER BY id DESC LIMIT 50");
             // 마감 수량: 투입(fed) · 검사(inspected) · 양품(ok). '귀속 확인 필요' 원판(lot_check)은 확인 전까지 빠짐
-            var cnt = t.Q<(long? LotId, long N, long Ok)>("SELECT lot_id, COUNT(*), SUM(CASE WHEN result='OK' THEN 1 ELSE 0 END) FROM discs WHERE lot_check IS NULL GROUP BY lot_id")
+            var cnt = t.Q<(long? LotId, long N, long Ok)>("SELECT lot_id, COUNT(*), SUM(CASE WHEN result='OK' THEN 1 ELSE 0 END) FROM discs WHERE lot_check IS NULL AND result<>'NONE' GROUP BY lot_id")
                 .Where(x => x.LotId.HasValue).ToDictionary(x => x.LotId!.Value);
             return Results.Json(lots.Select(l => new
             {
@@ -134,7 +134,8 @@ public static class Api
             var lot = d.LotId.HasValue ? t.One<Lot>("SELECT * FROM lots WHERE id=@LotId", d) : null;
             var tl = t.Q<EventRow>("SELECT * FROM events WHERE disc_id=@Id ORDER BY ts, id", d).Select(e => new
             {
-                ts = Fmt.IsoMs(e.Ts), e.Name, label = Names.EventKo.GetValueOrDefault(e.Name, e.Name), e.Equip, payload = Json.Node(e.Payload),
+                ts = Fmt.IsoMs(e.Ts), e.Name, label = Names.EventKo.GetValueOrDefault(e.Name, e.Name) + (e.Note == MesService.ReceivedOnly ? " (수신만 · 상태 유지)" : ""),
+                e.Equip, e.Note, payload = Json.Node(e.Payload),
             });
             var alarms = t.Q<Alarm>("SELECT * FROM alarms WHERE disc_no=@no AND raised_at >= @at ORDER BY raised_at LIMIT 20", new { no, at = d.InspectedAt })
                 .Select(a => Fmt.Alarm(a, DateTime.Now));

@@ -303,7 +303,9 @@ public sealed partial class MesService
             if (t.Scalar<long?>("SELECT id FROM events WHERE msg_key=@key", new { key }) != null) return false;
         }
         else key = Sha1($"{topic}|{name}|{Guid.NewGuid()}");
-        var lot = LotNoOf(p) is { } ln ? t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln }) : CurrentLot(t, false);
+        // 처리 건을 지정한 제거·유실 보고는 지금 로트로 짐작하지 않음 → 원판의 원래 로트가 정해지면 그때 붙임 (H-014-R6-1)
+        var lot = LotNoOf(p) is { } ln ? t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln })
+            : name is "DISC_REMOVED" or "DISC_LOST" && CycleOf(p) != null ? null : CurrentLot(t, false);
         _curEventId = t.Insert("""
             INSERT INTO events(ts,topic,equip,name,disc_no,lot_id,payload,msg_key)
             VALUES(@now,@topic,@equip,@name,@disc,@lot,@body,@key)
@@ -411,6 +413,67 @@ public sealed partial class MesService
         Notify("disc", ("disc", d.DiscNo), ("id", d.Id), ("state", d.State), ("result", d.Result), ("text", label));
     }
 
+    /// <summary>이미 끝난 원판에 늦게 온 보고: 원판 기록(상태·칸·완료 시각·수거 수)은 그대로 두고
+    /// 이벤트만 그 처리 건에 '수신 이력'(RECEIVED_ONLY)으로 연결 (H-014-R6-1)</summary>
+    private string ReceiveOnly(Tx t, Disc d, string what)
+    {
+        if (_curEventId.HasValue)
+            t.Exec("UPDATE events SET disc_id=@d, lot_id=COALESCE(lot_id,@l), note=@note WHERE id=@e",
+                new { d = d.Id, l = d.LotId, note = ReceivedOnly, e = _curEventId });
+        var text = $"{what} 수신 — 이미 {DiscState.LabelOf(d.State)}, 상태 유지";
+        Notify("disc", ("disc", d.DiscNo), ("id", d.Id), ("state", d.State), ("result", d.Result), ("text", text));
+        return text;
+    }
+
+    public const string ReceivedOnly = "RECEIVED_ONLY";
+
+    /// <summary>lotNo 없이 온 예전 보고: 같은 cycleId를 lotNo와 함께 보낸 기록에서 원래 로트를 찾음. 못 찾으면 null(귀속 미확인).
+    /// 지금 진행 중인 로트나 같은 번호의 다른 처리 건으로 짐작하지 않음</summary>
+    private static Lot? LotOfCycle(Tx t, string cyc) => t.One<Lot>("""
+        SELECT l.* FROM events e
+        JOIN lots l ON l.lot_no = CASE WHEN json_valid(e.payload) THEN COALESCE(json_extract(e.payload,'$.lotNo'), json_extract(e.payload,'$.lot_no')) END
+        WHERE CASE WHEN json_valid(e.payload) THEN COALESCE(json_extract(e.payload,'$.cycleId'), json_extract(e.payload,'$.cycle_id')) END = @cyc
+          AND l.status IN ('RUN','DONE')
+        ORDER BY e.id LIMIT 1
+        """, new { cyc });
+
+    /// <summary>검사 결과보다 먼저 온 작업자 제거: 처리 건을 '검사 기록 없음 · 작업자 제거'(result NONE, state REMOVED)로 저장.
+    /// 로트는 보고의 lotNo → 없으면 같은 cycleId의 기록 → 그래도 없으면 귀속 미확인(NO_LOT)</summary>
+    private Disc RemovedBeforeInspection(Tx t, string cyc, JsonObject p, DateTime now)
+    {
+        var no = p.Int("disc");
+        Lot? lot; string? check;
+        if (LotNoOf(p) is { } ln)
+        {   // _lotNoReply·_lotStatus는 ResolveLot에서 이미 정함
+            lot = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@ln", new { ln });
+            check = lot is { Status: "RUN" or "DONE" } ? null : "UNKNOWN_LOT";
+            if (check != null) lot = null;
+        }
+        else
+        {
+            lot = LotOfCycle(t, cyc);
+            check = lot == null ? "NO_LOT" : null;
+            _lotNoReply = lot?.LotNo;
+            _lotStatus = lot == null ? "UNASSIGNED" : "ASSIGNED";
+        }
+        var disc = new Disc
+        {
+            LotId = lot?.Id, DiscNo = no, PassNo = no == null ? 1 : 1 + (int)(t.Scalar<long?>("SELECT COUNT(*) FROM discs WHERE disc_no=@no", new { no }) ?? 0),
+            Result = DiscResult.None, UnknownReason = "NO_INSPECTION", State = DiscState.Removed, InspectedAt = now, FinishedAt = now,
+            RunId = RunOf(p), CycleId = cyc, RecipeVersion = p.Int("recipeVersion") ?? p.Int("recipe_version"), LotCheck = check,
+        };
+        disc.Id = t.Insert("""
+            INSERT INTO discs(lot_id,disc_no,pass_no,result,unknown_reason,state,inspected_at,finished_at,on_hold,run_id,bin_estimated,cycle_id,recipe_version,lot_check)
+            VALUES(@LotId,@DiscNo,@PassNo,@Result,@UnknownReason,@State,@InspectedAt,@FinishedAt,0,@RunId,0,@CycleId,@RecipeVersion,@LotCheck)
+            """, disc);
+        if (_curEventId.HasValue)   // 이벤트를 원래 로트·처리 건에 연결 (현재 로트로 짐작해 붙이지 않음)
+            t.Exec("UPDATE events SET disc_id=@d, lot_id=COALESCE(lot_id,@l) WHERE id=@e", new { d = disc.Id, l = disc.LotId, e = _curEventId });
+        Dirty("kpi");
+        if (no != null && ActiveDisc(t, no) == null) Publish(Topics.MesDisc(no), DiscSummary(t, disc), retain: true);   // 같은 번호가 라인에 있으면 그 원판 표시를 덮지 않음
+        Notify("disc", ("disc", no), ("id", disc.Id), ("state", disc.State), ("result", disc.Result), ("text", "검사 기록 없음 · 작업자 제거"));
+        return disc;
+    }
+
     private void OnLineEvent(Tx t, string equip, string name, JsonObject p, DateTime now)
     {
         var no = p.Int("disc");
@@ -432,10 +495,12 @@ public sealed partial class MesService
 
             case "INSPECTED" or "INSPECT_FAIL":
             {
-                var d = CreateDisc(t, lot, name, p, now, out var again);
-                text = again ? $"검사 {d.Result} (같은 처리 건 다시 받음)" : $"검사 {d.Result}";
+                var d = CreateDisc(t, lot, name, p, now, out var again, out var afterRemoval);
+                text = afterRemoval ? $"검사 {d.Result} (작업자 제거 뒤 도착 — 검사 이력 연결, 제거 상태 유지)"
+                    : again ? $"검사 {d.Result} (같은 처리 건 다시 받음)" : $"검사 {d.Result}";
                 Touch(t, d, text);
-                if (!again && d.Result is "OK" or "NG") SpcCheck(t, lot, d, now);
+                // 이미 라인 밖으로 빠진 원판의 늦은 검사는 연속 불량(SPC) 판단에 넣지 않음
+                if (!again && !afterRemoval && d.Result is "OK" or "NG") SpcCheck(t, lot, d, now);
                 break;
             }
 
@@ -447,21 +512,35 @@ public sealed partial class MesService
             }
 
             case "DISC_LOST" or "DISC_REMOVED":
-            {
-                var d = DiscOf(t, p);
-                if (d != null)
-                {
-                    d.State = name == "DISC_LOST" ? DiscState.Lost : DiscState.Removed;
-                    d.FinishedAt = now;
-                    if (d.Result == "OK") d.SlotNo = null;   // 예약했던 칸은 풀림
-                    Touch(t, d, d.State == DiscState.Lost ? "유실" : "작업자 제거");
+            {   // H-014-R6-1: cycleId가 오면 그 처리 건만 찾음 (같은 번호의 다른 처리 건이나 지금 로트에 붙이지 않음)
+                var removed = name == "DISC_REMOVED";
+                var cyc = CycleOf(p);
+                var d = cyc != null ? t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc }) : ActiveDisc(t, no);
+                if (d == null)
+                {   // 검사 결과보다 먼저 온 제거 → 제거 사실과 로트를 먼저 저장 (나중에 검사가 오면 연결)
+                    if (removed && cyc != null) { RemovedBeforeInspection(t, cyc, p, now); text = "작업자 제거 (검사 기록 없음)"; }
+                    break;
                 }
+                if (DiscState.Settled(d.State) || (!removed && d.State == DiscState.Lost))
+                {   // 이미 적재·수거·제거로 끝난 원판 → 상태·칸·완료 시각 유지, 수신 이력만
+                    text = ReceiveOnly(t, d, removed ? "작업자 제거" : "유실");
+                    break;
+                }
+                d.State = removed ? DiscState.Removed : DiscState.Lost;
+                d.FinishedAt = now;
+                if (d.Result == "OK") d.SlotNo = null;   // 예약했던 칸은 풀림
+                Touch(t, d, d.State == DiscState.Lost ? "유실" : "작업자 제거");
                 break;
             }
 
             case "SLOT_VERIFIED":
             {
                 var d = DiscOf(t, p);
+                if (d is { State: DiscState.Removed })
+                {   // 제거 확정 뒤 늦게 온 적재 확인 → 팔레트 칸 점유를 바꾸지 않고 수신 이력만 (H-014-R6-1)
+                    text = ReceiveOnly(t, d, "적재 확인");
+                    break;
+                }
                 if (d != null && p.Bool("occupied") == false)
                 {   // 실제 점유 확인 실패 → 적재 완료로 기록하지 않고 경고 (처리 방식은 R1과 확정 예정)
                     RaiseAlarm(t, "SLOT_NOT_OCCUPIED", "WARN", "MES", "robot", d.DiscNo,
@@ -604,6 +683,7 @@ public sealed partial class MesService
                 {
                     var d = DiscOf(t, p);
                     if (d == null) break;
+                    if (d.State == DiscState.Removed && es.State != null) { text = ReceiveOnly(t, d, es.Text); break; }   // 제거된 원판의 늦은 이송 보고
                     if (es.State != null) d.State = es.State;
                     if (name == "STATION_ARRIVED") d.StationAngleDeg = p.Dbl("angle_deg");
                     if (name == "PICK_OK") { d.PalletCode = PalletBy(t, p)?.Code ?? p.Str("pallet"); d.SlotNo = p.Int("slot"); }
@@ -619,18 +699,74 @@ public sealed partial class MesService
         Notify("event", ("equip", equip), ("name", name), ("disc", no), ("text", text), ("payload", p.DeepClone()));   // 3D 화면이 위치·칸 번호를 씀
     }
 
-    private Disc CreateDisc(Tx t, Lot? lot, string name, JsonObject p, DateTime now, out bool again)
+    private Disc CreateDisc(Tx t, Lot? lot, string name, JsonObject p, DateTime now, out bool again, out bool afterRemoval)
     {
         var no = p.Int("disc");
         var cyc = CycleOf(p);
+        afterRemoval = false;
         // 같은 처리 건의 검사 결과가 다시 옴 (다른 eventId로 재전송 등) → 새로 만들지 않음
-        again = cyc != null && t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc }) is not null;
-        if (again) return t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc })!;
+        var prev = cyc == null ? null : t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc ORDER BY id DESC LIMIT 1", new { cyc });
+        again = prev != null;
+        if (prev is { Result: DiscResult.None })
+        {   // 작업자 제거가 먼저 저장된 처리 건 → 검사 이력을 연결하고 최종 상태 REMOVED·제거 시각은 그대로 (H-014-R6-1)
+            again = false; afterRemoval = true;
+            return LinkInspection(t, prev, lot, name, p, now);
+        }
+        if (again) return prev!;
         var passNo = no == null ? 1 : 1 + (int)(t.Scalar<long?>("SELECT COUNT(*) FROM discs WHERE disc_no=@no", new { no }) ?? 0);
         // 같은 번호가 아직 라인 안에 있다고 기록돼 있으면 → 앞의 것은 유실로 정리
         var old = ActiveDisc(t, no);
         if (old != null) { old.State = DiscState.Lost; old.FinishedAt = now; SaveDisc(t, old); }
 
+        var (result, reason, dies) = Judge(name, p);
+        var disc = new Disc
+        {
+            LotId = lot?.Id, DiscNo = no, PassNo = passNo, Result = result, UnknownReason = reason,
+            State = DiscState.Inspected, AngleDeg = p.Dbl("angle_deg"), InspectedAt = now, RunId = RunOf(p),
+            CycleId = cyc, RecipeVersion = p.Int("recipeVersion") ?? p.Int("recipe_version"),
+            LotCheck = LotNoOf(p) != null && lot == null ? "UNKNOWN_LOT" : null,
+        };
+        disc.Id = t.Insert("""
+            INSERT INTO discs(lot_id,disc_no,pass_no,result,unknown_reason,state,angle_deg,inspected_at,on_hold,run_id,bin_estimated,cycle_id,recipe_version,lot_check)
+            VALUES(@LotId,@DiscNo,@PassNo,@Result,@UnknownReason,@State,@AngleDeg,@InspectedAt,0,@RunId,0,@CycleId,@RecipeVersion,@LotCheck)
+            """, disc);
+        SaveDies(t, disc.Id, dies);
+        return disc;
+    }
+
+    /// <summary>제거가 먼저 저장된 처리 건(result NONE)에 늦게 온 검사 결과를 붙임. 상태·완료 시각은 바꾸지 않음.
+    /// 로트를 몰랐던 건(NO_LOT)이고 검사 보고에 확인되는 lotNo가 있으면 그 로트로 귀속</summary>
+    private Disc LinkInspection(Tx t, Disc d, Lot? lot, string name, JsonObject p, DateTime now)
+    {
+        var (result, reason, dies) = Judge(name, p);
+        d.Result = result; d.UnknownReason = reason;
+        d.AngleDeg ??= p.Dbl("angle_deg");
+        d.InspectedAt = now;
+        d.DiscNo ??= p.Int("disc");
+        d.RunId ??= RunOf(p);
+        d.RecipeVersion ??= p.Int("recipeVersion") ?? p.Int("recipe_version");
+        if (d.LotId == null && LotNoOf(p) != null && lot != null) { d.LotId = lot.Id; d.LotCheck = null; }
+        t.Exec("""
+            UPDATE discs SET result=@Result, unknown_reason=@UnknownReason, angle_deg=@AngleDeg, inspected_at=@InspectedAt,
+              disc_no=@DiscNo, run_id=@RunId, recipe_version=@RecipeVersion, lot_id=@LotId, lot_check=@LotCheck
+            WHERE id=@Id
+            """, d);
+        SaveDies(t, d.Id, dies);
+        return d;
+    }
+
+    private static void SaveDies(Tx t, long discId, List<DieResult> dies)
+    {
+        foreach (var d in dies)
+        {
+            d.DiscId = discId;
+            t.Exec("INSERT INTO die_results(disc_id,die,status,defect_type,x_mm,y_mm,area_mm2) VALUES(@DiscId,@Die,@Status,@DefectType,@XMm,@YMm,@AreaMm2)", d);
+        }
+    }
+
+    /// <summary>검사 보고 → 판정(OK·NG·UNKNOWN)과 다이별 결과</summary>
+    private static (string Result, string? Reason, List<DieResult> Dies) Judge(string name, JsonObject p)
+    {
         string? result, reason;
         if (name == "INSPECT_FAIL") { result = "UNKNOWN"; reason = p.Str("reason") ?? "INSPECT_FAIL"; }
         else { result = p.Str("result")?.ToUpperInvariant(); reason = null; }
@@ -658,23 +794,7 @@ public sealed partial class MesService
             result = dies.Any(d => d.Status == "NG") ? "NG" : dies.Count > 0 ? "OK" : "UNKNOWN";
             reason ??= dies.Count > 0 ? null : "NO_DIES";
         }
-        var disc = new Disc
-        {
-            LotId = lot?.Id, DiscNo = no, PassNo = passNo, Result = result, UnknownReason = reason,
-            State = DiscState.Inspected, AngleDeg = p.Dbl("angle_deg"), InspectedAt = now, RunId = RunOf(p),
-            CycleId = cyc, RecipeVersion = p.Int("recipeVersion") ?? p.Int("recipe_version"),
-            LotCheck = LotNoOf(p) != null && lot == null ? "UNKNOWN_LOT" : null,
-        };
-        disc.Id = t.Insert("""
-            INSERT INTO discs(lot_id,disc_no,pass_no,result,unknown_reason,state,angle_deg,inspected_at,on_hold,run_id,bin_estimated,cycle_id,recipe_version,lot_check)
-            VALUES(@LotId,@DiscNo,@PassNo,@Result,@UnknownReason,@State,@AngleDeg,@InspectedAt,0,@RunId,0,@CycleId,@RecipeVersion,@LotCheck)
-            """, disc);
-        foreach (var d in dies)
-        {
-            d.DiscId = disc.Id;
-            t.Exec("INSERT INTO die_results(disc_id,die,status,defect_type,x_mm,y_mm,area_mm2) VALUES(@DiscId,@Die,@Status,@DefectType,@XMm,@YMm,@AreaMm2)", d);
-        }
-        return disc;
+        return (result, reason, dies);
     }
 
     private List<string> NgDies(Tx t, long discId) =>
@@ -684,6 +804,7 @@ public sealed partial class MesService
     private string Discharge(Tx t, Disc d, JsonObject p, DateTime now)
     {
         if (d.State == DiscState.InBin) return $"수거함 (이미 기록됨 · {BinCount}/{O.Line.BinMax})";
+        if (d.State == DiscState.Removed) return ReceiveOnly(t, d, "수거");   // 제거 확정 뒤 늦게 온 수거 → 수거 수 안 올림 (H-014-R6-1)
         d.State = DiscState.InBin; d.FinishedAt = now;
         d.BinEstimated = p.Bool("estimated") ?? false;   // 수거함이 카메라 시야 밖이면 R1이 추정으로 보냄
         BinCount++;
