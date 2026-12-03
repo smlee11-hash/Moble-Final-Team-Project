@@ -44,8 +44,25 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// line/alarm을 끊긴 뒤 다시 받음 (LineStore.AlarmsKnown). R1 끊김·MQTT 끊김 동안은 false → [확인됨]을 숨김 (Codex 점검 ④).
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsAcknowledged))]
+    [NotifyPropertyChangedFor(nameof(IsAcknowledged), nameof(LinkLockText), nameof(HasLinkLock))]
     private bool _alarmsKnown;
+
+    // ---------- R7-12 ① R1·MQTT 끊김 동안 버튼 잠금 ----------
+    // 알람 목록을 (다시) 받기 전(AlarmsKnown false = MQTT 끊김·R1 끊김·재접속 뒤 line/alarm 전)에는 [확인]·[조치 신호]·[원판 뺌]·
+    // [현장 조치 완료]를 잠근다 — 눌러도 R1에 닿지 않아 "응답 없음"으로 끝나 작업자가 헷갈렸음 (#77 점검).
+
+    /// <summary>R1 끊김 동안 버튼 아래 한 줄. 연결돼 있으면 빈 문자열.</summary>
+    public string LinkLockText => AlarmsKnown ? "" : LinkLockMessage;
+    public bool HasLinkLock => !AlarmsKnown;
+    public const string LinkLockMessage = "라인 컨트롤러(R1) 연결 확인 전 — 다시 연결돼 알람 목록을 받으면 누를 수 있음";
+
+    partial void OnAlarmsKnownChanged(bool value)
+    {
+        AckCommand.NotifyCanExecuteChanged();
+        FixSignalCommand.NotifyCanExecuteChanged();
+        DiscRemovedCommand.NotifyCanExecuteChanged();
+        FieldFixDoneCommand.NotifyCanExecuteChanged();
+    }
 
     /// <summary>[확인됨] — 작업자가 확인했지만 원인이 남아 R1이 목록에 둔 알람 (R1-04). 묶음이면 모두 확인됐을 때.</summary>
     public bool IsAcknowledged => ShowAcknowledged && AlarmsKnown && Group.Items.All(a => a.Acknowledged);
@@ -97,7 +114,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool DiscRemovedDone => HasDiscRemoved && Removals.IsRemoved(RemoveKey);
     public const string DiscRemovedDoneText = WaferViewModel.RemovedText;
 
-    private bool CanDiscRemoved() => RemoveEligible && Removals.BlockReason is null;
+    private bool CanDiscRemoved() => AlarmsKnown && RemoveEligible && Removals.BlockReason is null;
     private bool RemoveEligible => HasDiscRemoved && !Removals.IsRemoved(RemoveKey) && !Removals.IsBusy(RemoveKey);
 
     /// <summary>W23 (R7-17): [원판 뺌]을 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
@@ -154,7 +171,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool AckDone => Group.Items.All(a => a.Acknowledged || AckedIds.Contains(a.AlarmId));
     public bool AckPending => _ackPending > 0;
     public string AckButtonText => AckDone ? "확인됨 · 원인 처리 대기" : AckPending ? "확인 보내는 중" : "확인";
-    private bool CanAck() => !AckDone && !AckPending && ToAck().Any();
+    private bool CanAck() => AlarmsKnown && !AckDone && !AckPending && ToAck().Any();
 
     /// <summary>
     /// 확인을 보낼 알람: 아직 확인 안 됨 + alarmId가 있음. 빈 alarmId는 R1이 어느 알람인지 알 수 없어 ALARM_ACK를 보내지 않고 건너뜀 (#87 점검).
@@ -179,22 +196,21 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         }
     }
 
-    /// <summary>ALARM_ACK 하나를 지켜봄: 끝날 때까지 [확인] 잠금, DONE이면 확인됨으로 기억.</summary>
+    /// <summary>
+    /// ALARM_ACK 하나를 지켜봄: 끝날 때까지 [확인] 잠금, DONE이면 확인됨으로 기억.
+    /// R7-12 ②: 응답 없음·결과 미확인으로 먼저 끝난 뒤 같은 번호의 DONE이 늦게 와도(늦은 ACK·결과 조회 답) 확인됨으로 기억.
+    /// </summary>
     private void TrackAck(SentCommand sent, string alarmId)
     {
         _ackPending++;
-        var handled = false;
+        var released = false;
         sent.PropertyChanged += (_, e) =>
         {
-            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !sent.IsFinal) return;
-            handled = true;
-            _ackPending--;
-            if (sent.Done)
-            {
-                AckedIds.Add(alarmId);
-                AckedAt[alarmId] = DateTime.Now;
-            }
-            NotifyAck();
+            if (e.PropertyName is not (nameof(SentCommand.IsFinal) or nameof(SentCommand.Done))) return;
+            var changed = false;
+            if (!released && sent.IsFinal) { released = true; _ackPending--; changed = true; }
+            if (sent.Done && AckedIds.Add(alarmId)) { AckedAt[alarmId] = DateTime.Now; changed = true; }
+            if (changed) NotifyAck();
         };
         NotifyAck();
     }
@@ -214,13 +230,15 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     }
 
     /// <summary>조치 신호. 조치 버튼을 누르면 확인도 같이 기록 (W5) — 결과 줄은 조치 결과.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanFixSignal))]
     private void FixSignal()
     {
-        if (_info.FixSignal is not { } s) return;
+        if (!CanFixSignal() || _info.FixSignal is not { } s) return;
         Result = _commands.Send(s);
         SendAcks(showResult: false);
     }
+
+    private bool CanFixSignal() => AlarmsKnown;
 
     /// <summary>[원판 뺌]: 확인창(맵 탭과 같은 2항목) → DISC_REMOVED. cycleId가 있으면 cycleId로, 없을 때만 disc (W18).</summary>
     [RelayCommand(CanExecute = nameof(CanDiscRemoved))]
@@ -260,7 +278,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     /// <summary>카드 결과 줄: 현장 조치 완료가 끝났으면 고정 문구 대신 이 줄을 보이고 일반 결과 줄은 숨김.</summary>
     public bool ShowResult => Result is not null && !FieldFixCompleted && !DiscRemovedDone;
 
-    private bool CanFieldFixDone() => HasFieldFixDone && !_fieldFixBusy && !FieldFixCompleted && !AckPending;
+    private bool CanFieldFixDone() => AlarmsKnown && HasFieldFixDone && !_fieldFixBusy && !FieldFixCompleted && !AckPending;
 
     /// <summary>공급 칸(line/equip/feeder) — 공급 실패 잠금 안내용. AlarmViewModel이 넣어 줌.</summary>
     public EquipItem? Feeder
@@ -310,13 +328,15 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
         Result = remove;
         Removals.Track(removeKey, remove);   // 맵 탭도 같은 처리 건이면 잠금 (W18)
-        var handled = false;
+        var released = false;
         remove.PropertyChanged += (_, e) =>
         {
-            if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !remove.IsFinal) return;
-            handled = true;
-            if (remove.Done) FieldFixCompletedIds.Add(alarmId);
-            SetFieldFixBusy(false);
+            // R7-12 ②: 응답 없음 뒤 늦게 온 DONE도 현장 조치 완료로 잠금
+            if (e.PropertyName is not (nameof(SentCommand.IsFinal) or nameof(SentCommand.Done))) return;
+            var changed = false;
+            if (remove.Done) changed |= FieldFixCompletedIds.Add(alarmId);
+            if (!released && remove.IsFinal) { released = true; changed = true; }
+            if (changed) SetFieldFixBusy(false);
         };
     }
 
