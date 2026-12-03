@@ -291,7 +291,8 @@ public sealed partial class MainViewModel : PageViewModel
             OnPropertyChanged(nameof(StartLotTone));
         }
         if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Discs) or nameof(LineStore.DrainFinished)
-            or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
+            or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.DiscsReceived)
+            or nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline))
         {
             OnPropertyChanged(nameof(DrainProgressText));
             OnPropertyChanged(nameof(HasDrainProgress));
@@ -301,9 +302,14 @@ public sealed partial class MainViewModel : PageViewModel
 
     // ---------- W10 비우고 정지 진행 ----------
     /// <summary>"비우고 정지 중 · 남은 원판 N장" → "비우고 정지 완료 · 남은 원판 0장". 아니면 빈 문자열.</summary>
-    public string DrainProgressText => DisplayText.DrainProgress(Run, _commands.PauseInProgress, _store.Discs.Count,
+    /// #106 Codex 점검: 이번 연결에서 line/discs를 받기 전·MQTT/R1 끊김 동안은 남은 수 대신 "미확인" (예전: 0장·끊기기 전 수량).
+    /// 비우기 완료 신호(DRAIN_DONE·drainCompleted) 뒤 완료 표시는 그대로.
+    public string DrainProgressText => DisplayText.DrainProgress(Run, _commands.PauseInProgress, RemainingDiscs,
         _store.DrainFinished || (_store.R1ExtrasKnown && _store.R1Extras.DrainCompleted == true));
     public bool HasDrainProgress => DrainProgressText.Length > 0;
+
+    private int? RemainingDiscs => _store.Connection == ConnectionState.Connected && _store.LineControllerOnline != false && _store.DiscsReceived
+        ? _store.Discs.Count : null;
 
     private void UpdateState()
     {

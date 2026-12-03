@@ -39,6 +39,43 @@ public class UiWordsTests
     }
 
     [Fact]
+    public void W10_비우는_중_원판_목록을_아직_못_받았으면_0장이_아니라_미확인()
+    {
+        // #106 Codex 재현: DRAINING부터 받으면 "남은 원판 0장"으로 보였음
+        var rig = new Rig();
+        rig.State(RunState.Draining);
+        Assert.Equal("비우고 정지 중 · 남은 원판 미확인", rig.Main.DrainProgressText);
+        rig.Json("line/discs", """[{"disc": 5, "location": "MAIN_BELT", "pos": 0.5, "result": "OK"}]""");
+        Assert.Equal("비우고 정지 중 · 남은 원판 1장", rig.Main.DrainProgressText);
+    }
+
+    [Theory]
+    [InlineData(true)]    // R1 끊김 (line/link connected:false)
+    [InlineData(false)]   // WPF MQTT 끊김
+    public void W10_원판_목록을_받은_뒤_끊기면_이전_수량_대신_미확인(bool r1Only)
+    {
+        // #106 Codex 재현: 1장 받은 뒤 연결이 끊기면 "남은 원판 1장"이 그대로 남았음
+        var rig = new Rig();
+        rig.State(RunState.Draining);
+        rig.Json("line/discs", """[{"disc": 5, "location": "MAIN_BELT", "pos": 0.5, "result": "OK"}]""");
+        if (r1Only) rig.Source.R1Link(false);
+        else rig.Source.SetConnection(ConnectionState.Disconnected);
+        Assert.Equal("비우고 정지 중 · 남은 원판 미확인", rig.Main.DrainProgressText);
+    }
+
+    [Fact]
+    public void W10_비우기_완료_신호_뒤에는_끊겨도_완료_표시를_유지()
+    {
+        var rig = new Rig();
+        rig.State(RunState.Draining);
+        rig.Json("line/discs", "[]");
+        rig.Source.Push(new EventMessage(new LineEvent(1, DateTime.Now, "DRAIN_DONE")));
+        rig.State(RunState.Idle);
+        rig.Source.SetConnection(ConnectionState.Disconnected);
+        Assert.Equal("비우고 정지 완료 · 남은 원판 0장", rig.Main.DrainProgressText);
+    }
+
+    [Fact]
     public void W10_내가_보낸_일시정지로_생긴_비우는_중은_진행을_보이지_않는다()
         => Assert.Equal("", DisplayText.DrainProgress(RunState.Draining, pauseInProgress: true, 1, false));
 
