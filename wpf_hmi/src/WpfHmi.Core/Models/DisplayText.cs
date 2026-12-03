@@ -22,6 +22,20 @@ public static class DisplayText
     public const string DrainingText = "비우는 중";
     public const string DrainedText = "비우기 완료";
 
+    /// <summary>W10 (11-30 화면 점검 1-3): [비우기]를 "그냥 비움"으로 오해 → 공급을 멈추고 들어간 원판을 다 처리한 뒤 정지.</summary>
+    public const string DrainLabel = "비우고 정지";
+
+    /// <summary>
+    /// W10 진행 표시: 비우는 중이면 "비우고 정지 중 · 남은 원판 N장"(R1 line/discs 수), 끝나면 "비우고 정지 완료 · 남은 원판 0장".
+    /// 내가 보낸 일시정지로 생긴 DRAINING, 그 밖의 상태는 빈 문자열. 남은 수를 모르면(line/discs 못 받음) "미확인".
+    /// </summary>
+    public static string DrainProgress(RunState run, bool pauseInProgress, int? remaining, bool drained) => run switch
+    {
+        RunState.Draining when !pauseInProgress => $"{DrainLabel} 중 · 남은 원판 {(remaining is int n ? $"{n}장" : UnknownText)}",
+        RunState.Idle when drained => $"{DrainLabel} 완료 · 남은 원판 0장",
+        _ => "",
+    };
+
     /// <param name="drainFinished">DRAIN_DONE 이벤트를 받은 뒤 아직 다른 운전 상태로 바뀌지 않음 (LineStore.DrainFinished).</param>
     public static string RunText(RunState s, bool pauseInProgress, bool drainFinished = false) => s switch
     {
@@ -131,7 +145,7 @@ public static class DisplayText
     {
         Cmds.Run => "운전",
         Cmds.Pause => "일시정지",
-        Cmds.Drain => "비우기",
+        Cmds.Drain => DrainLabel,
         Cmds.AlarmAck => "알람 확인",
         Cmds.DiscRemoved => "원판 뺌",
         Cmds.MagRefilled => "매거진 보충",

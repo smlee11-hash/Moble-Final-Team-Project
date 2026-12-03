@@ -208,7 +208,7 @@ public sealed partial class MainViewModel : PageViewModel
     [RelayCommand(CanExecute = nameof(CanDrain))]
     private void Drain()
     {
-        if (_dialog.Confirm("비우기", "공급을 멈추고, 라인에 들어간 원판은 끝까지 처리합니다.\n비우기를 시작할까요?"))
+        if (_dialog.Confirm(DisplayText.DrainLabel, "새 원판 공급을 멈추고, 라인에 들어간 원판을 끝까지 처리한 뒤 정지합니다.\n비우고 정지할까요?"))
             SendRunCommand(Cmds.Drain);
     }
 
@@ -290,8 +290,20 @@ public sealed partial class MainViewModel : PageViewModel
             OnPropertyChanged(nameof(StartLotText));   // 진행 중 로트·다음 로트 없음 = 보류 아님 (W2)
             OnPropertyChanged(nameof(StartLotTone));
         }
+        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Discs) or nameof(LineStore.DrainFinished)
+            or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
+        {
+            OnPropertyChanged(nameof(DrainProgressText));
+            OnPropertyChanged(nameof(HasDrainProgress));
+        }
         UpdateNextAction();
     }
+
+    // ---------- W10 비우고 정지 진행 ----------
+    /// <summary>"비우고 정지 중 · 남은 원판 N장" → "비우고 정지 완료 · 남은 원판 0장". 아니면 빈 문자열.</summary>
+    public string DrainProgressText => DisplayText.DrainProgress(Run, _commands.PauseInProgress, _store.Discs.Count,
+        _store.DrainFinished || (_store.R1ExtrasKnown && _store.R1Extras.DrainCompleted == true));
+    public bool HasDrainProgress => DrainProgressText.Length > 0;
 
     private void UpdateState()
     {
