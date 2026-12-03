@@ -157,6 +157,8 @@ internal static class R2SerialBench
     {
         Console.WriteLine($"[R2 → R1] STATE · 출구 IR 감지={state.ExitBlocked} · 밀대 출력={state.PusherOutput} · 복귀={state.ReturnState}");
         Console.WriteLine($"[R2 → R1] MAIN={state.MainPulseOutput} · AUX={state.AuxPulseOutput} · 작업={state.ActiveCmdId ?? "없음"} · 오류={state.Fault ?? "없음"}");
+        if (state.ClampState is not null)
+            Console.WriteLine($"[R2 → R1] 고정부={state.ClampState} · 근거={state.ClampBasis ?? "미보고"} · 진행={state.ClampActiveCmdId ?? "없음"}");
         if (state.TargetCmdId is not null)
             Console.WriteLine($"[R2 → R1] 이전 요청 {state.TargetCmdId} · 결과={state.TargetStatus} · IR 통과={state.ExitPassed?.ToString() ?? "미보고"}");
     }

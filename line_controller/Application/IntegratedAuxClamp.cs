@@ -1,0 +1,214 @@
+using System.Diagnostics;
+using Moble.LineContracts;
+
+namespace LineController;
+
+internal sealed partial class IntegratedLine
+{
+    private const string ClampAlarmCode = "AUX_CLAMP_UNCONFIRMED";
+    private const string ClampOpenRequired = "AUX_CLAMP_OPEN_REQUIRED";
+    private const string ClampRecoveryPending = "AUX_CLAMP_RECOVERY_PENDING";
+    private const string ClampNotOpenReason = "R2의 최신 고정부 열림 상태를 확인하세요.";
+    private static readonly TimeSpan ClampStatusTimeout = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan ClampDoneTimeout = TimeSpan.FromSeconds(5);
+    private bool _clampReported;
+    private bool _clampHoldingWafer;
+    private bool _clampMustRecover;
+    private ClampMotion? _clampMotion;
+
+    private sealed class ClampPositionException(string message) : InvalidOperationException(message);
+    private sealed record ClampMotion(string Id, bool Open, long? UsbSession, SingleWaferCycle? Wafer,
+        string? OperatorCmdId, long StartedAt, Task<R2Reply> Result, long? QueriedAt = null)
+    {
+        public bool CanReadResult => Result.IsCompleted &&
+            (QueriedAt is not { } at || Stopwatch.GetElapsedTime(at) >= ClampStatusTimeout);
+    }
+
+    private bool CircleMarking => _appliedLot is { } lot && ReadDeviceRecipe(lot) is { Marking: "CIRCLE" };
+    private bool UseAuxClamp => CircleMarking || _clampReported;
+
+    private static bool ClampAt(R2Reply? state, string position) =>
+        state is { ClampBasis: "ESTIMATED", ClampActiveCmdId: null } && state.ClampState == position;
+
+    private R2Reply? LatestClampState => !_r2UsbUnavailable && r2.TransportConnected is not false &&
+        _r2ClearanceSample != 0 && Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime
+        ? _r2Observed : null;
+
+    private void CheckIdleClamp(CancellationToken token)
+    {
+        // 착수는 정지 상태에서 레시피를 적용한다. 적용이 끝난 원형 마킹 로트가 운전을 시작하기 전에 열림을 확인한다.
+        if (!CircleMarking || _mode != ControlMode.Auto || _state is not (RunState.Idle or RunState.Paused) ||
+            _activeAlarm is not null || _restartRecovery is not null || _lotRecipeUnconfirmed ||
+            _lotStartClearance is not null || _lotStart is not null || _lotRecovery is not null ||
+            LatestClampState is not { } state || !_clampMustRecover && ClampAt(state, "OPEN"))
+            return;
+        Alarm(ClampNotOpenReason, token, ClampAlarmCode);
+    }
+
+    private void RequireOpenClamp(R2Reply? state)
+    {
+        if (UseAuxClamp && (_clampMustRecover || !ClampAt(state, "OPEN")))
+            throw new ClampPositionException(ClampNotOpenReason);
+    }
+
+    private R2Reply ObserveClampState(CancellationToken token)
+    {
+        try
+        {
+            return ObserveR2(token, ClampStatusTimeout);
+        }
+        catch (Exception error) when (IsClampTransportError(error))
+        {
+            throw new ClampPositionException($"R2의 최신 고정부 상태를 확인하지 못했습니다. {error.Message}");
+        }
+    }
+
+    private AlarmClearBlockReason? ReadClampRecoveryBlock(R2Reply? supply)
+    {
+        if (_clampMotion is not null)
+            return new(ClampRecoveryPending, "고정부 열기 결과를 확인하고 있습니다.");
+        if (!_clampMustRecover && ClampAt(supply, "OPEN"))
+            return null;
+        if (supply is null || supply.ClampState is null)
+            return new("AUX_CLAMP_STATE_UNCONFIRMED", "R2의 최신 고정부 상태 응답을 확인하세요.");
+        if (_mainOn || _auxOn || _mainStopRequired || _auxStopRequired ||
+            supply.MainPulseOutput != false || supply.AuxPulseOutput != false)
+            return new("BELTS_STOP_UNCONFIRMED", "주·보조 벨트의 정지 출력을 확인하세요.");
+        if (!_plotterParked || !Ready("r5") || _r5ClearancePoll < _alarmRaisedAt)
+            return new("PEN_NOT_PARKED", "플로터 펜이 대기 위치인지 확인하세요.");
+        if (!CanRequestRobotPickup || _robotState!.RequestedAt < _alarmRaisedAt)
+            return new("ROBOT_NOT_AT_STANDBY", "로봇이 고정부 작업 구역을 벗어나 대기 중인지 확인하세요.");
+        if (supply.ClampActiveCmdId is not null || supply.ClampState is not ("UNKNOWN" or "CLOSED" or "OPEN"))
+            return new("AUX_CLAMP_MOTION_UNCONFIRMED", "이전 고정부 동작의 정지 상태를 확인하세요.");
+        return new(ClampOpenRequired, "막대 주변을 확인한 뒤 [복구 확인]에서 열기를 승인하세요.");
+    }
+
+    private string? ConfirmAuxClampOpen(LineCommand command, CancellationToken token)
+    {
+        if (_state != RunState.Alarm || _activeAlarm is not { Code: ClampAlarmCode } alarm ||
+            Argument(command, "alarmId") != alarm.AlarmId)
+            return "현재 고정부 알람의 번호를 확인하세요.";
+        if (_clampMotion is not null)
+            return "이미 고정부 열기 결과를 확인하고 있습니다.";
+
+        try
+        {
+            var state = ObserveR2(token, ClampStatusTimeout);
+            var block = ReadClampRecoveryBlock(state);
+            if (block?.Code != ClampOpenRequired)
+                return block?.Reason ?? "이미 고정부의 열림을 확인했습니다.";
+            BeginClampMotion(open: true, state, wafer: null, command.CmdId, token);
+            EmitEvent("OPERATOR", alarm.Disc, "고정부 열기 승인", alarmId: alarm.AlarmId,
+                user: command.User, cycleId: alarm.CycleId);
+            return null;
+        }
+        catch (Exception error) when (IsClampTransportError(error))
+        {
+            log.Write("aux-clamp-approval-unconfirmed", error.Message);
+            return "R2의 고정부 상태를 확인하지 못했습니다. USB 연결과 정지 상태를 확인하세요.";
+        }
+    }
+
+    private void MoveClampForWafer(SingleWaferCycle wafer, bool open, CancellationToken token)
+    {
+        var state = ObserveClampState(token);
+        if (_clampMotion is not null || _auxOn || _auxStopRequired || state.AuxPulseOutput != false ||
+            !ClampAt(state, open ? "CLOSED" : "OPEN"))
+            throw new ClampPositionException("보조 벨트 정지와 동작 전 고정부 위치를 확인하지 못했습니다.");
+        BeginClampMotion(open, state, wafer, operatorCmdId: null, token);
+    }
+
+    private void BeginClampMotion(bool open, R2Reply state, SingleWaferCycle? wafer, string? operatorCmdId,
+        CancellationToken token)
+    {
+        string id = NewId();
+        string command = open ? "AUX_CLAMP_OPEN" : "AUX_CLAMP_CLOSE";
+        if (!open)
+            _clampHoldingWafer = true;
+        log.Write("r2-request", new { id, command });
+        // USB 응답을 기다리는 동안에도 MQTT 상태·알람·장비 조회는 계속 처리한다.
+        _clampMotion = new(id, open, state.UsbSession, wafer, operatorCmdId, Stopwatch.GetTimestamp(),
+            SendClampMotionAsync(id, command, token));
+        if (wafer is not null)
+            RecordWaferProgress(wafer);
+    }
+
+    private async Task<R2Reply> SendClampMotionAsync(string id, string command, CancellationToken token) =>
+        await r2.ExecuteClampAsync(id, command, token).ConfigureAwait(false);
+
+    private void CompleteClampMotion(CancellationToken token)
+    {
+        var motion = _clampMotion!;
+        string expected = motion.Open ? "OPEN" : "CLOSED";
+        try
+        {
+            R2Reply response;
+            try
+            {
+                response = motion.Result.GetAwaiter().GetResult();
+                if (response.CmdId != motion.Id || response.Status != "DONE" ||
+                    response.UsbSession != motion.UsbSession || !ClampAt(response, expected))
+                    throw new ClampPositionException("R2 고정부 완료 응답의 명령 번호나 위치가 맞지 않습니다.");
+            }
+            catch (TimeoutException)
+            {
+                // ACK/DONE 유실이면 원래 ID만 조회한다. R2가 결과를 잊었다면 구동을 재전송하지 않는다.
+                response = r2.QueryPrevious(motion.Id, token) ??
+                    throw new ClampPositionException("R2에 고정부 명령의 완료 기록이 없습니다.");
+                if (response.UsbSession == motion.UsbSession && response.TargetCmdId == motion.Id &&
+                    response.TargetStatus == "RUNNING" && Stopwatch.GetElapsedTime(motion.StartedAt) < ClampDoneTimeout)
+                {
+                    // ACK만 유실된 정상 3초 동작은 완료 제한 안에서 같은 ID의 결과를 다시 조회한다.
+                    _clampMotion = motion with { QueriedAt = Stopwatch.GetTimestamp() };
+                    return;
+                }
+                if (response.TargetCmdId != motion.Id || response.TargetStatus != "DONE" ||
+                    response.UsbSession != motion.UsbSession || !ClampAt(response, expected))
+                    throw new ClampPositionException("R2에서 이전 고정부 명령의 완료와 위치를 확인하지 못했습니다.");
+            }
+            log.Write("r2-reply", response);
+            var latest = ObserveR2(token, ClampStatusTimeout);
+            if (latest.UsbSession != motion.UsbSession || latest.AuxPulseOutput != false ||
+                motion.OperatorCmdId is not null && latest.MainPulseOutput != false || !ClampAt(latest, expected))
+                throw new ClampPositionException("같은 R2 연결에서 고정부의 최신 위치와 벨트 정지를 확인하지 못했습니다.");
+
+            _clampMotion = null;
+            if (motion.Open)
+                _clampHoldingWafer = _clampMustRecover = false;
+            if (motion.Wafer is { Reject: { } reject } wafer)
+            {
+                reject.ConfirmClampPosition(motion.Open);
+                RecordWaferProgress(wafer);
+            }
+            if (motion.OperatorCmdId is { } approval)
+                Reply(approval, AckStatus.Done);
+        }
+        catch (Exception error) when (IsClampTransportError(error))
+        {
+            const string reason = "고정부 동작 결과가 미확인입니다. 벨트 정지와 고정부 위치를 확인하세요.";
+            log.Write("aux-clamp-unconfirmed", new { motion.Id, error = error.Message });
+            if (_state == RunState.Alarm)
+                StopOutputs(auxiliaryFirst: true);
+            else
+                Alarm(reason, token, ClampAlarmCode, auxiliaryFirst: true, affectedWafer: motion.Wafer);
+        }
+    }
+
+    private (string Id, Task<R2Reply> Result, string? OperatorCmdId)? StopPendingClamp()
+    {
+        if (_clampMotion is not { } motion)
+            return null;
+        _clampMotion = null;
+        _clampMustRecover = true;
+        string id = NewId();
+        const string command = "AUX_CLAMP_STOP";
+        // 중단 직전의 완료는 이송을 재개하는 근거가 될 수 없다. USB 결과는 오류만 회수한다.
+        _ = motion.Result.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
+        var result = SendClampMotionAsync(id, command, CancellationToken.None);
+        _r2Observed = null;
+        return (id, result, motion.OperatorCmdId);
+    }
+
+    private static bool IsClampTransportError(Exception error) =>
+        error is IOException or TimeoutException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException;
+}

@@ -8,12 +8,12 @@ internal sealed partial class IntegratedLine
     private static bool SupportsAutomaticAlarmClear(string code) =>
         code is "COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
             "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE" or
-            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm;
+            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm or ClampAlarmCode;
 
     private AlarmClearBlockReason[] ReadAlarmClearBlockReasons(ActiveAlarm alarm)
     {
         var reasons = new List<AlarmClearBlockReason>();
-        if (!alarm.Acknowledged)
+        if (!alarm.Acknowledged && alarm.Code != ClampAlarmCode)
             reasons.Add(new("ALARM_ACK_REQUIRED", "알람을 확인하세요."));
         if (alarm.Code == "LOCAL_MES_WRITE_FAILED" && StorageFeedHoldReason is not null)
             reasons.Add(new("MES_STORAGE_BLOCKED", "R1의 MES 공정 기록 저장 상태를 확인하세요."));
@@ -25,6 +25,8 @@ internal sealed partial class IntegratedLine
         // 알람 이후에 R2가 보고한 상태만 해제 판단에 사용한다.
         var supply = _r2ClearanceSample >= _alarmRaisedAt &&
             Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime ? _r2Observed : null;
+        if (alarm.Code == ClampAlarmCode && ReadClampRecoveryBlock(supply) is { } clampBlock)
+            reasons.Add(clampBlock);
         if (_r2UsbUnavailable)
             reasons.Add(new("R2_USB_UNAVAILABLE", "R2 USB 연결이 끊겼습니다. 벨트와 밀대의 정지 상태를 확인할 수 없습니다."));
         else if (supply is null)
@@ -56,6 +58,6 @@ internal sealed partial class IntegratedLine
         if (!_plotterParked)
             reasons.Add(new("PEN_NOT_PARKED", "플로터 펜이 대기 위치인지 확인하세요."));
 
-        return reasons.ToArray();
+        return reasons.DistinctBy(reason => reason.Code).ToArray();
     }
 }
