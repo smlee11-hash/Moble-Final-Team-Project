@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import Future
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from r5.defects import Inspection
 from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
 from r5.plotter import MotionError, SerialPlotter
 from r5.preview import detect_preview
-from r5.vision import detect, detect_near_calibration, synthetic_frame, verify_marks
+from r5.vision import _distance_to_ink, detect, detect_near_calibration, synthetic_frame, verify_circles, verify_marks
 from r5.workflow import stable_capture
 from test_station import Emulator
 
@@ -22,8 +23,9 @@ from test_station import Emulator
 MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import CIRCLE_DIAMETER_MM, WaferMap, mark_defects, mark_wafer_map, move_z
+    from contact_check import FiducialTracker, check_at_contact
     from engine import BenchPlotter
-    from r1_link import EVENT, REPLY, MarkSetup, R1Link
+    from r1_link import EVENT, REPLY, Arrival, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
 
 
@@ -202,6 +204,36 @@ class Cam2AlignmentTests(unittest.TestCase):
         status = link.publish.call_args.args[1]
         self.assertEqual({key: status[key] for key in initial}, initial)
 
+    def test_r1_reports_empty_once_after_0_7_s_and_retries_failed_publish(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        link.arrival = Arrival('wafer-at-mark', last_sent=10.)
+        link.detector = Mock()
+        link.camera_frame = Mock()
+        link.publish = Mock(side_effect=[False, True])
+        event = {'type': 'AUX_EMPTY', 'arrivalId': 'wafer-at-mark'}
+
+        with patch('r1_link.time.monotonic') as clock:
+            def observe(stamp, error=''):
+                clock.return_value = stamp
+                link.camera_frame.return_value = (object(), stamp)
+                link.detector.latest.return_value = (stamp, None, 0., error, 0)
+                link.observe()
+
+            observe(10.1)
+            observe(10.6, 'detector error')
+            observe(10.8)
+            observe(11.45)
+            link.publish.assert_not_called()
+            observe(11.52)
+            link.publish.assert_called_once_with(EVENT, event)
+            self.assertIsNotNone(link.arrival)
+            observe(11.62)
+            self.assertIsNone(link.arrival)
+            observe(11.72)
+            self.assertEqual(link.publish.call_count, 2)
+            link.publish.assert_called_with(EVENT, event)
+
     def test_recipe_uses_newest_camera_frame_before_arrival_is_processed(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)
@@ -286,10 +318,105 @@ class Cam2AlignmentTests(unittest.TestCase):
         self.assertFalse(controller.z_moves)
 
 
+class R1CircleVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.before, self.pose = synthetic_frame(angle=0)
+        self.calibration = SimpleNamespace(matrix=np.linalg.inv(self.pose))
+        self.target = self.plan('D1')
+
+    @staticmethod
+    def ring(center, radius=.75):
+        angles = np.linspace(0., 2 * np.pi, 25)
+        return np.asarray(center) + np.column_stack((np.cos(angles), np.sin(angles))) * radius
+
+    def plan(self, die, radius=.75):
+        center = np.asarray(DIES[die])
+        return {'die': die, 'sticker_mm': center, 'work_mm': center, 'circle_work_mm': self.ring(center, radius),
+                'circle_sticker_mm': self.ring(center, radius)}
+
+    def verify(self, after, targets=None, margin=1.5):
+        return verify_circles(self.before, self.pose, after, self.pose, targets or [self.target],
+                              calibration=self.calibration, outside_margin_mm=margin)
+
+    def test_ring_at_or_across_tolerance_boundary(self):
+        center = self.target['sticker_mm']
+        for shift, expected in ((0., 'OK'), (1.2, 'OK'), (1.8, 'OK'), (2.6, 'OK'),
+                                (3.0, 'OK'), (3.35, 'OUTSIDE')):
+            with self.subTest(shift=shift):
+                rim = self.ring(center + [shift, 0.])
+                after, _ = synthetic_frame(angle=0, circles=[rim])
+                self.assertEqual(self.verify(after)[0]['result'], expected)
+        after, _ = synthetic_frame(angle=0, circles=[self.ring(center + [1.2, 0.])])
+        self.assertNotEqual(self.verify(after, margin=0.)[0]['result'], 'OK')
+
+    def test_distance_checks_between_vertices_and_includes_tangency(self):
+        rim = np.array([[2.25, -.5], [3., -.5], [3., .5], [2.25, .5]])
+        self.assertTrue(all(np.linalg.norm(point) > 2.25 for point in rim))
+        self.assertAlmostEqual(_distance_to_ink(np.zeros(2), [rim]), 2.25)
+
+    def test_active_plan_radius_changes_the_tolerance(self):
+        center = self.target['sticker_mm']
+        after, _ = synthetic_frame(angle=0, circles=[self.ring(center + [3.22, 0.])])
+        self.assertEqual(self.verify(after)[0]['result'], 'OUTSIDE')
+        self.assertEqual(self.verify(after, [self.plan('D1', radius=1.)])[0]['result'], 'OK')
+
+    def test_distance_is_measured_in_calibrated_g54(self):
+        center = self.target['sticker_mm']
+        sticker_to_work = np.diag([1.5, 1., 1.])
+        self.calibration.matrix = sticker_to_work @ np.linalg.inv(self.pose)
+        self.target['work_mm'] = transform(sticker_to_work, [center])[0]
+        self.target['circle_work_mm'] = self.ring(self.target['work_mm'])
+        sticker_rim = transform(np.linalg.inv(sticker_to_work),
+                                self.ring(self.target['work_mm'] + [3.35, 0.]))
+        after, _ = synthetic_frame(angle=0, circles=[sticker_rim])
+        self.assertEqual(self.verify(after)[0]['result'], 'OUTSIDE')
+
+    def test_half_circle_dot_non_circular_outline_and_old_ink_are_not_verified(self):
+        center = self.target['sticker_mm']
+        for segments in (13, 21):
+            after = self.before.copy()
+            arc = transform(self.pose, self.ring(center)[:segments]).round().astype(np.int32)
+            cv2.polylines(after, [arc], False, (20, 20, 190), 3, cv2.LINE_AA)
+            self.assertEqual(self.verify(after)[0]['result'], 'UNKNOWN')
+        dot, _ = synthetic_frame(angle=0, ink=[center])
+        self.assertEqual(self.verify(dot)[0]['result'], 'UNKNOWN')
+        square = self.before.copy()
+        corners = center + np.array([[-.65, -.65], [.65, -.65], [.65, .65], [-.65, .65]])
+        box = transform(self.pose, corners).round().astype(np.int32)
+        cv2.polylines(square, [box], True, (20, 20, 190), 3, cv2.LINE_AA)
+        self.assertEqual(self.verify(square)[0]['result'], 'UNKNOWN')
+        self.before, _ = synthetic_frame(angle=0, circles=[self.ring(center)])
+        self.assertEqual(self.verify(self.before.copy())[0]['result'], 'MISSING')
+
+    def test_one_ring_only_verifies_its_own_die(self):
+        after, _ = synthetic_frame(angle=0, circles=[self.ring(DIES['D1'])])
+        results = self.verify(after, [self.target, self.plan('D2')])
+        self.assertEqual([(row['die'], row['result']) for row in results], [('D1', 'OK'), ('D2', 'MISSING')])
+
+    def test_wrong_die_ring_is_not_absorbed_by_a_second_good_ring(self):
+        d2 = self.plan('D2')
+        after, _ = synthetic_frame(angle=0, circles=[self.ring((3., 5.25)), self.ring(DIES['D2'])])
+        for targets in ([self.target, d2], [d2, self.target]):
+            results = {row['die']: row for row in self.verify(after, targets)}
+            self.assertEqual(results['D1']['result'], 'OUTSIDE')
+            self.assertEqual(results['D1']['reason'], 'CIRCLE_OUTSIDE_DIE')
+            self.assertEqual(results['D2']['result'], 'OK')
+
+    def test_complete_ring_beyond_die_is_outside_even_if_it_hits_tolerance(self):
+        planned = self.plan('D1')
+        planned['work_mm'] = np.array([-2., 5.25])
+        planned['circle_work_mm'] = self.ring(planned['work_mm'])
+        for x in (-.75, .1):
+            after, _ = synthetic_frame(angle=0, circles=[self.ring([x, 5.25])])
+            results = self.verify(after, [planned, self.plan('D2')])
+            self.assertEqual([(row['die'], row['result']) for row in results],
+                             [('D1', 'OUTSIDE'), ('D2', 'MISSING')])
+
+
 class WaferMapContactTests(unittest.TestCase):
     def setUp(self):
         self.frame, self.pose = synthetic_frame(angle=0)
-        self.detection = SimpleNamespace(pose=self.pose)
+        self.detection = SimpleNamespace(pose=self.pose, fiducials=transform(self.pose, FIDS))
         self.camera = Mock(error='')
         self.camera.binding.return_value = {'camera': 'simulation'}
         self.camera.snapshot.side_effect = lambda *_: (self.frame, time.monotonic())
@@ -320,6 +447,13 @@ class WaferMapContactTests(unittest.TestCase):
     def assert_no_contact(self):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
+        self.assertFalse(any(command.startswith('G53 G1 X') for command in self.plotter.commands))
+
+    def obscure_marks(self, indices, color=(35, 150, 40), frame=None):
+        frame = (self.frame if frame is None else frame).copy()
+        for x, y in self.detection.fiducials[list(indices)].round().astype(int):
+            frame[y-21:y+22, x-22:x+23] = color
+        return frame
 
     def test_standalone_uses_work_zone_to_start_with_a_bright_background(self):
         empty, frame = bright_background_frames()
@@ -349,6 +483,53 @@ class WaferMapContactTests(unittest.TestCase):
         link.connected.set()
         return link
 
+    def test_r1_reports_parked_after_mark_err_only_after_fresh_controller_read(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        # Simulate the position cache that existed before MARK started.
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        failed = Future()
+        failed.set_exception(MotionError('원판이 이동했습니다. 0.706 mm'))
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        link.complete.assert_called_once_with({'cmdId': 'failed-mark'}, [
+            (REPLY, {'cmdId': 'failed-mark', 'status': 'ERR',
+                     'reason': '원판이 이동했습니다. 0.706 mm', 'penClear': False}),
+        ])
+        self.assertIsNone(link.arrival.stop_pose)
+        link.handle({'cmdId': 'pending', 'cmd': 'STATE?'})
+        self.assertFalse(link.publish.call_args.args[1]['penClear'])
+        link.task[2].result(timeout=2.)
+        link.finish()
+        link.handle({'cmdId': 'recovered', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertTrue(reply['healthy'] and reply['ready'] and reply['penClear'])
+        self.assertFalse(reply['acceptsMark'])
+        self.assertIsNone(reply['activeCmdId'])
+        self.assertIs(link.setup, self.setup)
+        self.assertFalse(self.plotter.commands)
+
+    def test_r1_leaves_pen_not_ready_if_mark_err_recheck_finds_it_away_from_park(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        self.plotter.xy = [-1., -12.]
+        failed = Future()
+        failed.set_exception(MotionError('검증 실패'))
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        self.assertIsInstance(link.task[2].exception(timeout=2.), MotionError)
+        link.finish()
+        link.handle({'cmdId': 'unsafe', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertFalse(reply['ready'] or reply['penClear'])
+        self.assertIsNone(link.setup)
+        self.assertFalse(self.plotter.commands)
+
     def test_r1_confirms_stop_in_work_zone_with_a_bright_background(self):
         _, frame = bright_background_frames()
         calibration = Calibration.fit(
@@ -369,9 +550,7 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
         link = self.r1_link()
         points = {die: list(DIES[die]) for die in ('D2', 'D3')}
-        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
-        covered = self.frame.copy()
-        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        covered = self.obscure_marks([0])
         self.assertIsNone(detect(covered))
         verified_frame, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
         marked = []
@@ -398,12 +577,12 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
         link = self.r1_link()
 
-        def detect_then_fail(frame, calibration):
-            if self.plotter.xy != self.setup.park:
-                self.camera.error = 'Camera capture failed'
-            return detect_near_calibration(frame, calibration)
+        def contact_then_fail(*args):
+            found = check_at_contact(*args)
+            self.camera.error = 'Camera capture failed'
+            return found
 
-        with patch('aligned_mark.detect_near_calibration', side_effect=detect_then_fail):
+        with patch('aligned_mark.check_at_contact', side_effect=contact_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
         self.assert_no_contact()
@@ -411,16 +590,86 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_blocks_contact_when_visible_wafer_has_shifted_after_xy(self):
         link = self.r1_link()
         moved_frame, _ = synthetic_frame(angle=0, shift=(12, 0))
+        frames = []
+
         self.camera.snapshot.side_effect = lambda *_: (
-            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
+            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic(),
+        )
+        original = FiducialTracker.locate
+
+        def tracked(tracker, frame):
+            frames.append(frame)
+            return original(tracker, frame)
+        with patch.object(FiducialTracker, 'locate', tracked):
+            with self.assertRaisesRegex(MotionError, r'기준점 이동 0\.7\d+ mm .*3프레임'):
+                link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        self.assertEqual(len(frames), 3)
+        self.assert_no_contact()
+
+    def test_r1_ignores_false_triple_when_remaining_original_marks_are_still(self):
+        link = self.r1_link()
+        covered = self.obscure_marks([0])
+        for index, center in enumerate(self.detection.fiducials.round().astype(int) + [51, 0]):
+            cv2.circle(covered, tuple(center), 11, (15, 20, 18), -1, cv2.LINE_AA)
+            if index == 0:
+                cv2.circle(covered, tuple(center), 6, (255, 255, 252), -1, cv2.LINE_AA)
+        found = detect_near_calibration(covered, self.setup.calibration)
+        self.assertIsNotNone(found)
+        self.assertGreater(np.linalg.norm(found.pose[:2, 2] - self.pose[:2, 2]), 10.)
+        after, _ = synthetic_frame(angle=0, circles=self.rings([DIES['D1']]))
+        self.camera.snapshot.side_effect = lambda *_: (
+            covered if self.plotter.xy != self.setup.park else after if self.camera.add_circle.called else self.frame,
+            time.monotonic(),
         )
 
-        with self.assertRaisesRegex(MotionError, '원판이 이동했습니다'):
-            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        result = link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+
+        self.assertEqual(result.state, 'VERIFIED')
+        self.camera.add_circle.assert_called_once()
+
+    def test_all_three_marks_under_green_holder_block_pen_even_if_wafer_moved(self):
+        tracker = FiducialTracker(self.frame, self.detection)
+        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
+        covered = self.obscure_marks(range(3), frame=moved)
+        self.assertIsNone(tracker.locate(covered))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else covered, time.monotonic(),
+        )
+        with patch('contact_check.CONTACT_TIMEOUT_S', .2):
+            with self.assertRaisesRegex(MotionError, '가림 또는 기준점'):
+                mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assert_no_contact()
+
+    def test_same_capture_timestamp_is_counted_once(self):
+        tracker = FiducialTracker(self.frame, self.detection)
+        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
+        samples = [(moved, 10. + offset) for offset in (.1, .1, .2, .2, .3)]
+        with patch('contact_check.time.monotonic', return_value=10.), \
+                patch('contact_check.contact_frame', side_effect=samples) as capture:
+            with self.assertRaisesRegex(MotionError, '3프레임 연속'):
+                check_at_contact(self.camera, self.plotter, tracker, None)
+        self.assertEqual(capture.call_count, 5)
+
+    def test_missing_mark_without_green_evidence_blocks_pen_and_circle(self):
+        missing = self.obscure_marks([0], color=(255, 255, 252))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else missing, time.monotonic(),
+        )
+        with patch('contact_check.CONTACT_TIMEOUT_S', .2):
+            with self.assertRaisesRegex(MotionError, '가림 또는 기준점'):
+                mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assert_no_contact()
+
+    def test_stale_landing_image_blocks_pen_and_circle(self):
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame, time.monotonic() if self.plotter.xy == self.setup.park else time.monotonic() - 1.,
+        )
+        with self.assertRaisesRegex(MotionError, '최신 CAM2 영상'):
+            mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
 
     def test_wafer_shift_after_xy_blocks_contact_when_fiducials_are_visible(self):
-        moved_frame, _ = synthetic_frame(angle=0, shift=(5, 0))
+        moved_frame, _ = synthetic_frame(angle=0, shift=(4, 0))
         self.camera.snapshot.side_effect = lambda *_: (
             self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
         )
@@ -429,12 +678,12 @@ class WaferMapContactTests(unittest.TestCase):
         self.assert_no_contact()
 
     def test_camera_fault_after_landing_frame_blocks_contact(self):
-        def detect_then_fail(frame, calibration):
-            if self.plotter.xy != self.setup.park:
-                self.camera.error = 'Camera capture failed'
-            return detect_near_calibration(frame, calibration)
+        def contact_then_fail(*args):
+            found = check_at_contact(*args)
+            self.camera.error = 'Camera capture failed'
+            return found
 
-        with patch('aligned_mark.detect_near_calibration', side_effect=detect_then_fail):
+        with patch('aligned_mark.check_at_contact', side_effect=contact_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
@@ -448,9 +697,7 @@ class WaferMapContactTests(unittest.TestCase):
         for target in self.plan.targets:
             target['work_mm'] = points[target['die']]
 
-        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
-        covered = self.frame.copy()
-        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        covered = self.obscure_marks([0])
         self.assertIsNone(detect(covered))
         frames = [synthetic_frame(angle=0, circles=self.rings(list(points.values())[:count]))[0] for count in range(3)]
         marked = []
@@ -478,9 +725,7 @@ class WaferMapContactTests(unittest.TestCase):
     def test_standalone_marks_second_target_directly_and_parks_after_the_last(self):
         points = {die: list(DIES[die]) for die in ('D2', 'D3')}
         inspection = Inspection('NG', [{'id': die, 'state': 'OPEN'} for die in points], points)
-        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
-        covered = self.frame.copy()
-        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        covered = self.obscure_marks([0])
         self.assertIsNone(detect(covered))
         marked_frame, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
         marked = []

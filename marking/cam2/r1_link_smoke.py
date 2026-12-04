@@ -13,7 +13,7 @@ from paho.mqtt import client as mqtt
 
 from align_test import AlignmentWindow, POINTS
 from r1_link import COMMAND, EVENT, REPLY
-from r5.geometry import transform
+from r5.geometry import FIDS, transform
 
 
 def run(app, folder, broker):
@@ -129,13 +129,29 @@ def run(app, folder, broker):
         expect(send('MARK', 'bad-coordinates', **{**command, 'targets': wrong_die}), status='ERR')
         assert set(window.r1.photo_root.glob('virtual/*/*/planned.png')) == previous_photos
 
-        command_id = send('MARK', 'mark', **command)
-        expect(command_id, status='ACK')
-        expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False,
-               **identity)
-        expect(command_id, status='DONE')
-        expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
-        expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
+        add_circle = window.camera.add_circle
+        snapshot = window.camera.snapshot
+        x, y = transform(window.reference.pose, FIDS[:1])[0].round().astype(int)
+
+        def holder_snapshot(*args):
+            frame, stamp = snapshot(*args)
+            if frame is not None and tuple(window.plotter.xy) != tuple(window.park):
+                frame = frame.copy()
+                frame[y-22:y+23, x-22:x+23] = (35, 150, 40)
+            return frame, stamp
+
+        # The shown path stays centred. The deposited ring overlaps the
+        # tolerance area even though its centre lies beyond the boundary.
+        with patch.object(window.camera, 'add_circle',
+                          side_effect=lambda path: add_circle(np.asarray(path) + [2.7, 0.])), \
+                patch.object(window.camera, 'snapshot', side_effect=holder_snapshot):
+            command_id = send('MARK', 'mark', **command)
+            expect(command_id, status='ACK')
+            expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False,
+                   **identity)
+            expect(command_id, status='DONE')
+            expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
+            expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
         motion = window.plotter.commands[:]
         xy_moves = [command for command in motion if command.startswith('$J=')]
         assert len(xy_moves) == 2 and all(command.endswith(' F600.00') for command in xy_moves), motion
@@ -172,7 +188,62 @@ def run(app, folder, broker):
 
         window.virtual_wafer.click()
         wait(lambda: window.r1.arrival is None, 'Removed wafer invalidated arrival')
+        wait(lambda: any(item.get('type') == 'AUX_EMPTY' and item.get('arrivalId') == arrival for item in received),
+             'First AUX_EMPTY received')
+        assert sum(item.get('type') == 'AUX_EMPTY' and item.get('arrivalId') == arrival for item in received) == 1
         expect(send('MARK', 'removed-wafer', **command), status='ERR')
+
+        window.camera.camera.clear_ink()
+        window.virtual_wafer.click()
+        wait(lambda: any(item.get('type') == 'AUX_AT_MARK' and item.get('arrivalId') != arrival
+                         for item in received), 'Second wafer arrived')
+        second = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
+        expect(send('CHECK_DISC_STOP', 'stop-for-error', arrivalId=second), stopped=True)
+        run_mark = window.r1.run_mark
+
+        def shifted_snapshot(*args):
+            frame, stamp = snapshot(*args)
+            if frame is not None:
+                height, width = frame.shape[:2]
+                frame = cv2.warpAffine(frame, np.float32([[1, 0, 14], [0, 1, 0]]), (width, height),
+                                       borderMode=cv2.BORDER_REPLICATE)
+            return frame, stamp
+
+        def mark_shifted_wafer(*args):
+            with patch.object(window.camera, 'snapshot', side_effect=shifted_snapshot):
+                return run_mark(*args)
+
+        with patch.object(window.r1, 'run_mark', side_effect=mark_shifted_wafer):
+            failed_mark = send('MARK', 'moved-before-approach', **{**command, 'arrivalId': second})
+            expect(failed_mark, status='ACK')
+            reply = expect(failed_mark, status='ERR', penClear=False)
+            assert '기준점 이동' in reply['reason'] and ' mm' in reply['reason']
+        wait(window.r1.available, 'Fresh parked position after MARK error')
+        expect(send('STATE?', 'recovered-after-mark'), healthy=True, ready=True, penClear=True,
+               activeCmdId=None, acceptsMark=False, **identity)
+        assert window.plotter.commands == motion
+        window.virtual_wafer.click()
+        wait(lambda: any(item.get('type') == 'AUX_EMPTY' and item.get('arrivalId') == second for item in received),
+             'Removed wafer after MARK error')
+        window.virtual_wafer.click()
+        wait(lambda: any(item.get('type') == 'AUX_AT_MARK' and item.get('arrivalId') not in (arrival, second)
+                         for item in received), 'Third wafer arrived')
+        third = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
+        expect(send('CHECK_DISC_STOP', 'stop-for-outside', arrivalId=third), stopped=True)
+        def add_wrong_die_and_correct_rings(path):
+            coordinates = np.asarray(path)
+            if coordinates[:, 0].mean() < 0:
+                coordinates = coordinates + [8.25, 0.]
+            add_circle(coordinates)
+
+        targets = [*command['targets'], {'die': 'D2', 'markMm': {'x': 5.25, 'y': 5.25}}]
+        with patch.object(window.camera, 'add_circle', side_effect=add_wrong_die_and_correct_rings):
+            outside_mark = send('MARK', 'outside-mark', **{**command, 'arrivalId': third, 'targets': targets})
+            expect(outside_mark, status='DONE')
+            expect(outside_mark, type='MARK_VERIFIED',
+                   results=[{'die': 'D1', 'result': 'OUTSIDE'}, {'die': 'D2', 'result': 'OK'}])
+            expect(outside_mark, type='PEN_CLEAR')
+        motion = window.plotter.commands[:]
         window.r1_button.click()
         wait(lambda: not window.r1.armed, 'Disarmed')
         window.mqtt_button.click()
