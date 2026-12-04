@@ -291,7 +291,11 @@ def test_failed_pick_reports_same_slot_only_after_restart_and_fresh_empty_view(s
     assert recovered.snapshot(.4)["atStandby"] and recovered.snapshot(.4)["gripperEmpty"]
     assert store.load().empty_seen
     recovered.tick("occluded", .45)
-    assert broker.messages[-1][1]["state"] == "UNKNOWN"
+    assert [b['state'] for _,b in broker.messages if b.get('type')=='SLOT_VERIFIED']==['EMPTY']
+    for now in (1.,2.1,4.2,6.3):
+        event(recovered,now,'HEALTH')
+        recovered.tick('empty' if now>2 else 'occluded',now+.01)
+    assert [b['state'] for _,b in broker.messages if b.get('type')=='SLOT_VERIFIED']==['EMPTY']
     command(recovered, .5, request)
     assert messages(recovered, "actual-failed-pick")[-1] == "ERR"
     assert all(sent["action"] == "status" for sent in recovered.link.sent)
@@ -321,7 +325,9 @@ def test_rejected_numbered_request_is_kept_and_disk_failure_does_not_move(statio
                "slot": "A1", "targetAngleDeg": 0}
     session.records["A"].scene.wafer_alignment = None
     command(session, .5, request)
-    assert messages(session, "before-ack") == ["ERR"]
+    assert messages(session, "before-ack") == ["ACK"]
+    event(session,1.5,"HEALTH")
+    assert messages(session,"before-ack")==["ACK","ERR"]
     assert store.load() == PendingSlot("before-ack", "A1")
     session.set_recovery(None)
     session.records["A"].scene.wafer_alignment = {"notchAngleDeg": 0}
@@ -330,7 +336,7 @@ def test_rejected_numbered_request_is_kept_and_disk_failure_does_not_move(statio
         raise OSError("disk unavailable")
 
     monkeypatch.setattr(store, "save", unwritable)
-    command(session, .55, dict(request, cmdId="not-started"))
+    command(session, 1.6, dict(request, cmdId="not-started"))
     assert messages(session, "not-started") == ["ERR"]
     assert session.faulted and all(sent["action"] == "status" for sent in session.link.sent)
 
@@ -440,3 +446,46 @@ def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_
     assert [core.json.loads(row)["event"] for row in capsys.readouterr().out.splitlines()] == [
         "READY", "STATUS", "AT_PICK_ABOVE", "AT_CENTER", "AT_PICK_ABOVE", "NG_RELEASED", "AT_CENTER",
     ]
+
+
+def test_recovery_empty_is_terminal_across_r4_restart_and_new_r1_polls(station,tmp_path):
+    session,_=station;store=RecoveryStore(tmp_path/'terminal.json')
+    pending=PendingSlot('old-r1-failure','A1',empty_seen=True);store.save(pending)
+    broker=Broker()
+    restored=R1Session(session.args,session.records,session.ng_data,broker,lambda *_:None,
+        link_factory=Link,recovery_store=store,recovery_pocket_empty=lambda *_:True)
+    restored.arm()
+    for now in (0,.1,.2,.4,2.5,4.6):
+        event(restored,now,'HEALTH')
+        command(restored,now+.01,{'cmd':'STATE?','cmdId':f'new-R1-poll-{now}'})
+    assert not any(b.get('type')=='SLOT_VERIFIED' for _,b in broker.messages)
+    assert store.load()==pending
+    command(restored,4.7,{'cmd':'PICK_OK','cmdId':'old-r1-failure','slot':'A1','targetAngleDeg':0})
+    assert messages(restored,'old-r1-failure')==['ERR']
+    assert all(c['action']=='status' for c in restored.link.sent)
+
+
+def test_recovery_requires_unique_fresh_frames_and_waits_silently(station,tmp_path):
+    session,_=station;store=RecoveryStore(tmp_path/'fresh.json')
+    pending=PendingSlot('fresh-only','A1');store.save(pending)
+    session.recovery_store=store;session.set_recovery(pending)
+    session.recovery_pocket_empty=lambda *_:True
+    for now,capture in ((.4,.3),(.5,.3),(.6,.3),(.7,-1),(.8,1),(.9,.9),(1.,1.),(1.1,1.1)):
+        session.observe_recovery('empty',now,capture)
+    assert [b['state'] for _,b in session.broker.messages if b.get('type')=='SLOT_VERIFIED']==['EMPTY']
+    session.records['A'].scene.pallet_visible=False
+    session.observe_recovery('covered',1.2,1.2)
+    assert [b['state'] for _,b in session.broker.messages if b.get('type')=='SLOT_VERIFIED']==['EMPTY']
+
+
+def test_recovery_save_failure_does_not_publish_empty(station,tmp_path,monkeypatch):
+    session,_=station;store=RecoveryStore(tmp_path/'unwritable-empty.json')
+    pending=PendingSlot('disk-failed','A1');store.save(pending)
+    session.recovery_store=store;session.set_recovery(pending)
+    session.recovery_pocket_empty=lambda *_:True
+    def fail_save(_):raise OSError('disk unavailable')
+    monkeypatch.setattr(store,'save',fail_save)
+    session.observe_recovery('empty',.4,.4);session.observe_recovery('empty',.5,.5)
+    with pytest.raises(OSError,match='disk unavailable'):session.observe_recovery('empty',.6,.6)
+    assert not any(b.get('type')=='SLOT_VERIFIED' for _,b in session.broker.messages)
+    assert not store.load().empty_seen

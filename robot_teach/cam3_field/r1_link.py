@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
-from queue import Empty, SimpleQueue
+from queue import Empty, Full, Queue, SimpleQueue
 from uuid import uuid4
 
 CMD, REPLY, EVENT = "line/r4/cmd", "line/r4/reply", "line/r4/event"
@@ -53,7 +53,11 @@ class Broker:
         self.commands = SimpleQueue()
         self.generation = 0
         self.connected = False
+        self.state_reports = Queue(maxsize=128)
+        self.state_provider = None
+        self.diagnostics = None
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"r4-cam3-{uuid4().hex}")
+        self.client.reconnect_delay_set(min_delay=1, max_delay=5)
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
@@ -65,6 +69,30 @@ class Broker:
             client.subscribe(CMD, qos=1)
             self.generation += 1
             self.connected = True
+            self.publish_current_state()
+
+    def set_state_provider(self, provider):
+        self.state_provider = provider
+        if self.connected:self.publish_current_state()
+
+    def publish_current_state(self, cmd_id=None):
+        if self.state_provider is None:return
+        try:
+            fields=dict(self.state_provider())
+        except Exception as error:
+            fields=dict(healthy=False,ready=False,atStandby=False,busy=True,
+                        gripperEmpty=None,activeCmdId=None,reason='R4 status service error: '+str(error))
+        fields['type']='STATE'
+        if cmd_id is not None:fields['cmdId']=cmd_id
+        self.publish(REPLY, fields)
+        try:self.state_reports.put_nowait(fields)
+        except Full:pass
+
+    def drain_state_logs(self):
+        for _ in range(32):
+            try:fields=self.state_reports.get_nowait()
+            except Empty:break
+            if self.diagnostics:self.diagnostics.record('MQTT_STATE_REPLY',**fields)
 
     def on_disconnect(self, _client, _userdata, _flags, _reason, _properties):
         self.connected = False
@@ -77,6 +105,11 @@ class Broker:
         except (ValueError, UnicodeError):
             return
         if isinstance(command, dict):
+            cmd_id=command.get('cmdId')
+            if (command.get('cmd')=='STATE?' and self.state_provider is not None
+                    and isinstance(cmd_id,str) and 0<len(cmd_id)<=256):
+                self.publish_current_state(cmd_id)
+                return
             self.commands.put((self.generation, command))
 
     def publish(self, topic, fields):
@@ -103,8 +136,10 @@ class Station:
         self.arrival = None
         self.arrival_center = None
         self.last_empty = -math.inf
+        self.last_angle = None
 
-    def observe(self, now, center, number, empty):
+    def observe(self, now, center, number, empty, angle=None, require_number=False):
+        self.last_angle = angle if type(angle) in (int,float) and math.isfinite(angle) else None
         if center is None:
             self.samples.clear()
             if empty:
@@ -126,6 +161,7 @@ class Station:
         span = now - self.samples[0][0]
         if span < ARRIVAL_SECONDS:
             return
+        if require_number and number is None:return
         known = {number for _, _, number in self.samples if number is not None}
         unique = next(iter(known)) if len(known) == 1 else None
         if unique is not None and sum(sample[2] == unique for sample in self.samples) >= 2:
@@ -133,8 +169,10 @@ class Station:
         elif span < 1.0:
             return
         else:
+            if require_number:return
             number = None
-        self.arrival = {"arrivalId": uuid4().hex, "discNo": number, "angleDeg": None}
+        if require_number and self.samples[-1][2] != number:return
+        self.arrival = {"arrivalId": uuid4().hex, "discNo": number, "angleDeg": self.last_angle if require_number else None}
         self.arrival_center = center
         self.publish(EVENT, {"type": "STATION_ARRIVED", **self.arrival})
 

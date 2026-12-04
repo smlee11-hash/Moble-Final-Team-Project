@@ -2,3 +2,5 @@
 PySide6-Essentials==6.11.2
 opencv-python-headless==5.0.0.93
 numpy==2.4.6
+# Real MQTT adapter regression uses the same client as the field launcher.
+paho-mqtt==2.1.0

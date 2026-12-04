@@ -1,6 +1,6 @@
 # 12-01-12 · CAM3 A/B 적재 및 R1 연동
 
-> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-03
+> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-04
 
 ## 하는 일과 현재 상태
 
@@ -111,3 +111,52 @@ runtime/r4_station_clearance.npz는 팔에 가리지 않은 빈 받침 기준이
 py -3.11 -m unittest discover -s robot_teach/cam3_field/field_session_2026_12_01/tests -v
 py -3.11 robot_teach/cam3_field/field_session_2026_12_01/run_cycle.py --help
 ```
+
+## 실패 복구 결과와 진단
+
+같은 실패 이송의 비움은 새 빈 칸 영상 3장을 확인한 뒤 EMPTY를 한 번만 보고한다. 저장된 emptySeen 표식은 재실행 뒤 자동 반복을 막고 옛 PICK_OK 재이송도 차단한다. 가림 때 UNKNOWN을 같은 복구 ID로 반복 보내지 않으며 실시간 SLOT_STATE와 STATION_EMPTY는 별개로 유지한다.
+
+R1 시작 출력 R4_DIAGNOSTICS에 실행별 local_data/r4_diagnostics/JSONL 경로가 표시된다. 상태 응답·번호 매칭 거절·250ms 이상 비전 처리 지연·오류 종료를 기록한다. 기록은 실행당 10MB로 제한되고 저장 실패가 이송 판단을 바꾸지 않는다. [R4-08·R4-09 원인 점검과 남은 시험](../../docs/2026-12-04_R4-08_R4-09_점검.md)을 참고한다. 당시 오후 원본 로그 대조와 실제 R1/WPF·OK/NG 3장 시험은 아직 완료하지 않았다.
+
+## R4-08 상태 통신과 집기 전 재확인
+
+R1 최종 실행본의 STATE? 응답은 영상·로봇 IO와 분리한다. 원본 프레임/제어 루프가 1초 넘게 갱신되지 않거나 카메라/비전 오류가 나면 healthy:false·ready:false와 reason을 응답하고 새 이송을 시작하지 않는다. 카메라 오류로 프로그램과 MQTT를 즉시 닫지 않으며, 프레임이 복구돼도 자동으로 재운전하지 않는다. MQTT는 1~5초 간격으로 자동 재접속하고 현재 STATE를 다시 발행한다. 연결 변경 후 현장을 확인하고 R로 재준비한다.
+
+STATION_ARRIVED는 최신 프레임에서 안정된 번호·중심이 확인되면 보낸다. 홈 각도가 미판독이어도 도착을 막지 않으며 기존 angleDeg는 null일 수 있다. 같은 arrivalId의 PICK 요청 직전 일시 미판독이면 ACK 후 최대 1초 동안 새 영상으로 재확인한다. 공통 조건은 최신 영상·같은 번호·중심이며 PICK_OK만 홈 각도를 추가로 요구한다. PICK_NG는 각도를 요구하지 않는다. 기존 CENTER/목표 조건까지 통과하면 한 번 집고, 실패 시 로봇 이동 없이 ERR로 끝낸다. 대기 중 busy/activeCmdId는 요청을 유지하고 C/R/O는 차단한다.
+
+[당시 로그 유무·수정 경로·재현 시험·실물 확인 범위](../../docs/2026-12-04_R4-08_R4-09_점검.md)가 기준이다. LWT는 합의 전이라 추가하지 않았다. R1은 기존 STATE 필드를 계속 읽을 수 있고 새 reason을 화면에 표시할지는 별도 확인 사항이다.
+
+
+## R1 재시작 뒤 옛 팔레트 복구 기록 현장 대처
+
+복구 기록은 메모리만이 아니라 **실행 저장소 루트/local_data/r4_slot_recovery/<SHA256>.json**에 저장한다. `RecoveryStore.for_line`이 A/B config의 절대 경로·브로커 호스트(소문자)·정수 포트의 JSON을 SHA256으로 묶어 파일을 선택한다. JSON은 schema/cmdId/slot/emptySeen을 담는다. R4 재시작으로 없어지지 않으며 emptySeen=false인 옛 A1 기록은 새 PICK_NG도 거절한다. 아래는 자동 삭제가 아닌 현장 담당자의 수동 보관 절차다. 티칭 파일은 건드리지 않는다.
+
+1. R1 운전을 중지하고 R4 프로그램도 종료한다. 벨트를 정지하고 로봇·원판을 안전하게 정리한다. 옛 이송의 실제 원판 위치와 대상 칸을 확인하고, R1/WPF/MES의 옛 예약·제거 처리가 끝났는지 담당자와 확인한다. 미확인 상태에서는 기록을 옮기지 않는다.
+2. 실제 R4를 실행한 **동일 저장소 루트**의 PowerShell에서 아래를 실행한다. 실행 때 출력된 R1_CONFIG 및 동일 브로커·포트를 입력한다. 다른 사본의 local_data나 전체 폴더를 지우지 않는다.
+
+```powershell
+$runtimePath = (Resolve-Path 'robot_teach/cam3_field/field_session_2026_11_26/runtime').Path
+$configPath = (Resolve-Path (Read-Host '실행 때 출력된 R1_CONFIG 전체 경로')).Path
+$brokerHost = Read-Host '실행 때 사용한 MQTT 호스트'
+$brokerPort = [int](Read-Host '실행 때 사용한 MQTT 포트')
+$recordPath = & py -3.11 -c "import sys;sys.path.insert(0,sys.argv[1]);from r4_slot_recovery import RecoveryStore;print(RecoveryStore.for_line(sys.argv[2],sys.argv[3],int(sys.argv[4])).path)" $runtimePath $configPath $brokerHost $brokerPort
+if ($LASTEXITCODE -ne 0) { throw '복구 경로 계산 실패. 중단' }
+$recordPath = [IO.Path]::GetFullPath($recordPath.Trim())
+$recordRoot = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'local_data/r4_slot_recovery'))
+if ([IO.Path]::GetDirectoryName($recordPath) -ne $recordRoot) { throw '실행 저장소가 다름. 중단' }
+if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) { throw '해당 연결의 복구 기록 없음. 중단' }
+$recordText = Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8
+$recordText
+$oldRecord = $recordText | ConvertFrom-Json
+if ($oldRecord.schema -ne 1 -or [string]::IsNullOrWhiteSpace($oldRecord.cmdId)) { throw '기록 형식 확인 필요. 중단' }
+$confirmation = Read-Host '현물·R1 옛 이송 정리 확인 후 위 cmdId를 그대로 입력 (취소는 Enter)'
+if ($confirmation -cne $oldRecord.cmdId) { throw '확인 불일치. 기록 유지' }
+$archivePath = Join-Path $recordRoot ('archive/' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+New-Item -ItemType Directory -Path $archivePath -ErrorAction Stop | Out-Null
+Move-Item -LiteralPath $recordPath -Destination $archivePath -ErrorAction Stop
+Write-Host "수동 보관 완료: $archivePath"
+```
+
+3. 이동된 JSON을 보존한다. 이 작업은 R1에 EMPTY나 DONE을 보내지 않는다. 현물과 R1의 옛 이송 정리를 재확인한 뒤 R4를 실행하고 CENTER·열린 빈 집게·현재 받침/팔레트 상태를 확인해 G로 준비한다. 같은 옛 PICK을 다시 보내지 않는다. 해결되지 않으면 보관 파일을 임의로 복원하거나 신규 이송하지 말고 담당자에게 확인한다.
+
+정식 옛 이송 종료/조회 경로는 **R1 R1-22(#119)와 협의 필요**다. 이번 수정에서는 자동 삭제·새 메시지·예약 해제 동작을 추가하지 않았다. 위 현장 보관 명령은 실물 상태에 영향을 줄 수 있어 이번 모의 시험에서 실행하지 않았다.

@@ -539,6 +539,7 @@ def load_records(args):
 
 def camera_window(args):
     import cv2
+    from contextlib import nullcontext
     cv2.setNumThreads(2)
     folder, frame_size, records = load_records(args)
     a_data = records["A"].field.data
@@ -563,7 +564,14 @@ def camera_window(args):
     camera = cv2.VideoCapture(args.camera, getattr(cv2,"CAP_"+args.backend))
     heartbeat_relay=CameraHeartbeatRelay(lambda:(line.link,) if line else (session.link,ng.link))
     camera_feed=None
+    diagnostics=None
+    status_mirror=None
+    last_good_frame=None
     try:
+        if r1_mode:
+            from r4_session_trace import SessionTrace
+            diagnostics=SessionTrace.start()
+            if diagnostics:diagnostics.record('SESSION_START', camera=args.camera, backend=args.backend, config=Path(args.config).name)
         camera.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*"MJPG"))
         camera.set(cv2.CAP_PROP_FRAME_WIDTH,frame_size[0]);camera.set(cv2.CAP_PROP_FRAME_HEIGHT,frame_size[1])
         camera.set(cv2.CAP_PROP_AUTOFOCUS,0)
@@ -580,7 +588,12 @@ def camera_window(args):
             reader = DiscReader(args.sticker_config, 40)
             recovery_store = RecoveryStore.for_line(args.config, args.mqtt_host, args.mqtt_port)
             pocket_empty = PocketEmptyCheck(folder, frame_size, records)
+            from r4_status_service import StatusMirror
+            status_mirror=StatusMirror(camera_feed.status)
             broker = Broker(args.mqtt_host, args.mqtt_port)
+            broker.diagnostics=diagnostics
+            if hasattr(broker,'set_state_provider'):
+                broker.set_state_provider(lambda:status_mirror.snapshot(broker.generation))
             try:
                 from r4_station_clearance import StationClearance
                 station_clearance = None
@@ -600,7 +613,7 @@ def camera_window(args):
                     print('R1_STATION_CLEARANCE: no unobscured reference; standby-only empty reports.', flush=True)
                 line = R1Session(args, records, ng.data, broker, reader,
                                  recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
-                                 station_clearance=station_clearance)
+                                 station_clearance=station_clearance, diagnostics=diagnostics, state_mirror=status_mirror)
                 print('R1_EARLY_STATION_EMPTY: '+('ON' if line.early_station_empty else 'OFF')+' | O toggles at idle CENTER.', flush=True)
             except (OSError, ValueError):
                 broker.close()
@@ -663,41 +676,75 @@ def camera_window(args):
         if not r1_mode:
             cv2.setMouseCallback(title,mode_click)
         while True:
-            if camera_feed is not None:
-                ok,frame,captured=camera_feed.read()
-            else:
-                ok,frame=camera.read()
-                captured=time.monotonic()
-            if not ok or frame is None:raise RuntimeError("USB camera frame unavailable.")
-            if (frame.shape[1],frame.shape[0])!=frame_size:raise RuntimeError("Camera resolution changed.")
-            if camera_feed is None:heartbeat_relay.frame_received()
-            now=time.monotonic()
-            if line is None or line.needs_vision():
-                for record in records.values():record.observe(frame,captured)
-            if line:
-                line.tick(frame, now, captured=captured)
-                if line.job and line.job.slot:
-                    selected = line.job.slot[0]
-                cv2.imshow(title, paint(cv2, frame, records, selected, line.message,
-                                        "R1", alignment_marks, early_station_empty=line.early_station_empty))
-                code = cv2.waitKey(1) & 255
-                if code in (27, ord("q"), ord("Q")):
-                    break
-                if code in (ord("g"), ord("G")):
+            if line is not None:
+                valid=False
+                try:
+                    ok,frame,captured=camera_feed.read()
+                    now=time.monotonic()
+                    if not ok or frame is None:raise RuntimeError('USB camera frame unavailable.')
+                    if (frame.shape[1],frame.shape[0])!=frame_size:raise RuntimeError('Camera resolution changed.')
+                    if now-captured>1:raise RuntimeError('USB camera frame is stale.')
+                    last_good_frame=frame
+                    if line.needs_vision():
+                        with diagnostics.phase('PALLET_VISION') if diagnostics else nullcontext():
+                            for record in records.values():record.observe(frame,captured)
+                    now=time.monotonic()
+                    with diagnostics.phase('R1_TICK') if diagnostics else nullcontext():
+                        line.tick(frame,now,captured=captured)
+                    valid=True
+                    if hasattr(broker,'drain_state_logs'):broker.drain_state_logs()
+                except Exception as error:
+                    reason='CAM3/control failure: '+str(error)
+                    status_mirror.invalidate(reason)
+                    if diagnostics:diagnostics.record('APP_ERROR',errorType=type(error).__name__,detail=str(error))
+                    try:line.fail(reason)
+                    except Exception as stop_error:
+                        if diagnostics:diagnostics.record('STOP_ERROR',detail=str(stop_error))
+                    # Drain/reject control requests even while no usable frame
+                    # exists. The latched fault prevents any pickup command.
                     try:
-                        line.arm()
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        line.message = str(exc)
-                if code in (ord('o'),ord('O')):
-                    try:
-                        line.set_early_station_empty(not line.early_station_empty, now)
-                    except (ValueError, RuntimeError) as exc:line.message=str(exc)
-                if code in (ord('c'),ord('C'),ord('r'),ord('R')):
-                    try:
+                        fault_now=time.monotonic()
+                        line.tick(None,fault_now,captured=fault_now)
+                    except Exception as service_error:
+                        if diagnostics:diagnostics.record('FAULT_SERVICE_ERROR',detail=str(service_error))
+                    frame=last_good_frame
+                now=time.monotonic()
+                if line.job and line.job.slot:selected=line.job.slot[0]
+                try:
+                    if frame is None:
+                        import numpy as np
+                        frame=np.zeros((frame_size[1],frame_size[0],3),dtype=np.uint8)
+                    shown=paint(cv2,frame,records,selected,line.message,'R1',alignment_marks,
+                                early_station_empty=line.early_station_empty)
+                    cv2.imshow(title,shown)
+                    code=cv2.waitKey(1)&255
+                except Exception as error:
+                    status_mirror.invalidate('CAM3 display/control loop failed: '+str(error))
+                    if diagnostics:diagnostics.record('DISPLAY_ERROR',detail=str(error))
+                    try:line.fail('CAM3 display/control loop failed: '+str(error))
+                    except Exception:pass
+                    # Keep MQTT service alive; shutdown is still possible with
+                    # Ctrl+C. No automatic motion or reconnect recovery.
+                    time.sleep(.1)
+                    continue
+                if code in (27,ord('q'),ord('Q')):break
+                try:
+                    if code in (ord('g'),ord('G')) and valid:line.arm()
+                    if code in (ord('o'),ord('O')):
+                        line.set_early_station_empty(not line.early_station_empty,now)
+                    if code in (ord('c'),ord('C'),ord('r'),ord('R')):
+                        if not valid:raise ValueError('Restore fresh camera frames before local recovery.')
                         if code in (ord('c'),ord('C')):line.request_center()
                         else:line.resume()
-                    except (OSError,ValueError,RuntimeError) as exc:line.message=str(exc)
+                except (OSError,ValueError,RuntimeError) as error:line.message=str(error)
                 continue
+            ok,frame=camera.read()
+            captured=time.monotonic()
+            if not ok or frame is None:raise RuntimeError('USB camera frame unavailable.')
+            if (frame.shape[1],frame.shape[0])!=frame_size:raise RuntimeError('Camera resolution changed.')
+            heartbeat_relay.frame_received()
+            now=time.monotonic()
+            for record in records.values():record.observe(frame,captured)
             if reset_active:
                 ng.tick(records['A'].scene)
                 session.message=ng.message
@@ -763,6 +810,9 @@ def camera_window(args):
                     session.message='Saved %s %s reference'%(selected,key.upper())
             except (ValueError,KeyError,OSError,RuntimeError) as exc:
                 session.message=str(exc);print('SETUP:',exc,flush=True)
+    except BaseException as error:
+        if diagnostics:diagnostics.record('APP_ERROR', errorType=type(error).__name__, detail=str(error))
+        raise
     finally:
         heartbeat_relay.close()
         if camera_feed is not None:camera_feed.close()
@@ -771,6 +821,7 @@ def camera_window(args):
                 line.close()
         finally:
             ng.close();session.close();camera.release();cv2.destroyAllWindows()
+            if diagnostics:diagnostics.close()
 
 
 def main(argv=None):

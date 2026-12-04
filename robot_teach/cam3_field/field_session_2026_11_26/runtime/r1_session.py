@@ -3,11 +3,22 @@ from collections import deque
 from dataclasses import dataclass, replace
 import math
 import queue
+import time
 
 import r4_auto_cycle_pallet as core
 from r4_ng_conveyor import validate_route
 from r4_slot_recovery import PendingSlot
 from robot_teach.cam3_field.r1_link import EVENT, REPLY, MAX_STATUS_AGE, REPORT_INTERVAL, Station
+
+
+PICK_RECHECK_SECONDS = 1.0
+
+
+@dataclass
+class PendingPick:
+    body: dict
+    deadline: float
+    last_capture: float
 
 
 @dataclass
@@ -35,9 +46,13 @@ class DockLink:
 
 class R1Session:
     def __init__(self, args, records, ng_data, broker, disc_reader, link_factory=core.Link,
-                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None):
+                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None, diagnostics=None, state_mirror=None):
         self.args, self.records, self.ng_data = args, records, ng_data
         self.broker, self.disc_reader, self.link_factory = broker, disc_reader, link_factory
+        self.diagnostics = diagnostics
+        self.state_mirror = state_mirror
+        self.pending_pick = None
+        self.last_capture = -math.inf
         self.station = Station(broker.publish)
         self.station_clearance = station_clearance
         self.early_station_empty = bool(getattr(args, 'early_station_empty', False)
@@ -60,9 +75,13 @@ class R1Session:
         self.message = (f"R1 recovery {self.recovery.slot}: verify CENTER and press G."
                         if self.recovery else "R1: press G at CENTER to confirm standby.")
 
+    def trace(self, event, **fields):
+        if self.diagnostics is not None:
+            self.diagnostics.record(event, **fields)
+
     def set_early_station_empty(self, enabled, now):
         """Local O key: change report timing only at confirmed idle CENTER."""
-        if (self.job is not None or self.maintenance or self.recovery is not None
+        if (self.job is not None or self.pending_pick is not None or self.maintenance or self.recovery is not None
                 or not self.snapshot(now)['atStandby']):
             raise ValueError('O: wait for confirmed CENTER and empty gripper; no active transfer/recovery.')
         if enabled and (self.station_clearance is None
@@ -93,7 +112,7 @@ class R1Session:
 
     def request_center(self):
         """Local C command; never reports a pallet/NG transfer as completed."""
-        if self.job is not None or self.maintenance:
+        if self.job is not None or self.pending_pick is not None or self.maintenance:
             raise ValueError('Wait for active transfer to stop before CENTER')
         if self.faulted and self.link is not None:
             self.link.close()
@@ -113,7 +132,7 @@ class R1Session:
 
     def resume(self):
         """Re-arm transport without replaying R1 requests or losing replies."""
-        if self.job is not None or self.maintenance:
+        if self.job is not None or self.pending_pick is not None or self.maintenance:
             raise ValueError('Wait for active transfer to stop before RESUME')
         if self.link is not None:self.link.close()
         self.link=None
@@ -141,7 +160,7 @@ class R1Session:
     def close(self):
         try:
             if self.link is not None:
-                if self.job is not None:
+                if self.job is not None or self.pending_pick is not None:
                     self.fail("R4 camera session closed before completion.")
                 self.link.close()
         finally:
@@ -151,11 +170,13 @@ class R1Session:
         healthy = (self.link is not None and self.broker.connected and not self.faulted and not self.maintenance
                    and self.broker.generation == self.generation
                    and now - self.last_status <= MAX_STATUS_AGE)
-        busy = self.job is not None and self.job.stage != "VERIFY_SLOT"
-        at_standby = healthy and self.standby and self.job is None
-        return {"healthy": healthy, "ready": at_standby, "atStandby": at_standby,
-                "busy": busy, "gripperEmpty": at_standby,
-                "activeCmdId": self.job.cmd_id if busy else None}
+        busy = self.pending_pick is not None or (self.job is not None and self.job.stage != 'VERIFY_SLOT')
+        at_standby = healthy and self.standby and self.job is None and self.pending_pick is None
+        state = {'healthy':healthy, 'ready':at_standby, 'atStandby':at_standby,
+                 'busy':busy, 'gripperEmpty':at_standby,
+                 'activeCmdId':self.pending_pick.body['cmdId'] if self.pending_pick else (self.job.cmd_id if busy else None)}
+        if self.faulted:state['reason']=self.message
+        return state
 
     def reply(self, cmd_id, status, **fields):
         body = {"cmdId": cmd_id, "status": status, **fields}
@@ -172,33 +193,44 @@ class R1Session:
         self.recovery_state = core.UNKNOWN
         self.last_recovery_report = -math.inf
 
-    def observe_recovery(self, frame, now):
+    def observe_recovery(self, frame, now, captured=None):
         pending = self.recovery
         if pending is None or self.recovery_pocket_empty is None:
             return
+        # empty_seen is a persisted terminal report marker, not a live sensor
+        # state. Keep it to reject the old command; never re-publish that ID.
+        if pending.empty_seen:
+            self.recovery_state = core.EMPTY
+            if self.snapshot(now)['atStandby']:
+                self.message = f'R1 recovery {pending.slot}: EMPTY already reported; waiting for a new R1 request.'
+            return
+        stamp = now if captured is None else captured
+        if (not math.isfinite(stamp) or stamp > now or now-stamp > 1
+                or (self.recovery_frames and stamp <= self.recovery_frames[-1])):
+            self.recovery_frames.clear()
+            return
         record = self.records[pending.slot[0]]
-        index = int(pending.slot[1]) - 1
-        empty = (self.snapshot(now)["atStandby"] and record.scene.pallet_visible
+        index = int(pending.slot[1])-1
+        empty = (self.snapshot(now)['atStandby'] and record.scene.pallet_visible
                  and record.scene.slot_states[index] == core.EMPTY
                  and self.recovery_pocket_empty(frame, record, index))
-        if not empty or (self.recovery_frames and now - self.recovery_frames[-1] > .5):
+        if not empty or (self.recovery_frames and stamp-self.recovery_frames[-1] > .5):
             self.recovery_frames.clear()
         if empty:
-            self.recovery_frames.append(now)
-        confirmed = len(self.recovery_frames) == 3 and now - self.recovery_frames[0] <= 1
-        state = core.EMPTY if confirmed else core.UNKNOWN
-        changed = state != self.recovery_state
-        if changed or (confirmed and now - self.last_recovery_report >= REPORT_INTERVAL):
-            if confirmed and not pending.empty_seen:
-                pending = replace(pending, empty_seen=True)
-                self.recovery_store.save(pending)
-                self.recovery = pending
-            self.verified(pending, state)
+            self.recovery_frames.append(stamp)
+        confirmed = len(self.recovery_frames) == 3 and stamp-self.recovery_frames[0] <= 1
+        if confirmed:
+            pending = replace(pending, empty_seen=True)
+            # Save before publishing: restarts must not replay an old EMPTY.
+            self.recovery_store.save(pending)
+            self.recovery = pending
+            self.verified(pending, core.EMPTY)
+            self.trace('RECOVERY_EMPTY_ONCE', cmdId=pending.cmd_id, slot=pending.slot)
+            self.recovery_state = core.EMPTY
             self.last_recovery_report = now
-        self.recovery_state = state
-        if self.snapshot(now)["atStandby"]:
-            detail = "EMPTY reported. Confirm removal in WPF." if confirmed else "waiting for a clear, empty pocket."
-            self.message = f"R1 recovery {pending.slot}: {detail}"
+        if self.snapshot(now)['atStandby']:
+            detail = 'EMPTY reported once. Confirm removal in WPF.' if confirmed else 'waiting for a clear, empty pocket.'
+            self.message = f'R1 recovery {pending.slot}: {detail}'
 
     def fail(self, reason):
         if self.faulted:
@@ -206,10 +238,15 @@ class R1Session:
         self.faulted, self.standby = True, False
         self.maintenance=False
         if self.station_clearance is not None:self.station_clearance.reset()
+        self.trace("SESSION_FAULT", reason=reason, jobId=self.job.cmd_id if self.job else None,
+                   brokerConnected=self.broker.connected, brokerGeneration=self.broker.generation)
         self.message = "R1 HOLD: " + reason
         print(self.message, flush=True)
         if self.link is not None:
-            self.link.stop()
+            try:self.link.stop()
+            except (OSError,ValueError,RuntimeError) as error:
+                self.trace('STOP_ERROR',detail=str(error))
+        if self.pending_pick is not None:self.reject_pending(reason+'; no robot motion sent.')
         if self.job:
             if self.recovery_store is not None and self.job.slot is not None:
                 self.set_recovery(PendingSlot(self.job.cmd_id, self.job.slot))
@@ -219,15 +256,76 @@ class R1Session:
                 self.reply(self.job.cmd_id, "ERR", reason=reason)
             self.job = None
 
-    def command(self, body, now):
+    def source_ready(self, body, now):
+        source=self.records['A'].scene
+        alignment=getattr(source,'wafer_alignment',None)
+        angle=alignment.get('notchAngleDeg') if alignment else None
+        return (0<=now-self.last_capture<=1 and source.pick_center is not None
+                and self.station.matches(body.get('arrivalId'))
+                and (body.get('cmd')=='PICK_NG'
+                     or (type(angle) in (int,float) and math.isfinite(angle))))
+
+    def defer_pick(self, body, now, pallet_request):
+        if pallet_request and self.recovery_store is not None:
+            try:self.recovery_store.save(PendingSlot(body['cmdId'],body['slot']))
+            except OSError as error:
+                reason='Cannot save request before recheck: '+str(error)
+                self.reply(body['cmdId'],'ERR',reason=reason)
+                self.fail(reason)
+                return
+            self.set_recovery(None)
+        self.pending_pick=PendingPick(dict(body),now+PICK_RECHECK_SECONDS,self.last_capture)
+        self.reply(body['cmdId'],'ACK')
+        requirement='number and notch' if body['cmd']=='PICK_OK' else 'number and center'
+        self.message=f'Rechecking fresh wafer {requirement} (max 1.0s); robot has not moved.'
+        self.trace('PICK_RECHECK_STARTED',cmdId=body['cmdId'],seconds=PICK_RECHECK_SECONDS)
+
+    def reject_pending(self, reason):
+        pending=self.pending_pick
+        if pending is None:return
+        self.pending_pick=None
+        body=pending.body
+        if body['cmd']=='PICK_OK' and self.recovery_store is not None:
+            self.set_recovery(PendingSlot(body['cmdId'],body['slot']))
+        self.reply(body['cmdId'],'ERR',reason=reason)
+        self.message=reason
+        self.trace('PICK_RECHECK_REJECTED',cmdId=body['cmdId'],reason=reason,robotMotionSent=False)
+
+    def advance_pending(self, now):
+        pending=self.pending_pick
+        if pending is None:return
+        if now>=pending.deadline:
+            self.reject_pending('Fresh, matching numbered wafer required at pickup after 1.0s recheck; no robot motion sent.')
+        elif (self.broker.generation!=self.generation or not self.snapshot(now)['healthy']):
+            self.reject_pending('R4 health/connection changed before pickup; no robot motion sent.')
+        elif self.last_capture>pending.last_capture:
+            pending.last_capture=self.last_capture
+            if self.source_ready(pending.body,now):
+                self.pending_pick=None
+                self.command(pending.body,now,_preflight=True)
+
+    def command(self, body, now, _preflight=False):
         cmd_id = body.get("cmdId")
         if not isinstance(cmd_id, str) or not 0 < len(cmd_id) <= 256:
             return
         command = body.get("cmd")
         if command == "STATE?":
-            self.broker.publish(REPLY, {"type": "STATE", "cmdId": cmd_id, **self.snapshot(now)})
+            state = self.snapshot(now)
+            self.trace('STATE_REPLY', cmdId=cmd_id, **state)
+            self.broker.publish(REPLY, {"type": "STATE", "cmdId": cmd_id, **state})
             return
-        if cmd_id in self.replies:
+        if self.pending_pick is not None:
+            if cmd_id==self.pending_pick.body['cmdId']:
+                keys=('cmd','arrivalId','slot','targetAngleDeg')
+                if all(body.get(k)==self.pending_pick.body.get(k) for k in keys):
+                    self.broker.publish(REPLY,self.replies[cmd_id])
+                else:
+                    self.reject_pending('Command ID payload changed before pickup; no robot motion sent.')
+            else:
+                self.broker.publish(REPLY,{'cmdId':cmd_id,'status':'ERR',
+                    'reason':'Pickup recheck is pending; request cannot replace it.'})
+            return
+        if cmd_id in self.replies and not _preflight:
             self.broker.publish(REPLY, self.replies[cmd_id])
             return
         if self.recovery is not None and self.recovery.cmd_id == cmd_id:
@@ -245,8 +343,19 @@ class R1Session:
             if not self.snapshot(now)["ready"]:
                 raise ValueError("Robot is not ready at CENTER.")
             source = self.records["A"].scene
-            if source.pick_center is None or not self.station.matches(body.get("arrivalId")):
-                raise ValueError("Fresh, matching numbered wafer required at pickup.")
+            self.trace('PICK_IDENTITY_CHECK', cmdId=cmd_id, requestedArrivalId=body.get('arrivalId'),
+                       arrival=self.station.arrival,
+                       latestNumbers=[sample[2] for sample in list(self.station.samples)[-3:]],
+                       pickupVisible=source.pick_center is not None,
+                       identityMatches=self.station.matches(body.get('arrivalId')))
+            if not self.source_ready(body,now):
+                arrival=self.station.arrival
+                if (not _preflight and arrival is not None and arrival.get('discNo') is not None
+                        and arrival['arrivalId']==body.get('arrivalId')
+                        and (command=='PICK_NG' or pallet_request)):
+                    self.defer_pick(body,now,pallet_request)
+                    return
+                raise ValueError('Fresh, matching numbered wafer required at pickup; no robot motion sent.')
             if command == "PICK_NG":
                 job = Transfer(cmd_id, None, now + 120)
             else:
@@ -270,6 +379,7 @@ class R1Session:
                 job = Transfer(cmd_id, goal, now + 120, cycle)
         except ValueError as exc:
             reason = str(exc)
+            self.trace('REQUEST_REJECTED', cmdId=cmd_id, command=command, reason=reason)
             if self.recovery_store is not None and pallet_request and self.job is None and not self.faulted:
                 try:
                     pending = PendingSlot(cmd_id, goal)
@@ -297,7 +407,7 @@ class R1Session:
         self.job, self.standby = job, False
         if self.station_clearance is not None:self.station_clearance.reset()
         self.station.last_empty = -math.inf
-        self.reply(cmd_id, "ACK")
+        if not _preflight:self.reply(cmd_id, "ACK")
         if job.slot is None:
             self.link.send({"action": "ng_pick", "pixel": list(source.pick_center)})
 
@@ -365,7 +475,12 @@ class R1Session:
     def observe_station(self, frame, now, captured=None):
         a = self.records["A"]
         scene = a.scene
-        clear = self.snapshot(now)["atStandby"]
+        stamp=now if captured is None else captured
+        if not math.isfinite(stamp) or stamp>now or now-stamp>1 or stamp<=self.last_capture:
+            return
+        self.last_capture=stamp
+        status=self.snapshot(now)
+        clear = status['healthy'] and self.standby and self.job is None and not self.maintenance
         early_empty = False
         if self.station_clearance is not None:
             status = self.snapshot(now)
@@ -381,9 +496,20 @@ class R1Session:
             roi = vision.regions["PICK"]
             _, contour = core.find_wafer(vision.cv2, vision.adjust(frame), roi)
             if contour is not None:
-                number = self.disc_reader(frame, roi, contour)
+                started = time.monotonic()
+                try:
+                    number = self.disc_reader(frame, roi, contour)
+                finally:
+                    elapsed = time.monotonic()-started
+                    if elapsed >= .25:
+                        self.trace('SLOW_DISC_READ', elapsedMs=round(elapsed*1000,1))
+        alignment=getattr(scene,'wafer_alignment',None)
+        angle=alignment.get('notchAngleDeg') if alignment else None
         self.station.observe(now, scene.pick_center if clear else None,
-                             number, (clear and scene.pick_cleared) or early_empty)
+                             number, (clear and scene.pick_cleared) or early_empty,
+                             angle=angle,require_number=True)
+        if clear and scene.pick_center is not None and self.station.arrival is None:
+            self.message='R1: waiting for a stable wafer number and center before reporting arrival.'
         report = tuple((name, clear and record.scene.pallet_visible,
                         tuple(record.scene.slot_states) if clear and record.scene.pallet_visible else (core.UNKNOWN,)*4)
                        for name, record in self.records.items())
@@ -437,7 +563,7 @@ class R1Session:
             # The frame was captured before receiving the waypoint; discard it.
             if fresh:
                 self.observe_station(frame, now, captured)
-                self.observe_recovery(frame, now)
+                self.observe_recovery(frame, now, captured)
                 self.advance(now)
             for _ in range(32):
                 try:
@@ -448,6 +574,7 @@ class R1Session:
                     self.command(body, now)
             if fresh and self.job and self.job.cycle and self.job.cycle.state == "WAIT":
                 self.advance(now)
+            self.advance_pending(now)
             at_rest = self.job is None or self.job.stage == "VERIFY_SLOT"
             if self.link is not None and at_rest and not self.faulted and not self.maintenance:
                 if self.status_pending and now - self.last_query >= 12:
@@ -457,3 +584,6 @@ class R1Session:
                     self.last_query, self.status_pending = now, True
         except (OSError, ValueError, RuntimeError) as exc:
             self.fail(str(exc))
+        finally:
+            if self.state_mirror is not None:
+                self.state_mirror.update(self.snapshot(time.monotonic()),self.generation)
