@@ -91,7 +91,7 @@ public sealed partial class FakeMesClient
             // OEE: 가짜는 라인의 최근 지표를 그대로 씀 (진짜는 범위별로 MES가 계산 — TODO(R1·R6))
             var c = _lastCounters;
             var report = new KpiReport(lot, judged.Count, ok, ng, unknown,
-                c?.OeePct ?? 0, c?.AvailPct ?? 0, c?.PerfPct ?? 0, c?.QualPct ?? 0,
+                c?.OeePct, c?.AvailPct, c?.PerfPct, c?.QualPct,   // W8: 가짜 라인 지표가 아직 없으면 null (0 % 아님) — 운전 화면과 같은 출처
                 defects, byDie, buckets, 300, EquipTimes(), EquipWindowSec, false,
                 _spc.Values.OrderByDescending(s => s.At)
                     .Select(s => new SpcRecord(s.At, s.Text, s.ClearedAt is { } t ? Math.Max(0, (t - s.At).TotalSeconds) : null)).ToList());

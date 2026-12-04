@@ -161,7 +161,8 @@ public static class MesMapper
     {
         var c = k.Counts ?? new MesKpiCounts();
         var o = k.Oee ?? new MesOee();
-        double P(double? v) => Math.Round((v ?? 0) * 100, 1);
+        // W8: MES가 안 준 값은 0 %가 아니라 null (화면 "— 데이터 없음"). 운전 화면(LiveKpi)과 같은 /api/kpi 값·같은 반올림
+        static double? P(double? v) => v is double x ? Math.Round(x * 100, 1) : null;
 
         var defects = (k.Pareto ?? []).Select(p => new DefectCount(Die("NG", p.Type), p.Count)).ToList();
         var byDie = (k.Dies ?? []).OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => kv.Value.Ng);

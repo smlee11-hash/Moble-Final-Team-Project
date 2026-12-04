@@ -73,7 +73,7 @@ public sealed class Db
         """, ["ix_mark_disc(disc_id)"], []);
         yield return new("events", $"""
           id {pk}, ts {dt} NOT NULL, topic VARCHAR(80) NOT NULL, equip VARCHAR(20), name VARCHAR(40) NOT NULL,
-          disc_no INT, disc_id {id}, lot_id {id}, payload {json}, msg_key VARCHAR(64) NOT NULL
+          disc_no INT, disc_id {id}, lot_id {id}, payload {json}, msg_key VARCHAR(64) NOT NULL, note VARCHAR(40)
         """, ["ix_event_ts(ts)", "ix_event_disc(disc_id)", "ix_event_lot(lot_id)"], ["uq_event_key(msg_key)"]);
         yield return new("alarms", $"""
           id {pk}, code VARCHAR(30) NOT NULL, level VARCHAR(8) NOT NULL, source VARCHAR(10) NOT NULL,
@@ -176,6 +176,8 @@ public sealed class Db
             // R1 통합 확인 협의 (2026-11-20): 마킹 결과 구분(OK·MISSING·OUTSIDE·UNKNOWN), AGV 빈 팔레트 배치 뒤 이탈 지연
             ("marks", "result", "VARCHAR(12)"), ("agv_tasks", "empty_placed_at", dt), ("agv_tasks", "exit_late", $"{b} NOT NULL DEFAULT 0"),
             ("alarms", "line_alarm_id", "TEXT"),
+            // H-014-R6-1 (2026-12-03): 끝난 원판에 늦게 온 보고는 상태를 바꾸지 않고 '수신 이력'으로만 남김
+            ("events", "note", "VARCHAR(40)"),
         ];
         foreach (var (t, col, type) in add)
         {

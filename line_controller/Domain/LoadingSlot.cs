@@ -69,10 +69,13 @@ internal sealed class LoadingSlot(string slotId)
             ReportPickupFailed(cmdId);
     }
 
+    public SlotObservation? FailedPickupObservation(string cmdId) =>
+        MatchesReservation(cmdId) && _pickupFailed ? _observation : null;
+
     public bool TryReleaseFailedPickup(string cmdId)
     {
         // 픽업 실패 이후 CAM3가 목표 칸을 새로 보고해야 슬롯을 재사용할 수 있다.
-        if (!MatchesReservation(cmdId) || !_pickupFailed || _observation != SlotObservation.Empty)
+        if (FailedPickupObservation(cmdId) != SlotObservation.Empty)
             return false;
 
         State = LoadingSlotState.Empty;

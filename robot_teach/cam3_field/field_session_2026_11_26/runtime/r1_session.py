@@ -17,6 +17,7 @@ class Transfer:
     deadline: float
     cycle: core.Cycle | None = None
     stage: str = "PICKING"
+    lift_confirmed: bool = False
 
 
 class DockLink:
@@ -34,10 +35,14 @@ class DockLink:
 
 class R1Session:
     def __init__(self, args, records, ng_data, broker, disc_reader, link_factory=core.Link,
-                 recovery_store=None, recovery_pocket_empty=None):
+                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None):
         self.args, self.records, self.ng_data = args, records, ng_data
         self.broker, self.disc_reader, self.link_factory = broker, disc_reader, link_factory
         self.station = Station(broker.publish)
+        self.station_clearance = station_clearance
+        self.early_station_empty = bool(getattr(args, 'early_station_empty', False)
+                                       and station_clearance is not None
+                                       and getattr(station_clearance, 'camera_valid', True))
         self.generation = broker.generation
         self.link = self.job = None
         self.faulted = self.standby = False
@@ -54,6 +59,19 @@ class R1Session:
         self.last_recovery_report = -math.inf
         self.message = (f"R1 recovery {self.recovery.slot}: verify CENTER and press G."
                         if self.recovery else "R1: press G at CENTER to confirm standby.")
+
+    def set_early_station_empty(self, enabled, now):
+        """Local O key: change report timing only at confirmed idle CENTER."""
+        if (self.job is not None or self.maintenance or self.recovery is not None
+                or not self.snapshot(now)['atStandby']):
+            raise ValueError('O: wait for confirmed CENTER and empty gripper; no active transfer/recovery.')
+        if enabled and (self.station_clearance is None
+                        or not getattr(self.station_clearance, 'camera_valid', True)):
+            raise ValueError('Early tray EMPTY remains OFF: camera/reference settings must match.')
+        if self.station_clearance is not None:
+            self.station_clearance.reset()
+        self.early_station_empty = bool(enabled)
+        self.message = 'Early tray EMPTY: '+('ON' if self.early_station_empty else 'OFF')
 
     def arm(self):
         if self.link is not None or self.faulted:
@@ -104,6 +122,7 @@ class R1Session:
         self.status_pending=False
         self.generation=self.broker.generation
         self.station=Station(self.broker.publish)
+        if self.station_clearance is not None:self.station_clearance.reset()
         self.report=None
         self.recovery_frames.clear()
         self.last_recovery_report=-math.inf
@@ -186,6 +205,7 @@ class R1Session:
             return
         self.faulted, self.standby = True, False
         self.maintenance=False
+        if self.station_clearance is not None:self.station_clearance.reset()
         self.message = "R1 HOLD: " + reason
         print(self.message, flush=True)
         if self.link is not None:
@@ -275,6 +295,8 @@ class R1Session:
             # request by the line controller, which owns the reservation.
             self.set_recovery(None)
         self.job, self.standby = job, False
+        if self.station_clearance is not None:self.station_clearance.reset()
+        self.station.last_empty = -math.inf
         self.reply(cmd_id, "ACK")
         if job.slot is None:
             self.link.send({"action": "ng_pick", "pixel": list(source.pick_center)})
@@ -314,13 +336,19 @@ class R1Session:
                     self.fail("Unexpected Pi event during pallet transfer: " + kind)
                     return
                 job.cycle.tick(self.records[job.slot[0]].scene, event=event, now=now)
+                if kind in ('AT_PICK_ABOVE', 'AT_HOLD'):
+                    job.lift_confirmed = True
+                    if self.station_clearance is not None:self.station_clearance.reset()
                 if kind == "AT_CENTER":
+                    job.lift_confirmed = False
                     job.stage = "VERIFY_SLOT"
                     self.reply(job.cmd_id, "DONE")
             elif kind == "AT_PICK_ABOVE" and job.stage == "PICKING":
                 # Pickup/grip and ABOVE arrival were checked by Pi. The raised
                 # gripper can occlude the tray; do not wait for tray EMPTY here.
                 self.link.send({"action": "ng_place"})
+                job.lift_confirmed = True
+                if self.station_clearance is not None:self.station_clearance.reset()
                 job.stage, job.deadline = "PLACING", now + 120
                 self.message = 'R1 NG: transferring from pickup ABOVE to conveyor.'
             elif kind == "NG_RELEASED" and job.stage == "PLACING":
@@ -334,10 +362,19 @@ class R1Session:
             else:
                 self.fail("Unexpected Pi event during NG transfer: " + kind)
 
-    def observe_station(self, frame, now):
+    def observe_station(self, frame, now, captured=None):
         a = self.records["A"]
         scene = a.scene
         clear = self.snapshot(now)["atStandby"]
+        early_empty = False
+        if self.station_clearance is not None:
+            status = self.snapshot(now)
+            eligible = (self.early_station_empty and status['healthy'] and status['busy'] and self.job is not None
+                        and self.job.lift_confirmed and not self.maintenance)
+            if eligible:
+                early_empty = self.station_clearance.observe(frame, now if captured is None else captured, now)
+            else:
+                self.station_clearance.reset()
         number = None
         if clear and scene.pick_center is not None:
             vision = a.vision
@@ -346,7 +383,7 @@ class R1Session:
             if contour is not None:
                 number = self.disc_reader(frame, roi, contour)
         self.station.observe(now, scene.pick_center if clear else None,
-                             number, clear and scene.pick_cleared)
+                             number, (clear and scene.pick_cleared) or early_empty)
         report = tuple((name, clear and record.scene.pallet_visible,
                         tuple(record.scene.slot_states) if clear and record.scene.pallet_visible else (core.UNKNOWN,)*4)
                        for name, record in self.records.items())
@@ -376,7 +413,7 @@ class R1Session:
                 self.verified(job, core.OCCUPIED)
                 self.job = None
 
-    def tick(self, frame, now):
+    def tick(self, frame, now, captured=None):
         try:
             if not self.broker.connected or self.broker.generation != self.generation:
                 if self.link is not None and not self.maintenance:
@@ -399,7 +436,7 @@ class R1Session:
                         break
             # The frame was captured before receiving the waypoint; discard it.
             if fresh:
-                self.observe_station(frame, now)
+                self.observe_station(frame, now, captured)
                 self.observe_recovery(frame, now)
                 self.advance(now)
             for _ in range(32):

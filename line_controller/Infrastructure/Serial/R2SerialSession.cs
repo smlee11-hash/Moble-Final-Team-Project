@@ -45,10 +45,11 @@ internal sealed class R2SerialSession
     public R2Reply Execute(string cmdId, string command, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, command), cancellationToken);
 
-    public Task<R2Reply> ExecuteAsync(string cmdId, string command, CancellationToken cancellationToken) =>
+    public Task<R2Reply> ExecuteAsync(string cmdId, string command, CancellationToken cancellationToken,
+        TimeSpan? responseTimeout = null, TimeSpan? ackTimeout = null) =>
         _dispatcher is { } dispatcher
-            ? ExchangeDispatchedAsync(dispatcher, new(cmdId, command), cancellationToken, _timeout)
-            : Task.FromResult(Execute(cmdId, command, cancellationToken));
+            ? ExchangeDispatchedAsync(dispatcher, new(cmdId, command), cancellationToken, responseTimeout ?? _timeout, ackTimeout)
+            : Task.FromResult(Exchange(new(cmdId, command), cancellationToken, responseTimeout));
 
     public async Task<R2Reply> QueryAsync(string targetCmdId, CancellationToken cancellationToken)
     {
@@ -69,11 +70,11 @@ internal sealed class R2SerialSession
             responseTimeout is { } remaining && remaining < _timeout ? remaining : _timeout);
 
     private static Task<R2Reply> ExchangeDispatchedAsync(R2SerialDispatcher dispatcher, R2Request request,
-        CancellationToken cancellationToken, TimeSpan timeout)
+        CancellationToken cancellationToken, TimeSpan timeout, TimeSpan? ackTimeout = null)
     {
         LogRequest(request);
         return dispatcher.ExchangeAsync(request.CmdId, request.Cmd, JsonSerializer.Serialize(request, JsonOptions),
-            timeout, cancellationToken);
+            timeout, cancellationToken, ackTimeout);
     }
 
     private R2Reply Exchange(R2Request request, CancellationToken cancellationToken, TimeSpan? responseTimeout = null)

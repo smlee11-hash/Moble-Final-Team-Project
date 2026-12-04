@@ -1,6 +1,7 @@
 """Receive R1 commands without tying up the GUI or the MQTT network loop."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import json
 import math
@@ -14,12 +15,13 @@ from aligned_mark import mark_detected
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
-from r5.preview import PreviewDetector, detect_preview
-from r5.vision import pose_drift_mm
+from r5.preview import PreviewDetector
+from r5.vision import detect, detect_near_calibration, pose_drift_mm
 from r5.workflow import stable_capture
 
 
 COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
+MARKING_MODE = 'CIRCLE'
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
 
@@ -172,7 +174,8 @@ class R1Link:
         self.arrival = self.last_position = None
         self.last_submit = self.last_detection = self.last_false = 0.
         self.outside_calibration = False
-        self.detector = PreviewDetector()
+        detector = partial(detect_near_calibration, calibration=setup.calibration)
+        self.detector = PreviewDetector(detector=detector)
         self.permit.set()
         self.show_state('플로터 대기 좌표와 CAM2 확인 중')
         self.launch('poll', {}, self.read_position, setup)
@@ -326,7 +329,8 @@ class R1Link:
                                and time.monotonic() - self.last_poll <= 2.5)
             self.publish(REPLY, {'cmdId': cmd_id, 'healthy': healthy, 'ready': idle_parked,
                                  **self.applied_recipe,
-                                 'acceptsMark': idle_parked and not (self.task and self.task[0] == 'check') and
+                                 'acceptsMark': idle_parked and self.applied_recipe['lotNo'] is not None and
+                                 not (self.task and self.task[0] == 'check') and
                                  bool(self.arrival and self.arrival.stop_pose is not None
                                                                     and time.monotonic() <= self.arrival.stop_until),
                                  'activeCmdId': self.task[1]['cmdId'] if active else None, 'penClear': idle_parked,
@@ -365,7 +369,7 @@ class R1Link:
                 any(type(identity[key]) is not int or not 0 < identity[key] <= 2_147_483_647
                     for key in ('recipeId', 'recipeVersion')) or not isinstance(params, dict)):
             reason = 'INVALID_RECIPE'
-        elif params.get('marking') != 'DOT':
+        elif params.get('marking') != MARKING_MODE:
             reason = 'UNSUPPORTED_MARKING'
         elif self.arrival is not None or (self.task and self.task[0] in ('check', 'mark')):
             reason = 'ZONE_BUSY'
@@ -374,7 +378,6 @@ class R1Link:
         else:
             reason = self.recipe_zone_error()
             if reason is None:
-                # DOT is the station's existing pen-down / pen-up marking mode.
                 self.applied_recipe = identity
                 return {'cmdId': cmd_id, 'status': 'DONE', **identity}
         return {'cmdId': cmd_id, 'status': 'ERR', 'reason': reason}
@@ -385,7 +388,10 @@ class R1Link:
         if frame is None:
             return 'ZONE_UNCONFIRMED'
         try:
-            if detect_preview(frame) is not None:
+            if self.setup and detect_near_calibration(frame, self.setup.calibration) is not None:
+                return 'ZONE_BUSY'
+            # Keep the full-frame occupancy check for wafers outside the search area.
+            if detect(frame) is not None:
                 return 'ZONE_BUSY'
         except Exception:
             return 'ZONE_UNCONFIRMED'
@@ -419,7 +425,9 @@ class R1Link:
     def check_position_and_stop(self, setup, request_time):
         self.guard()
         self.read_position(setup)
-        return stable_capture(setup.camera, timeout=3, stop=setup.plotter.cancel, newer_than=request_time)
+        detector = partial(detect_near_calibration, calibration=setup.calibration)
+        return stable_capture(setup.camera, timeout=3, stop=setup.plotter.cancel, newer_than=request_time,
+                              detector=detector)
 
     def stop_reply(self, body, stopped, reason=''):
         arrival_id = body.get('arrivalId')
@@ -439,12 +447,14 @@ class R1Link:
             points = mark_points(body)
             if not valid_id(body.get('arrivalId')):
                 raise ValueError('arrivalId가 필요합니다.')
-            signature = json.dumps([body['arrivalId'], body.get('discNo'), points],
+            signature = json.dumps([body['arrivalId'], body.get('discNo'), points, MARKING_MODE],
                                    sort_keys=True, allow_nan=False)
             row = self.db.execute('SELECT request, result FROM jobs WHERE id = ?', (cmd_id,)).fetchone()
             if row:
                 self.replay(cmd_id, signature, row)
                 return
+            if self.applied_recipe['lotNo'] is None:
+                raise MotionError('CIRCLE 레시피 적용을 확인하세요.')
             if (not self.available() or not arrival or body['arrivalId'] != arrival.id
                     or arrival.stop_pose is None or time.monotonic() > arrival.stop_until):
                 raise MotionError('같은 원판의 도착과 CAM2 정지 확인이 필요합니다.')
@@ -482,8 +492,9 @@ class R1Link:
     def run_mark(self, setup, stop_pose, points):
         self.guard()
         self.read_position(setup)
+        detector = partial(detect_near_calibration, calibration=setup.calibration)
         frame, _, detection = stable_capture(setup.camera, reference=stop_pose, stop=setup.plotter.cancel,
-                                              newer_than=time.monotonic())
+                                              newer_than=time.monotonic(), detector=detector)
         self.guard()
 
         def guard_marking():

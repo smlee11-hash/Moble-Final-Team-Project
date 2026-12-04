@@ -43,6 +43,7 @@ public sealed partial class MainViewModel : PageViewModel
         Kpis = [_input, _ok, _ng, _unknown, _yield, _tput, _oee, _uptime];
         _store.PropertyChanged += OnStoreChanged;
         _store.AlarmsChanged += UpdateNextAction;
+        _store.AlarmsChanged += OnAlarmsForRecovery;   // 고정부 알람·남은 조건·승인 잠금 (H-016-R7-1)
         _commands.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand));
@@ -208,7 +209,7 @@ public sealed partial class MainViewModel : PageViewModel
     [RelayCommand(CanExecute = nameof(CanDrain))]
     private void Drain()
     {
-        if (_dialog.Confirm("비우기", "공급을 멈추고, 라인에 들어간 원판은 끝까지 처리합니다.\n비우기를 시작할까요?"))
+        if (_dialog.Confirm(DisplayText.DrainLabel, "새 원판 공급을 멈추고, 라인에 들어간 원판을 끝까지 처리한 뒤 정지합니다.\n비우고 정지할까요?"))
             SendRunCommand(Cmds.Drain);
     }
 
@@ -283,15 +284,38 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
-        if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)) UpdateRecovery();
+        if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline) or nameof(LineStore.AlarmsKnown))
+            _clampEpoch++;   // 끊김·재연결 → 열려 있는 고정부 확인창 무효 (#116 점검 ②)
+        if (e.PropertyName == nameof(LineStore.LineControllerOnline) && _store.LineControllerOnline == true)
+            _clampDoneAlarmIds.Clear();   // R1 재연결 → 완료 목록 비움 (재시작 뒤 같은 번호 재사용 대비)
+        if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)
+            or nameof(LineStore.AlarmsKnown) or nameof(LineStore.LineControllerOnline)) UpdateRecovery();
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
         {
             NotifyRunButtons();   // 운전 보류 → [운전] 잠금·이유
             OnPropertyChanged(nameof(StartLotText));   // 진행 중 로트·다음 로트 없음 = 보류 아님 (W2)
             OnPropertyChanged(nameof(StartLotTone));
         }
+        if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Discs) or nameof(LineStore.DrainFinished)
+            or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.DiscsReceived)
+            or nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline))
+        {
+            OnPropertyChanged(nameof(DrainProgressText));
+            OnPropertyChanged(nameof(HasDrainProgress));
+        }
         UpdateNextAction();
     }
+
+    // ---------- W10 비우고 정지 진행 ----------
+    /// <summary>"비우고 정지 중 · 남은 원판 N장" → "비우고 정지 완료 · 남은 원판 0장". 아니면 빈 문자열.</summary>
+    /// #106 Codex 점검: 이번 연결에서 line/discs를 받기 전·MQTT/R1 끊김 동안은 남은 수 대신 "미확인" (예전: 0장·끊기기 전 수량).
+    /// 비우기 완료 신호(DRAIN_DONE·drainCompleted) 뒤 완료 표시는 그대로.
+    public string DrainProgressText => DisplayText.DrainProgress(Run, _commands.PauseInProgress, RemainingDiscs,
+        _store.DrainFinished || (_store.R1ExtrasKnown && _store.R1Extras.DrainCompleted == true));
+    public bool HasDrainProgress => DrainProgressText.Length > 0;
+
+    private int? RemainingDiscs => _store.Connection == ConnectionState.Connected && _store.LineControllerOnline != false && _store.DiscsReceived
+        ? _store.Discs.Count : null;
 
     private void UpdateState()
     {
@@ -444,14 +468,38 @@ public sealed partial class MainViewModel : PageViewModel
     private R1RestartRecovery? Recovery => _r1StateV2 && _store.R1ExtrasKnown
         && _store.R1Extras.RestartRecovery is { Id: { Length: > 0 } } r ? r : null;
 
-    /// <summary>[복구 확인] 버튼 보임 = line/state에 restartRecovery가 있음.</summary>
-    public bool ShowRecoveryConfirm => Recovery is not null;
+    /// <summary>
+    /// [복구 확인] 하나가 맡는 두 경로 — 섞이지 않게 누를 때 하나만 고름.
+    /// 재시작 복구(line/state restartRecovery)가 있으면 그것 먼저 (R1은 재시작 복구 중에는 고정부 열기를 보류함),
+    /// 없고 고정부 알람(AUX_CLAMP_UNCONFIRMED)이 있으면 고정부 열기 승인 (H-016-R7-1).
+    /// </summary>
+    private enum RecoveryKind { None, Restart, AuxClamp }
 
-    private bool CanConfirmRecovery() => Online && Recovery is not null && _recoveryCmd is not { IsFinal: false };
+    private RecoveryKind Kind => Recovery is not null ? RecoveryKind.Restart
+        : ClampAlarm is not null ? RecoveryKind.AuxClamp : RecoveryKind.None;
 
-    /// <summary>확인창 예 → CONFIRM_RESTART_RECOVERY + args.recoveryId(화면이 받은 id). 운전 시작은 따로 [운전].</summary>
+    /// <summary>[복구 확인] 버튼 보임 = 재시작 복구가 있거나 고정부 알람이 있음 (고정부는 열기 조건이 맞을 때만 켜짐).</summary>
+    public bool ShowRecoveryConfirm => Kind != RecoveryKind.None;
+
+    private bool CanConfirmRecovery() => Kind switch
+    {
+        RecoveryKind.Restart => Online && _recoveryCmd is not { IsFinal: false },
+        RecoveryKind.AuxClamp => CanOpenClamp(),
+        _ => false,
+    };
+
     [RelayCommand(CanExecute = nameof(CanConfirmRecovery))]
     private void ConfirmRecovery()
+    {
+        switch (Kind)
+        {
+            case RecoveryKind.Restart: ConfirmRestart(); break;
+            case RecoveryKind.AuxClamp: ConfirmClampOpen(); break;
+        }
+    }
+
+    /// <summary>확인창 예 → CONFIRM_RESTART_RECOVERY + args.recoveryId(화면이 받은 id). 운전 시작은 따로 [운전].</summary>
+    private void ConfirmRestart()
     {
         if (!CanConfirmRecovery() || Recovery is not { } r) return;   // 결과 기다리는 중 다시 눌러도 보내지 않음
         var count = r.UnfinishedCount is int n ? $"{n}건" : "(건수 미확인)";
@@ -483,6 +531,112 @@ public sealed partial class MainViewModel : PageViewModel
     {
         OnPropertyChanged(nameof(ShowRecoveryConfirm));
         ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+    }
+
+    // ---------- 고정부 열기 승인 (H-016-R7-1, R1 #114 · docs/협의/2026-12-03_고정부_열기승인/요청.md) ----------
+    private SentCommand? _clampCmd;
+
+    /// <summary>
+    /// DONE으로 끝난 승인의 alarmId (조회로 늦게 받은 DONE 포함). 이 알람은 이미 열렸으므로 다시 승인하지 않음 —
+    /// R1이 열림 뒤 알람을 바꾸거나 해제할 때까지. R1은 고정부 알람을 띄울 때마다 새 GUID alarmId를 씀
+    /// (line_controller IntegratedLine.cs:766·825). ERR·결과 미확인은 넣지 않음. R1 재연결 때 비움 (재시작 대비).
+    /// </summary>
+    private readonly HashSet<string> _clampDoneAlarmIds = new(StringComparer.Ordinal);
+
+    /// <summary>연결·R1 연결·알람 수신이 바뀔 때마다 +1. 확인창을 연 뒤 한 번이라도 바뀌면 그 창의 [예]는 무효 (#116 점검 ②).</summary>
+    private long _clampEpoch;
+
+    /// <summary>결과가 정해짐: 완료 · 거부 · 결과 미확인. 결과 조회 중·조회 답 ACK(처리 중)는 아직 아님.</summary>
+    private static bool ClampSettled(SentCommand c) => c.Done || c.Status is "거부" or "결과 미확인";
+
+    /// <summary>고정부 승인 결과 대기 중 (보냄·결과 조회 중·조회 답 ACK). R1 PENDING 재발행에 기대지 않음.</summary>
+    private bool ClampWaiting => _clampCmd is { } c && !ClampSettled(c);
+
+    private void OnAlarmsForRecovery()
+    {
+        _clampEpoch++;
+        UpdateRecovery();
+    }
+
+    /// <summary>이번 연결에서 받은 최신 line/alarm의 고정부 알람 (R1·MQTT 끊김 뒤 알람을 다시 받기 전이면 null).</summary>
+    private ActiveAlarm? ClampAlarm => _store.AlarmsKnown
+        ? _store.ActiveAlarms.FirstOrDefault(a => a.Code == AuxClampCodes.Unconfirmed) : null;
+
+    private static bool Has(ActiveAlarm a, string code) => a.ClearBlockReasons?.Any(r => r.Code == code) == true;
+
+    /// <summary>알람 ID + 남은 조건 코드 — 확인창 [예] 직전에 그대로인지 다시 봄.</summary>
+    private static string ClampKey(ActiveAlarm a)
+        => a.AlarmId + "|" + string.Join(",", (a.ClearBlockReasons ?? []).Select(r => r.Code).Order(StringComparer.Ordinal));
+
+    /// <summary>
+    /// 고정부 승인 버튼 = 아래 4개가 모두 참 (#116 Codex 점검 — 결과별 분기·알람 수신 순번 대신 한 규칙):
+    /// ① 승인 결과 대기 아님 ② MQTT·R1 연결
+    /// ③ WPF가 가진 최신 알람이 AUX_CLAMP_UNCONFIRMED(ID 있음) + AUX_CLAMP_OPEN_REQUIRED, AUX_CLAMP_RECOVERY_PENDING 아님
+    /// ④ 그 alarmId가 DONE으로 끝난 승인의 alarmId 목록에 없음.
+    /// 자동 재전송 없음 — 작업자가 다시 누르면 새 확인창·새 cmdId.
+    /// </summary>
+    private bool CanOpenClamp() => !ClampWaiting && Online && LineControllerOnline && ClampAlarm is { } a
+        && !string.IsNullOrWhiteSpace(a.AlarmId) && Has(a, AuxClampCodes.OpenRequired) && !Has(a, AuxClampCodes.RecoveryPending)
+        && !_clampDoneAlarmIds.Contains(a.AlarmId);
+
+    /// <summary>
+    /// 확인창(기본 [아니요]) → CONFIRM_AUX_CLAMP_OPEN 한 번. 운전은 따로 [운전].
+    /// 창을 열 때 승인 기준값(연결·알람 수신 순번 <see cref="_clampEpoch"/>, 알람 ID·조건)을 저장하고, 창이 열린 동안
+    /// 끊김·재연결·알람 갱신(같은 ID·같은 내용이어도)이 한 번이라도 있었으면 [예]는 무효 (#116 점검 ②).
+    /// </summary>
+    private void ConfirmClampOpen()
+    {
+        if (!CanOpenClamp() || ClampAlarm is not { } before) return;
+        var epoch = _clampEpoch;
+        var key = ClampKey(before);
+        if (!_dialog.Confirm(DisplayText.AuxClampConfirmTitle, DisplayText.AuxClampConfirmMessage)) return;
+        if (_clampEpoch != epoch || Kind != RecoveryKind.AuxClamp || !CanOpenClamp() || ClampAlarm is not { } now || ClampKey(now) != key)
+        {
+            SetClampStatus(DisplayText.AuxClampChangedText, Tone.Warn);
+            _store.AddNote("명령", $"{DisplayText.AuxClampChangedText} (알람 {before.AlarmId})", Tone.Warn);
+            return;
+        }
+        var alarmId = now.AlarmId;
+        var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, new Dictionary<string, string> { ["alarmId"] = alarmId },
+            beforeSend: s => _clampCmd = s);   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
+        _store.AddNote("명령", $"고정부 열기 승인 보냄 · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
+        // 이벤트 기록: 받음 · 결과 미확인 · 늦게 온 완료·거부를 바뀔 때마다 한 줄 (같은 문구는 한 번)
+        string? logged = null;
+        sent.PropertyChanged += (_, e) =>
+        {
+            if (sent.Done && _clampDoneAlarmIds.Add(alarmId)) ConfirmRecoveryCommand.NotifyCanExecuteChanged();   // 다음 승인을 보낸 뒤 늦게 온 DONE도
+            if (!ReferenceEquals(_clampCmd, sent)) return;
+            UpdateClampStatus();
+            var settled = sent.IsFinal && sent.Status != "결과 확인 중"   // 조회 답을 기다리는 중간 상태는 남기지 않음
+                && e.PropertyName is nameof(SentCommand.Done) or nameof(SentCommand.Failed) or nameof(SentCommand.Unconfirmed) or nameof(SentCommand.Reason);
+            var acked = !sent.IsFinal && e.PropertyName == nameof(SentCommand.Status) && sent.Status.StartsWith("받음");
+            if ((settled || acked) && sent.Text != logged)
+            {
+                logged = sent.Text;
+                _store.AddNote("명령", $"{sent.Text} ({sent.CmdId})", sent.Tone);
+            }
+            ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+        };
+        if (sent.Done) _clampDoneAlarmIds.Add(alarmId);
+        UpdateClampStatus();
+        ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>[복구 확인] 아래 고정부 승인 진행 한 줄 (ACK 확인 중 · 완료 · 거부+사유 · 결과 미확인). 비면 숨김.</summary>
+    [ObservableProperty] private string _clampStatusText = "";
+    [ObservableProperty] private Tone _clampStatusTone = Tone.Neutral;
+
+    private void SetClampStatus(string text, Tone tone) => (ClampStatusText, ClampStatusTone) = (text, tone);
+
+    private void UpdateClampStatus()
+    {
+        if (_clampCmd is not { } s) return;
+        if (s.Done) SetClampStatus(DisplayText.AuxClampDoneText, Tone.Ok);
+        else if (s.Failed) SetClampStatus(s.Status == "거부" ? DisplayText.AuxClampRejected(s.Reason) : DisplayText.AuxClampUnconfirmed(s.Reason), Tone.Warn);
+        else if (s.Status == "결과 미확인") SetClampStatus(DisplayText.AuxClampUnconfirmed(s.Reason), Tone.Warn);
+        else if (s.Acked) SetClampStatus(DisplayText.AuxClampCheckingText, Tone.Neutral);   // 받음 · 처리 중 (완료 대기를 넘긴 조회 답 포함)
+        else if (s.Status == "결과 확인 중") SetClampStatus(DisplayText.AuxClampQueryingText, Tone.Neutral);
+        else SetClampStatus(DisplayText.AuxClampSentText, Tone.Neutral);
     }
 
     // ---------- R1 상태 (A단계, Line:R1StateV2 — 읽기 전용) ----------

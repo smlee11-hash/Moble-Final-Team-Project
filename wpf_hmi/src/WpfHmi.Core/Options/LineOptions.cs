@@ -1,3 +1,5 @@
+using WpfHmi.Core.Models;
+
 namespace WpfHmi.Core.Options;
 
 /// <summary>appsettings.json "Line" 섹션.</summary>
@@ -28,6 +30,7 @@ public sealed class LineOptions
     /// R1·R7 11-17 정함: RUN 5 (벨트 켜짐·RUNNING), DRAIN 5 (DRAINING 진입, 비우기 끝은 DRAIN_DONE 이벤트),
     /// PAUSE 60 (원판 처리·벨트 정지 확인), 기본 5.
     /// TODO(R1): RUN·PAUSE는 실물 R2 연결 뒤 다시 잼 (R2 시리얼 응답 대기 기본 15 s 구간).
+    /// CONFIRM_AUX_CLAMP_OPEN 10 (H-016-R7-1 R1 확정: 송신부터 10 s, R2 고정부 동작 3 s + 완료 확인).
     /// </summary>
     public Dictionary<string, double> DoneTimeoutSec { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -35,6 +38,7 @@ public sealed class LineOptions
         ["RUN"] = 5,
         ["PAUSE"] = 60,
         ["DRAIN"] = 5,
+        [Cmds.ConfirmAuxClampOpen] = 10,
     };
 
     /// <summary>

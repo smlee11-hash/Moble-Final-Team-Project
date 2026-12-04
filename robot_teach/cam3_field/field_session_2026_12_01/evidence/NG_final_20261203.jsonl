@@ -1,0 +1,5 @@
+{"event": "READY"}
+{"event": "RESET_DONE", "angles": [165.23, 1.31, -5.09, -87.45, -5.36, 40.51], "moving": 0}
+{"event": "READY"}
+{"event": "AT_PICK_ABOVE"}
+{"event": "LOAD_DONE", "angles": [165.05, 1.49, -5.18, -87.53, -5.36, 40.42], "moving": 0}

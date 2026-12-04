@@ -90,6 +90,10 @@
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
                                                        Foreground="{StaticResource B.WarnText}" Text="{Binding DiscRemovedBlockedText}"
                                                        Visibility="{Binding HasDiscRemovedBlocked, Converter={StaticResource BoolToVis}}" />
+                                            <!-- R7-12: R1·MQTT 끊김 동안 버튼 잠금 이유 -->
+                                            <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                                       Foreground="{StaticResource B.WarnText}" Text="{Binding LinkLockText}"
+                                                       Visibility="{Binding HasLinkLock, Converter={StaticResource BoolToVis}}" />
                                             <!-- 원판 뺌이 DONE (이 카드 또는 맵 탭에서 같은 처리 건): 결과 줄 고정 (W18) -->
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
                                                        Foreground="{StaticResource B.Ok}" Visibility="{Binding DiscRemovedDone, Converter={StaticResource BoolToVis}}">

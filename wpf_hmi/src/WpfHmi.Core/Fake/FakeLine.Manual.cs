@@ -43,9 +43,11 @@ public sealed partial class FakeLine
                 : Do(() => _feedTimer = 1.0),
             ("mainbelt", "run") => Do(() => _beltRunning = true),
             ("mainbelt", "stop") => Do(() => _beltRunning = false),
-            ("mainbelt", "speed") => double.TryParse(value, out var v) && v > 0
+            // W14: 실물과 같은 검사 — 10~60 mm/s 정수 (결정사항 11-25). 예전엔 "0보다 큰 수"만 봐서 0.5·200도 받았음
+            ("mainbelt", "speed") => int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v)
+                                     && v >= _o.ManualSpeedMin && v <= _o.ManualSpeedMax
                 ? Do(() => _beltSpeed = v)
-                : "속도 값이 올바르지 않습니다 (mm/s, 0보다 큰 수)",   // 허용 범위는 TODO(R2)
+                : $"속도 값이 올바르지 않습니다 ({_o.ManualSpeedMin}~{_o.ManualSpeedMax} mm/s 정수)",
             ("gate", "open") => Do(OpenGateManually),
             ("gate", "close") => Do(() => _gateManualOpen = false),
             ("auxbelt", "toMark") => Do(() => _auxManual = "마킹 위치로 이동함"),

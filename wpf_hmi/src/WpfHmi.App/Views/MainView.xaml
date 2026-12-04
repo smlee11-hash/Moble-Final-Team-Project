@@ -203,8 +203,8 @@
                                     ToolTip="일시정지·비우기·정지 가능 상태에서 다시 운전" ToolTipService.ShowOnDisabled="True" />
                             <Button Content="일시정지" Style="{StaticResource Btn}" Margin="4,0,0,4" Command="{Binding PauseCommand}"
                                     ToolTip="지금 동작만 끝내고 새 작업을 멈춤 (주 벨트는 계속 돎)" ToolTipService.ShowOnDisabled="True" />
-                            <Button Content="비우기" Style="{StaticResource Btn}" Margin="0,4,4,0" Command="{Binding DrainCommand}"
-                                    ToolTip="공급만 멈추고 들어간 원판은 끝까지 처리 → 정지 가능" ToolTipService.ShowOnDisabled="True" />
+                            <Button Content="비우고 정지" Style="{StaticResource Btn}" Margin="0,4,4,0" Command="{Binding DrainCommand}"
+                                    ToolTip="새 원판 공급을 멈추고, 들어간 원판을 끝까지 처리한 뒤 정지" ToolTipService.ShowOnDisabled="True" />
                             <Button Content="작업자 신호 ▾" Style="{StaticResource Btn}" Margin="4,4,0,0" Click="OperatorSignal_Click"
                                     ToolTip="매거진 보충 · 수거함 비움 · 빈 팔레트 반납">
                                 <Button.ContextMenu>
@@ -216,15 +216,23 @@
                                 </Button.ContextMenu>
                             </Button>
                         </UniformGrid>
+                        <!-- W10: 비우고 정지 진행 (남은 원판 N장 → 완료) -->
+                        <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+                                   Text="{Binding DrainProgressText}" Visibility="{Binding HasDrainProgress, Converter={StaticResource BoolToVis}}" />
                         <!-- #87 점검: R1 운전 보류면 [운전] 잠금 이유 -->
                         <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
                                    Text="{Binding RunBlockedText}" Foreground="{StaticResource B.WarnText}"
                                    Visibility="{Binding RunBlockedText, Converter={StaticResource NotEmptyToVis}}" />
-                        <!-- 재시작 복구 확인: line/state에 restartRecovery가 있을 때만 (Line:R1StateV2). 복구 뒤 운전은 따로 [운전] -->
+                        <!-- [복구 확인] 하나에 두 경로: 재시작 복구(line/state restartRecovery, Line:R1StateV2) 먼저,
+                             없으면 NG 고정부 열기 승인(line/alarm AUX_CLAMP_UNCONFIRMED + AUX_CLAMP_OPEN_REQUIRED, H-016-R7-1). 운전은 따로 [운전] -->
                         <Button Content="복구 확인" Style="{StaticResource Btn}" Margin="0,8,0,0" Command="{Binding ConfirmRecoveryCommand}"
                                 Visibility="{Binding ShowRecoveryConfirm, Converter={StaticResource BoolToVis}}"
-                                ToolTip="재시작 전 미완료 원판의 위치를 현장에서 확인하고 치운 뒤 누름 (CONFIRM_RESTART_RECOVERY). 운전은 복구 완료 뒤 [운전]"
+                                ToolTip="재시작 복구: 미완료 원판 위치를 확인하고 치운 뒤 누름. 고정부 알람: 막대 주변을 확인하고 열기 승인. 남은 조건은 알람 화면에. 운전은 복구 뒤 [운전]"
                                 ToolTipService.ShowOnDisabled="True" />
+                        <!-- 고정부 열기 승인 진행: 확인 중 · 완료 · 거부+사유 · 결과 미확인 -->
+                        <TextBlock Margin="0,6,0,0" Style="{StaticResource T.Base}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"
+                                   Text="{Binding ClampStatusText}" Foreground="{Binding ClampStatusTone, Converter={StaticResource FgBrush}}"
+                                   Visibility="{Binding ClampStatusText, Converter={StaticResource NotEmptyToVis}}" />
                         <!-- 로트 착수 (11-19): 대기 로트가 있고 IDLE일 때만. 착수 완료 뒤 운전은 따로 [운전] -->
                         <DockPanel Margin="0,8,0,0">
                             <Button DockPanel.Dock="Right" Content="결과 다시 확인" Style="{StaticResource Btn}" Margin="8,0,0,0"

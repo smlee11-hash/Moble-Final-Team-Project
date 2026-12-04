@@ -23,8 +23,7 @@ internal sealed class SequentialWaferController(string runId)
         bool mainPulseOutput, bool feederReady,
         string inspectionSessionId, int lastPassSeq, LoadingSlot targetSlot, WaferLot? lot = null)
     {
-        // 이 시험 운전은 한 장씩 진행한다. 앞 장의 적재 또는 수거가 확인될 때까지
-        // 다음 장을 내보내지 않는다. 목표 칸의 R1 예약·점유 기록도 확인한다.
+        // 주 벨트와 받침에는 한 장만 둔다. 동시 운전에서는 받침을 비운 원판을 별도 구간으로 넘긴다.
         if (!_cam1Ready || _restartPending || _activeCycle is { Completed: false } ||
             targetSlot.State != LoadingSlotState.Empty ||
             string.IsNullOrWhiteSpace(inspectionSessionId) || lastPassSeq < 0)
@@ -48,12 +47,13 @@ internal sealed class SequentialWaferController(string runId)
         return candidate;
     }
 
-    public SingleWaferCycle? DetachMarkingCycle()
+    public SingleWaferCycle? DetachForOverlap(bool pickupCleared)
     {
-        if (State != RunState.Running || _activeCycle is not { Completed: false, Reject.IsMarking: true } cycle)
+        if (State != RunState.Running || _activeCycle is not { Completed: false } cycle ||
+            (!pickupCleared && cycle.Reject?.IsMarking != true))
             return null;
 
-        // 보조 벨트가 맡은 원판의 늦은 CAM1·CAM3 보고를 뒤 원판에 다시 연결하지 않는다.
+        // 로봇이나 보조 벨트로 넘긴 원판의 늦은 CAM1·CAM3 보고를 뒤 원판에 연결하지 않는다.
         if (cycle.Arrival is { } arrival)
             _completedArrivalIds.Add(arrival.Id);
         _lastDetachedInspection = cycle.Inspection;

@@ -25,7 +25,8 @@ internal static class R2SerialDemo
             VerifyNgExitStatus();
             VerifyInterleavedFeedStateAndStopAsync().GetAwaiter().GetResult();
             VerifyDispatcherReconnectAsync().GetAwaiter().GetResult();
-            Console.WriteLine("R2 시리얼 모의 시험 16건 통과");
+            VerifyClampSerialAsync().GetAwaiter().GetResult();
+            Console.WriteLine("R2 시리얼 모의 시험 17건 통과");
             return 0;
         }
         catch (Exception error)
@@ -134,8 +135,38 @@ internal static class R2SerialDemo
         while (dispatcher.Connected is not true)
             await Task.Delay(10, deadline.Token);
         var state = session.Query("disconnected-feed", deadline.Token);
-        WaferCycleDemo.Check(state.TargetStatus == "UNKNOWN" && initial.Commands.SequenceEqual(["FEED"]) &&
+        WaferCycleDemo.Check(state.UsbSession == 2 && state.TargetStatus == "UNKNOWN" && initial.Commands.SequenceEqual(["FEED"]) &&
             reopened.Commands.SequenceEqual(["STATE?"]), "재연결 뒤 이전 FEED를 다시 보내면 안 됩니다.");
+    }
+
+    private static async Task VerifyClampSerialAsync()
+    {
+        var link = new ScriptedLink(FeedScenario.ClampStatus);
+        using var dispatcher = new R2SerialDispatcher(() => link);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+        while (dispatcher.Connected is not true)
+            await Task.Delay(10, deadline.Token);
+        var r2 = new IntegratedSerialR2(new R2SerialSession(dispatcher, TimeSpan.FromSeconds(2)));
+        var initial = r2.State(deadline.Token);
+        var open = await r2.ExecuteClampAsync("clamp-open", "AUX_CLAMP_OPEN", deadline.Token);
+        WaferCycleDemo.Check(initial is { ClampState: "UNKNOWN", ClampBasis: "UNKNOWN", UsbSession: not null } &&
+            open is { CmdId: "clamp-open", Status: "DONE", ClampState: "OPEN", ClampBasis: "ESTIMATED" } &&
+            open.UsbSession == initial.UsbSession, "R2 고정부 열림의 ID·추정 근거·USB 연결을 대조해야 합니다.");
+        bool timedOut = false;
+        try
+        {
+            await r2.ExecuteClampAsync("clamp-close", "AUX_CLAMP_CLOSE", deadline.Token);
+        }
+        catch (TimeoutException)
+        {
+            timedOut = true;
+        }
+        var prior = r2.QueryPrevious("clamp-close", deadline.Token);
+        WaferCycleDemo.Check(timedOut && prior is
+            { TargetCmdId: "clamp-close", TargetStatus: "DONE", ClampState: "CLOSED", ClampBasis: "ESTIMATED" } &&
+            prior.UsbSession == initial.UsbSession &&
+            link.Commands.SequenceEqual(["STATE?", "AUX_CLAMP_OPEN", "AUX_CLAMP_CLOSE", "STATE?"]),
+            "고정부 ACK 유실 뒤에는 같은 USB 연결에서 원래 ID를 조회해야 합니다.");
     }
 
     private static void VerifyMainBelt(FeedScenario scenario, string? expectedError)
@@ -223,13 +254,15 @@ internal static class R2SerialDemo
     private enum FeedScenario
     {
         Normal, LostDone, NoExitEvidence, FeedError, Reconnect, BeltStartReplyLost, BeltStopUnconfirmed,
-        RecipeMismatch, RecipeAckOnly, NgExitStatus, ManualSpeedError, ConcurrentStop,
+        RecipeMismatch, RecipeAckOnly, NgExitStatus, ManualSpeedError, ConcurrentStop, ClampStatus,
     }
 
     private sealed class ScriptedLink(FeedScenario scenario) : IR2SerialLink
     {
         private readonly Queue<byte> _bytes = new();
         private bool _disconnected;
+        private string? _clampPosition = scenario == FeedScenario.ClampStatus ? "UNKNOWN" : null;
+        private string? _clampResultId;
         public string? FeedId { get; private set; }
         public List<string> Commands { get; } = [];
 
@@ -255,11 +288,23 @@ internal static class R2SerialDemo
                         returnState = "ESTIMATED", mainPulseOutput = FeedId is not null, auxPulseOutput = false,
                         activeCmdId = scenario == FeedScenario.ConcurrentStop ? FeedId : null,
                         fault = (string?)null, targetCmdId = target,
-                        targetStatus = target is null ? null : FeedId is null ? "UNKNOWN" : "DONE",
+                        targetStatus = target is null ? null : FeedId is not null || target == _clampResultId ? "DONE" : "UNKNOWN",
                         exitPassed = target is not null && scenario == FeedScenario.LostDone ? true : (bool?)null,
                         ngExitCount = scenario == FeedScenario.NgExitStatus ? 5 : (int?)null,
                         ngExitBlocked = scenario == FeedScenario.NgExitStatus ? false : (bool?)null,
+                        clampState = _clampPosition,
+                        clampBasis = _clampPosition is null ? null : _clampPosition == "UNKNOWN" ? "UNKNOWN" : "ESTIMATED",
                     });
+                    break;
+                case "AUX_CLAMP_OPEN":
+                case "AUX_CLAMP_CLOSE":
+                    _clampPosition = cmd == "AUX_CLAMP_OPEN" ? "OPEN" : "CLOSED";
+                    _clampResultId = id;
+                    if (cmd == "AUX_CLAMP_OPEN")
+                    {
+                        Reply(new { cmdId = id, status = "ACK" });
+                        Reply(new { cmdId = id, status = "DONE", clampState = _clampPosition, clampBasis = "ESTIMATED" });
+                    }
                     break;
                 case "APPLY_RECIPE":
                     WaferCycleDemo.Check(root.GetProperty("lotNo").GetString() == "LOT-R2" &&

@@ -1,0 +1,30 @@
+{
+  "NG": [
+    {
+      "file": "NG_0.jpg",
+      "captureSeconds": 17.04599999997299
+    },
+    {
+      "file": "NG_1.jpg",
+      "captureSeconds": 17.25
+    },
+    {
+      "file": "NG_2.jpg",
+      "captureSeconds": 17.43700000003446
+    }
+  ],
+  "A1": [
+    {
+      "file": "A1_0.jpg",
+      "captureSeconds": 27.28200000000652
+    },
+    {
+      "file": "A1_1.jpg",
+      "captureSeconds": 28.266000000061467
+    },
+    {
+      "file": "A1_2.jpg",
+      "captureSeconds": 31.28200000000652
+    }
+  ]
+}

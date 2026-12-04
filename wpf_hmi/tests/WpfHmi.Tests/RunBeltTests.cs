@@ -47,8 +47,8 @@ public class RunBeltTests
     }
 
     [Theory]
-    [InlineData(EquipState.Run, "운전 · 50 mm/s", "주 벨트 · 출력 켜짐")]
-    [InlineData(EquipState.Idle, "정지", "주 벨트 · 출력 꺼짐")]
+    [InlineData(EquipState.Run, "운전 · 50 mm/s", "주 벨트 · 돌고 있음")]
+    [InlineData(EquipState.Idle, "정지", "주 벨트 · 멈춤")]
     [InlineData(EquipState.Warn, "속도 낮음", "주 벨트 · ▲ 경고 · 속도 낮음")]
     [InlineData(EquipState.Down, "모터 과부하", "주 벨트 · 모터 과부하")]
     [InlineData(EquipState.Down, "", "주 벨트 · 상태 미확인")]
@@ -68,9 +68,9 @@ public class RunBeltTests
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // 벨트 상태는 아직 없음
 
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
-        Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 멈춤", rig.Main.BeltText);
     }
 
     [Fact]
@@ -79,7 +79,7 @@ public class RunBeltTests
         var rig = new Rig();
         rig.State(RunState.Running);
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
 
         rig.Source.R1Link(false);                                                        // R1만 끊김 (LWT), WPF의 MQTT는 연결
         Assert.Equal(ConnectionState.Connected, rig.Store.Connection);
@@ -88,7 +88,7 @@ public class RunBeltTests
         rig.Source.R1Link(true);                                                         // R1 다시 붙음
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // mainbelt를 다시 받기 전까지
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
 
         rig.Source.R1Link(null);                                                         // R1 줄이 "알 수 없음"이 됨
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
@@ -100,7 +100,7 @@ public class RunBeltTests
         var rig = new Rig();
         rig.State(RunState.Running);
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
 
         rig.Source.SetConnection(ConnectionState.Disconnected);
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // 끊김이 먼저
@@ -109,7 +109,7 @@ public class RunBeltTests
         rig.Source.R1Link(true);                                                         // 유지 발행된 line/link 먼저 옴
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);                        // mainbelt는 아직
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
-        Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 멈춤", rig.Main.BeltText);
     }
 
     [Fact]
@@ -118,7 +118,7 @@ public class RunBeltTests
         var rig = new Rig();
         rig.State(RunState.Running);
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
 
         rig.Source.R1Link(false);                                                        // R1 끊김 (LWT)
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Run, "운전")));   // 예전 값 도착
@@ -127,7 +127,7 @@ public class RunBeltTests
         rig.Source.R1Link(true);                                                         // R1 복귀, 새 equip은 아직
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);
         rig.Source.Push(new EquipMessage(new EquipStatus("mainbelt", EquipState.Idle, "정지")));
-        Assert.Equal("주 벨트 · 출력 꺼짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 멈춤", rig.Main.BeltText);
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public class RunBeltTests
         Assert.True(rig.Store.Equip["mainbelt"].Received);
 
         rig.Source.R1Link(true);
-        Assert.Equal("주 벨트 · 출력 켜짐", rig.Main.BeltText);
+        Assert.Equal("주 벨트 · 돌고 있음", rig.Main.BeltText);
 
         rig.Source.R1Link(false);
         Assert.Equal("주 벨트 · 상태 미확인", rig.Main.BeltText);

@@ -1,5 +1,5 @@
 {
-  "profile": "32cee637b416902d346e4632a958116f6f1964f0a13964d2f157fb61511c7509",
+  "profile": "ade754704e1bd8f40a1ea06167bfd0e039c9a4f4d0c65cf85e0eaa5da3bf7c42",
   "slots": [
     "1",
     "2",
@@ -7,7 +7,7 @@
     "4"
   ],
   "sourceProfileDigest": "3f7899e57ec00c7317b9c499acaa7e6b1e03b224d60ba205de5586e2da46ba4c",
-  "pickupRouteEvidence": "../../evidence/PICK_latest_open_empty_speed40_20261201_142939.log",
+  "pickupRouteEvidence": "../../evidence/PICK_roundtrip_20261203.log",
   "latestPerSlotCycles": [
     {
       "slot": "1",
@@ -28,14 +28,21 @@
         13.62
       ],
       "source": {
-        "kind": "completion-event",
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
         "event": {
-          "event": "SLOT_VERIFIED",
-          "slot": "A1",
-          "state": "OCCUPIED",
-          "at": "2026-12-01T14:31:23.336282"
-        },
-        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+          "event": "BROKER_EVENT",
+          "t": 76.18699999991804,
+          "ts": "2026-12-03T05:57:46.944433+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-A1",
+            "slot": "A1",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     },
     {
@@ -57,14 +64,21 @@
         5.53
       ],
       "source": {
-        "kind": "completion-event",
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
         "event": {
-          "event": "SLOT_VERIFIED",
-          "slot": "A2",
-          "state": "OCCUPIED",
-          "at": "2026-12-01T14:31:51.512285"
-        },
-        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+          "event": "BROKER_EVENT",
+          "t": 98.23399999993853,
+          "ts": "2026-12-03T05:58:08.980482+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-A2",
+            "slot": "A2",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     },
     {
@@ -86,14 +100,21 @@
         28.38
       ],
       "source": {
-        "kind": "completion-event",
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
         "event": {
-          "event": "SLOT_VERIFIED",
-          "slot": "A3",
-          "state": "OCCUPIED",
-          "at": "2026-12-01T14:32:52.519265"
-        },
-        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+          "event": "BROKER_EVENT",
+          "t": 452.84399999992456,
+          "ts": "2026-12-03T06:04:03.596343+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-A3",
+            "slot": "A3",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     },
     {
@@ -115,16 +136,25 @@
         18.89
       ],
       "source": {
-        "kind": "completion-event",
+        "kind": "actual-local-upstream-R1-session",
+        "file": "../../evidence/AB_new_PICK_20261203.jsonl",
         "event": {
-          "event": "SLOT_VERIFIED",
-          "slot": "A4",
-          "state": "OCCUPIED",
-          "at": "2026-12-01T14:33:31.911187"
-        },
-        "file": "../../evidence/auto_AB_20261201_143038.jsonl"
+          "event": "BROKER_EVENT",
+          "t": 490.8279999999795,
+          "ts": "2026-12-03T06:04:41.572291+00:00",
+          "topic": "line/r4/event",
+          "body": {
+            "type": "SLOT_VERIFIED",
+            "cmdId": "local-20261203_145630-A4",
+            "slot": "A4",
+            "state": "OCCUPIED",
+            "angleResult": "UNKNOWN"
+          }
+        }
       }
     }
   ],
-  "review": "New route acceptance from today actual trial and operator confirmation; older route check hashes were not reused."
+  "review": "New PICK round trip confirmed without contact by operator; all eight destinations verified occupied and final CENTER/open observed on 2026-12-03. External R1 MQTT integration not tested by this local upstream trial.",
+  "pickupOperatorConfirmedNoContact": true,
+  "latestTransferEvidence": "../../evidence/AB_new_PICK_20261203.jsonl"
 }

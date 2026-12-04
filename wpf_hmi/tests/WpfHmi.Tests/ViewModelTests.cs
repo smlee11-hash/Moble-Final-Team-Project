@@ -14,7 +14,20 @@ namespace WpfHmi.Tests;
 internal sealed class FakeDialog(bool answer) : IDialogService
 {
     public int Asked { get; private set; }
-    public bool Confirm(string title, string message) { Asked++; return answer; }
+    public string? LastTitle { get; private set; }
+    public string? LastMessage { get; private set; }
+
+    /// <summary>확인창이 떠 있는 동안 일어나는 일 (작업자가 읽는 사이 MQTT로 알람이 바뀌는 경우 등).</summary>
+    public Action? During { get; set; }
+
+    public bool Confirm(string title, string message)
+    {
+        Asked++;
+        LastTitle = title;
+        LastMessage = message;
+        During?.Invoke();
+        return answer;
+    }
 }
 
 internal sealed class Rig
@@ -32,18 +45,24 @@ internal sealed class Rig
     public StatsViewModel Stats { get; }
 
     /// <param name="r1StateV2">Line:R1StateV2 (R1 신규 상태 표시, A단계).</param>
-    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true, bool r1StateV2 = false)
+    /// <param name="commandOptions">명령 대기 시간 (없으면 ACK·완료 60 s — 시간 초과가 시험 중에 안 나게).</param>
+    /// <param name="delay">명령 대기 시간 기다리기 (가상 시계 <see cref="StartLotTests.VirtualDelay"/>). 없으면 실제 시간.</param>
+    public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true, bool r1StateV2 = false,
+        LineOptions? commandOptions = null, Func<TimeSpan, Task>? delay = null)
     {
         _r1StateV2 = r1StateV2;
         var lineOpts = Options.Create(new LineOptions { Operator = "테스트", R1StateV2 = r1StateV2 });
         var ui = new ImmediateDispatcher();
         Store = new LineStore(Source, ui);
+        // 짧은 대기 시간 시험: 시간 초과 처리가 다른 스레드에서 돌며 이벤트 기록에 줄을 넣음 → 운전 화면 기록 보기(ListCollectionView)가
+        // 스레드 예외를 내지 않게 (실제 앱은 WpfDispatcher가 UI 스레드로 넘김)
+        if (commandOptions is not null) System.Windows.Data.BindingOperations.EnableCollectionSynchronization(Store.Events, Store.Events);
         if (r1Online) Source.R1Link();   // 라인 컨트롤러 ● (운전 시작 조건)
         Mes = new FakeMesClient(Source, recipes);
-        Commands = new CommandService(Source, Store, ui, Options.Create(new LineOptions
+        Commands = new CommandService(Source, Store, ui, Options.Create(commandOptions ?? new LineOptions
         {
             AckTimeoutSec = 60, DoneTimeoutSec = new() { ["Default"] = 60 }, Operator = "테스트",
-        }));
+        }), delay: delay);
         Dialog = new FakeDialog(dialogAnswer);
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
         AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer, lineOpts);
@@ -118,7 +137,7 @@ public class MainViewModelTests
         rig.Main.DrainCommand.Execute(null);
         var cmd = Assert.Single(rig.Source.Sent);
         Assert.Equal(Cmds.Drain, cmd.Cmd);
-        Assert.Equal("비우기 · 보냄", rig.Main.LastCommand!.Text);
+        Assert.Equal("비우고 정지 · 보냄", rig.Main.LastCommand!.Text);   // W10
         rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Err, "운전 또는 일시정지 중에만 비울 수 있습니다")));
         Assert.Equal(Tone.Warn, rig.Main.LastCommand.Tone);
     }
