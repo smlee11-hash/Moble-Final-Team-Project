@@ -1150,8 +1150,8 @@ public sealed class MesServiceTests : IDisposable
     // ═════════════ R1 #119: 작업자 [원판 뺌]이 line/event로 옴 ═════════════
     private int _lineEventId;
     private async Task LineEv(object body) { Adv(0.5); await _mes.HandleAsync("line/event", JsonSerializer.Serialize(body)); }
-    private Task OperatorRemoved(string? cycleId, int? disc, string type = "DISC_REMOVED") =>
-        LineEv(new { id = ++_lineEventId, ts = DateTime.UtcNow.ToString("o"), type, disc, detail = "작업자 원판 제거 확인", user = "시험 작업자", cycleId });
+    private Task OperatorRemoved(string? cycleId, int? disc, string type = "DISC_REMOVED", int? id = null) =>
+        LineEv(new { id = id ?? ++_lineEventId, ts = DateTime.UtcNow.ToString("o"), type, disc, detail = "작업자 원판 제거 확인", user = "시험 작업자", cycleId });
 
     [Fact]
     public async Task R1_line_event_operator_removal_marks_disc_removed_once_in_original_lot()
@@ -1161,10 +1161,10 @@ public sealed class MesServiceTests : IDisposable
         var lotB = await ReserveAndActivate("w-2", "r1-2");   // 지금 로트는 B
         var replies = _out.Cmds("mes/line/event/result").Count;
 
-        await OperatorRemoved("c-1", 5);
-        // 고정부 제거처럼 R1이 line/mes/event로도 같은 제거를 보냄 → 한 번만
+        await OperatorRemoved("c-1", 5, id: 41);
+        // 고정부 제거처럼 R1이 line/mes/event로도 같은 제거를 보냄(본문 다름) → 한 번만, 충돌 아님
         await V2(new { @event = "DISC_REMOVED", eventId = "c-1-DISC_REMOVED", cycleId = "c-1", lotNo = lotA, discNo = 5, user = "시험 작업자" });
-        await OperatorRemoved("c-1", 5);   // line/event 재수신
+        await OperatorRemoved("c-1", 5, id: 41);   // 같은 경로 같은 본문 재수신 → 중복
 
         Assert.Equal(replies + 1, _out.Cmds("mes/line/event/result").Count);   // line/event에는 응답 없음, line/mes/event만
         Assert.True(SavedFor("c-1-DISC_REMOVED").Bool("duplicate"));
@@ -1177,6 +1177,39 @@ public sealed class MesServiceTests : IDisposable
         Assert.Single(ev);
         Assert.Equal(("line/event", (long?)a), (ev[0].Topic, ev[0].LotId));   // 지금 로트(B)가 아니라 원래 로트
         Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE code='EVENT_CONFLICT'"));
+    }
+
+    [Fact]
+    public async Task Same_event_id_with_different_body_is_conflict_except_two_path_removal()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-5", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "NG", dies = NgDies() });
+        await V2(new { @event = "INSPECTED", eventId = "e2", cycleId = "c-6", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+
+        // MARK_RESULT를 line/event(예전 단일 토픽 형식)로 저장 → 같은 ID·다른 본문이 line/mes/event로 옴 → main과 같이 EVENT_CONFLICT
+        await LineEv(new { @event = "MARK_RESULT", eventId = "m-1", cycleId = "c-5", discNo = 5, die = "D1", result = "OK" });
+        await V2(new { @event = "MARK_RESULT", eventId = "m-1", cycleId = "c-5", discNo = 5, die = "D1", result = "MISSING" });
+        Assert.Contains(On("mes/line/event/result", "EVENT_CONFLICT"), r => r.Str("eventId") == "m-1");
+        Assert.Single(On("mes/line/event/result", "EVENT_SAVED"), r => r.Str("eventId") == "m-1");   // 처음 저장한 한 번뿐
+
+        // 같은 경로·같은 본문 재전송 → duplicate
+        await V2(new { @event = "MARK_RESULT", eventId = "m-2", cycleId = "c-5", discNo = 5, die = "D2", result = "OK" });
+        await V2(new { @event = "MARK_RESULT", eventId = "m-2", cycleId = "c-5", discNo = 5, die = "D2", result = "OK" });
+        Assert.True(SavedFor("m-2").Bool("duplicate"));
+
+        // DISC_REMOVED라도 같은 경로(line/mes/event)에서 같은 ID·다른 본문 → 충돌 (예외는 두 경로일 때만)
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-6-DISC_REMOVED", cycleId = "c-6", lotNo = lotA, discNo = 6, user = "A" });
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-6-DISC_REMOVED", cycleId = "c-6", lotNo = lotA, discNo = 6, user = "B" });
+        Assert.Contains(On("mes/line/event/result", "EVENT_CONFLICT"), r => r.Str("eventId") == "c-6-DISC_REMOVED");
+
+        // 두 경로(line/mes/event 먼저 → line/event)는 1건, 충돌 아님
+        var conflicts = On("mes/line/event/result", "EVENT_CONFLICT").Count;
+        await OperatorRemoved("c-6", 6);
+        Assert.Equal(conflicts, On("mes/line/event/result", "EVENT_CONFLICT").Count);
+        using var t = T();
+        Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='DISC_REMOVED'"));
+        Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE code='EVENT_CONFLICT'"));   // m-1, c-6 같은 경로 — 두 경로 제거로는 안 늘어남
+        Assert.Equal("REMOVED", DiscOfCycle(t, "c-6").State);
     }
 
     [Fact]

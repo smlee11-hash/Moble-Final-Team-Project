@@ -329,8 +329,7 @@ public sealed partial class MesService
         {
             key = "e:" + Sha1(eid);
             var prev = t.Q<string?>("SELECT payload FROM events WHERE msg_key=@key", new { key });
-            if (prev.Count > 0 && (topic == Topics.LineEventAny
-                || t.Scalar<string?>("SELECT topic FROM events WHERE msg_key=@key", new { key }) == Topics.LineEventAny))
+            if (prev.Count > 0 && IsSameRemovalOtherPath(t, topic, name, eid, p, key))
             {   // 작업자 [원판 뺌]이 line/event와 line/mes/event 두 경로로 옴 → 본문이 달라도 같은 제거 한 건 (#119)
                 _rec = Rec.Duplicate;
                 return false;
@@ -359,6 +358,18 @@ public sealed partial class MesService
             VALUES(@now,@topic,@equip,@name,@disc,@lot,@body,@key)
             """, new { now, topic, equip, name = name.Length > 40 ? name[..40] : name, disc = p.Int("disc"), lot = lotId, body, key });
         return true;
+    }
+
+    /// <summary>본문이 달라도 중복으로 보는 유일한 예외: 같은 cycleId의 "&lt;cycleId&gt;-DISC_REMOVED"가
+    /// line/event와 line/mes/event 서로 다른 두 경로로 온 경우. 그 밖의 같은 ID·다른 본문은 EVENT_CONFLICT</summary>
+    private static bool IsSameRemovalOtherPath(Tx t, string topic, string name, string eid, JsonObject p, string key)
+    {
+        if (name != "DISC_REMOVED" || CycleOf(p) is not { } cyc || eid != $"{cyc}-DISC_REMOVED") return false;
+        if (topic is not (Topics.LineEventAny or Topics.LineMesEvent)) return false;
+        var prev = t.One<EventRow>("SELECT * FROM events WHERE msg_key=@key", new { key });
+        return prev is { Name: "DISC_REMOVED" } && prev.Topic != topic
+            && prev.Topic is Topics.LineEventAny or Topics.LineMesEvent
+            && Json.Node(prev.Payload) is JsonObject old && CycleOf(old) == cyc;
     }
 
     public const string LotMismatch = "LOT_MISMATCH";
