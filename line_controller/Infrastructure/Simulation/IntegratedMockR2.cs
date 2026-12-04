@@ -20,6 +20,8 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private sealed record ClampSample(string? State, string? ActiveId = null, string? LastDoneId = null);
     private ClampSample _clamp = new(clampFixture switch { null => null, "recover" => "UNKNOWN", _ => "OPEN" });
     private bool _reportedClampRunning;
+    private int _clampFixtureResetCount;
+    private int _openReadsBeforeReset;
 
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null)
     {
@@ -29,7 +31,20 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
             _ngExitBlocked = false;
             _ngExitCount = ngExitFixture == "reset" ? 0 : _ngExitCount + 1;
         }
+        if (Volatile.Read(ref _openReadsBeforeReset) > 0 && Interlocked.Decrement(ref _openReadsBeforeReset) == 0)
+            ResetDuringClampFixture();
         return Snapshot();
+    }
+
+    private void ResetDuringClampFixture()
+    {
+        // UNO만 리셋되면 COM 포트는 유지될 수 있다. 상태·완료 캐시·출력·레시피를 초기화한다.
+        Interlocked.Increment(ref _clampFixtureResetCount);
+        _main = _aux = false;
+        _recipe = null;
+        _beltSpeed = null;
+        _ngExitCount = 0;
+        Volatile.Write(ref _clamp, new("UNKNOWN"));
     }
 
     // 자동 재검 시험은 주 벨트 정지 전 비움, 정지 후 투하 관측 또는 관측 단절을 모의한다.
@@ -91,12 +106,20 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         Volatile.Write(ref _clamp, moving);
         // 요청이 처리 중일 때 중복 승인과 장비 조회가 들어오는 상황을 시험한다.
         await Task.Delay(350, token).ConfigureAwait(false);
+        if (Volatile.Read(ref _clampFixtureResetCount) == 0 &&
+            (open ? clampFixture == "reset-open" : clampFixture is "reset-close" or "reset-after-approval"))
+        {
+            ResetDuringClampFixture();
+            throw new TimeoutException("모의 UNO 재부팅으로 고정부 응답 유실");
+        }
         bool unconfirmed = clampFixture == (open ? "open-unconfirmed" : "close-unconfirmed");
         var finished = unconfirmed ? new ClampSample("UNKNOWN") : new ClampSample(open ? "OPEN" : "CLOSED", LastDoneId: id);
         if (Interlocked.CompareExchange(ref _clamp, finished, moving) != moving)
             throw new InvalidOperationException("모의 고정부 동작이 중단됐습니다.");
         if (unconfirmed || !open && clampFixture is ("close-lost" or "close-ack-lost"))
             throw new TimeoutException("모의 고정부 완료 응답 유실");
+        if (open && clampFixture == "reset-after-approval" && Volatile.Read(ref _clampFixtureResetCount) == 1)
+            Volatile.Write(ref _openReadsBeforeReset, 2);
         return Snapshot() with { CmdId = id, Status = "DONE" };
     }
 

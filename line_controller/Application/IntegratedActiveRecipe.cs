@@ -56,7 +56,9 @@ internal sealed partial class IntegratedLine
             return AppliedRecipeState.Unapplied;
         if (string.IsNullOrWhiteSpace(sample.LotNo) || sample.RecipeId is null or <= 0 || sample.Version is null or <= 0)
             return AppliedRecipeState.Unconfirmed;
-        return MatchesActivationRecipe(lot, sample.LotNo, sample.RecipeId, sample.Version)
+        bool matchingSpeed = device != "r2" || _activeAlarm is not { Code: ClampAlarmCode } alarm ||
+            _approvedClampAlarmId != alarm.AlarmId || _r2Observed?.BeltSpeedMmPerSecond == ReadDeviceRecipe(lot)?.BeltSpeed;
+        return matchingSpeed && MatchesActivationRecipe(lot, sample.LotNo, sample.RecipeId, sample.Version)
             ? AppliedRecipeState.Matched : AppliedRecipeState.Mismatch;
     }
 
@@ -107,13 +109,17 @@ internal sealed partial class IntegratedLine
             _activeRecipeRepair = null;
             return;
         }
-        if (!Ready("mes") || _mode != ControlMode.Auto || LineClearanceHoldReason() is not null ||
+        if (!Ready("mes") || _mode != ControlMode.Auto ||
             _activeRecipeRepair?.Failure is not null)
             return;
 
+        bool lineClear = LineClearanceHoldReason() is null;
+        bool clampR2Ready = _activeAlarm is { } alarm && CanRepairClampRecipe(alarm, lot);
         foreach (string device in RecipeDevices)
         {
-            if (_activeRecipeRepair?.Requests.ContainsKey(device) == true ||
+            // 고정부 복구는 작업자가 해당 원판을 제거하고 장비를 정지한 뒤 재부팅한 R2의 설정만 먼저 확인한다.
+            if ((!lineClear && !(device == "r2" && clampR2Ready)) ||
+                _activeRecipeRepair?.Requests.ContainsKey(device) == true ||
                 ActiveRecipeState(device, lot) is not (AppliedRecipeState.Mismatch or AppliedRecipeState.Unapplied))
                 continue;
             var repair = _activeRecipeRepair ??= new ActiveRecipeRepair(lot);

@@ -61,22 +61,14 @@ internal sealed partial class IntegratedLine
         (_activeRobotCommand is not null || _palletWafer is not null ||
             (_auxiliaryWafer is not null && wafer.Inspection.Verdict != InspectionVerdict.Ok));
 
-    private TimeSpan ProgressTimeout(SingleWaferCycle wafer)
-    {
-        // 실측 기준 25 mm/s보다 느린 레시피는 받침 도착 감시만 늘린다. 실제 투입 허가는 센서와 장비 신호로 판단한다.
-        const int referenceSpeed = 25;
-        if (!allowConcurrentFeed || wafer != Wafer || wafer.Arrival is not null ||
-            _appliedLot is not { } lot || ReadDeviceRecipe(lot) is not { BeltSpeed: > 0 and < referenceSpeed } recipe)
-            return WaferProgressTimeout;
-        return TimeSpan.FromSeconds(Math.Ceiling(WaferProgressTimeout.TotalSeconds * referenceSpeed / recipe.BeltSpeed));
-    }
-
     private bool AdvancePalletTransfer(CancellationToken token)
     {
         RecordFinishedPallet();
         if (_palletWafer is null || DateTimeOffset.UtcNow - _palletProgress <= WaferProgressTimeout)
             return true;
-        Alarm("로봇 복귀 또는 CAM3 적재 확인을 제한 시간 안에 받지 못했습니다.", token);
+        _palletWafer.ReportPlacementVerificationInterrupted();
+        Alarm("로봇 복귀 또는 CAM3 적재 확인을 제한 시간 안에 받지 못했습니다.", token,
+            "R4_PICK_FAILED", affectedWafer: _palletWafer);
         return false;
     }
 

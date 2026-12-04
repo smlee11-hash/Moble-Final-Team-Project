@@ -4,9 +4,12 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Moble.LineContracts;
 using MQTTnet;
+using MQTTnet.Exceptions;
 using MQTTnet.Protocol;
 
 namespace LineController;
+
+internal sealed class MqttSessionInterruptedException(string message, Exception? inner = null) : IOException(message, inner);
 
 internal sealed class MqttRunSession(RunSettings settings, RunController controller, Stopwatch processUptime, IntegratedLine? line = null)
 {
@@ -94,7 +97,15 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             return Task.CompletedTask;
         };
 
-        await client.ConnectAsync(options.Build(), cancellationToken);
+        try
+        {
+            await client.ConnectAsync(options.Build(), cancellationToken);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            error is MqttCommunicationException or TimeoutException or System.Net.Sockets.SocketException)
+        {
+            throw new MqttSessionInterruptedException(error.Message, error);
+        }
         Task timer = Task.CompletedTask;
         Task stateRefresh = Task.CompletedTask;
         try
@@ -109,7 +120,12 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             if (subscription.Items.Any(item => (int)item.ResultCode >= 128))
                 throw new InvalidOperationException("MQTT 브로커가 운전 명령 또는 결과 조회 구독을 거부했습니다.");
 
-            await PublishLineStateAsync(line?.InitialStateForPublish() ?? controller.State);
+            // R6가 이번 연결에서 만든 재검 요청인지 확인할 수 있도록, 구독이 성공한 뒤 연결 번호를 발급한다.
+            r1 = r1 with { LastSeen = DateTimeOffset.UtcNow, R1ConnectionId = line is null ? null : Guid.NewGuid().ToString("N") };
+            if (line is not null)
+                line.OpenMqttConnection(r1.R1ConnectionId!);
+            var initialState = line?.InitialStateForPublish() ?? controller.State;
+            await PublishLineStateAsync(initialState);
             if (line is not null)
             {
                 await PublishAsync(client, LineTopics.Discs, line.InitialDiscPositionsForPublish(), retain: true, disconnected.Token);
@@ -117,17 +133,19 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                 await PublishAsync(client, LineTopics.Pallets, line.InitialPalletsForPublish(), retain: true, disconnected.Token);
                 await PublishAsync(client, LineTopics.Alarms, line.ActiveAlarms, retain: true, disconnected.Token);
             }
-
-            // 운전 요청을 받을 준비가 된 뒤 R1을 온라인으로 표시한다.
-            r1 = r1 with { LastSeen = DateTimeOffset.UtcNow };
             LineLinkStatus[] publishedLinks = line is null ? [r1] : [r1, .. line.DeviceLinks()];
             await PublishAsync(client, LineTopics.Links, publishedLinks, retain: true, disconnected.Token);
-            Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · IDLE");
+            // 이전 유지 상태를 새 연결의 현재값으로 표시하는 일을 피하고, MES에도 연결 복원 뒤의 상태를 알린다.
+            if (line is not null)
+                await PublishLineStateAsync(initialState);
+
+            Console.WriteLine($"[MQTT] {settings.Host}:{settings.Port} 연결 · {LineTopics.Command} 구독 · {initialState.Run}");
             timer = line is null ? Task.CompletedTask : EnqueueTicksAsync(disconnected.Token);
             stateRefresh = RefreshLineStateAsync();
 
             await foreach (RunEvent item in _events.Reader.ReadAllAsync(disconnected.Token))
             {
+                disconnected.Token.ThrowIfCancellationRequested();
                 if (line is not null)
                 {
                     var output = item is ReceivedMessage message
@@ -168,9 +186,12 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                 }
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && disconnected.IsCancellationRequested)
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            (error is MqttCommunicationException or TimeoutException ||
+             error is OperationCanceledException && disconnected.IsCancellationRequested ||
+             error is InvalidOperationException && !client.IsConnected))
         {
-            throw new InvalidOperationException("MQTT 연결이 끊겼습니다.");
+            throw new MqttSessionInterruptedException("MQTT 연결이 끊겼습니다.", error);
         }
         finally
         {

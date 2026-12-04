@@ -155,6 +155,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             UpdateMesStorageFlags(DateTimeOffset.UtcNow);
             UpdateLineClearance();
             CheckIdleClamp(token);
+            RenewClampAlarmAfterLoss();
             TryClearOperatorAlarm(token);
         }
         catch (JsonException error)
@@ -224,6 +225,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                 case "BIN_EMPTIED":
                 case "DISC_REMOVED":
                 case "CONFIRM_AUX_CLAMP_OPEN":
+                case "CONFIRM_AUX_DISCHARGE":
                 case "CONFIRM_RESTART_RECOVERY":
                 case "SET_MODE":
                 case "MANUAL":
@@ -233,6 +235,12 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                     Reply(id, AckStatus.Err, "현재 상태에서 실행할 수 없는 명령입니다.");
                     break;
             }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (_replies.GetValueOrDefault(id)?.Status == AckStatus.Ack)
+                Reply(id, AckStatus.Err, "처리 중 MQTT 연결이 끊겼습니다. 장비의 현재 상태를 확인하세요.");
+            throw;
         }
         catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException or InvalidOperationException
             or UnauthorizedAccessException)
@@ -334,7 +342,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void Advance(CancellationToken token)
     {
-        if (_state == RunState.Alarm && _activeAlarm?.Code is "ACTIVE_RECIPE_UNCONFIRMED" or R5UnhealthyAlarm)
+        if (_state == RunState.Alarm)
             RecordFinishedDuringDeviceStop();
         if (_state is not (RunState.Running or RunState.Draining))
             return;
@@ -347,8 +355,6 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         {
             const string reason = "보조 벨트 구동 확인 후 10초 안에 CAM2 마킹 위치 도착을 확인하지 못했습니다.";
             Alarm(reason, token, AuxMarkArrivalTimeoutAlarm, auxiliaryFirst: true, affectedWafer: marking);
-            if (_discHold is { Applied: false } holdWaiting)
-                ReplyMesDisc(holdWaiting.CmdId, "ERR", reason, RecheckPointName(holdWaiting.Point));
             return;
         }
         if (!_lotRecipeUnconfirmed && ActiveRecipeHoldReason() is { } recipeReason)
@@ -369,7 +375,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             // 예약 해제는 작업자 요청과 정지·비움 확인을 모두 받은 뒤에만 진행한다.
             if (robotFault.Code == "R4_UNHEALTHY")
                 (_palletWafer ?? Wafer)?.ReportPlacementVerificationInterrupted();
-            Alarm(robotFault.Reason, token, robotFault.Code);
+            Alarm(robotFault.Reason, token, robotFault.Code, affectedWafer: WaferForRobotCommand(_activeRobotCommand));
             return;
         }
 
@@ -378,6 +384,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             AdvanceDiscRecheck(hold, token);
             return;
         }
+
+        if (Wafer is { Completed: false } tracked && CheckCameraProgress(tracked, Stopwatch.GetTimestamp(), token))
+            return;
 
         if (!AdvancePalletTransfer(token))
             return;
@@ -442,9 +451,17 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private bool AdvanceTrackedWafer(SingleWaferCycle wafer, DateTimeOffset progress, CancellationToken token)
     {
-        if (!wafer.Completed && DateTimeOffset.UtcNow - progress > ProgressTimeout(wafer))
+        // CAM1·CAM3는 각자의 신호부터 제한 시간을 센다. 공급·이송·보조 벨트의 감시는 별도다.
+        if (wafer == Wafer && wafer.FeedCompleted && (wafer.Inspection is null || wafer.Arrival is null))
+            return true;
+        if (!wafer.Completed && DateTimeOffset.UtcNow - progress > WaferProgressTimeout)
         {
-            Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token);
+            wafer.ReportPlacementVerificationInterrupted();
+            string code = wafer.Reject?.IsDischarging == true ? AuxDischargeUnconfirmed :
+                wafer.Reject is not null && wafer.Reject.RobotHandoffComplete ? AuxRecoveryRequired :
+                wafer.Pickup is not null ? "R4_PICK_FAILED" : "R1_FAULT";
+            Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token, code,
+                auxiliaryFirst: wafer.Reject is not null, affectedWafer: wafer);
             return false;
         }
         if (!wafer.Completed)
@@ -454,7 +471,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void RecordWaferCompletion(SingleWaferCycle completed)
     {
-        var outcome = completed.LoadingCompleted ? "LOADED" : completed.Reject?.Outcome.ToString().ToUpperInvariant() ?? "REMOVED";
+        var outcome = completed.Removed ? "REMOVED" :
+            completed.LoadingCompleted ? "LOADED" : completed.Reject?.Outcome.ToString().ToUpperInvariant() ?? "REMOVED";
         int? disc = completed.Inspection?.DiscNo ?? completed.Arrival?.DiscNo;
         if (completed.Pickup is { } pick && completed.LoadingCompleted)
         {
@@ -562,6 +580,12 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             result = feed.Result.GetAwaiter().GetResult();
             log.Write("r2-reply", result);
         }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            // MQTT가 끊긴 세션에서 기다리던 공급이다. 같은 FEED를 보내지 않고 원래 건을 장비 상태와 대조한다.
+            RecoverInterruptedFeed(feed, token);
+            return;
+        }
         catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or InvalidDataException
             or UnauthorizedAccessException)
         {
@@ -573,12 +597,17 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         }
 
+        ApplyFeedResult(feed, result, token);
+    }
+
+    private void ApplyFeedResult(PendingFeed feed, R2Reply result, CancellationToken token)
+    {
         if (!ReferenceEquals(Wafer, feed.Wafer) || feed.Wafer.Completed)
             return;
         var next = feed.Wafer;
         if (result.ExitPassed == true)
         {
-            next.ReportFeedExit(next.FeedCmdId);
+            next.ReportFeedExit(next.FeedCmdId, Stopwatch.GetTimestamp());
             CountInput(next);
             log.Write("exit-ir", new { next.CycleId, next.FeedCmdId });
             // R2 출구 IR 통과 시점에는 원판 번호를 모른다. 투입 수를 먼저 기록하고 검사 결과를 같은 cycleId로 연결한다.
@@ -615,6 +644,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         _nextPoll = now.AddSeconds(2);
         PollR2Equipment(token);
+        PollRobotRecovery();
         PollLotRecovery();
         PollPreviousRecipeRestore(token);
         PollActiveRecipe(token);
@@ -766,12 +796,17 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         string alarmId = NewId();
         var candidates = ActiveOperatorWafers();
         var affected = affectedWafer ?? (candidates.Length == 1 ? candidates[0] : null);
+        // R2·R5나 레시피 오류 중에도 정상 연결된 R4의 원래 결과는 기존 경로로 받는다.
+        if (code is "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "R4_UNHEALTHY" ||
+            code == "COMM_LOST" && RobotFault() is not null)
+            BeginRobotRecovery();
         int? disc = affected is null ? null : ObservedDisc(affected);
         _activeAlarm = new ActiveAlarm(alarmId, clampRecovery ? ClampAlarmCode : code, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
             clampRecovery ? "NG 고정부 위치 확인 필요" : "라인 운전 보류", reason, disc, "장비 상태와 원판 위치를 확인하세요.",
             CycleId: affected?.CycleId ?? _manualFeedCycle, Location: OperatorWaferLocation(affected));
         Send(LineTopics.Alarms, ActiveAlarms, retain: true);
         EmitEvent("ALARM", disc, reason, level: AlarmLevel.Alarm, alarmId: alarmId, cycleId: _activeAlarm.CycleId);
+        FailPendingDiscRecheck(reason);
     }
 
     private void SetState(RunState state)
@@ -789,7 +824,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return LotStartCheckingCam1;
         if (_lotRecipeUnconfirmed)
             return LotCameraOccupancyReason() ?? LotRecoveryReason();
-        return RecheckHoldReason() ?? (R5Unhealthy ? R5UnhealthyReason : ActiveRecipeHoldReason());
+        if (R5Unhealthy)
+            return R5UnhealthyReason;
+        if (_activeAlarm is { Code: "ACTIVE_RECIPE_UNCONFIRMED" } recipeAlarm)
+            return ActiveRecipeHoldReason() ?? recipeAlarm.Detail;
+        if (_activeAlarm is { } alarm && _state == RunState.Alarm)
+            return alarm.ClearBlockReasons?.FirstOrDefault()?.Reason ?? alarm.Detail;
+        return RecheckHoldReason() ?? ActiveRecipeHoldReason();
     }
 
     private void PublishState()

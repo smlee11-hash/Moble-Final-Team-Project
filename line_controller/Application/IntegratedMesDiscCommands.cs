@@ -35,6 +35,12 @@ internal sealed partial class IntegratedLine
             return;
         }
 
+        if (command == "HOLD_DISC" && (_r1ConnectionId is null || body.Str("r1ConnectionId") != _r1ConnectionId))
+        {
+            ReplyMesDisc(id, "ERR", "현재 R1 연결에서 생성한 재검 요청인지 확인할 수 없습니다.");
+            return;
+        }
+
         if (body.Int("discNo") is not int disc)
         {
             ReplyMesDisc(id, "ERR", "원판 번호가 필요합니다.");
@@ -99,9 +105,10 @@ internal sealed partial class IntegratedLine
 
     private void ReleaseMesDisc(string id, string? holdId, string? cycleId, int disc)
     {
+        bool recovering = _state == RunState.Alarm && _activeAlarm is { } alarm && SupportsAutomaticAlarmClear(alarm.Code);
         // R6는 해제에 운전 ID 대신 원래 HOLD_DISC의 명령 ID를 담는다.
         if (_discHold is not { Applied: true } hold || hold.CmdId != holdId || hold.DiscNo != disc ||
-            (cycleId is not null && cycleId != hold.CycleId) || _state != RunState.Paused)
+            (cycleId is not null && cycleId != hold.CycleId) || _state != RunState.Paused && !recovering)
         {
             ReplyMesDisc(id, "ERR", "현재 적용된 원판 보류와 해제 요청이 일치하지 않습니다.");
             return;

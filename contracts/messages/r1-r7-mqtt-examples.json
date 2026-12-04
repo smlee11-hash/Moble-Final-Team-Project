@@ -315,6 +315,20 @@
       "unknown": 0
     }
   },
+  "confirmAuxDischargeRequest": {
+    "topic": "line/cmd",
+    "payload": {
+      "cmdId": "W20261203T090000-ab12-3",
+      "ts": "2026-12-03T09:00:00+09:00",
+      "user": "작업자",
+      "cmd": "CONFIRM_AUX_DISCHARGE",
+      "args": {"cycleId": "C-001", "alarmId": "A-001"}
+    }
+  },
+  "confirmAuxDischargeDone": {
+    "topic": "line/cmd/ack",
+    "payload": {"cmdId": "W20261203T090000-ab12-3", "status": "DONE"}
+  },
   "linePallets": {
     "topic": "line/pallets",
     "payload": {

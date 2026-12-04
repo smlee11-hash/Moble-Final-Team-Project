@@ -47,6 +47,7 @@ internal sealed partial class IntegratedLine
             "MAG_REFILLED" or "BIN_EMPTIED" => ReportOperatorWork(command, token),
             "DISC_REMOVED" => ReportOperatorRemoval(command, token),
             "CONFIRM_AUX_CLAMP_OPEN" => ConfirmAuxClampOpen(command, token),
+            "CONFIRM_AUX_DISCHARGE" => ConfirmAuxDischarge(command, token),
             "CONFIRM_RESTART_RECOVERY" => ConfirmRestartRecovery(command, token),
             "SET_MODE" => ChangeControlMode(command, token),
             "MANUAL" => ExecuteManualAction(command, token),
@@ -69,7 +70,7 @@ internal sealed partial class IntegratedLine
                 user: command.User, cycleId: alarm.CycleId);
             _activeAlarm = alarm with { Acknowledged = true };
             // 자동 해제 대상이면 확인 표시와 갱신된 해제 조건을 같은 메시지로 보낸다.
-            if (_state == RunState.Alarm && SupportsAutomaticAlarmClear(alarm.Code))
+            if (_state == RunState.Alarm)
                 TryClearOperatorAlarm(token);
             else
                 Send(LineTopics.Alarms, ActiveAlarms, retain: true);
@@ -80,8 +81,7 @@ internal sealed partial class IntegratedLine
 
     private void TryClearOperatorAlarm(CancellationToken token)
     {
-        if (token.IsCancellationRequested || _state != RunState.Alarm || _activeAlarm is not { } alarm ||
-            !SupportsAutomaticAlarmClear(alarm.Code))
+        if (token.IsCancellationRequested || _state != RunState.Alarm || _activeAlarm is not { } alarm)
             return;
 
         var reasons = ReadAlarmClearBlockReasons(alarm);
@@ -97,6 +97,7 @@ internal sealed partial class IntegratedLine
         }
 
         _activeAlarm = null;
+        _resumeAfterRecheck = false;
         Send(LineTopics.Alarms, ActiveAlarms, retain: true);
         EmitEvent("ALARM_CLEARED", alarm.Disc, "장비 상태와 미완료 원판을 확인해 알람을 해제했습니다.",
             alarmId: alarm.AlarmId, cycleId: alarm.CycleId);
@@ -157,7 +158,7 @@ internal sealed partial class IntegratedLine
             return beltReason;
         if (_dockReservation?.GrantedRequestId is not null)
             return "AGV 도크 작업이 끝났는지 확인하세요.";
-        if (!RobotAtStandby)
+        if (!RobotAtStandby && !(_robotRecovery is not null && RecoveryRobotParked))
             return "R4 로봇의 대기 자세를 확인하세요.";
         if (!Ready("r5"))
             return "R5 마킹 장비가 준비됐는지 확인하세요.";
@@ -190,10 +191,22 @@ internal sealed partial class IntegratedLine
             return "제거한 원판에 해당하는 현재 처리 건을 한 건으로 확인할 수 없습니다.";
 
         var wafer = matches[0];
+        if (wafer.OperatorDischargeRecorded)
+            return "해당 원판은 수거함에서 확인한 건입니다. 수거 확인 처리를 마무리하세요.";
+        if (_robotRecovery is { } unresolved && unresolved.Wafer != wafer && !RobotAtStandby)
+            return "진행 중이던 로봇 이송 건부터 확인하세요.";
+        if (CheckRecoveryRemoval(wafer, cycleId == wafer.CycleId, r2State) is { } recoveryReason)
+            return recoveryReason;
+        if (_activeAlarm is { Code: ClampAlarmCode } clampAlarm &&
+            wafer.Reject is { MarkArrivalId: not null, RobotHandoffComplete: true })
+            return RemoveWaferFromClamp(wafer, clampAlarm, r2State, command);
         bool recheckEntry = wafer == _recheckAtAuxEntry && wafer.Reject is { AtAuxEntry: true, RobotHandoffComplete: true };
+        bool auxRemoval = CanCloseAuxRemoval(wafer);
+        if (auxRemoval && (cycleId != wafer.CycleId || !RecoveryPenParked))
+            return "제거한 원판의 처리 건과 알람 이후 확인한 R5 펜 대기 상태가 필요합니다.";
         if (recheckEntry && _r2Observed?.AuxLoadOccupied != false)
             return "보조 벨트 투입부의 시작 IR에서 원판 제거를 확인하세요.";
-        if (!recheckEntry && wafer.Arrival is not null && (_stationEmptyAt < Math.Max(_clearanceBoundary, _alarmRaisedAt) ||
+        if (!recheckEntry && !auxRemoval && wafer.Arrival is not null && (_stationEmptyAt < Math.Max(_clearanceBoundary, _alarmRaisedAt) ||
             Stopwatch.GetElapsedTime(_stationEmptyAt) >= DeviceReplyLifetime))
             return "CAM3에서 픽업 받침이 비었는지 다시 확인하세요.";
         if (IsInterruptedFeed(wafer) && _activeAlarm is not null)
@@ -227,23 +240,22 @@ internal sealed partial class IntegratedLine
                     _ => $"CAM3에서 목표 칸 {pick.Slot}의 비움을 다시 확인하세요.",
                 };
         }
-        else if (!(recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() : wafer.TryConfirmRemovalBeforeTransfer()))
+        else if (!(recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() :
+            auxRemoval ? wafer.TryCloseAuxRecovery(_robotRecovery?.Wafer != wafer) : wafer.TryConfirmRemovalBeforeTransfer()))
             return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
 
         RecordWaferCompletion(wafer);
-        if (wafer == _palletWafer)
-            _palletWafer = null;
-        else
-            _activeRecorded = wafer.CycleId;
+        FinishOperatorRemoval(wafer);
         if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
             _discHold = null;
         RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
         return null;
     }
 
-    private void RecordOperatorRemoval(string cycleId, LineCommand command, int? disc)
+    private void RecordOperatorRemoval(string cycleId, LineCommand command, int? disc, bool collection = false)
     {
-        EmitEvent("DISC_REMOVED", disc, "작업자 원판 제거 확인", user: command.User, cycleId: cycleId);
+        EmitEvent(collection ? "AUX_DISCHARGE_CONFIRMED" : "DISC_REMOVED", disc,
+            collection ? "작업자 NG 수거 확인" : "작업자 원판 제거 확인", user: command.User, cycleId: cycleId);
         if (_unfinishedCycles.Remove(cycleId))
             SaveLineClearance(false);
     }

@@ -56,9 +56,22 @@ internal static class IntegratedLineEntry
                 string mode = !allowConcurrentFeed ? "한 장 순차 운전" :
                     port is null ? "최대 세 장 모의 운전" : "최대 세 장 실물 시험";
                 Console.WriteLine($"R1 {mode} · R2 {(port ?? "모의")} · 로그 {directory} · MES 미확인 {pendingMes.Count}건 · 충돌 보류 {pendingMes.ConflictCount}건");
-                await new MqttRunSession(settings, new RunController(new SimulatedMainBelt(settings.R2Ready, settings.R2StartSucceeds)),
-                    processUptime, line)
-                    .RunAsync(stop.Token);
+                var controller = new RunController(new SimulatedMainBelt(settings.R2Ready, settings.R2StartSucceeds));
+                while (!stop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await new MqttRunSession(settings, controller, processUptime, line).RunAsync(stop.Token);
+                        break;
+                    }
+                    catch (MqttSessionInterruptedException error)
+                    {
+                        if (line.HasMqttConnection)
+                            line.HandleMqttDisconnect();
+                        Console.Error.WriteLine($"[MQTT] {error.Message} · 2초 뒤 재접속");
+                        await Task.Delay(TimeSpan.FromSeconds(2), stop.Token);
+                    }
+                }
             }
             finally
             {
