@@ -809,6 +809,45 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Hold_disc_carries_latest_online_r1_connection_id()   // H-009 · R1 #119
+    {
+        async Task<JsonObject> Hold(int no)
+        {
+            await _mes.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "INSPECTED", eventId = $"e{no}", runId = $"run-{no}", discNo = no, result = "OK", dies = OkDies() }));
+            Assert.True((await _mes.HoldDiscAsync(no, "조민경", "확인")).Ok);
+            return _out.Cmds("mes/line/cmd").Last(c => c.Str("cmd") == "HOLD_DISC");
+        }
+        static string Link(bool connected, string? id) => JsonSerializer.Serialize(new object[]
+        {
+            new { device = "R1", owner = "R1", connected, r1ConnectionId = id },
+            new { device = "CAM1", owner = "R3", connected = true },
+        });
+
+        // line/link를 아직 못 받음 → 기존 형식(필드 없음)으로 보냄
+        Assert.False((await Hold(1)).ContainsKey("r1ConnectionId"));
+
+        await _mes.HandleAsync("line/link", Link(true, "conn-a"));
+        var first = await Hold(2);
+        Assert.Equal("conn-a", first.Str("r1ConnectionId"));
+        Assert.Contains(_out.Cmds("line/cmd"), c => c.Str("cmd") == "HOLD_DISC" && c.Str("r1ConnectionId") == "conn-a");   // 예전 토픽도 같은 본문
+
+        // R1 재연결 → 그 뒤 요청은 새 ID
+        await _mes.HandleAsync("line/link", Link(false, null));
+        Assert.False((await Hold(3)).ContainsKey("r1ConnectionId"));   // 오프라인 중에는 이전 ID를 쓰지 않음
+        await _mes.HandleAsync("line/link", Link(true, "conn-b"));
+        Assert.Equal("conn-b", (await Hold(4)).Str("r1ConnectionId"));
+
+        // ID를 주지 않는 이전 R1 실행본 → 필드 없이 보냄
+        await _mes.HandleAsync("line/link", Link(true, null));
+        Assert.False((await Hold(5)).ContainsKey("r1ConnectionId"));
+
+        // 이미 보낸 요청의 결과 처리는 그대로
+        await _mes.HandleAsync("line/mes/cmd/result", JsonSerializer.Serialize(new { cmdId = first.Str("cmdId"), result = "HOLD_APPLIED" }));
+        using var t = T();
+        Assert.Equal("HOLD_APPLIED", t.One<Hold>("SELECT * FROM holds WHERE cmd_id=@c", new { c = first.Str("cmdId") })!.AckResult);
+    }
+
+    [Fact]
     public async Task Draft_slot_occupied_false_and_angle_result_unknown()
     {
         async Task E(object b) { Adv(0.5); await _mes.HandleAsync("line/mes/event", JsonSerializer.Serialize(b)); }
@@ -1107,6 +1146,95 @@ public sealed class MesServiceTests : IDisposable
     // ═════════════ H-014-R6-1 (2026-12-03): 재시작 복구 제거 — 끝난 원판 유지 · 원래 로트 · 검사보다 먼저 온 제거 ═════════════
     private Disc DiscOfCycle(Tx t, string cyc) => t.One<Disc>("SELECT * FROM discs WHERE cycle_id=@cyc", new { cyc })!;
     private JsonObject SavedFor(string eventId) => On("mes/line/event/result", "EVENT_SAVED").Last(r => r.Str("eventId") == eventId);
+
+    // ═════════════ R1 #119: 작업자 [원판 뺌]이 line/event로 옴 ═════════════
+    private int _lineEventId;
+    private async Task LineEv(object body) { Adv(0.5); await _mes.HandleAsync("line/event", JsonSerializer.Serialize(body)); }
+    private Task OperatorRemoved(string? cycleId, int? disc, string type = "DISC_REMOVED", int? id = null) =>
+        LineEv(new { id = id ?? ++_lineEventId, ts = DateTime.UtcNow.ToString("o"), type, disc, detail = "작업자 원판 제거 확인", user = "시험 작업자", cycleId });
+
+    [Fact]
+    public async Task R1_line_event_operator_removal_marks_disc_removed_once_in_original_lot()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-1", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "NG", dies = NgDies() });
+        var lotB = await ReserveAndActivate("w-2", "r1-2");   // 지금 로트는 B
+        var replies = _out.Cmds("mes/line/event/result").Count;
+
+        await OperatorRemoved("c-1", 5, id: 41);
+        // 고정부 제거처럼 R1이 line/mes/event로도 같은 제거를 보냄(본문 다름) → 한 번만, 충돌 아님
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-1-DISC_REMOVED", cycleId = "c-1", lotNo = lotA, discNo = 5, user = "시험 작업자" });
+        await OperatorRemoved("c-1", 5, id: 41);   // 같은 경로 같은 본문 재수신 → 중복
+
+        Assert.Equal(replies + 1, _out.Cmds("mes/line/event/result").Count);   // line/event에는 응답 없음, line/mes/event만
+        Assert.True(SavedFor("c-1-DISC_REMOVED").Bool("duplicate"));
+        Assert.Empty(On("mes/line/event/result", "EVENT_CONFLICT"));
+        using var t = T();
+        long a = t.One<Lot>("SELECT * FROM lots WHERE lot_no=@lotA", new { lotA })!.Id;
+        var d = DiscOfCycle(t, "c-1");
+        Assert.Equal(("REMOVED", (long?)a), (d.State, d.LotId));
+        var ev = t.Q<EventRow>("SELECT * FROM events WHERE name='DISC_REMOVED'");
+        Assert.Single(ev);
+        Assert.Equal(("line/event", (long?)a), (ev[0].Topic, ev[0].LotId));   // 지금 로트(B)가 아니라 원래 로트
+        Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE code='EVENT_CONFLICT'"));
+    }
+
+    [Fact]
+    public async Task Same_event_id_with_different_body_is_conflict_except_two_path_removal()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-5", lotNo = lotA, recipeVersion = 1, discNo = 5, result = "NG", dies = NgDies() });
+        await V2(new { @event = "INSPECTED", eventId = "e2", cycleId = "c-6", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+
+        // MARK_RESULT를 line/event(예전 단일 토픽 형식)로 저장 → 같은 ID·다른 본문이 line/mes/event로 옴 → main과 같이 EVENT_CONFLICT
+        await LineEv(new { @event = "MARK_RESULT", eventId = "m-1", cycleId = "c-5", discNo = 5, die = "D1", result = "OK" });
+        await V2(new { @event = "MARK_RESULT", eventId = "m-1", cycleId = "c-5", discNo = 5, die = "D1", result = "MISSING" });
+        Assert.Contains(On("mes/line/event/result", "EVENT_CONFLICT"), r => r.Str("eventId") == "m-1");
+        Assert.Single(On("mes/line/event/result", "EVENT_SAVED"), r => r.Str("eventId") == "m-1");   // 처음 저장한 한 번뿐
+
+        // 같은 경로·같은 본문 재전송 → duplicate
+        await V2(new { @event = "MARK_RESULT", eventId = "m-2", cycleId = "c-5", discNo = 5, die = "D2", result = "OK" });
+        await V2(new { @event = "MARK_RESULT", eventId = "m-2", cycleId = "c-5", discNo = 5, die = "D2", result = "OK" });
+        Assert.True(SavedFor("m-2").Bool("duplicate"));
+
+        // DISC_REMOVED라도 같은 경로(line/mes/event)에서 같은 ID·다른 본문 → 충돌 (예외는 두 경로일 때만)
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-6-DISC_REMOVED", cycleId = "c-6", lotNo = lotA, discNo = 6, user = "A" });
+        await V2(new { @event = "DISC_REMOVED", eventId = "c-6-DISC_REMOVED", cycleId = "c-6", lotNo = lotA, discNo = 6, user = "B" });
+        Assert.Contains(On("mes/line/event/result", "EVENT_CONFLICT"), r => r.Str("eventId") == "c-6-DISC_REMOVED");
+
+        // 두 경로(line/mes/event 먼저 → line/event)는 1건, 충돌 아님
+        var conflicts = On("mes/line/event/result", "EVENT_CONFLICT").Count;
+        await OperatorRemoved("c-6", 6);
+        Assert.Equal(conflicts, On("mes/line/event/result", "EVENT_CONFLICT").Count);
+        using var t = T();
+        Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM events WHERE name='DISC_REMOVED'"));
+        Assert.Equal(2, t.Scalar<long>("SELECT COUNT(*) FROM alarms WHERE code='EVENT_CONFLICT'"));   // m-1, c-6 같은 경로 — 두 경로 제거로는 안 늘어남
+        Assert.Equal("REMOVED", DiscOfCycle(t, "c-6").State);
+    }
+
+    [Fact]
+    public async Task R1_line_event_removal_keeps_finished_disc_and_ignores_others()
+    {
+        var lotA = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "e1", cycleId = "c-2", lotNo = lotA, recipeVersion = 1, discNo = 6, result = "NG", dies = NgDies() });
+        await V2(new { @event = "AUX_DISCHARGED", eventId = "e2", cycleId = "c-2", lotNo = lotA, discNo = 6 });
+        await V2(new { @event = "INSPECTED", eventId = "e3", cycleId = "c-3", lotNo = lotA, recipeVersion = 1, discNo = 7, result = "OK", dies = OkDies() });
+        DateTime? binnedAt;
+        using (var t0 = T()) binnedAt = DiscOfCycle(t0, "c-2").FinishedAt;
+
+        await OperatorRemoved("c-2", 6);                    // 이미 수거된 원판 → 변화 없음
+        await OperatorRemoved(null, 7);                     // cycleId 없음 → 무시
+        await OperatorRemoved("c-3", 7, "ALARM_ACK");       // 다른 type → 무시
+
+        Assert.Equal(1, _mes.BinCount);
+        using var t = T();
+        var d6 = DiscOfCycle(t, "c-2");
+        Assert.Equal(("IN_BIN", binnedAt), (d6.State, d6.FinishedAt));
+        Assert.Equal(MesService.ReceivedOnly, t.Scalar<string>("SELECT note FROM events WHERE name='DISC_REMOVED'"));
+        Assert.Equal("INSPECTED", DiscOfCycle(t, "c-3").State);
+        Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM events WHERE topic='line/event' AND name<>'DISC_REMOVED'"));
+        Assert.Equal(1, t.Scalar<long>("SELECT COUNT(*) FROM events WHERE topic='line/event'"));
+    }
 
     [Fact]
     public async Task H014_late_removal_keeps_settled_pallet_and_bin_discs()

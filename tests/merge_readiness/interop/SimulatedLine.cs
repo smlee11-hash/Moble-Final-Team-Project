@@ -197,7 +197,8 @@ internal sealed class SimulatedLine : IAsyncDisposable
 
     private async Task RespondAsync(string topic, JsonElement body)
     {
-        if (topic is "line/mes/event" or "line/mes/cmd" or "line/mes/cmd/result")
+        // 실제 MES처럼 line/link도 받는다: 온라인 R1 행의 r1ConnectionId를 새 HOLD_DISC에 담는다 (H-009, R1 #119).
+        if (topic is "line/mes/event" or "line/mes/cmd" or "line/mes/cmd/result" or "line/link")
         {
             if (holdMesInbox)
             {

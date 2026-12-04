@@ -103,10 +103,14 @@ public sealed partial class MesService
             var now = Now;
             var cid = NextCmdId();
             var why = string.IsNullOrWhiteSpace(reason) ? "확인 필요" : Trunc(reason.Trim(), 150);
-            LaterCmd(new JsonObject
+            var cmd = new JsonObject
             {
                 ["id"] = cid, ["cmd"] = "HOLD_DISC", ["discNo"] = no, ["cycleId"] = d.CycleId, ["runId"] = d.RunId, ["reason"] = why, ["by"] = by, ["ts"] = Fmt.IsoMs(now),
-            });
+            };
+            // H-009: 현재 R1 연결에서 만든 요청임을 표시한다. 값이 없으면 기존 형식으로 보낸다(이전 R1 호환).
+            if (_r1ConnectionId != null) cmd["r1ConnectionId"] = _r1ConnectionId;
+            else Console.Error.WriteLine($"[MES] HOLD_DISC {cid}: R1 연결 ID 없음(R1 오프라인 또는 line/link 미수신) — r1ConnectionId 없이 보냄");
+            LaterCmd(cmd);
             t.Exec("""
                 INSERT INTO holds(rule_name,die,lot_id,disc_ids,detail,cmd_id,triggered_at,disc_no)
                 VALUES('DISC',NULL,@lot,@ids,@detail,@cid,@now,@no)
