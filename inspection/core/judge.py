@@ -23,7 +23,7 @@ from ..settings import resolve
 
 @dataclass
 class Defect:
-    kind: str            # OPEN / BRIDGE / MISSING_PAD / OTHER
+    kind: str            # OPEN / BRIDGE / PAD_MISSING / OTHER
     area_mm2: float
     center_mm: tuple     # 스티커 좌표
 
@@ -230,11 +230,11 @@ def judge_die(die_id: int, crop: np.ndarray, ref: Reference, cfg: dict,
         if len(xs) < min_px:
             continue
         missing_pad_area |= pad
-        defects.append(Defect("MISSING_PAD", len(xs) / ref.ppm ** 2,
+        defects.append(Defect("PAD_MISSING", len(xs) / ref.ppm ** 2,
                               (cx_mm + (xs.mean() - n / 2) / ref.ppm, cy_mm + (n / 2 - ys.mean()) / ref.ppm)))
     defect_regions: dict[str, np.ndarray] = {}
     if keep_defect_regions and defects:
-        defect_regions["MISSING_PAD"] = missing_pad_area & absent_ink
+        defect_regions["PAD_MISSING"] = missing_pad_area & absent_ink
     for polarity, mask in (("missing", diff < -th), ("extra", diff > th)):
         mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, kernel)
         cnt, lab, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
