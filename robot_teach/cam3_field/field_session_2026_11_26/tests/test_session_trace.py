@@ -35,13 +35,15 @@ def test_r408_transient_unknown_number_is_rejected_before_motion_and_diagnosed(s
     # Arrival remains known, but the very latest frame could not decode it.
     session.disc_reader=lambda *_:None
     command(session,.5,{'cmd':'PICK_OK','cmdId':'unknown-latest','arrivalId':arrival,'slot':'A1','targetAngleDeg':0})
-    assert messages(session,'unknown-latest')==['ERR']
+    assert messages(session,'unknown-latest')==['ACK']
     assert not any(c['action']=='pick' for c in session.link.sent)
     command(session,.6,{'cmd':'STATE?','cmdId':'r1-poll'})
+    session.tick(None,1.5)
+    assert messages(session,'unknown-latest')==['ACK','ERR']
     trace.close()
     rows=[json.loads(x) for x in trace.path.read_text(encoding='utf-8').splitlines()]
     check=next(r for r in rows if r['event']=='PICK_IDENTITY_CHECK')
     assert check['arrival']['discNo']==7 and check['latestNumbers'][-1] is None
     assert check['pickupVisible'] and not check['identityMatches']
-    assert any(r['event']=='REQUEST_REJECTED' for r in rows)
+    assert any(r['event']=='PICK_RECHECK_REJECTED' for r in rows)
     assert any(r['event']=='STATE_REPLY' and r['healthy'] for r in rows)

@@ -325,7 +325,9 @@ def test_rejected_numbered_request_is_kept_and_disk_failure_does_not_move(statio
                "slot": "A1", "targetAngleDeg": 0}
     session.records["A"].scene.wafer_alignment = None
     command(session, .5, request)
-    assert messages(session, "before-ack") == ["ERR"]
+    assert messages(session, "before-ack") == ["ACK"]
+    event(session,1.5,"HEALTH")
+    assert messages(session,"before-ack")==["ACK","ERR"]
     assert store.load() == PendingSlot("before-ack", "A1")
     session.set_recovery(None)
     session.records["A"].scene.wafer_alignment = {"notchAngleDeg": 0}
@@ -334,7 +336,7 @@ def test_rejected_numbered_request_is_kept_and_disk_failure_does_not_move(statio
         raise OSError("disk unavailable")
 
     monkeypatch.setattr(store, "save", unwritable)
-    command(session, .55, dict(request, cmdId="not-started"))
+    command(session, 1.6, dict(request, cmdId="not-started"))
     assert messages(session, "not-started") == ["ERR"]
     assert session.faulted and all(sent["action"] == "status" for sent in session.link.sent)
 
