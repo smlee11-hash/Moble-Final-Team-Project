@@ -393,6 +393,15 @@ class R1CircleVerificationTests(unittest.TestCase):
         results = self.verify(after, [self.target, self.plan('D2')])
         self.assertEqual([(row['die'], row['result']) for row in results], [('D1', 'OK'), ('D2', 'MISSING')])
 
+    def test_wrong_die_ring_is_not_absorbed_by_a_second_good_ring(self):
+        d2 = self.plan('D2')
+        after, _ = synthetic_frame(angle=0, circles=[self.ring((3., 5.25)), self.ring(DIES['D2'])])
+        for targets in ([self.target, d2], [d2, self.target]):
+            results = {row['die']: row for row in self.verify(after, targets)}
+            self.assertEqual(results['D1']['result'], 'OUTSIDE')
+            self.assertEqual(results['D1']['reason'], 'CIRCLE_OUTSIDE_DIE')
+            self.assertEqual(results['D2']['result'], 'OK')
+
     def test_complete_ring_beyond_die_is_outside_even_if_it_hits_tolerance(self):
         planned = self.plan('D1')
         planned['work_mm'] = np.array([-2., 5.25])

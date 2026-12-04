@@ -230,11 +230,18 @@ def run(app, folder, broker):
                          for item in received), 'Third wafer arrived')
         third = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
         expect(send('CHECK_DISC_STOP', 'stop-for-outside', arrivalId=third), stopped=True)
-        with patch.object(window.camera, 'add_circle',
-                          side_effect=lambda path: add_circle(np.asarray(path) + [3.35, 0.])):
-            outside_mark = send('MARK', 'outside-mark', **{**command, 'arrivalId': third})
+        def add_wrong_die_and_correct_rings(path):
+            coordinates = np.asarray(path)
+            if coordinates[:, 0].mean() < 0:
+                coordinates = coordinates + [8.25, 0.]
+            add_circle(coordinates)
+
+        targets = [*command['targets'], {'die': 'D2', 'markMm': {'x': 5.25, 'y': 5.25}}]
+        with patch.object(window.camera, 'add_circle', side_effect=add_wrong_die_and_correct_rings):
+            outside_mark = send('MARK', 'outside-mark', **{**command, 'arrivalId': third, 'targets': targets})
             expect(outside_mark, status='DONE')
-            expect(outside_mark, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OUTSIDE'}])
+            expect(outside_mark, type='MARK_VERIFIED',
+                   results=[{'die': 'D1', 'result': 'OUTSIDE'}, {'die': 'D2', 'result': 'OK'}])
             expect(outside_mark, type='PEN_CLEAR')
         motion = window.plotter.commands[:]
         window.r1_button.click()

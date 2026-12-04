@@ -302,14 +302,15 @@ def verify_offset_circles(diff, targets, sticker_to_work, outside_margin_mm):
         return []
     nearby = cv2.dilate(diff, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
     contours, tree = cv2.findContours(diff, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-    candidates = {target['die']: [] for target in targets}
+    candidates = []
+    requested = {target['die'] for target in targets}
     if tree is not None:
         for index, (_, _, child, parent) in enumerate(tree[0]):
             if parent != -1 or child == -1:
                 continue
             outer = contours[index]
             sticker_rim = (outer.reshape(-1, 2) - 300) / [20, -20]
-            die = next((name for name in candidates if np.max(np.abs(sticker_rim - DIES[name])) <= 4.25), None)
+            die = next((name for name in requested if np.max(np.abs(sticker_rim - DIES[name])) <= 4.25), None)
             holes = []
             while child != -1:
                 holes.append(contours[child])
@@ -318,36 +319,46 @@ def verify_offset_circles(diff, targets, sticker_to_work, outside_margin_mm):
             if _complete_ring(diff, nearby, outer, holes, work_rim):
                 work_holes = [transform(sticker_to_work, (hole.reshape(-1, 2) - 300) / [20, -20])
                               for hole in holes]
-                boundaries = [work_rim, *work_holes]
-                if die is None:
-                    # A ring beyond a die boundary belongs to its closest requested target.
-                    # Assign it once even when multiple targets are nearby.
-                    nearest = min(targets, key=lambda target: _distance_to_ink(
-                        np.asarray(target['work_mm']), boundaries))
-                    candidates[nearest['die']].append((False, boundaries))
-                else:
-                    candidates[die].append((True, boundaries))
+                candidates.append((die, [work_rim, *work_holes]))
 
-    results = []
+    matches = []
     for target in targets:
         die = target['die']
         center = np.asarray(target['work_mm'])
         radius = np.linalg.norm(np.asarray(target['circle_work_mm']) - center, axis=1).max()
         # Include a contour segment tangent to the tolerance boundary.
-        complete = any(inside and _distance_to_ink(center, sides) <= radius + outside_margin_mm + 1e-9
-                       for inside, sides in candidates[die])
-        around = np.zeros_like(diff)
-        cv2.fillConvexPoly(around, (die_polygon(die) * [20, -20] + 300).round().astype(np.int32), 255)
-        has_ink = cv2.countNonZero(cv2.bitwise_and(diff, around)) >= 12
-        if complete:
-            result, reason = 'OK', 'CIRCLE_VERIFIED'
-        elif candidates[die]:
-            result = 'OUTSIDE'
-            reason = ('CIRCLE_OUTSIDE_TOLERANCE' if any(inside for inside, _ in candidates[die])
-                      else 'CIRCLE_OUTSIDE_DIE')
+        for index, (observed_die, sides) in enumerate(candidates):
+            distance = _distance_to_ink(center, sides)
+            if observed_die != die:
+                rank = 2
+            elif distance <= radius + outside_margin_mm + 1e-9:
+                rank = 0
+            else:
+                rank = 1
+            matches.append((rank, distance, die, index))
+
+    # Reserve in-tolerance rings first, then assign leftover rings to unmatched
+    # targets. A die with one good ring cannot absorb another die's stray ring.
+    outcomes = (('OK', 'CIRCLE_VERIFIED'), ('OUTSIDE', 'CIRCLE_OUTSIDE_TOLERANCE'),
+                ('OUTSIDE', 'CIRCLE_OUTSIDE_DIE'))
+    assigned = {}
+    used = set()
+    for rank, _, die, index in sorted(matches):
+        if die not in assigned and index not in used:
+            assigned[die] = outcomes[rank]
+            used.add(index)
+
+    results = []
+    for target in targets:
+        die = target['die']
+        if die in assigned:
+            result, reason = assigned[die]
         else:
+            around = np.zeros_like(diff)
+            cv2.fillConvexPoly(around, (die_polygon(die) * [20, -20] + 300).round().astype(np.int32), 255)
+            has_ink = cv2.countNonZero(cv2.bitwise_and(diff, around)) >= 12
             result, reason = ('UNKNOWN', 'CIRCLE_INCOMPLETE') if has_ink else ('MISSING', 'NO_NEW_INK')
-        results.append({'die': die, 'verified': complete, 'result': result, 'reason': reason})
+        results.append({'die': die, 'verified': result == 'OK', 'result': result, 'reason': reason})
     return results
 
 
