@@ -160,16 +160,20 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     max(abs(a-b) for a,b in zip(xy,previous)) > MANUAL_JOG_MAX_MM):
                 raise MotionError('마킹점 또는 대기점이 한 번의 안전 이동 범위를 벗어났습니다.')
             previous = xy
+        parked = math.dist(initial_z[:2], park) <= .15 and abs(initial_z[2] - up) <= .03
         try:
             fresh_frame(camera, plotter)
             if interlock:
                 interlock()
-            move_z(plotter, up, wco)
+            parked = False
+            status = move_z(plotter, up, wco)
+            parked = math.dist(work_xyz(status)[:2], park) <= .15
             for index, target in enumerate(targets):
                 if interlock:
                     interlock()
                 if index and return_between_targets:
                     above_point(plotter, park, up, feed, wco)
+                    parked = True
                 approach_frame = before
                 if verify_before_approach and (index == 0 or return_between_targets):
                     # Confirm the fiducials at park, where the holder leaves them visible.
@@ -184,6 +188,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     record_frame('planned', approach_frame, targets)
                 report(f"{target['die']} 위치로 이동")
                 rim = target['circle_work_mm']
+                parked = False
                 above_point(plotter, rim[0], up, feed, wco)
                 if verify_before_approach:
                     points = check_at_contact(camera, plotter, tracker, interlock)
@@ -211,7 +216,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                 interlock()
             result = above_point(plotter, park, up, feed, wco)
         except Exception:
-            if not plotter.cancel.is_set():
+            if not parked and not plotter.cancel.is_set():
                 plotter.stop()
             raise
         dies = [target['die'] for target in targets]
@@ -329,10 +334,12 @@ def mark_wafer_map(setup, plan, report):
     planned_dies = [(row['id'], row['state']) for row in plan.inspection.rows]
     current_dies = [(row['id'], row['state']) for row in current.inspection.rows]
     current_targets = {target['die']: target for target in current.targets}
-    if (current_dies != planned_dies or current_targets.keys() != {target['die'] for target in plan.targets} or
-            any(math.dist(target['work_mm'], current_targets[target['die']]['work_mm']) >
-                WAFER_MAP_POSITION_TOLERANCE_MM for target in plan.targets)):
+    if current_dies != planned_dies or current_targets.keys() != {target['die'] for target in plan.targets}:
         raise MotionError('원판의 판정 또는 G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
+    for target in plan.targets:
+        drift = math.dist(target['work_mm'], current_targets[target['die']]['work_mm'])
+        if drift > WAFER_MAP_POSITION_TOLERANCE_MM:
+            raise MotionError(f'G54 마킹 좌표가 바뀌었습니다. 이동량 {drift:.3f} mm · 웨이퍼맵을 다시 계산하세요.')
 
     def check_target(target, pose):
         observed = current_targets[target['die']]['sticker_mm']
@@ -340,8 +347,9 @@ def mark_wafer_map(setup, plan, report):
             [work_xy] = setup.calibration.project(transform(pose, [observed]))
         except ValueError as error:
             raise MotionError('불량점이 보정 영역 밖으로 이동했습니다. 웨이퍼맵을 다시 계산하세요.') from error
-        if math.dist(target['work_mm'], work_xy) > WAFER_MAP_POSITION_TOLERANCE_MM:
-            raise MotionError('G54 마킹 좌표가 바뀌었습니다. 웨이퍼맵을 다시 계산하세요.')
+        drift = math.dist(target['work_mm'], work_xy)
+        if drift > WAFER_MAP_POSITION_TOLERANCE_MM:
+            raise MotionError(f'G54 마킹 좌표가 바뀌었습니다. 이동량 {drift:.3f} mm · 웨이퍼맵을 다시 계산하세요.')
 
     return mark_route(setup.camera, setup.plotter, before, current.detection, plan.targets,
                       setup.park, setup.up, setup.down, setup.origin, setup.feed, report,

@@ -31,7 +31,10 @@ def stable_capture(camera,timeout=3.,reference=None,stop=None,newer_than=0.,*,de
         if stamp<=newer_than or stamp==last_stamp:time.sleep(.02);continue
         last_stamp=stamp;d=detector(frame)
         if d is None:poses=[];time.sleep(.02);continue
-        if reference is not None and pose_drift_mm(reference,d.pose)>.35:raise MotionError('원판이 이동했습니다. 새 위치를 측정한 뒤 다시 시작하세요.')
+        if reference is not None:
+            drift = pose_drift_mm(reference, d.pose)
+            if drift > .35:
+                raise MotionError(f'원판이 이동했습니다. 기준점 이동 {drift:.3f} mm (허용 0.35 mm 초과).')
         if poses and pose_drift_mm(poses[0],d.pose)>.2:poses=[]
         poses.append(d.pose)
         if len(poses)>=4:return frame,stamp,d

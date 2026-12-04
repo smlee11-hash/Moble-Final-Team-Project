@@ -81,9 +81,7 @@ class FiducialTracker:
             found[index] = self.points[index] + shift
         visible = np.isfinite(found[:, 0])
         if not visible.any():
-            green = holder_green(frame[::16, ::16])
-            if np.count_nonzero(green) > .35 * green.size:
-                return None
+            return None
         reference, actual = self.points[visible], found[visible]
         ref_edges = np.linalg.norm(reference[:, None] - reference[None, :], axis=2)
         actual_edges = np.linalg.norm(actual[:, None] - actual[None, :], axis=2)
@@ -121,7 +119,8 @@ def check_at_contact(camera, plotter, tracker, interlock):
             count = 0
             continue
         visible = np.isfinite(points[:, 0])
-        moved = np.linalg.norm(points - tracker.points, axis=1) > MOTION_LIMIT_MM * tracker.scale
+        displacement = np.linalg.norm(points - tracker.points, axis=1) / tracker.scale
+        moved = displacement > MOTION_LIMIT_MM
         if (first is None or not np.array_equal(visible, first_visible) or not np.array_equal(moved, first_moved)
                 or np.any(np.linalg.norm(points[visible] - first[visible], axis=1) > STABILITY_MM * tracker.scale)):
             first, first_visible, first_moved = points, visible, moved
@@ -129,6 +128,8 @@ def check_at_contact(camera, plotter, tracker, interlock):
         count += 1
         if count >= CONTACT_FRAME_COUNT:
             if moved.any():
-                raise MotionError('원판이 이동했습니다. 같은 기준점의 0.35 mm 초과 이동이 3프레임 연속 확인됐습니다.')
+                distance = displacement[moved].max()
+                raise MotionError(f'원판이 이동했습니다. 기준점 이동 {distance:.3f} mm '
+                                  '(허용 0.35 mm 초과, 3프레임 연속).')
             return points
     raise MotionError('홀더 가림 또는 기준점 위치를 확인하지 못해 펜 하강을 중단했습니다.')

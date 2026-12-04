@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import Future
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import CIRCLE_DIAMETER_MM, WaferMap, mark_defects, mark_wafer_map, move_z
     from contact_check import FiducialTracker, check_at_contact
     from engine import BenchPlotter
-    from r1_link import EVENT, REPLY, MarkSetup, R1Link
+    from r1_link import EVENT, REPLY, Arrival, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
 
 
@@ -203,6 +204,36 @@ class Cam2AlignmentTests(unittest.TestCase):
         status = link.publish.call_args.args[1]
         self.assertEqual({key: status[key] for key in initial}, initial)
 
+    def test_r1_reports_empty_once_after_0_7_s_and_retries_failed_publish(self):
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+        self.addCleanup(link.close)
+        link.arrival = Arrival('wafer-at-mark', last_sent=10.)
+        link.detector = Mock()
+        link.camera_frame = Mock()
+        link.publish = Mock(side_effect=[False, True])
+        event = {'type': 'AUX_EMPTY', 'arrivalId': 'wafer-at-mark'}
+
+        with patch('r1_link.time.monotonic') as clock:
+            def observe(stamp, error=''):
+                clock.return_value = stamp
+                link.camera_frame.return_value = (object(), stamp)
+                link.detector.latest.return_value = (stamp, None, 0., error, 0)
+                link.observe()
+
+            observe(10.1)
+            observe(10.6, 'detector error')
+            observe(10.8)
+            observe(11.45)
+            link.publish.assert_not_called()
+            observe(11.52)
+            link.publish.assert_called_once_with(EVENT, event)
+            self.assertIsNotNone(link.arrival)
+            observe(11.62)
+            self.assertIsNone(link.arrival)
+            observe(11.72)
+            self.assertEqual(link.publish.call_count, 2)
+            link.publish.assert_called_with(EVENT, event)
+
     def test_recipe_uses_newest_camera_frame_before_arrival_is_processed(self):
         link = R1Link(None, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)
@@ -310,7 +341,7 @@ class R1CircleVerificationTests(unittest.TestCase):
     def test_ring_at_or_across_tolerance_boundary(self):
         center = self.target['sticker_mm']
         for shift, expected in ((0., 'OK'), (1.2, 'OK'), (1.8, 'OK'), (2.6, 'OK'),
-                                (3.0, 'OK'), (3.35, 'UNKNOWN')):
+                                (3.0, 'OK'), (3.35, 'OUTSIDE')):
             with self.subTest(shift=shift):
                 rim = self.ring(center + [shift, 0.])
                 after, _ = synthetic_frame(angle=0, circles=[rim])
@@ -326,7 +357,7 @@ class R1CircleVerificationTests(unittest.TestCase):
     def test_active_plan_radius_changes_the_tolerance(self):
         center = self.target['sticker_mm']
         after, _ = synthetic_frame(angle=0, circles=[self.ring(center + [3.22, 0.])])
-        self.assertEqual(self.verify(after)[0]['result'], 'UNKNOWN')
+        self.assertEqual(self.verify(after)[0]['result'], 'OUTSIDE')
         self.assertEqual(self.verify(after, [self.plan('D1', radius=1.)])[0]['result'], 'OK')
 
     def test_distance_is_measured_in_calibrated_g54(self):
@@ -338,7 +369,7 @@ class R1CircleVerificationTests(unittest.TestCase):
         sticker_rim = transform(np.linalg.inv(sticker_to_work),
                                 self.ring(self.target['work_mm'] + [3.35, 0.]))
         after, _ = synthetic_frame(angle=0, circles=[sticker_rim])
-        self.assertEqual(self.verify(after)[0]['result'], 'UNKNOWN')
+        self.assertEqual(self.verify(after)[0]['result'], 'OUTSIDE')
 
     def test_half_circle_dot_non_circular_outline_and_old_ink_are_not_verified(self):
         center = self.target['sticker_mm']
@@ -361,6 +392,16 @@ class R1CircleVerificationTests(unittest.TestCase):
         after, _ = synthetic_frame(angle=0, circles=[self.ring(DIES['D1'])])
         results = self.verify(after, [self.target, self.plan('D2')])
         self.assertEqual([(row['die'], row['result']) for row in results], [('D1', 'OK'), ('D2', 'MISSING')])
+
+    def test_complete_ring_beyond_die_is_outside_even_if_it_hits_tolerance(self):
+        planned = self.plan('D1')
+        planned['work_mm'] = np.array([-2., 5.25])
+        planned['circle_work_mm'] = self.ring(planned['work_mm'])
+        for x in (-.75, .1):
+            after, _ = synthetic_frame(angle=0, circles=[self.ring([x, 5.25])])
+            results = self.verify(after, [planned, self.plan('D2')])
+            self.assertEqual([(row['die'], row['result']) for row in results],
+                             [('D1', 'OUTSIDE'), ('D2', 'MISSING')])
 
 
 class WaferMapContactTests(unittest.TestCase):
@@ -399,8 +440,8 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 X') for command in self.plotter.commands))
 
-    def obscure_marks(self, indices, color=(35, 150, 40)):
-        frame = self.frame.copy()
+    def obscure_marks(self, indices, color=(35, 150, 40), frame=None):
+        frame = (self.frame if frame is None else frame).copy()
         for x, y in self.detection.fiducials[list(indices)].round().astype(int):
             frame[y-21:y+22, x-22:x+23] = color
         return frame
@@ -432,6 +473,53 @@ class WaferMapContactTests(unittest.TestCase):
         link.permit.set()
         link.connected.set()
         return link
+
+    def test_r1_reports_parked_after_mark_err_only_after_fresh_controller_read(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        # Simulate the position cache that existed before MARK started.
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        failed = Future()
+        failed.set_exception(MotionError('원판이 이동했습니다. 0.706 mm'))
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        link.complete.assert_called_once_with({'cmdId': 'failed-mark'}, [
+            (REPLY, {'cmdId': 'failed-mark', 'status': 'ERR',
+                     'reason': '원판이 이동했습니다. 0.706 mm', 'penClear': False}),
+        ])
+        self.assertIsNone(link.arrival.stop_pose)
+        link.handle({'cmdId': 'pending', 'cmd': 'STATE?'})
+        self.assertFalse(link.publish.call_args.args[1]['penClear'])
+        link.task[2].result(timeout=2.)
+        link.finish()
+        link.handle({'cmdId': 'recovered', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertTrue(reply['healthy'] and reply['ready'] and reply['penClear'])
+        self.assertFalse(reply['acceptsMark'])
+        self.assertIsNone(reply['activeCmdId'])
+        self.assertIs(link.setup, self.setup)
+        self.assertFalse(self.plotter.commands)
+
+    def test_r1_leaves_pen_not_ready_if_mark_err_recheck_finds_it_away_from_park(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        self.plotter.xy = [-1., -12.]
+        failed = Future()
+        failed.set_exception(MotionError('검증 실패'))
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        self.assertIsInstance(link.task[2].exception(timeout=2.), MotionError)
+        link.finish()
+        link.handle({'cmdId': 'unsafe', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertFalse(reply['ready'] or reply['penClear'])
+        self.assertIsNone(link.setup)
+        self.assertFalse(self.plotter.commands)
 
     def test_r1_confirms_stop_in_work_zone_with_a_bright_background(self):
         _, frame = bright_background_frames()
@@ -504,7 +592,7 @@ class WaferMapContactTests(unittest.TestCase):
             frames.append(frame)
             return original(tracker, frame)
         with patch.object(FiducialTracker, 'locate', tracked):
-            with self.assertRaisesRegex(MotionError, '0.35 mm 초과 이동이 3프레임'):
+            with self.assertRaisesRegex(MotionError, r'기준점 이동 0\.7\d+ mm .*3프레임'):
                 link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
         self.assertEqual(len(frames), 3)
         self.assert_no_contact()
@@ -530,14 +618,18 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertEqual(result.state, 'VERIFIED')
         self.camera.add_circle.assert_called_once()
 
-    def test_all_three_marks_can_be_confirmed_under_green_holder(self):
+    def test_all_three_marks_under_green_holder_block_pen_even_if_wafer_moved(self):
         tracker = FiducialTracker(self.frame, self.detection)
-        covered = self.obscure_marks(range(3))
-        self.camera.snapshot.side_effect = lambda *_: (covered, time.monotonic())
-        found = check_at_contact(self.camera, self.plotter, tracker, None)
-        self.assertTrue(np.isnan(found).all())
-        self.assertGreaterEqual(self.camera.snapshot.call_count, 3)
-        self.assertIsNone(tracker.locate(np.full_like(self.frame, (35, 150, 40))))
+        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
+        covered = self.obscure_marks(range(3), frame=moved)
+        self.assertIsNone(tracker.locate(covered))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else covered, time.monotonic(),
+        )
+        with patch('contact_check.CONTACT_TIMEOUT_S', .2):
+            with self.assertRaisesRegex(MotionError, '가림 또는 기준점'):
+                mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assert_no_contact()
 
     def test_same_capture_timestamp_is_counted_once(self):
         tracker = FiducialTracker(self.frame, self.detection)

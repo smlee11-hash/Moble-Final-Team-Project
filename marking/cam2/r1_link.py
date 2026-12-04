@@ -29,6 +29,7 @@ MARKING_MODE = 'CIRCLE'
 MARK_OUTSIDE_MARGIN_MM = 1.5
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
+EMPTY_DWELL_S = .7
 
 
 def valid_id(value):
@@ -85,6 +86,7 @@ class Arrival:
     requested: dict | None = None
     missing: dict | None = None
     disc: int | None = None
+    stop_drift_mm: float | None = None
 
 
 class R1Link:
@@ -282,7 +284,7 @@ class R1Link:
         if not self.healthy():
             self.disarm('CAM2 또는 플로터 상태가 바뀌었습니다. R1 자동 운전 해제')
             return
-        if self.task and self.task[0] in ('check', 'mark'):
+        if self.task and self.task[0] in ('check', 'mark', 'recover'):
             return
         self.observe()
         if self.task is None and time.monotonic() - self.last_poll >= POSITION_INTERVAL:
@@ -296,10 +298,14 @@ class R1Link:
             self.last_submit = stamp
             self.detector.submit(frame, stamp)
         latest = self.detector.latest()
-        if not latest or latest[0] <= self.last_detection or time.monotonic() - latest[0] > .65:
+        if not latest or time.monotonic() - latest[0] > .65:
+            self.last_false = 0.
+            return
+        if latest[0] <= self.last_detection:
             return
         self.last_detection, found, _, error, _ = latest
         if error:
+            self.last_false = 0.
             if self.arrival:
                 self.arrival.stop_pose = None
             return
@@ -307,14 +313,22 @@ class R1Link:
         if found is None:
             if not self.last_false:
                 self.last_false = now
-            if now - self.last_false >= .7:
+            if now - self.last_false >= EMPTY_DWELL_S:
+                if self.arrival and self.arrival.last_sent:
+                    arrival_id = self.arrival.id
+                    if not self.publish(EVENT, {'type': 'AUX_EMPTY', 'arrivalId': arrival_id}):
+                        return
+                    self.log(f'CAM2 원판 제거 확인 · AUX_EMPTY · {arrival_id}')
                 self.arrival = None
                 self.outside_calibration = False
             return
         self.last_false = 0.
         if self.arrival:
-            if self.arrival.stop_pose is not None and pose_drift_mm(self.arrival.stop_pose, found.pose) > .35:
-                self.arrival.stop_pose = None
+            if self.arrival.stop_pose is not None:
+                drift = pose_drift_mm(self.arrival.stop_pose, found.pose)
+                if drift > .35:
+                    self.arrival.stop_pose = None
+                    self.arrival.stop_drift_mm = drift
         else:
             try:
                 self.setup.calibration.project(transform(found.pose, [(0, 0)]))
@@ -349,7 +363,7 @@ class R1Link:
                                  'activeCmdId': self.task[1]['cmdId'] if active else None, 'penClear': idle_parked,
                                  'loadPositionClear': bool(idle_parked and self.setup.plotter.simulated
                                                            and not self.arrival and self.last_false
-                                                           and time.monotonic() - self.last_false >= .7)})
+                                                           and time.monotonic() - self.last_false >= EMPTY_DWELL_S)})
         elif action == 'CHECK_DISC_STOP':
             self.check_stop(body)
         elif action == 'MARK':
@@ -432,6 +446,8 @@ class R1Link:
             self.stop_reply(body, False, '플로터 대기 상태를 확인하세요.')
             return
         arrival.stop_pose = None
+        arrival.stop_drift_mm = None
+        self.last_false = 0.
         self.log(f"수신 · CHECK_DISC_STOP · {arrival.id}")
         self.launch('check', body, self.check_position_and_stop, self.setup, time.monotonic())
 
@@ -468,6 +484,9 @@ class R1Link:
                 return
             if self.applied_recipe['lotNo'] is None:
                 raise MotionError('CIRCLE 레시피 적용을 확인하세요.')
+            if arrival and body['arrivalId'] == arrival.id and arrival.stop_drift_mm is not None:
+                raise MotionError(f'원판이 이동했습니다. 기준점 이동 {arrival.stop_drift_mm:.3f} mm '
+                                  '(허용 0.35 mm 초과).')
             if (not self.available() or not arrival or body['arrivalId'] != arrival.id
                     or arrival.stop_pose is None or time.monotonic() > arrival.stop_until):
                 raise MotionError('같은 원판의 도착과 CAM2 정지 확인이 필요합니다.')
@@ -483,6 +502,7 @@ class R1Link:
             self.complete(body, self.error_messages(body, 'MQTT 접수 응답을 보내지 못했습니다.'))
             return
         arrival.attempts += 1
+        self.last_false = 0.
         arrival.requested = points
         arrival.disc = body.get('discNo')
         targets = ', '.join(f'{die} ({x:.3f}, {y:.3f})' for die, (x, y) in points.items())
@@ -568,23 +588,33 @@ class R1Link:
         self.task = None
         if action == 'mark':
             self.planned_rings = ()
+            self.last_detection = max(self.last_detection, time.monotonic())
         try:
             result = future.result()
         except Exception as error:
             if action == 'check':
                 self.stop_reply(body, False, str(error))
             elif action == 'mark':
+                self.last_position = None
+                if self.arrival:
+                    self.arrival.stop_pose = None
+                    self.arrival.missing = None
                 self.complete(body, self.error_messages(body, str(error)))
-                self.disarm('R1 마킹 중단 · 펜과 원판 상태를 확인하세요.')
+                if self.healthy():
+                    self.launch('recover', {}, self.read_position, self.setup)
+                else:
+                    self.disarm('R1 마킹 중단 · 펜과 원판 상태를 확인하세요.')
             elif self.setup:
                 self.disarm(str(error))
             return
-        if action == 'poll':
+        if action in ('poll', 'recover'):
             if self.setup:
                 first = self.last_position is None
                 self.last_position, self.last_poll = result, time.monotonic()
                 self.position(result)
-                if first:
+                if action == 'recover':
+                    self.show_state('마킹 ERR · 펜 올림과 대기 위치 재확인 · R1 상태 보고 유지')
+                elif first:
                     self.show_state('R1 자동 운전 중 · 원판 도착 대기')
         elif action == 'check':
             _, stamp, detection = result
@@ -613,6 +643,11 @@ class R1Link:
         self.position(result.status)
         checks = {row['die']: row['result'] for row in (result.checks or [])}
         results = [{'die': die, 'result': checks.get(die, 'UNKNOWN')} for die in result.dies]
+        if result.reason:
+            self.log(f'CAM2 마킹 검증 실패 · {cmd_id} · {result.reason}')
+        for check in result.checks or []:
+            if check['result'] != 'OK':
+                self.log(f"CAM2 마킹 검증 · {cmd_id} · {check['die']} {check['result']} · {check['reason']}")
         self.arrival.missing = {die: self.arrival.requested[die] for die in result.dies
                                 if checks.get(die) == 'MISSING'}
         if self.arrival.stop_pose is not None and result.checks:

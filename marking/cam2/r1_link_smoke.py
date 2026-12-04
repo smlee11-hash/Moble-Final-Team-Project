@@ -188,7 +188,55 @@ def run(app, folder, broker):
 
         window.virtual_wafer.click()
         wait(lambda: window.r1.arrival is None, 'Removed wafer invalidated arrival')
+        wait(lambda: any(item.get('type') == 'AUX_EMPTY' and item.get('arrivalId') == arrival for item in received),
+             'First AUX_EMPTY received')
+        assert sum(item.get('type') == 'AUX_EMPTY' and item.get('arrivalId') == arrival for item in received) == 1
         expect(send('MARK', 'removed-wafer', **command), status='ERR')
+
+        window.camera.camera.clear_ink()
+        window.virtual_wafer.click()
+        wait(lambda: any(item.get('type') == 'AUX_AT_MARK' and item.get('arrivalId') != arrival
+                         for item in received), 'Second wafer arrived')
+        second = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
+        expect(send('CHECK_DISC_STOP', 'stop-for-error', arrivalId=second), stopped=True)
+        run_mark = window.r1.run_mark
+
+        def shifted_snapshot(*args):
+            frame, stamp = snapshot(*args)
+            if frame is not None:
+                height, width = frame.shape[:2]
+                frame = cv2.warpAffine(frame, np.float32([[1, 0, 14], [0, 1, 0]]), (width, height),
+                                       borderMode=cv2.BORDER_REPLICATE)
+            return frame, stamp
+
+        def mark_shifted_wafer(*args):
+            with patch.object(window.camera, 'snapshot', side_effect=shifted_snapshot):
+                return run_mark(*args)
+
+        with patch.object(window.r1, 'run_mark', side_effect=mark_shifted_wafer):
+            failed_mark = send('MARK', 'moved-before-approach', **{**command, 'arrivalId': second})
+            expect(failed_mark, status='ACK')
+            reply = expect(failed_mark, status='ERR', penClear=False)
+            assert '기준점 이동' in reply['reason'] and ' mm' in reply['reason']
+        wait(window.r1.available, 'Fresh parked position after MARK error')
+        expect(send('STATE?', 'recovered-after-mark'), healthy=True, ready=True, penClear=True,
+               activeCmdId=None, acceptsMark=False, **identity)
+        assert window.plotter.commands == motion
+        window.virtual_wafer.click()
+        wait(lambda: any(item.get('type') == 'AUX_EMPTY' and item.get('arrivalId') == second for item in received),
+             'Removed wafer after MARK error')
+        window.virtual_wafer.click()
+        wait(lambda: any(item.get('type') == 'AUX_AT_MARK' and item.get('arrivalId') not in (arrival, second)
+                         for item in received), 'Third wafer arrived')
+        third = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
+        expect(send('CHECK_DISC_STOP', 'stop-for-outside', arrivalId=third), stopped=True)
+        with patch.object(window.camera, 'add_circle',
+                          side_effect=lambda path: add_circle(np.asarray(path) + [3.35, 0.])):
+            outside_mark = send('MARK', 'outside-mark', **{**command, 'arrivalId': third})
+            expect(outside_mark, status='DONE')
+            expect(outside_mark, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OUTSIDE'}])
+            expect(outside_mark, type='PEN_CLEAR')
+        motion = window.plotter.commands[:]
         window.r1_button.click()
         wait(lambda: not window.r1.armed, 'Disarmed')
         window.mqtt_button.click()
