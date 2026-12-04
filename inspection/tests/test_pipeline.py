@@ -55,7 +55,7 @@ def test_debug_image_marks_only_detected_defects(inspector):
         assert np.any(np.all(tile == color, axis=2))
     assert np.all(tiles[3][:, :, 0] == tiles[3][:, :, 2])
 
-    final = debug_image(result, final_states={"D1": "OPEN", "D2": "OK", "D3": "MISSING_PAD", "D4": "OK"})
+    final = debug_image(result, final_states={"D1": "OPEN", "D2": "OK", "D3": "PAD_MISSING", "D4": "OK"})
     assert np.any(np.all(final == red, axis=2))
     assert not np.any(np.all(final == blue, axis=2))
 
@@ -293,7 +293,7 @@ def test_bridge_requires_continuous_ink_between_two_traces():
     assert _bridges_nets(excess, ref, connected)
 
 
-@pytest.mark.parametrize("missing,expected", [(False, "OK"), (True, "MISSING_PAD")])
+@pytest.mark.parametrize("missing,expected", [(False, "OK"), (True, "PAD_MISSING")])
 def test_die_alignment_with_local_scale_and_shear(cfg, missing, expected):
     import cv2
     from inspection.core.judge import Reference, judge_die

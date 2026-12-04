@@ -45,7 +45,7 @@ STATE_LABELS = {
     "OK": "정상",
     "OPEN": "끊김",
     "BRIDGE": "브리지",
-    "MISSING_PAD": "패드누락",
+    "PAD_MISSING": "패드누락",
     "OTHER": "기타",
 }
 LABEL_TO_STATE = {v: k for k, v in STATE_LABELS.items()}
