@@ -160,7 +160,7 @@ public sealed partial class FakeLine
         }
         // 인터록 ①: 운전 · 알람 없음 · 비우기 아님 · 게이트 앞~공급부 벨트에 원판 없음 · 매거진 있음
         if (Run == RunState.Running && !AlarmActive && Magazine == 0 && !Has("MAG_EMPTY"))
-            Raise("MAG_EMPTY", "매거진 바닥 IR 빔 → 공급 중지");
+            Raise("MAG_EMPTY", "매거진에 원판이 없어 새 공급을 멈췄습니다");   // W11: 예전 "매거진 바닥 IR 빔 → 공급 중지" (실물엔 이 센서 없음, 가짜 전용)
         if (CanFeed && !Discs.Any(x => x.Location == DiscLocation.MainBelt))
             _feedTimer = 1.0;
     }

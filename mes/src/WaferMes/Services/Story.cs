@@ -10,6 +10,7 @@ public static class Story
         var judge = d.Result switch
         {
             "OK" => $"{t} 검사 OK",
+            DiscResult.None => "검사 기록 없음",
             "NG" => $"{t} 검사 NG({string.Join(", ", d.Dies.Where(x => x.Status == "NG").Select(x => $"{x.Die} {Names.DefectKo.GetValueOrDefault(x.Type ?? "", x.Type ?? "불량")}"))})",
             _ => $"{t} 판정 불가(UNKNOWN, {d.UnknownReason ?? "-"})",
         };

@@ -19,6 +19,22 @@ public sealed class FileLoggerProvider : ILoggerProvider
     }
 
     public string Directory { get; }
+
+    /// <summary>
+    /// W14: 시작이 로그 준비 전에 실패해도(예: 설정 파일 오류) 오류창에 "(로그 폴더 없음)" 대신 실제 기록 파일을 보이게.
+    /// 명령줄 --Log:Dir=… (또는 --Log:Dir …)이 있으면 그 폴더, 없으면 실행 파일 옆 logs — 폴더가 없으면 만든다.
+    /// </summary>
+    public static FileLoggerProvider ForStartupFailure(string[] args, string baseDirectory)
+    {
+        string? dir = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var a = args[i].TrimStart('-', '/');
+            if (a.StartsWith("Log:Dir=", StringComparison.OrdinalIgnoreCase)) dir = a["Log:Dir=".Length..].Trim('"');
+            else if (a.Equals("Log:Dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) dir = args[i + 1].Trim('"');
+        }
+        return new FileLoggerProvider(string.IsNullOrWhiteSpace(dir) ? Path.Combine(baseDirectory, "logs") : dir);
+    }
     public string CurrentPath => Path.Combine(Directory, $"{DateTime.Now:yyyy-MM-dd}.log");
 
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);

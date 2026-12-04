@@ -7,6 +7,15 @@ namespace LineController;
 
 internal sealed partial class IntegratedLine
 {
+    private const string R5UnhealthyAlarm = "R5_UNHEALTHY";
+    private const string R5UnhealthyReason = "R5 마킹 장치 이상 · CAM2와 플로터의 상태를 확인하세요.";
+    private const string AuxMarkArrivalTimeoutAlarm = "AUX_MARK_ARRIVAL_TIMEOUT";
+    private static readonly TimeSpan AuxMarkArrivalLimit = TimeSpan.FromSeconds(10);
+    private DateTimeOffset _r5UnhealthyUntil;
+    private (string CycleId, long StartedAt)? _auxMarkArrivalWait;
+
+    private bool R5Unhealthy => _r5UnhealthyUntil > DateTimeOffset.UtcNow;
+
     private static readonly Dictionary<string, string> StateReplyTopics = new()
     {
         ["line/r3/reply"] = "r3", ["line/r4/reply"] = "r4", ["line/r5/reply"] = "r5", ["mes/line/reply"] = "mes",
@@ -24,7 +33,7 @@ internal sealed partial class IntegratedLine
             && (device != "r4" || body.Str("type") == "STATE"))
         {
             _polls.Remove(device);
-            ReportReady(device, body, poll.Sent);
+            ReportReady(device, body, poll.Sent, receivedAt);
             if (device == "r3")
                 ConfirmLotStartClearance(poll.Id, token);
             return;
@@ -53,6 +62,10 @@ internal sealed partial class IntegratedLine
                 _camEmptySlots.Remove(slot);
                 if (!_blockedDocks.Contains(slot[..1]) && body.IsTrue("palletPresent") && body.Str("state") == "EMPTY")
                     _camEmptySlots[slot] = DateTimeOffset.UtcNow.AddSeconds(7);
+                if (_nextSlotDuringTransfer?.SlotId == slot &&
+                    (body.Str("state") == "OCCUPIED" || body.TryGetProperty("palletPresent", out var present) &&
+                        present.ValueKind == JsonValueKind.False))
+                    _nextSlotDuringTransfer = null;
                 if (Wafer is { } candidate)
                     candidate.ReportSlotState(slot, IsCamSlotEmpty(slot) ? SlotObservation.Empty : SlotObservation.Unknown,
                         body.IsTrue("palletPresent"));
@@ -64,7 +77,7 @@ internal sealed partial class IntegratedLine
         {
             if (body.Str("status") == "ERR")
             {
-                Wafer?.ReportPickupFailed(robotId);
+                WaferForRobotCommand(robotId)?.ReportPickupFailed(robotId);
                 SetRobotCommand(null);
                 _nextPoll = DateTimeOffset.MinValue;
                 Alarm($"R4 이송 실패 · {body.Str("reason") ?? robotId}", token, "R4_PICK_FAILED");
@@ -77,25 +90,28 @@ internal sealed partial class IntegratedLine
         if (topic is "line/r5/event" or "line/r5/reply")
         {
             if (MarkingWafer is { Completed: false } marking)
-                ReportMark(marking, body);
+                ReportMark(marking, body, receivedAt, token);
             return;
         }
-        if (Wafer is not { Completed: false } wafer)
-            return;
-        if (topic == "line/r3/event")
-            ReportInspection(wafer, body);
+        if (topic == "line/r3/event" && Wafer is { Completed: false } main)
+            ReportInspection(main, body);
         else if (topic is "line/r4/event" or "line/r4/reply")
-            ReportRobot(wafer, body);
+        {
+            // 받침 도착은 주 벨트 원판에, 로봇 결과는 명령 ID를 가진 원판에 연결한다.
+            var target = body.Str("type") == "STATION_ARRIVED" ? Wafer : WaferForRobotCommand(body.Str("cmdId"));
+            if (target is { Completed: false })
+                ReportRobot(target, body);
+        }
     }
 
-    private void ReportReady(string device, JsonElement body, long requestTimestamp)
+    private void ReportReady(string device, JsonElement body, long requestTimestamp, long receivedTimestamp)
     {
         var receivedAt = DateTimeOffset.UtcNow;
         _linkObservations[device] = (receivedAt, (int)Stopwatch.GetElapsedTime(requestTimestamp).TotalMilliseconds);
         _devicesReported.Add(device);
         if (device == "r4")
         {
-            ReportRobotState(body, requestTimestamp, receivedAt);
+            ReportRobotState(body, requestTimestamp, receivedAt, receivedTimestamp);
             return;
         }
         bool ready = device == "mes" ? body.IsTrue("mesOnline") : body.IsTrue("ready");
@@ -123,6 +139,9 @@ internal sealed partial class IntegratedLine
                     InvalidateFirstLotClearance();
                 break;
             case "r5":
+                // 실제 R5 이상 보고를 연결 만료, 작업 중 ready:false, 레시피 미확인과 구분한다.
+                _r5UnhealthyUntil = body.TryGetProperty("healthy", out var r5Health) && r5Health.ValueKind == JsonValueKind.False
+                    ? receivedAt + DeviceReplyLifetime : default;
                 _r5ClearancePoll = body.Str("status") == "ERR" ? 0 : requestTimestamp;
                 _plotterParked = ready && operational && body.IsTrue("penClear") &&
                     (!body.TryGetProperty("activeCmdId", out var activeMark) || activeMark.ValueKind == JsonValueKind.Null);
@@ -285,7 +304,7 @@ internal sealed partial class IntegratedLine
             wafer.ReportRobotReturned(id);
     }
 
-    private void ReportMark(SingleWaferCycle wafer, JsonElement body)
+    private void ReportMark(SingleWaferCycle wafer, JsonElement body, long receivedAt, CancellationToken token)
     {
         if (wafer.Reject is not { } reject)
             return;
@@ -294,6 +313,8 @@ internal sealed partial class IntegratedLine
         switch (body.Str("type"))
         {
             case "AUX_AT_MARK" when arrivalId is not null:
+                if (AuxMarkArrivalExpired(wafer, receivedAt))
+                    break;
                 bool firstArrival = reject.MarkArrivalId is null;
                 if (firstArrival && _acceptedMarkArrivals.Contains(arrivalId))
                     break;
@@ -305,6 +326,12 @@ internal sealed partial class IntegratedLine
                 }
                 break;
             case "AUX_DISC_STOPPED" when id is not null && arrivalId is not null:
+                if (UseAuxClamp && reject.IsCurrentStopCheck(id, arrivalId) && !body.IsTrue("stopped"))
+                {
+                    Alarm(body.Str("reason") ?? "CAM2의 원판 정지를 확인하지 못했습니다.", token, ClampAlarmCode,
+                        auxiliaryFirst: true, affectedWafer: wafer);
+                    return;
+                }
                 reject.ReportDiscStopped(id, arrivalId, body.IsTrue("stopped"));
                 break;
             case "PEN_CLEAR" when id is not null:
@@ -336,7 +363,7 @@ internal sealed partial class IntegratedLine
         if (id is null || reject.ActiveMarkId != id)
             return;
         if (body.Str("status") == "ERR")
-            throw new InvalidOperationException($"R5 마킹 실패 · {body.Str("reason") ?? id}");
+            Alarm($"R5 마킹 장치 이상 · {body.Str("reason") ?? id}", token, R5UnhealthyAlarm, affectedWafer: wafer);
         if (body.Str("status") == "DONE")
             reject.ReportMarkProgress(id, done: true);
     }
@@ -347,7 +374,7 @@ internal sealed partial class IntegratedLine
         // 수신 순서가 바뀌어도 기존 공정 객체가 명령 ID와 확인값을 대조한 뒤 한 번만 명령을 만든다.
         foreach (string slot in _slots.Keys)
             wafer.ReportSlotState(slot, IsCamSlotEmpty(slot) ? SlotObservation.Empty : SlotObservation.Unknown, true);
-        if (allowPickup && CanRequestRobotPickup &&
+        if (allowPickup && _palletWafer is null && CanRequestRobotPickup &&
             wafer.TryRequestPickup(_state, 0) == PickupDecision.Requested && wafer.Pickup is { } pick)
         {
             BeforeWaferMotion();
@@ -359,7 +386,7 @@ internal sealed partial class IntegratedLine
         // 로봇이 내려놓는 자리는 R2 시작 IR이 본다. R5는 펜이 대기 위치에 있음을 확인한다.
         bool hasFreshAuxClearance = _r2Observed is { AuxLoadOccupied: false, AuxPulseOutput: false, Fault: null } &&
             Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime;
-        if (allowPickup && _auxiliaryWafer is null && CanRequestRobotPickup && Ready("r5") && wafer.Reject is null &&
+        if (allowPickup && _auxiliaryWafer is null && _palletWafer is null && CanRequestRobotPickup && Ready("r5") && wafer.Reject is null &&
             wafer.TryRequestRejectPickup(_state, !_auxOn && !_auxStopRequired, hasFreshAuxClearance, _plotterParked)
                 is { } rejectPick)
         {
@@ -380,9 +407,17 @@ internal sealed partial class IntegratedLine
             StepAux(wafer, reject, transfer, true, token);
         }
         if (reject.TryStopAtMark() is { } stop)
-            StepAux(wafer, reject, stop, false, token);
-        if (reject.TryCheckDiscStopped() is { } check)
+            StepAux(wafer, reject, stop, false, token, requireStopReply: UseAuxClamp);
+        if (reject.TryCheckDiscStopped(UseAuxClamp) is { } check)
+        {
+            RecordWaferProgress(wafer);
             Send("line/r5/cmd", new { cmdId = check, cmd = "CHECK_DISC_STOP", arrivalId = reject.MarkArrivalId });
+        }
+        if (allowMark && reject.TryBeginClampClose())
+            MoveClampForWafer(wafer, open: false, token);
+        if (allowMark && reject.RequiresClosedClampForMark &&
+            (!ClampAt(LatestClampState, "CLOSED") || LatestClampState?.AuxPulseOutput != false))
+            throw new ClampPositionException("마킹 전 고정부 닫힘과 보조 벨트 정지를 확인하지 못했습니다.");
         if (allowMark && Ready("r5") && reject.TryRequestMark() is { } mark)
         {
             RecordWaferProgress(wafer);
@@ -401,6 +436,8 @@ internal sealed partial class IntegratedLine
         }
         if (_localMesWriteError is not null)
             return;
+        if ((allowMark || allowDischarge) && reject.TryBeginClampOpen())
+            MoveClampForWafer(wafer, open: true, token);
         if (allowDischarge && reject.TryStartDischarge() is { } discharge)
         {
             WatchNgExit(wafer, token);
@@ -411,12 +448,23 @@ internal sealed partial class IntegratedLine
             StepAux(wafer, reject, discharged, false, token);
     }
 
-    private void StepAux(SingleWaferCycle wafer, RejectWaferCycle reject, string id, bool run, CancellationToken token)
+    private void StepAux(SingleWaferCycle wafer, RejectWaferCycle reject, string id, bool run, CancellationToken token,
+        bool requireStopReply = false)
     {
-        Belt("AUX", run, id, token);
+        Belt("AUX", run, id, token, requireStopReply);
         reject.ReportBeltOutput(id, run);
+        // R2의 AUX_RUN 완료로 출력이 확인된 때부터, 마킹하러 가는 원판에만 제한 시간을 적용한다.
+        if (run && reject.AwaitingMarkArrival)
+            _auxMarkArrivalWait = (wafer.CycleId, Stopwatch.GetTimestamp());
+        else if (_auxMarkArrivalWait?.CycleId == wafer.CycleId)
+            _auxMarkArrivalWait = null;
         RecordWaferProgress(wafer);
     }
+
+    private bool AuxMarkArrivalExpired(SingleWaferCycle wafer, long timestamp) =>
+        wafer.Reject?.AwaitingMarkArrival == true &&
+        _auxMarkArrivalWait is { } wait && wait.CycleId == wafer.CycleId &&
+        Stopwatch.GetElapsedTime(wait.StartedAt, timestamp) >= AuxMarkArrivalLimit;
 
     private void RecordMes(string type, SingleWaferCycle wafer, object detail, string? eventPart = null)
     {

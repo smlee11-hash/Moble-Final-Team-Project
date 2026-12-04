@@ -31,10 +31,12 @@ public static class KpiCalc
 
         DateTime t0 = lot.StartedAt, t1 = lot.EndedAt ?? now;
         var elapsed = Math.Max(1.0, (t1 - t0).TotalSeconds);
-        var discs = t.Q<Disc>("SELECT * FROM discs WHERE lot_id=@Id ORDER BY inspected_at, id", lot);
+        var all = t.Q<Disc>("SELECT * FROM discs WHERE lot_id=@Id ORDER BY inspected_at, id", lot);
+        // 검사 기록 없이 작업자가 뺀 처리 건(NONE)은 검사 수량·추이·리드타임에서 빼고, 제거 수에만 셈 (H-014-R6-1)
+        var discs = all.Where(d => d.Result != DiscResult.None).ToList();
         int inspected = discs.Count, ok = discs.Count(d => d.Result == "OK"), ng = discs.Count(d => d.Result == "NG"),
             unk = discs.Count(d => d.Result == "UNKNOWN");
-        int St(string s) => discs.Count(d => d.State == s);
+        int St(string s) => all.Count(d => d.State == s);
 
         // 불량 파레토 · 다이 위치별
         var dieRows = t.Q<DieResult>("SELECT r.* FROM die_results r JOIN discs d ON d.id = r.disc_id WHERE d.lot_id=@Id", lot);

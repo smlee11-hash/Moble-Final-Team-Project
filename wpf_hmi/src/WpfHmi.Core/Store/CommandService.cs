@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -79,6 +79,12 @@ public sealed partial class CommandService : ObservableObject
     /// <summary>결과를 기억하는 명령 수 (넘으면 끝난 것부터 잊음).</summary>
     public const int MaxTracked = 20;
 
+    /// <summary>
+    /// 접수(ACK) 대기 시간이 지나면 "응답 없음" 대신 바로 결과를 조회하는 명령 — 장비를 움직이는 승인이라
+    /// 잠금을 풀어 두 번 보내게 하지 않는다 (H-016-R7-1 고정부 열기).
+    /// </summary>
+    public static readonly IReadOnlySet<string> QueryOnAckTimeout = new HashSet<string> { Cmds.ConfirmAuxClampOpen };
+
     private readonly ILineSource _source;
     private readonly LineStore _store;
     private readonly IUiDispatcher _ui;
@@ -93,13 +99,20 @@ public sealed partial class CommandService : ObservableObject
     private readonly List<SentCommand> _restored = [];
 
     private readonly Func<DateTimeOffset> _now;
+    private readonly Func<TimeSpan, Task> _delay;
 
     /// <param name="journal">W25: 보낸 명령 기록 파일 (없으면 기록 안 함).</param>
     /// <param name="clock">기록의 지금 시각 (시험에서 시간 흐름을 넣으려고). 없으면 DateTimeOffset.Now.</param>
+    /// <param name="delay">
+    /// 접수·완료 대기와 결과 조회 대기를 기다리기. 기본 Task.Delay(실제 시간, 지금과 같음).
+    /// 시험은 가상 시계를 넣어 PC·CI 부하와 상관없이 같은 순서로 돌린다 (StartLotService와 같은 방식, #116 CI 대응).
+    /// </param>
     public CommandService(ILineSource source, LineStore store, IUiDispatcher ui, IOptions<LineOptions> options,
-        ILogger<CommandService>? logger = null, ICommandJournal? journal = null, Func<DateTimeOffset>? clock = null)
+        ILogger<CommandService>? logger = null, ICommandJournal? journal = null, Func<DateTimeOffset>? clock = null,
+        Func<TimeSpan, Task>? delay = null)
     {
         _now = clock ?? (() => DateTimeOffset.Now);
+        _delay = delay ?? (t => Task.Delay(t));
         _log = logger ?? NullLogger<CommandService>.Instance;
         _source = source;
         _store = store;
@@ -297,10 +310,18 @@ public sealed partial class CommandService : ObservableObject
         var ackSec = _options.AckTimeoutSec;
         var doneSec = Math.Max(_options.DoneTimeoutFor(sent.Cmd), ackSec);
 
-        await Task.Delay(TimeSpan.FromSeconds(ackSec));
+        await _delay(TimeSpan.FromSeconds(ackSec));
         _ui.Post(() =>
         {
             if (!IsCurrent(sent) || sent.Acked || sent.IsFinal || sent.Querying) return;
+            if (QueryOnAckTimeout.Contains(sent.Cmd))
+            {
+                // 고정부 열기 승인: "응답 없음"으로 잠금을 풀지 않고 원래 번호로 바로 조회 (H-016-R7-1).
+                // 답이 없으면 완료 대기를 계속하고, 완료 대기 시간에 한 번 더 조회 → 그래도 없으면 결과 미확인. 다시 보내지 않음
+                _log.LogWarning("명령 접수 응답 없음 → 결과 조회 {CmdId} {Cmd} ({Sec} s)", sent.CmdId, sent.Cmd, ackSec);
+                Query(sent, $"{ackSec:0.#} s 안에 받음 응답이 없음");
+                return;
+            }
             sent.Status = "응답 없음";
             sent.Reason = $"{ackSec:0.#} s 안에 받음 응답이 없음";
             sent.Failed = true;
@@ -308,7 +329,7 @@ public sealed partial class CommandService : ObservableObject
             UpdatePause();
         });
 
-        await Task.Delay(TimeSpan.FromSeconds(doneSec - ackSec));
+        await _delay(TimeSpan.FromSeconds(doneSec - ackSec));
         _ui.Post(() =>
         {
             if (!IsCurrent(sent)) return;   // 완료·거부로 이미 끝남
@@ -369,7 +390,7 @@ public sealed partial class CommandService : ObservableObject
 
     private async Task WaitQueryAsync(SentCommand sent, int no, string why)
     {
-        await Task.Delay(TimeSpan.FromSeconds(_options.AckTimeoutSec));
+        await _delay(TimeSpan.FromSeconds(_options.AckTimeoutSec));
         _ui.Post(() =>
         {
             if (!IsCurrent(sent) || !sent.Querying || sent.QueryNo != no) return;

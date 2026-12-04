@@ -89,6 +89,18 @@ public sealed partial class StatsViewModel : PageViewModel
     // ---------- 카드 값 ----------
     [ObservableProperty] private string _lotText = "";
     [ObservableProperty] private string _oeeText = "-";
+
+    /// <summary>OEE 큰 숫자 옆 단위: 값이 있으면 "%", 없으면 "데이터 없음" (W8).</summary>
+    [ObservableProperty] private string _oeeUnit = "%";
+
+    /// <summary>설비 상태 시간이 모두 0·없음이면 "— 데이터 없음 …", 아니면 빈 문자열 (W8).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasEquipNote))]
+    private string _equipNote = "";
+    public bool HasEquipNote => EquipNote.Length > 0;
+
+    public const string NoDataMark = "—";
+    public const string NoDataText = "데이터 없음";
     [ObservableProperty] private IReadOnlyList<BarItem> _oeeParts = [];
     [ObservableProperty] private string _oeeNote = "";
     [ObservableProperty] private string _countText = "";
@@ -135,7 +147,7 @@ public sealed partial class StatsViewModel : PageViewModel
     private void ShowEmpty(string text)
     {
         LotText = text;
-        Show(new KpiReport(null, 0, 0, 0, 0, 0, 0, 0, 0, [], new Dictionary<string, int>(), [], 300, [], 0, true, []), keepLotText: true);
+        Show(new KpiReport(null, 0, 0, 0, 0, null, null, null, null, [], new Dictionary<string, int>(), [], 300, [], 0, true, []), keepLotText: true);
     }
 
     public void Show(KpiReport r) => Show(r, keepLotText: false);
@@ -147,12 +159,16 @@ public sealed partial class StatsViewModel : PageViewModel
                 : $"로트 {lot.LotNo} · {lot.Recipe} · {Period(lot)}"
                   + (!IsPastLot && !lot.Running ? " · 진행 중인 로트가 없어 가장 최근 로트" : "");
 
-        OeeText = $"{r.OeePct:0}";
+        // W8: 값이 없으면 0 %가 아니라 "— 데이터 없음"
+        OeeText = r.OeePct is double oee ? $"{oee:0}" : NoDataMark;
+        OeeUnit = r.OeePct is null ? NoDataText : "%";
+        static BarItem Part(string label, double? v)
+            => new(label, v is double x ? $"{x:0} %" : NoDataMark + " " + NoDataText, v ?? 0, 100, Tone.Neutral);
         OeeParts =
         [
-            new("가용률 (멈추지 않은 시간)", $"{r.AvailPct:0}", r.AvailPct, 100, Tone.Neutral),
-            new("성능 (목표 속도 대비)", $"{r.PerfPct:0}", r.PerfPct, 100, Tone.Neutral),
-            new("품질 (판정 가능 비율)", $"{r.QualPct:0}", r.QualPct, 100, Tone.Neutral),
+            Part("가용률 (멈추지 않은 시간)", r.AvailPct),
+            Part("성능 (목표 속도 대비)", r.PerfPct),
+            Part("품질 (판정 가능 비율)", r.QualPct),
         ];
         OeeNote = r.Extra is { } ox
             ? $"MES 계산 · 가용률 기준: {ox.OeeBasis ?? "-"}" + (ox.IdealCycleSec is double ic ? $" · 이상 사이클 {ic:0.#} s (레시피)" : "")
@@ -191,6 +207,7 @@ public sealed partial class StatsViewModel : PageViewModel
         // 설비 상태 시간
         EquipTitle = r.EquipWholeLot ? $"설비 상태 시간 (로트 전체 {Dur(r.EquipWindowSec)})" : $"설비 상태 시간 (최근 {r.EquipWindowSec / 60:0}분)";
         EquipRows = r.EquipTimes.Select(e => new EquipRow(e.Name, e.RunSec, e.IdleSec, e.DownSec)).ToList();
+        EquipNote = EquipRows.All(e => e.Run + e.Idle + e.Down <= 0) ? NoDataMark + " " + NoDataText + " (설비 상태 기록 없음)" : "";
 
         // 자동 보류(SPC)
         SpcLines = r.Spc.Count == 0 ? ["아직 없음"]

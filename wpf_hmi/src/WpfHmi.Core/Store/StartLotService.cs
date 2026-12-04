@@ -54,9 +54,14 @@ public sealed partial class StartLotService : ObservableObject
     private QueryWhy _why;
     private bool _answered;      // 이번 조회에 답이 옴
 
+    /// <param name="delay">
+    /// W22 (R7-13): 대기 시간 기다리기. 기본 Task.Delay(실제 시간). 시험은 가상 시계를 넣어 PC 부하와 상관없이 같은 순서로 돌린다
+    /// (예전 1초 기준 시험은 0.15~0.2 s 여유라 전체 시험 중 가끔 실패).
+    /// </param>
     public StartLotService(ILineSource source, LineStore store, CommandService commands, IUiDispatcher ui,
-        IOptions<LineOptions> options, ILogger<StartLotService>? logger = null)
+        IOptions<LineOptions> options, ILogger<StartLotService>? logger = null, Func<TimeSpan, Task>? delay = null)
     {
+        _delay = delay ?? (t => Task.Delay(t));
         _source = source;
         _store = store;
         _commands = commands;
@@ -120,6 +125,7 @@ public sealed partial class StartLotService : ObservableObject
     /// <summary>R1이 [착수]를 막은 이유 한 줄 (스위치 꺼짐·착수 기능 꺼짐·허용이면 빈 문자열).</summary>
     public string GateText => !_v2 || !Enabled || R1Allows ? ""
         : LotInProgressNoNext ? DisplayText.LotInProgressNoNext
+        : NoLotNoNext ? DisplayText.NextLotNeededWith(_store.R1Extras.StartLotBlockReason)
         : _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false ? DisplayText.StartLotBlocked(_store.R1Extras.StartLotBlockReason)
         : DisplayText.StartLotGateUnknown;
 
@@ -130,12 +136,16 @@ public sealed partial class StartLotService : ObservableObject
     public bool LotInProgressNoNext => _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false
         && LineStateInfo.LotOrNull(_store.State?.Lot) is not null && LineStateInfo.LotOrNull(_store.State?.NextLot) is null;
 
+    /// <summary>W20: R1이 착수를 막았고 진행 중 로트도 다음 로트 예약도 없음 → "다음 로트 예약 필요"(보류 아님, 회색).</summary>
+    public bool NoLotNoNext => _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false
+        && LineStateInfo.LotOrNull(_store.State?.Lot) is null && LineStateInfo.LotOrNull(_store.State?.NextLot) is null;
+
     /// <summary>
     /// 화면 한 줄: 보낸 착수가 진행·거부·미확인이면 그 결과(Text)가 먼저, 아니면 R1이 막은 이유(GateText), 그것도 없으면 Text.
     /// </summary>
     public string ShownText => Phase is not (StartLotPhase.None or StartLotPhase.Completed) || GateText == "" ? Text : GateText;
     public Tone ShownTone => Phase is not (StartLotPhase.None or StartLotPhase.Completed) || GateText == "" ? Tone
-        : _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false && !LotInProgressNoNext ? Tone.Warn : Tone.Neutral;
+        : _store.R1ExtrasKnown && _store.R1Extras.StartLotAllowed == false && !LotInProgressNoNext && !NoLotNoNext ? Tone.Warn : Tone.Neutral;
 
     private readonly bool _v2;
 
@@ -227,9 +237,11 @@ public sealed partial class StartLotService : ObservableObject
         Notify();
     }
 
+    private readonly Func<TimeSpan, Task> _delay;
+
     private async Task AfterAsync(double sec, int gen, Action action)
     {
-        await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, sec)));
+        await _delay(TimeSpan.FromSeconds(Math.Max(0, sec))).ConfigureAwait(false);   // 화면 반영은 아래 _ui.Post가 함
         _ui.Post(() => { if (gen == _gen) action(); });
     }
 

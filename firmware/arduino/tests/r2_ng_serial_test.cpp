@@ -80,6 +80,11 @@ int main() {
   setSensor(NG_EXIT_IR_PIN, false, NG_EXIT_DETECTED_LEVEL);
   state(false, false, 0, false);
 
+  // H-013: the NG belt needs an explicit completed opening after startup.
+  send(R"({"cmdId":"initial-open","cmd":"AUX_CLAMP_OPEN"})");
+  for (unsigned int i = 0; i < CLAMP_COMPLETE_MS + 50; ++i) advance(1);
+  require(clampState == ClampState::Open, "Initial clamp opening must finish");
+
   command("aux-run", "AUX_RUN", "AUX", true);
   require(!mainPulseOutput(), "AUX_RUN must not start the main belt");
   require(digitalRead(AUX_IA_PIN) == HIGH && digitalRead(AUX_IB_PIN) == LOW,
@@ -159,7 +164,7 @@ int main() {
   send(std::string("{\"cmdId\":\"") + std::string(MAX_ID_BYTES, 'q') +
        "\",\"cmd\":\"STATE?\",\"targetCmdId\":\"" + feed + "\"}");
   readLastReply(reply);
-  require(reply.size() == 19 && reply["activeCmdId"] == feed && reply["targetCmdId"] == feed &&
+  require(reply.size() == 22 && reply["activeCmdId"] == feed && reply["targetCmdId"] == feed &&
           reply["targetStatus"] == "RUNNING" && reply["exitPassed"] == true &&
           reply["ngExitCount"] == 2 && reply["belt_speed_mm_s"] == 32,
           "Full STATE must retain recipe, 64-byte IDs, feed and NG fields");

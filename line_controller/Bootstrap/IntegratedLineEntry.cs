@@ -4,7 +4,7 @@ namespace LineController;
 
 internal static class IntegratedLineEntry
 {
-    public static async Task<int> RunAsync(string? port, Stopwatch processUptime, bool allowConcurrentMarking = false)
+    public static async Task<int> RunAsync(string? port, Stopwatch processUptime, bool allowConcurrentFeed = false)
     {
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, e) =>
@@ -16,7 +16,7 @@ internal static class IntegratedLineEntry
         try
         {
             RunSettings settings = RunSettings.Load();
-            if (allowConcurrentMarking && settings.Host is not ("127.0.0.1" or "localhost" or "::1"))
+            if (allowConcurrentFeed && port is null && settings.Host is not ("127.0.0.1" or "localhost" or "::1"))
             {
                 Console.Error.WriteLine("여러 장 모의 운전은 이 PC의 시험 브로커에서 실행하세요.");
                 return 1;
@@ -36,15 +36,16 @@ internal static class IntegratedLineEntry
             bool feedFaultFixture = loopback && Environment.GetEnvironmentVariable("R1_TEST_FEED_FAULT") == "1";
             bool slowFeedFixture = loopback && Environment.GetEnvironmentVariable("R1_TEST_SLOW_FEED") == "1";
             string? interruptedFeedFixture = loopback ? Environment.GetEnvironmentVariable("R1_TEST_INTERRUPTED_FEED") : null;
+            string? clampFixture = loopback ? Environment.GetEnvironmentVariable("R1_TEST_AUX_CLAMP") : null;
             IIntegratedR2 r2 = serial is null
                 ? new IntegratedMockR2(settings.R2Ready, settings.R2StartSucceeds, simAuxLoad, ngExitFixture,
-                    feedFaultFixture, slowFeedFixture, interruptedFeedFixture)
+                    feedFaultFixture, slowFeedFixture, interruptedFeedFixture, clampFixture)
                 : new IntegratedSerialR2(new R2SerialSession(serial, timeout));
             // 기존 모의 시험 자료는 레시피 필드가 생기기 전 형식이다. 루프백에서 그 시험을 돌릴 때만 예외를 둔다.
             bool legacyFixture = serial is null && settings.Host is ("localhost" or "127.0.0.1" or "::1") &&
                 Environment.GetEnvironmentVariable("R1_TEST_LEGACY_RECIPE_FIXTURE") == "1";
             var line = new IntegratedLine(r2, new LineJournal(directory), port is null ? "모의 R2" : $"USB {port}", pendingMes,
-                processUptime, allowConcurrentMarking, verifyActiveRecipes: !legacyFixture);
+                processUptime, allowConcurrentFeed, verifyActiveRecipes: !legacyFixture);
             line.RestoreDockReservation();
             line.RestoreLotRecipeHold();
             line.RestoreLineClearance();
@@ -52,7 +53,8 @@ internal static class IntegratedLineEntry
             line.InitializeMesStorage();
             try
             {
-                string mode = allowConcurrentMarking ? "여러 장 모의 운전" : "한 장 순차 운전";
+                string mode = !allowConcurrentFeed ? "한 장 순차 운전" :
+                    port is null ? "최대 세 장 모의 운전" : "최대 세 장 실물 시험";
                 Console.WriteLine($"R1 {mode} · R2 {(port ?? "모의")} · 로그 {directory} · MES 미확인 {pendingMes.Count}건 · 충돌 보류 {pendingMes.ConflictCount}건");
                 await new MqttRunSession(settings, new RunController(new SimulatedMainBelt(settings.R2Ready, settings.R2StartSucceeds)),
                     processUptime, line)

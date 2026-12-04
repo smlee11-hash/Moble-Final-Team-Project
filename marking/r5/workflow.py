@@ -20,14 +20,16 @@ def write_image(path,image):
     Path(path).write_bytes(data.tobytes())
 
 
-def stable_capture(camera,timeout=3.,reference=None,stop=None,newer_than=0.):
+def stable_capture(camera,timeout=3.,reference=None,stop=None,newer_than=0.,*,detector=None):
+    if detector is None:
+        detector = detect
     deadline=time.monotonic()+timeout;poses=[];last_stamp=0.
     while time.monotonic()<deadline:
         if stop and stop.is_set():raise Cancelled('중지됨')
         frame,stamp=camera.snapshot()
         if frame is None or time.monotonic()-stamp>.65:raise MotionError('카메라 최신 영상이 없습니다.')
         if stamp<=newer_than or stamp==last_stamp:time.sleep(.02);continue
-        last_stamp=stamp;d=detect(frame)
+        last_stamp=stamp;d=detector(frame)
         if d is None:poses=[];time.sleep(.02);continue
         if reference is not None and pose_drift_mm(reference,d.pose)>.35:raise MotionError('원판이 이동했습니다. 새 위치를 측정한 뒤 다시 시작하세요.')
         if poses and pose_drift_mm(poses[0],d.pose)>.2:poses=[]
@@ -36,7 +38,7 @@ def stable_capture(camera,timeout=3.,reference=None,stop=None,newer_than=0.):
     raise MotionError('원판 기준점/정지 상태를 안정적으로 확인하지 못했습니다.')
 
 
-def stable_inspection(camera, frame, stamp, detection, stop):
+def stable_inspection(camera, frame, stamp, detection, stop, *, detector=None):
     reference=detection.pose
     first=inspect_wafer(frame,reference)
     if first.state=='REVIEW_REQUIRED':
@@ -44,7 +46,8 @@ def stable_inspection(camera, frame, stamp, detection, stop):
     points={die:[point] for die,point in first.targets.items()}
     expected=[(item['id'],item['state']) for item in first.rows]
     for _ in range(2):
-        frame,stamp,detection=stable_capture(camera,reference=reference,stop=stop,newer_than=stamp)
+        frame,stamp,detection=stable_capture(camera,reference=reference,stop=stop,newer_than=stamp,
+                                             detector=detector)
         result=inspect_wafer(frame,detection.pose)
         observed=[(item['id'],item['state']) for item in result.rows]
         if (result.state!=first.state or observed!=expected or result.targets.keys()!=points.keys() or

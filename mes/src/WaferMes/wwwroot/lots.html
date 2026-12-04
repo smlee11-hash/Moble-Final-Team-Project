@@ -61,7 +61,7 @@ async function draw() {
   $("#unassigned-panel").style.display = un.length ? "" : "none";
   $("#unassigned").innerHTML = `<tr><th>원판</th><th>처리 건</th><th>결과</th><th>받은 로트 번호</th><th>사유</th><th>검사 시각</th><th>붙일 로트</th></tr>` +
     un.map((d) => `<tr><td>${d.disc_no ?? "?"}번</td><td class="mono">${esc(d.cycle_id || d.run_id || "–")}</td><td>${d.result || "–"}</td>
-      <td class="mono">${esc(d.sent_lot_no || "–")}</td><td>${d.lot_check === "LOT_MISMATCH" ? "다른 로트 번호" : "모르는 로트"}</td>
+      <td class="mono">${esc(d.sent_lot_no || "–")}</td><td>${d.lot_check === "LOT_MISMATCH" ? "다른 로트 번호" : d.lot_check === "NO_LOT" ? "로트 번호 없음·원래 로트 못 찾음" : "모르는 로트"}</td>
       <td class="mono">${(d.inspected_at || "").replace("T", " ")}</td>
       <td><select id="as-${d.id}">${lots.filter((l) => l.status === "RUN" || l.status === "DONE").map((l) => `<option>${l.lot_no}</option>`).join("")}</select>
         <button class="btn" onclick="assign(${d.id})">붙이기</button></td></tr>`).join("");

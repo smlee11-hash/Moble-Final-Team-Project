@@ -167,4 +167,21 @@ public static class Cmds
 
     /// <summary>재시작 복구 확인 (contracts/messages/README.md). args.recoveryId = line/state.restartRecovery.id. 운전 시작은 따로 RUN.</summary>
     public const string ConfirmRestartRecovery = "CONFIRM_RESTART_RECOVERY";
+
+    /// <summary>
+    /// 고정부 열기 승인 (H-016-R7-1, R1 #114). args.alarmId = line/alarm의 AUX_CLAMP_UNCONFIRMED 알람 ID(문자열).
+    /// R1이 R2에 열기를 한 번 요청하고 DONE = 열기 완료 + 최신 OPEN 확인. 운전 시작은 따로 RUN. 자동 재전송 없음.
+    /// </summary>
+    public const string ConfirmAuxClampOpen = "CONFIRM_AUX_CLAMP_OPEN";
+}
+
+/// <summary>NG 고정부 알람·남은 조건 코드 (R1 #114 line_controller/Application/IntegratedAuxClamp.cs).</summary>
+public static class AuxClampCodes
+{
+    /// <summary>line/alarm code — 고정부 위치 확인 필요.</summary>
+    public const string Unconfirmed = "AUX_CLAMP_UNCONFIRMED";
+    /// <summary>clearBlockReasons code — 열기 조건이 맞음, 작업자 승인 대기 → [복구 확인] 켬.</summary>
+    public const string OpenRequired = "AUX_CLAMP_OPEN_REQUIRED";
+    /// <summary>clearBlockReasons code — R1이 열기 결과 확인 중 → 승인 잠금.</summary>
+    public const string RecoveryPending = "AUX_CLAMP_RECOVERY_PENDING";
 }

@@ -47,12 +47,12 @@ public class NextActionTests
     }
 
     [Fact]
-    public void 로트가_없거나_다음_로트가_있는데_막히면_그대로_보류()
+    public void 로트가_없으면_다음_로트_예약_필요_다음_로트가_있는데_막히면_그대로_보류()
     {
         var rig = Make();
         rig.Json("line/state", State("IDLE", "", null, false, "MES에서 다음 로트를 예약해 주세요."));
-        Assert.Equal("착수 보류 · MES에서 다음 로트를 예약해 주세요.", rig.Main.StartLotText);
-        Assert.Equal(Tone.Warn, rig.Main.StartLotTone);
+        Assert.Equal(DisplayText.NextLotNeeded, rig.Main.StartLotText);     // W20: 예전 "착수 보류 · MES에서 …"(노랑)
+        Assert.Equal(Tone.Neutral, rig.Main.StartLotTone);
 
         rig.Json("line/state", State("IDLE", "L-1", "L-2", false, "기존 원판을 모두 처리하고 벨트가 멈춘 뒤 착수하세요."));
         Assert.StartsWith("착수 보류 · 기존 원판", rig.Main.StartLotText);

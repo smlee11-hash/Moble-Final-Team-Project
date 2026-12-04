@@ -39,7 +39,7 @@ public sealed class Disc
     public long? LotId { get; set; }
     public int? DiscNo { get; set; }
     public int PassNo { get; set; }
-    public string Result { get; set; } = "";     // OK / NG / UNKNOWN
+    public string Result { get; set; } = "";     // OK / NG / UNKNOWN · NONE = 검사 기록 없이 작업자 제거
     public string? UnknownReason { get; set; }
     public string State { get; set; } = "";
     public double? AngleDeg { get; set; }
@@ -53,7 +53,7 @@ public sealed class Disc
     public string? RunId { get; set; }            // R1이 보낸 runId 그대로 (v2부터 '운전 회차', 예전 형식은 '한 번 투입')
     public string? CycleId { get; set; }          // 원판 한 장의 처리 건 ID (v2 cycleId, 예전 형식은 runId)
     public int? RecipeVersion { get; set; }       // 투입 당시 레시피 버전 (R1 recipeVersion)
-    public string? LotCheck { get; set; }         // NULL = 로트 확인됨 · UNKNOWN_LOT · LOT_MISMATCH (귀속 확인 필요)
+    public string? LotCheck { get; set; }         // NULL = 로트 확인됨 · UNKNOWN_LOT · LOT_MISMATCH · NO_LOT(로트 번호 없음·원래 로트 못 찾음) (귀속 확인 필요)
     public bool? SlotAngleOk { get; set; }        // 적재 방향이 허용 범위 안인가 (CAM3 판정)
     public bool BinEstimated { get; set; }        // 수거함 배출을 카메라로 못 보고 추정함
 }
@@ -97,6 +97,7 @@ public sealed class EventRow
     public long? LotId { get; set; }
     public string? Payload { get; set; }         // 받은 JSON 원본
     public string MsgKey { get; set; } = "";
+    public string? Note { get; set; }            // RECEIVED_ONLY = 이미 끝난 원판에 늦게 온 보고 (상태 변경 없이 수신만 기록)
 }
 
 public sealed class Alarm

@@ -9,8 +9,7 @@ from engine import ready_session
 from r1_link import MarkSetup
 from r5.geometry import transform
 from r5.plotter import MotionError
-from r5.preview import detect_preview
-from r5.vision import EmptyStationView, pose_drift_mm
+from r5.vision import EmptyStationView, detect_near_calibration, pose_drift_mm
 
 
 class StandaloneMarker:
@@ -71,7 +70,7 @@ class StandaloneMarker:
         for frame, stamp in self.frames():
             if stamp <= armed_at:
                 continue
-            found = detect_preview(frame)
+            found = detect_near_calibration(frame, setup.calibration)
             if empty_view is None:
                 if found is not None:
                     raise MotionError('원판을 빼고 빈 작업대에서 다시 시작하세요.')
@@ -118,7 +117,7 @@ class StandaloneMarker:
             if result.state == 'REVIEW_REQUIRED':
                 raise MotionError(f'판정 보류 · {result.reason}')
             if result.state == 'VERIFY_FAILED':
-                raise MotionError('마킹 후 새 점을 확인하지 못했습니다. 원판을 확인하세요.')
+                raise MotionError('새 원형 자국을 확인하지 못했습니다. 원판을 확인하세요.')
             if result.state == 'NO_DEFECT':
                 report('정상 원판 · 마킹 생략 · 원판을 제거하세요.')
             else:

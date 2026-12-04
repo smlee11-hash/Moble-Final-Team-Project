@@ -26,7 +26,10 @@ internal sealed class ListMes(params DiscRecord[] discs) : IMesClient
     public Task<DiscRecord?> GetDiscAsync(int no, string? key = null)
         => Task.FromResult(Discs.FirstOrDefault(d => d.No == no && (key is null || d.Id == key)));
 
-    public Task<IReadOnlyList<LotSummary>> GetLotsAsync() => Task.FromResult<IReadOnlyList<LotSummary>>(Lots);
+    /// <summary>W19: true면 로트 목록 조회가 MES 실패(MesUnavailableException).</summary>
+    public bool LotsDown { get; set; }
+    public Task<IReadOnlyList<LotSummary>> GetLotsAsync()
+        => LotsDown ? throw new MesUnavailableException("MES 연결 끊김") : Task.FromResult<IReadOnlyList<LotSummary>>(Lots);
     public Task<IReadOnlyList<AlarmHistoryRow>> GetAlarmsAsync(DateTime from) => Task.FromResult<IReadOnlyList<AlarmHistoryRow>>([]);
     public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync() => throw new NotSupportedException();
     public Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync() => throw new NotSupportedException();

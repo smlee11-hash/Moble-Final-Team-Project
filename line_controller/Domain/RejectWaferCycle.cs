@@ -13,7 +13,11 @@ internal sealed record MarkRequest(string CmdId, string ArrivalId, int? DiscNo, 
 
 internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspection, WaferArrival pickupArrival)
 {
-    private enum Phase { Handoff, Transfer, StoppingAtMark, CheckingDisc, ReadyToMark, Marking, ReadyToDischarge, Discharging, StoppingAfterDischarge, Complete }
+    private enum Phase
+    {
+        Handoff, Transfer, StoppingAtMark, CheckingDisc, DiscStopped, ClosingClamp, ClampClosed, CheckingClampedDisc,
+        ReadyToMark, Marking, ReadyToDischarge, OpeningClamp, Discharging, StoppingAfterDischarge, Complete,
+    }
 
     private Phase _phase;
     private bool _released;
@@ -24,6 +28,8 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     private string? _markArrivalId;
     private string? _beltCmdId;
     private string? _stopCheckId;
+    private bool _useClamp;
+    private bool _clampReopened;
     private MarkRequest? _markRequest;
     private IReadOnlyList<MarkTarget> _targets = inspection.MarkTargets?.DistinctBy(target => target.Die).ToArray() ?? [];
     private IReadOnlyDictionary<string, MarkObservation>? _observations;
@@ -37,9 +43,12 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
         inspection.Verdict == InspectionVerdict.Ng ? MarkOutcome.Pending : MarkOutcome.Skipped;
     public bool Completed => _phase == Phase.Complete;
     public bool IsMarking => _phase == Phase.Marking;
+    public bool AwaitingMarkArrival =>
+        _phase == Phase.Transfer && _beltConfirmed && Outcome == MarkOutcome.Pending && _markArrivalId is null;
     public bool AtAuxEntry => _phase == Phase.Handoff;
     public bool IsDischarging => _phase is Phase.Discharging or Phase.StoppingAfterDischarge or Phase.Complete;
-    public bool MarkParked => _phase == Phase.ReadyToDischarge && _penClear;
+    public bool MarkParked => _phase == Phase.ReadyToDischarge && _penClear && (!_useClamp || _clampReopened);
+    public bool RequiresClosedClampForMark => _useClamp && _phase == Phase.ReadyToMark;
     public bool RobotHandoffComplete => _released && _robotClear;
     public bool EntryWasClear { get; set; }
     public string? MarkArrivalId => _markArrivalId;
@@ -93,20 +102,57 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
             _phase = Phase.Complete;
     }
 
-    public string? TryCheckDiscStopped()
+    public string? TryCheckDiscStopped(bool useClamp = false)
     {
-        if (_phase != Phase.StoppingAtMark || !_beltConfirmed)
-            return null;
-
-        _phase = Phase.CheckingDisc;
-        return _stopCheckId = $"{cycleId}-disc-stop";
+        if (_phase == Phase.StoppingAtMark && _beltConfirmed)
+        {
+            _useClamp = useClamp;
+            _phase = Phase.CheckingDisc;
+            return _stopCheckId = $"{cycleId}-disc-stop";
+        }
+        if (_phase == Phase.ClampClosed)
+        {
+            _phase = Phase.CheckingClampedDisc;
+            return _stopCheckId = $"{cycleId}-disc-stop-clamped";
+        }
+        return null;
     }
+
+    public bool IsCurrentStopCheck(string cmdId, string arrivalId) =>
+        (_phase is Phase.CheckingDisc or Phase.CheckingClampedDisc) && _stopCheckId == cmdId && _markArrivalId == arrivalId;
 
     public void ReportDiscStopped(string cmdId, string arrivalId, bool stopped)
     {
-        // R2 펄스 출력 OFF와 CAM2가 관측한 원판 정지를 모두 확인한 뒤 펜을 내린다.
-        if (_phase == Phase.CheckingDisc && _stopCheckId == cmdId && _markArrivalId == arrivalId && stopped)
-            _phase = Phase.ReadyToMark;
+        // 고정부 사용 시 닫기 전후를 서로 다른 CAM2 확인 명령으로 판단한다.
+        if (stopped && IsCurrentStopCheck(cmdId, arrivalId))
+            _phase = _useClamp && _phase == Phase.CheckingDisc ? Phase.DiscStopped : Phase.ReadyToMark;
+    }
+
+    public bool TryBeginClampClose()
+    {
+        if (_phase != Phase.DiscStopped)
+            return false;
+        _phase = Phase.ClosingClamp;
+        return true;
+    }
+
+    public bool TryBeginClampOpen()
+    {
+        if (!_useClamp || _clampReopened || !_penClear || _phase != Phase.ReadyToDischarge)
+            return false;
+        _phase = Phase.OpeningClamp;
+        return true;
+    }
+
+    public void ConfirmClampPosition(bool open)
+    {
+        if (!open && _phase == Phase.ClosingClamp)
+            _phase = Phase.ClampClosed;
+        else if (open && _phase == Phase.OpeningClamp)
+        {
+            _clampReopened = true;
+            _phase = Phase.ReadyToDischarge;
+        }
     }
 
     public MarkRequest? TryRequestMark()
@@ -143,7 +189,8 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     }
 
     public string? TryStartDischarge() =>
-        _phase == Phase.ReadyToDischarge && _penClear ? RequestBelt("discharge", Phase.Discharging) : null;
+        _phase == Phase.ReadyToDischarge && _penClear && (!_useClamp || _clampReopened)
+            ? RequestBelt("discharge", Phase.Discharging) : null;
 
     public bool ReportDischarge(string arrivalId, bool binConfirmed = false, bool beltEmpty = false)
     {
