@@ -40,6 +40,8 @@ public sealed partial class MesService
     private readonly List<(string Topic, object Body)> _after = [];   // 커밋이 끝난 뒤 보낼 응답·명령
 
     private bool _r1Offline;
+    /// <summary>line/link의 온라인 R1 행이 준 최신 연결 ID. 새 HOLD_DISC에 담는다(H-009, R1 #119). 오프라인·미수신이면 null</summary>
+    private string? _r1ConnectionId;
 
     public bool MqttConnected { get; set; }
     public long Received { get; set; }
@@ -170,6 +172,9 @@ public sealed partial class MesService
             _lotNoReply = _lotStatus = null;
             _cycleLot = null;
             Normalize(p);
+            // R1 작업자 [원판 뺌]은 line/event로 온다 (#119). DISC_REMOVED만 받아 기존 처리로 넘기고 응답은 보내지 않음
+            var quiet = topic == Topics.LineEventAny && p["name"] == null && p["type"] != null;
+            if (quiet && !OperatorRemovalFromLineEvent(p)) return 0;
             if (topic is Topics.LineReq or Topics.LineMesCmd) { LastSeen["line"] = Now; OnRequest(ReqOf(p), now); return 0; }
             if (topic == Topics.LineMesLotActivate) { LastSeen["line"] = Now; ActivateLot(ReqOf(p), now, legacy: false); return 0; }
             var eventId = EventIdOf(p);
@@ -179,6 +184,12 @@ public sealed partial class MesService
                 _curP = p;
                 Process(topic, parts, p, now);
             }
+            catch (Exception ex) when (eventId != null && quiet)
+            {   // R1이 이 토픽의 응답을 기다리지 않음 → 로그만
+                _after.RemoveRange(mark, _after.Count - mark);
+                Console.Error.WriteLine($"[MES] line/event {eventId} 저장 실패: {ex.GetBaseException().Message}");
+                return 0;
+            }
             catch (Exception ex) when (eventId != null)
             {
                 _after.RemoveRange(mark, _after.Count - mark);   // 저장 실패 → 같은 ID로 실패와 사유를 알림 (R1은 보관했다가 다시 보냄)
@@ -187,7 +198,7 @@ public sealed partial class MesService
                 return 0;
             }
             finally { _curP = null; _cycleLot = null; }
-            if (eventId != null)
+            if (eventId != null && !quiet)
             {
                 if (_rec == Rec.Conflict) Reply("EVENT_CONFLICT", ("eventId", eventId), ("reason", "같은 이벤트 ID에 다른 내용 — 처음 저장한 내용을 유지"));
                 else
@@ -258,6 +269,22 @@ public sealed partial class MesService
         }
     }
 
+    /// <summary>R1 line/event {"type":"DISC_REMOVED","cycleId":...} → 기존 DISC_REMOVED 형식으로 바꿈.
+    /// 이벤트 ID는 R1이 line/mes/event로 보내는 것과 같은 "&lt;cycleId&gt;-DISC_REMOVED" → 두 경로로 와도 한 번만 처리.
+    /// 다른 type이거나 cycleId가 없으면 false(무시)</summary>
+    private static bool OperatorRemovalFromLineEvent(JsonObject p)
+    {
+        if (!string.Equals(p.Str("type"), "DISC_REMOVED", StringComparison.OrdinalIgnoreCase)) return false;
+        if (p.Str("cycleId") is not { Length: > 0 } cyc)
+        {
+            Console.Error.WriteLine($"[MES] line/event DISC_REMOVED 무시: cycleId 없음 (disc={p.Int("disc")?.ToString() ?? "-"})");
+            return false;
+        }
+        p["name"] = "DISC_REMOVED";
+        p["eventId"] = $"{cyc}-DISC_REMOVED";
+        return true;
+    }
+
     private static string EquipOf(JsonObject p) => (p.Str("equip") ?? p.Str("source") ?? "line").ToLowerInvariant();
     private static string? EventIdOf(JsonObject p) => p.Str("eventId") ?? p.Str("event_id");
     private static string? RunOf(JsonObject p) => p.Str("runId") ?? p.Str("run_id");
@@ -302,6 +329,12 @@ public sealed partial class MesService
         {
             key = "e:" + Sha1(eid);
             var prev = t.Q<string?>("SELECT payload FROM events WHERE msg_key=@key", new { key });
+            if (prev.Count > 0 && (topic == Topics.LineEventAny
+                || t.Scalar<string?>("SELECT topic FROM events WHERE msg_key=@key", new { key }) == Topics.LineEventAny))
+            {   // 작업자 [원판 뺌]이 line/event와 line/mes/event 두 경로로 옴 → 본문이 달라도 같은 제거 한 건 (#119)
+                _rec = Rec.Duplicate;
+                return false;
+            }
             if (prev.Count > 0)
             {
                 var same = Json.Node(prev[0]) is JsonObject old && Canonical(Strip(old)) == Canonical(Strip(p));
@@ -1222,6 +1255,8 @@ public sealed partial class MesService
         await Locked(() =>
         {
             _r1Offline = !connected;
+            // R1이 재연결하면 새 ID로 바뀐다. 끊기거나 ID를 주지 않는 R1(이전 실행본)이면 비운다.
+            _r1ConnectionId = connected && r1.Str("r1ConnectionId") is { Length: > 0 } connectionId ? connectionId : null;
             if (connected) return 0;   // 복귀 뒤 새 line/state에서 구간을 시작
             using var t = Db.BeginWrite();
             LineCommLost(t, Now);
