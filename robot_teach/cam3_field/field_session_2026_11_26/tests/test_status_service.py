@@ -221,8 +221,11 @@ def test_r1_window_keeps_state_service_alive_after_frame_or_vision_fault(station
         state=session.broker.provider();polls.append(state)
         assert not state['healthy'] and state['reason'] and session.faulted
         assert session.broker.connected
+        if len(polls)==1:
+            session.broker.commands.put((1,{'cmd':'PICK_NG','cmdId':'during-camera-fault','arrivalId':'old'}))
         return ord('q') if len(polls)==3 else 0
     monkeypatch.setattr(cv2,'waitKey',key)
     app.camera_window(args)
     assert len(polls)==3
+    assert any(b.get('cmdId')=='during-camera-fault' and b.get('status')=='ERR' for _,b in session.broker.messages)
     assert not any(c['action'] in ('pick','ng_pick') for c in session.link.sent)

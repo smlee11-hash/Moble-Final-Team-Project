@@ -700,6 +700,13 @@ def camera_window(args):
                     try:line.fail(reason)
                     except Exception as stop_error:
                         if diagnostics:diagnostics.record('STOP_ERROR',detail=str(stop_error))
+                    # Drain/reject control requests even while no usable frame
+                    # exists. The latched fault prevents any pickup command.
+                    try:
+                        fault_now=time.monotonic()
+                        line.tick(None,fault_now,captured=fault_now)
+                    except Exception as service_error:
+                        if diagnostics:diagnostics.record('FAULT_SERVICE_ERROR',detail=str(service_error))
                     frame=last_good_frame
                 now=time.monotonic()
                 if line.job and line.job.slot:selected=line.job.slot[0]
