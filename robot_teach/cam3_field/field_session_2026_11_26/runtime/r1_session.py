@@ -260,8 +260,10 @@ class R1Session:
         source=self.records['A'].scene
         alignment=getattr(source,'wafer_alignment',None)
         angle=alignment.get('notchAngleDeg') if alignment else None
-        return (now-self.last_capture<=1 and source.pick_center is not None and self.station.matches(body.get('arrivalId'))
-                and type(angle) in (int,float) and math.isfinite(angle))
+        return (0<=now-self.last_capture<=1 and source.pick_center is not None
+                and self.station.matches(body.get('arrivalId'))
+                and (body.get('cmd')=='PICK_NG'
+                     or (type(angle) in (int,float) and math.isfinite(angle))))
 
     def defer_pick(self, body, now, pallet_request):
         if pallet_request and self.recovery_store is not None:
@@ -274,7 +276,8 @@ class R1Session:
             self.set_recovery(None)
         self.pending_pick=PendingPick(dict(body),now+PICK_RECHECK_SECONDS,self.last_capture)
         self.reply(body['cmdId'],'ACK')
-        self.message='Rechecking fresh numbered wafer and notch (max 1.0s); robot has not moved.'
+        requirement='number and notch' if body['cmd']=='PICK_OK' else 'number and center'
+        self.message=f'Rechecking fresh wafer {requirement} (max 1.0s); robot has not moved.'
         self.trace('PICK_RECHECK_STARTED',cmdId=body['cmdId'],seconds=PICK_RECHECK_SECONDS)
 
     def reject_pending(self, reason):
@@ -504,9 +507,9 @@ class R1Session:
         angle=alignment.get('notchAngleDeg') if alignment else None
         self.station.observe(now, scene.pick_center if clear else None,
                              number, (clear and scene.pick_cleared) or early_empty,
-                             angle=angle,require_alignment=True)
+                             angle=angle,require_number=True)
         if clear and scene.pick_center is not None and self.station.arrival is None:
-            self.message='R1: waiting for a stable wafer number and notch before reporting arrival.'
+            self.message='R1: waiting for a stable wafer number and center before reporting arrival.'
         report = tuple((name, clear and record.scene.pallet_visible,
                         tuple(record.scene.slot_states) if clear and record.scene.pallet_visible else (core.UNKNOWN,)*4)
                        for name, record in self.records.items())

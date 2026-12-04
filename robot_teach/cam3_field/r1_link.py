@@ -136,11 +136,9 @@ class Station:
         self.arrival = None
         self.arrival_center = None
         self.last_empty = -math.inf
-        self.required_alignment = False
         self.last_angle = None
 
-    def observe(self, now, center, number, empty, angle=None, require_alignment=False):
-        self.required_alignment = require_alignment
+    def observe(self, now, center, number, empty, angle=None, require_number=False):
         self.last_angle = angle if type(angle) in (int,float) and math.isfinite(angle) else None
         if center is None:
             self.samples.clear()
@@ -163,7 +161,7 @@ class Station:
         span = now - self.samples[0][0]
         if span < ARRIVAL_SECONDS:
             return
-        if require_alignment and (number is None or self.last_angle is None):return
+        if require_number and number is None:return
         known = {number for _, _, number in self.samples if number is not None}
         unique = next(iter(known)) if len(known) == 1 else None
         if unique is not None and sum(sample[2] == unique for sample in self.samples) >= 2:
@@ -171,16 +169,15 @@ class Station:
         elif span < 1.0:
             return
         else:
-            if require_alignment:return
+            if require_number:return
             number = None
-        if require_alignment and self.samples[-1][2] != number:return
-        self.arrival = {"arrivalId": uuid4().hex, "discNo": number, "angleDeg": self.last_angle if require_alignment else None}
+        if require_number and self.samples[-1][2] != number:return
+        self.arrival = {"arrivalId": uuid4().hex, "discNo": number, "angleDeg": self.last_angle if require_number else None}
         self.arrival_center = center
         self.publish(EVENT, {"type": "STATION_ARRIVED", **self.arrival})
 
     def matches(self, arrival_id):
-        if (self.arrival is None or not self.samples
-                or (self.required_alignment and self.last_angle is None)):
+        if self.arrival is None or not self.samples:
             return False
         return (self.arrival["arrivalId"] == arrival_id
                 and self.arrival["discNo"] is not None
