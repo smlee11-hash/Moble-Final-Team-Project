@@ -6,11 +6,12 @@ import time
 import cv2
 import numpy as np
 
+from contact_check import FiducialTracker, check_at_contact, contact_frame
 from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
-from r5.geometry import DIES, targets_for, transform
+from r5.geometry import DIES, pose_from_fids, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, PEN_Z_FEED_MM_MIN, MotionError
-from r5.vision import Detection, detect_near_calibration, pose_drift_mm, verify_circles
+from r5.vision import Detection, detect_near_calibration, verify_circles
 from r5.workflow import stable_capture, stable_inspection
 
 
@@ -134,6 +135,12 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
     detector = partial(detect_near_calibration, calibration=calibration)
+
+    def before_contact():
+        contact_frame(camera)
+        if interlock:
+            interlock()
+
     with ready_session(plotter, origin) as (start, (_, wco)):
         bounds = plotter.servo_z_range()
         initial_z = work_xyz(start)
@@ -172,24 +179,22 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     )
                     if check_target:
                         check_target(target, approach.pose)
+                    tracker = FiducialTracker(approach_frame, approach)
                 if index == 0 and record_frame:
                     record_frame('planned', approach_frame, targets)
                 report(f"{target['die']} 위치로 이동")
                 rim = target['circle_work_mm']
                 above_point(plotter, rim[0], up, feed, wco)
                 if verify_before_approach:
-                    landing = detector(fresh_frame(camera, plotter, newer_than=time.monotonic()))
-                    if landing is not None:
-                        if pose_drift_mm(detection.pose, landing.pose) > .35:
-                            raise MotionError('원판이 이동했습니다. 새 위치를 측정한 뒤 다시 시작하세요.')
-                        if check_target:
-                            check_target(target, landing.pose)
+                    points = check_at_contact(camera, plotter, tracker, interlock)
+                    if check_target and np.isfinite(points).all():
+                        check_target(target, pose_from_fids(points))
                 elif interlock:
                     stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
                                    newer_than=time.monotonic(), detector=detector)
                 else:
                     fresh_frame(camera, plotter)
-                move_z(plotter, down, wco, before_send=interlock, expected_position=(rim[0], up))
+                move_z(plotter, down, wco, before_send=before_contact, expected_position=(rim[0], up))
                 for xy in rim[1:]:
                     if interlock:
                         interlock()

@@ -22,6 +22,7 @@ from test_station import Emulator
 MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import CIRCLE_DIAMETER_MM, WaferMap, mark_defects, mark_wafer_map, move_z
+    from contact_check import FiducialTracker, check_at_contact
     from engine import BenchPlotter
     from r1_link import EVENT, REPLY, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
@@ -365,7 +366,7 @@ class R1CircleVerificationTests(unittest.TestCase):
 class WaferMapContactTests(unittest.TestCase):
     def setUp(self):
         self.frame, self.pose = synthetic_frame(angle=0)
-        self.detection = SimpleNamespace(pose=self.pose)
+        self.detection = SimpleNamespace(pose=self.pose, fiducials=transform(self.pose, FIDS))
         self.camera = Mock(error='')
         self.camera.binding.return_value = {'camera': 'simulation'}
         self.camera.snapshot.side_effect = lambda *_: (self.frame, time.monotonic())
@@ -396,6 +397,13 @@ class WaferMapContactTests(unittest.TestCase):
     def assert_no_contact(self):
         self.assertTrue(any(command.startswith('$J=') for command in self.plotter.commands))
         self.assertFalse(any(command.startswith('G53 G1 Z') for command in self.plotter.commands))
+        self.assertFalse(any(command.startswith('G53 G1 X') for command in self.plotter.commands))
+
+    def obscure_marks(self, indices, color=(35, 150, 40)):
+        frame = self.frame.copy()
+        for x, y in self.detection.fiducials[list(indices)].round().astype(int):
+            frame[y-21:y+22, x-22:x+23] = color
+        return frame
 
     def test_standalone_uses_work_zone_to_start_with_a_bright_background(self):
         empty, frame = bright_background_frames()
@@ -445,9 +453,7 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
         link = self.r1_link()
         points = {die: list(DIES[die]) for die in ('D2', 'D3')}
-        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
-        covered = self.frame.copy()
-        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        covered = self.obscure_marks([0])
         self.assertIsNone(detect(covered))
         verified_frame, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
         marked = []
@@ -474,12 +480,12 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
         link = self.r1_link()
 
-        def detect_then_fail(frame, calibration):
-            if self.plotter.xy != self.setup.park:
-                self.camera.error = 'Camera capture failed'
-            return detect_near_calibration(frame, calibration)
+        def contact_then_fail(*args):
+            found = check_at_contact(*args)
+            self.camera.error = 'Camera capture failed'
+            return found
 
-        with patch('aligned_mark.detect_near_calibration', side_effect=detect_then_fail):
+        with patch('aligned_mark.check_at_contact', side_effect=contact_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
         self.assert_no_contact()
@@ -487,16 +493,82 @@ class WaferMapContactTests(unittest.TestCase):
     def test_r1_blocks_contact_when_visible_wafer_has_shifted_after_xy(self):
         link = self.r1_link()
         moved_frame, _ = synthetic_frame(angle=0, shift=(12, 0))
+        frames = []
+
         self.camera.snapshot.side_effect = lambda *_: (
-            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
+            self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic(),
+        )
+        original = FiducialTracker.locate
+
+        def tracked(tracker, frame):
+            frames.append(frame)
+            return original(tracker, frame)
+        with patch.object(FiducialTracker, 'locate', tracked):
+            with self.assertRaisesRegex(MotionError, '0.35 mm 초과 이동이 3프레임'):
+                link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        self.assertEqual(len(frames), 3)
+        self.assert_no_contact()
+
+    def test_r1_ignores_false_triple_when_remaining_original_marks_are_still(self):
+        link = self.r1_link()
+        covered = self.obscure_marks([0])
+        for index, center in enumerate(self.detection.fiducials.round().astype(int) + [51, 0]):
+            cv2.circle(covered, tuple(center), 11, (15, 20, 18), -1, cv2.LINE_AA)
+            if index == 0:
+                cv2.circle(covered, tuple(center), 6, (255, 255, 252), -1, cv2.LINE_AA)
+        found = detect_near_calibration(covered, self.setup.calibration)
+        self.assertIsNotNone(found)
+        self.assertGreater(np.linalg.norm(found.pose[:2, 2] - self.pose[:2, 2]), 10.)
+        after, _ = synthetic_frame(angle=0, circles=self.rings([DIES['D1']]))
+        self.camera.snapshot.side_effect = lambda *_: (
+            covered if self.plotter.xy != self.setup.park else after if self.camera.add_circle.called else self.frame,
+            time.monotonic(),
         )
 
-        with self.assertRaisesRegex(MotionError, '원판이 이동했습니다'):
-            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+        result = link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])})
+
+        self.assertEqual(result.state, 'VERIFIED')
+        self.camera.add_circle.assert_called_once()
+
+    def test_all_three_marks_can_be_confirmed_under_green_holder(self):
+        tracker = FiducialTracker(self.frame, self.detection)
+        covered = self.obscure_marks(range(3))
+        self.camera.snapshot.side_effect = lambda *_: (covered, time.monotonic())
+        found = check_at_contact(self.camera, self.plotter, tracker, None)
+        self.assertTrue(np.isnan(found).all())
+        self.assertGreaterEqual(self.camera.snapshot.call_count, 3)
+        self.assertIsNone(tracker.locate(np.full_like(self.frame, (35, 150, 40))))
+
+    def test_same_capture_timestamp_is_counted_once(self):
+        tracker = FiducialTracker(self.frame, self.detection)
+        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
+        samples = [(moved, 10. + offset) for offset in (.1, .1, .2, .2, .3)]
+        with patch('contact_check.time.monotonic', return_value=10.), \
+                patch('contact_check.contact_frame', side_effect=samples) as capture:
+            with self.assertRaisesRegex(MotionError, '3프레임 연속'):
+                check_at_contact(self.camera, self.plotter, tracker, None)
+        self.assertEqual(capture.call_count, 5)
+
+    def test_missing_mark_without_green_evidence_blocks_pen_and_circle(self):
+        missing = self.obscure_marks([0], color=(255, 255, 252))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else missing, time.monotonic(),
+        )
+        with patch('contact_check.CONTACT_TIMEOUT_S', .2):
+            with self.assertRaisesRegex(MotionError, '가림 또는 기준점'):
+                mark_wafer_map(self.setup, self.plan, lambda _: None)
+        self.assert_no_contact()
+
+    def test_stale_landing_image_blocks_pen_and_circle(self):
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame, time.monotonic() if self.plotter.xy == self.setup.park else time.monotonic() - 1.,
+        )
+        with self.assertRaisesRegex(MotionError, '최신 CAM2 영상'):
+            mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
 
     def test_wafer_shift_after_xy_blocks_contact_when_fiducials_are_visible(self):
-        moved_frame, _ = synthetic_frame(angle=0, shift=(5, 0))
+        moved_frame, _ = synthetic_frame(angle=0, shift=(4, 0))
         self.camera.snapshot.side_effect = lambda *_: (
             self.frame if self.plotter.xy == self.setup.park else moved_frame, time.monotonic()
         )
@@ -505,12 +577,12 @@ class WaferMapContactTests(unittest.TestCase):
         self.assert_no_contact()
 
     def test_camera_fault_after_landing_frame_blocks_contact(self):
-        def detect_then_fail(frame, calibration):
-            if self.plotter.xy != self.setup.park:
-                self.camera.error = 'Camera capture failed'
-            return detect_near_calibration(frame, calibration)
+        def contact_then_fail(*args):
+            found = check_at_contact(*args)
+            self.camera.error = 'Camera capture failed'
+            return found
 
-        with patch('aligned_mark.detect_near_calibration', side_effect=detect_then_fail):
+        with patch('aligned_mark.check_at_contact', side_effect=contact_then_fail):
             with self.assertRaisesRegex(MotionError, 'CAM2 오류'):
                 mark_wafer_map(self.setup, self.plan, lambda _: None)
         self.assert_no_contact()
@@ -524,9 +596,7 @@ class WaferMapContactTests(unittest.TestCase):
         for target in self.plan.targets:
             target['work_mm'] = points[target['die']]
 
-        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
-        covered = self.frame.copy()
-        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        covered = self.obscure_marks([0])
         self.assertIsNone(detect(covered))
         frames = [synthetic_frame(angle=0, circles=self.rings(list(points.values())[:count]))[0] for count in range(3)]
         marked = []
@@ -554,9 +624,7 @@ class WaferMapContactTests(unittest.TestCase):
     def test_standalone_marks_second_target_directly_and_parks_after_the_last(self):
         points = {die: list(DIES[die]) for die in ('D2', 'D3')}
         inspection = Inspection('NG', [{'id': die, 'state': 'OPEN'} for die in points], points)
-        x, y = transform(self.pose, [FIDS[0]])[0].round().astype(int)
-        covered = self.frame.copy()
-        covered[y-15:y+16, x-15:x+16] = (255, 255, 252)
+        covered = self.obscure_marks([0])
         self.assertIsNone(detect(covered))
         marked_frame, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
         marked = []

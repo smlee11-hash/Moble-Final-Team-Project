@@ -13,7 +13,7 @@ from paho.mqtt import client as mqtt
 
 from align_test import AlignmentWindow, POINTS
 from r1_link import COMMAND, EVENT, REPLY
-from r5.geometry import transform
+from r5.geometry import FIDS, transform
 
 
 def run(app, folder, broker):
@@ -130,10 +130,21 @@ def run(app, folder, broker):
         assert set(window.r1.photo_root.glob('virtual/*/*/planned.png')) == previous_photos
 
         add_circle = window.camera.add_circle
+        snapshot = window.camera.snapshot
+        x, y = transform(window.reference.pose, FIDS[:1])[0].round().astype(int)
+
+        def holder_snapshot(*args):
+            frame, stamp = snapshot(*args)
+            if frame is not None and tuple(window.plotter.xy) != tuple(window.park):
+                frame = frame.copy()
+                frame[y-22:y+23, x-22:x+23] = (35, 150, 40)
+            return frame, stamp
+
         # The shown path stays centred. The deposited ring overlaps the
         # tolerance area even though its centre lies beyond the boundary.
         with patch.object(window.camera, 'add_circle',
-                          side_effect=lambda path: add_circle(np.asarray(path) + [2.7, 0.])):
+                          side_effect=lambda path: add_circle(np.asarray(path) + [2.7, 0.])), \
+                patch.object(window.camera, 'snapshot', side_effect=holder_snapshot):
             command_id = send('MARK', 'mark', **command)
             expect(command_id, status='ACK')
             expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False,
