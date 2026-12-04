@@ -366,12 +366,16 @@ internal sealed partial class IntegratedLine
                 var observations = new Dictionary<string, MarkObservation>();
                 foreach (var item in results.EnumerateArray())
                 {
-                    if (item.ValueKind == JsonValueKind.Object && item.Str("die") is { } die)
-                        observations[die] = item.Str("result") switch
-                        {
-                            "OK" => MarkObservation.Ok, "MISSING" => MarkObservation.Missing,
-                            "OUTSIDE" => MarkObservation.Outside, _ => MarkObservation.Unknown,
-                        };
+                    if (item.ValueKind != JsonValueKind.Object || item.Str("die") is not { } die)
+                        continue;
+                    MarkObservation? observation = item.Str("result") switch
+                    {
+                        "OK" => MarkObservation.Ok, "MISSING" => MarkObservation.Missing,
+                        "OUTSIDE" => MarkObservation.Outside, "UNKNOWN" => MarkObservation.Unknown,
+                        _ => null,
+                    };
+                    if (observation is { } result)
+                        observations[die] = result;
                 }
                 reject.ReportMarkVerification(id, observations);
                 break;
@@ -450,10 +454,10 @@ internal sealed partial class IntegratedLine
             Send("line/r5/cmd", new { mark.CmdId, cmd = "MARK", mark.ArrivalId, mark.DiscNo, mark.MarkFrame,
                 targets = mark.Targets.Select(t => new { t.Die, markMm = new { t.X, t.Y } }).ToArray() });
         }
-        if (reject.Outcome is MarkOutcome.Ok or MarkOutcome.Failed && _markRecorded != wafer.CycleId)
+        if (reject.Outcome is MarkOutcome.Ok or MarkOutcome.Failed or MarkOutcome.Unverified && _markRecorded != wafer.CycleId)
         {
             _markRecorded = wafer.CycleId;
-            EmitEvent("MARK_DONE", wafer.Inspection?.DiscNo, reject.Outcome == MarkOutcome.Ok ? "마킹 성공" : "마킹 실패");
+            EmitEvent("MARK_DONE", wafer.Inspection?.DiscNo, reject.OutcomeDetail);
             foreach (var (die, observation) in reject.VerifiedDies)
                 RecordMes("MARK_RESULT", wafer, new { markRequestId = observation.CmdId, die,
                     result = observation.Result.ToString().ToUpperInvariant(), source = "CAM2" }, die);

@@ -112,10 +112,10 @@ internal static class RejectWaferDemo
         Require(reject.TryStartDischarge() is null && reject.TryRequestMark() is null, "PEN_CLEAR 전에 배출하거나 다시 마킹하면 안 됩니다.");
         if (result == MarkObservation.Ok)
         {
-            reject.ReportMarkVerification(mark.CmdId, new Dictionary<string, MarkObservation> { ["D2"] = MarkObservation.Unknown });
+            reject.ReportMarkVerification(mark.CmdId, new Dictionary<string, MarkObservation>());
             reject.ReportMarkProgress(mark.CmdId, penClear: true);
             Require(reject.TryStartDischarge() is null && reject.TryRequestMark() is null,
-                "점 위치를 확인하지 못하면 배출과 재마킹을 보류해야 합니다.");
+                "다이 결과가 빠지면 배출과 재마킹을 보류해야 합니다.");
             reject.ReportMarkVerification(mark.CmdId, new Dictionary<string, MarkObservation> { ["D2"] = result });
             return;
         }
