@@ -1,6 +1,7 @@
 """Receive R1 commands without tying up the GUI or the MQTT network loop."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 import hashlib
 import json
@@ -11,13 +12,16 @@ import threading
 import time
 import uuid
 
-from aligned_mark import mark_detected
+import cv2
+import numpy as np
+
+from aligned_mark import draw_planned_rings, mark_detected, work_ring_pixels
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
 from r5.preview import PreviewDetector
 from r5.vision import detect, detect_near_calibration, pose_drift_mm
-from r5.workflow import stable_capture
+from r5.workflow import stable_capture, write_image
 
 
 COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
@@ -85,6 +89,10 @@ class Arrival:
 class R1Link:
     def __init__(self, folder, log, show_state, position, progress):
         self.folder = folder
+        self.photo_root = folder / 'r1-evidence' if folder is not None else None
+        self.planned_rings = ()
+        self.photo_messages = queue.SimpleQueue()
+        self.photo_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R1-photos')
         self.log, self.show_state, self.position, self.progress = log, show_state, position, progress
         self.client = self.db = self.setup = self.detector = None
         self.online = False
@@ -182,6 +190,7 @@ class R1Link:
 
     def disarm(self, message, *, stop=True):
         self.permit.clear()
+        self.planned_rings = ()
         if stop and self.setup and self.task and self.task[0] == 'mark':
             plotter = self.setup.plotter
             if not plotter.cancel.is_set():
@@ -208,6 +217,7 @@ class R1Link:
     def close(self):
         self.disconnect()
         self.worker.shutdown(wait=False)
+        self.photo_worker.shutdown(wait=False)
 
     def guard(self):
         if not self.permit.is_set() or not self.connected.is_set():
@@ -264,6 +274,8 @@ class R1Link:
             self.disarm('R1 명령 수신이 중단됐습니다. 상태를 확인하세요.')
         if self.task and self.task[2].done():
             self.finish()
+        if not self.photo_messages.empty():
+            self.log(self.photo_messages.get_nowait())
         if not self.setup:
             return
         if not self.healthy():
@@ -474,7 +486,7 @@ class R1Link:
         arrival.disc = body.get('discNo')
         targets = ', '.join(f'{die} ({x:.3f}, {y:.3f})' for die, (x, y) in points.items())
         self.log(f'수신 · MARK · 원판 {arrival.disc} · {targets} mm · {cmd_id}')
-        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points)
+        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points, body)
 
     def replay(self, cmd_id, signature, row):
         if signature != row[0]:
@@ -489,7 +501,7 @@ class R1Link:
             self.error({'cmdId': cmd_id}, '이전 실행 결과를 확인할 수 없습니다. 원판과 펜을 확인하세요.')
         self.log(f'중복 MARK · 이전 응답 사용 · {cmd_id}')
 
-    def run_mark(self, setup, stop_pose, points):
+    def run_mark(self, setup, stop_pose, points, body=None):
         self.guard()
         self.read_position(setup)
         detector = partial(detect_near_calibration, calibration=setup.calibration)
@@ -504,13 +516,56 @@ class R1Link:
             if not setup.calibration.usable(setup.camera.binding(), setup.origin[1]):
                 raise MotionError('카메라 보정 상태가 바뀌어 R1 마킹을 중단했습니다.')
 
-        return mark_detected(setup.camera, setup.plotter, setup.calibration, setup.park, setup.up, setup.down,
-                             setup.origin, setup.feed, self.progress, frame, detection, points,
-                             interlock=guard_marking, verify_before_approach=True)
+        pictures = {}
+
+        def record_frame(name, image, targets=()):
+            rings = ()
+            if targets:
+                try:
+                    rings = work_ring_pixels(setup.calibration, targets)
+                except (ValueError, np.linalg.LinAlgError) as error:
+                    self.photo_messages.put(f"예정 원 표시 실패 · {body['cmdId']} · {error}")
+                    return
+                self.planned_rings = rings
+            pictures[name] = (image, rings)
+
+        try:
+            return mark_detected(
+                setup.camera, setup.plotter, setup.calibration, setup.park, setup.up, setup.down,
+                setup.origin, setup.feed, self.progress, frame, detection, points,
+                interlock=guard_marking, verify_before_approach=True,
+                record_frame=record_frame if body is not None else None,
+            )
+        finally:
+            if pictures and self.photo_root is not None:
+                self.photo_worker.submit(self.save_mark_photos, body, pictures, setup.plotter.simulated)
+
+    def save_mark_photos(self, body, pictures, simulated):
+        now = datetime.now()
+        disc = body.get('discNo')
+        disc_label = str(disc) if type(disc) is int else 'unknown'
+        mode = 'virtual' if simulated else 'field'
+        path = self.photo_root / mode / now.strftime('%Y-%m-%d') / (
+            now.strftime('%H%M%S') + f'_disc-{disc_label}_{uuid.uuid4().hex[:8]}'
+        )
+        try:
+            path.mkdir(parents=True)
+            for name, (frame, rings) in pictures.items():
+                if rings:
+                    frame = frame.copy()
+                    draw_planned_rings(frame, rings)
+                write_image(path / f'{name}.png', frame)
+        except (OSError, RuntimeError, cv2.error) as error:
+            self.photo_messages.put(f"마킹 사진 저장 실패 · {body['cmdId']} · {error}")
+            return
+        detail = '예정 원·복귀 사진' if pictures.keys() == {'planned', 'after'} else ' · '.join(pictures)
+        self.photo_messages.put(f"마킹 사진 저장 · {body['cmdId']} · {detail} · {path}")
 
     def finish(self):
         action, body, future = self.task
         self.task = None
+        if action == 'mark':
+            self.planned_rings = ()
         try:
             result = future.result()
         except Exception as error:

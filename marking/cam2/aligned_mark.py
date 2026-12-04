@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from functools import partial
 import math
 import time
+import cv2
 import numpy as np
 
 from engine import check_status, fresh_frame, ready_session, work_xyz
@@ -104,9 +105,30 @@ def circle_targets(calibration, detection, targets):
         target['circle_sticker_mm'] = sticker_ring.tolist()
 
 
+def work_ring_pixels(calibration, targets):
+    work_to_pixel = np.linalg.inv(calibration.matrix)
+    rings = []
+    for target in targets:
+        [center] = transform(work_to_pixel, [target['work_mm']])
+        rim = transform(work_to_pixel, target['circle_work_mm'])
+        rings.append((target['die'], tuple(center), tuple(map(tuple, rim))))
+    return tuple(rings)
+
+
+def draw_planned_rings(frame, rings, origin=(0, 0), scale=1.):
+    color = (50, 245, 90)  # BGR
+    for die, center, rim in rings:
+        polygon = np.rint((np.asarray(rim) - origin) * scale).astype(np.int32)
+        x, y = np.rint((np.asarray(center) - origin) * scale).astype(int)
+        cv2.polylines(frame, [polygon], True, color, 2, cv2.LINE_AA)
+        cv2.drawMarker(frame, (x, y), color, cv2.MARKER_CROSS, 7, 1, cv2.LINE_AA)
+        cv2.putText(frame, f'{die} PLAN', (x+10, y-6),
+                    cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1, cv2.LINE_AA)
+
+
 def mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed,
                report=lambda _: None, *, calibration, interlock=None, check_target=None,
-               verify_before_approach=False, return_between_targets=False):
+               verify_before_approach=False, return_between_targets=False, record_frame=None):
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
@@ -140,12 +162,17 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     interlock()
                 if index and return_between_targets:
                     above_point(plotter, park, up, feed, wco)
+                approach_frame = before
                 if verify_before_approach and (index == 0 or return_between_targets):
                     # Confirm the fiducials at park, where the holder leaves them visible.
-                    _, _, approach = stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
-                                                    newer_than=time.monotonic(), detector=detector)
+                    approach_frame, _, approach = stable_capture(
+                        camera, reference=detection.pose, stop=plotter.cancel,
+                        newer_than=time.monotonic(), detector=detector,
+                    )
                     if check_target:
                         check_target(target, approach.pose)
+                if index == 0 and record_frame:
+                    record_frame('planned', approach_frame, targets)
                 report(f"{target['die']} 위치로 이동")
                 rim = target['circle_work_mm']
                 above_point(plotter, rim[0], up, feed, wco)
@@ -188,6 +215,8 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                                                     detector=detector)
             if camera.error or not calibration.usable(camera.binding(), wco):
                 raise MotionError('카메라 또는 보정이 바뀌어 원형 마킹을 확인할 수 없습니다.')
+            if record_frame:
+                record_frame('after', after)
             checks = verify_circles(before, detection.pose, after, verified_pose.pose, targets)
         except (MotionError, ValueError) as error:
             return MarkResult(result, 'VERIFY_FAILED', dies, str(error))
@@ -235,13 +264,13 @@ def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, rep
 
 
 def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
-                  before, detection, points, *, interlock=None, verify_before_approach=False):
+                  before, detection, points, *, interlock=None, verify_before_approach=False, record_frame=None):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     targets = work_targets(calibration, detection, points)
     return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
                       calibration=calibration, interlock=interlock,
-                      verify_before_approach=verify_before_approach)
+                      verify_before_approach=verify_before_approach, record_frame=record_frame)
 
 
 def work_targets(calibration, detection, points):

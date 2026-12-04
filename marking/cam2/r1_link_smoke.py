@@ -7,10 +7,13 @@ import time
 import uuid
 from unittest.mock import patch
 
+import cv2
+import numpy as np
 from paho.mqtt import client as mqtt
 
 from align_test import AlignmentWindow, POINTS
 from r1_link import COMMAND, EVENT, REPLY
+from r5.geometry import transform
 
 
 def run(app, folder, broker):
@@ -23,6 +26,7 @@ def run(app, folder, broker):
                                stdout=subprocess.PIPE, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     window = AlignmentWindow(folder / 'camera_settings.json')
     window.show()
+    previous_photos = set(window.r1.photo_root.glob('virtual/*/*/planned.png'))
     incoming = queue.Queue()
     peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='r1-smoke-' + uuid.uuid4().hex[:12])
     peer.on_connect = lambda client, *_: client.subscribe([(REPLY, 1), (EVENT, 1)])
@@ -123,6 +127,7 @@ def run(app, folder, broker):
         expect(send('CHECK_DISC_STOP', 'stop', arrivalId=arrival), stopped=True)
         wrong_die = [{'die': 'D1', 'markMm': {'x': 5.25, 'y': 5.25}}]
         expect(send('MARK', 'bad-coordinates', **{**command, 'targets': wrong_die}), status='ERR')
+        assert set(window.r1.photo_root.glob('virtual/*/*/planned.png')) == previous_photos
 
         command_id = send('MARK', 'mark', **command)
         expect(command_id, status='ACK')
@@ -142,6 +147,20 @@ def run(app, folder, broker):
         xy = [(float(words[2][1:]), float(words[3][1:])) for words in map(str.split, segments)]
         assert all(abs(max(axis) - min(axis) - 1.5) < .002 for axis in zip(*xy)), xy
         assert window.plotter.z == 0 and tuple(window.plotter.xy) == tuple(window.park)
+        assert not window.r1.planned_rings
+        wait(lambda: f'마킹 사진 저장 · {command_id}' in window.r1_log.toPlainText(), 'Mark photos saved')
+        [planned_path] = set(window.r1.photo_root.glob('virtual/*/*/planned.png')) - previous_photos
+        assert '_disc-6_' in planned_path.parent.name
+        after_path = planned_path.with_name('after.png')
+        planned, after = [cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+                          for path in (planned_path, after_path)]
+        assert planned.shape == after.shape
+        work_to_pixel = np.linalg.inv(window.r1.setup.calibration.matrix)
+        for x, y in transform(work_to_pixel, xy).round().astype(int):
+            blue, green, red = planned[y, x].astype(int)
+            assert green > max(blue, red) + 30, (x, y, planned[y, x])
+        changed = (after[:, :, 2].astype(int) - after[:, :, 1].astype(int)) > 70
+        assert changed.any()
 
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
         send('MARK', 'mark', **command)
@@ -149,6 +168,7 @@ def run(app, folder, broker):
                          for item in received) > counts, 'Stored result replayed')
         expect(send('MARK', 'new-id', **command), status='ERR')
         assert window.plotter.commands == motion
+        assert set(window.r1.photo_root.glob('virtual/*/*/planned.png')) - previous_photos == {planned_path}
 
         window.virtual_wafer.click()
         wait(lambda: window.r1.arrival is None, 'Removed wafer invalidated arrival')

@@ -19,8 +19,8 @@ if not getattr(sys, 'frozen', False):
 
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt, QStandardPaths, QTimer, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QImage, QPixmap
+from PySide6.QtCore import Qt, QStandardPaths, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -29,7 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from aligned_mark import (
-    CIRCLE_DIAMETER_MM, circle_targets, mark_defects, mark_point, mark_wafer_map, scan_wafer_map,
+    CIRCLE_DIAMETER_MM, circle_targets, draw_planned_rings, mark_defects, mark_point, mark_wafer_map,
+    scan_wafer_map, work_ring_pixels,
 )
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
@@ -104,13 +105,7 @@ class PendingPair:
 def planned_ring_pixels(calibration, plan):
     targets = [dict(target) for target in plan.targets]
     circle_targets(calibration, plan.detection, targets)
-    work_to_pixel = np.linalg.inv(calibration.matrix)
-    rings = []
-    for target in targets:
-        [center] = transform(work_to_pixel, [target['work_mm']])
-        rim = transform(work_to_pixel, target['circle_work_mm'])
-        rings.append((target['die'], tuple(center), tuple(map(tuple, rim))))
-    return tuple(rings)
+    return work_ring_pixels(calibration, targets)
 
 
 class AlignmentWindow(QMainWindow):
@@ -529,6 +524,9 @@ class AlignmentWindow(QMainWindow):
         self.r1_button = QPushButton('R1 자동 운전 켜기')
         self.r1_button.clicked.connect(self.toggle_r1)
         layout.addWidget(self.r1_button)
+        photos = QPushButton('마킹 사진 폴더 열기')
+        photos.clicked.connect(self.open_r1_photos)
+        layout.addWidget(photos)
         self.virtual_wafer = QPushButton('가상 원판 넣기 / 빼기')
         self.virtual_wafer.clicked.connect(lambda: self.camera.toggle_virtual_wafer())
         layout.addWidget(self.virtual_wafer)
@@ -540,6 +538,15 @@ class AlignmentWindow(QMainWindow):
 
     def log_r1(self, message):
         self.r1_log.appendPlainText(time.strftime('%H:%M:%S  ') + message)
+
+    def open_r1_photos(self):
+        try:
+            folder = self.r1.photo_root
+            folder.mkdir(parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                raise OSError('사진 폴더를 열 수 없습니다.')
+        except OSError as error:
+            self.log_r1(f'마킹 사진 폴더 · {error}')
 
     def show_r1_state(self, message):
         self.mqtt_state.setText(message)
@@ -1194,8 +1201,9 @@ class AlignmentWindow(QMainWindow):
         selected = self.table.currentRow()
         sharpen = self.sharp_preview.isChecked()
         view_width, view_height = self.video.width(), self.video.height()
+        rings = self.r1.planned_rings if self.r1.setup is not None else self.planned_rings
         key = (stamp, view_width, view_height, zoom, selected,
-               id(self.reference) if valid else None, sharpen, self.planned_rings)
+               id(self.reference) if valid else None, sharpen, rings)
         if key == self.preview_key:
             return
         self.preview_key = key
@@ -1222,15 +1230,7 @@ class AlignmentWindow(QMainWindow):
                 label = name if i < CHECK_ROW else 'V' if i == CHECK_ROW else f'P{i-CHECK_ROW}'
                 cv2.putText(small, label, (x+9, y-6),
                             cv2.FONT_HERSHEY_SIMPLEX, .58, color, 2, cv2.LINE_AA)
-            origin = (x0, y0)
-            color = (50, 245, 90)  # BGR
-            for die, center, rim in self.planned_rings:
-                polygon = np.rint((np.asarray(rim) - origin) * scale).astype(np.int32)
-                x, y = np.rint((np.asarray(center) - origin) * scale).astype(int)
-                cv2.polylines(small, [polygon], True, color, 2, cv2.LINE_AA)
-                cv2.drawMarker(small, (x, y), color, cv2.MARKER_CROSS, 7, 1, cv2.LINE_AA)
-                cv2.putText(small, f'{die} PLAN', (x+10, y-6),
-                            cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1, cv2.LINE_AA)
+            draw_planned_rings(small, rings, (x0, y0), scale)
         h, w = small.shape[:2]
         self.video.setPixmap(QPixmap.fromImage(QImage(small.data,w,h,small.strides[0],QImage.Format.Format_BGR888)))
         size_text = f'원본 {width}×{height} · 좌표 px'
