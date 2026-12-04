@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from aligned_mark import CIRCLE_DIAMETER_MM, mark_defects, mark_point, mark_wafer_map, scan_wafer_map
+from aligned_mark import (
+    CIRCLE_DIAMETER_MM, circle_targets, mark_defects, mark_point, mark_wafer_map, scan_wafer_map,
+)
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
 from engine import BenchCamera, BenchPlotter, G54Plotter, fresh_frame, manual_step, ready_session, work_xyz
@@ -99,6 +101,18 @@ class PendingPair:
     origin: tuple
 
 
+def planned_ring_pixels(calibration, plan):
+    targets = [dict(target) for target in plan.targets]
+    circle_targets(calibration, plan.detection, targets)
+    work_to_pixel = np.linalg.inv(calibration.matrix)
+    rings = []
+    for target in targets:
+        [center] = transform(work_to_pixel, [target['work_mm']])
+        rim = transform(work_to_pixel, target['circle_work_mm'])
+        rings.append((target['die'], tuple(center), tuple(map(tuple, rim))))
+    return tuple(rings)
+
+
 class AlignmentWindow(QMainWindow):
     completed = Signal(object, object)
     progress = Signal(str)
@@ -120,6 +134,7 @@ class AlignmentWindow(QMainWindow):
         self.busy = False
         self.standalone = None
         self.prepared_map = None
+        self.planned_rings = ()
         self.r1 = R1Link(settings_path.parent, self.log_r1, self.show_r1_state,
                          self.set_position, self.progress.emit)
         self.setWindowTitle('CAM2 · 다이 중심과 플로터 좌표 맞춤 시험')
@@ -414,6 +429,7 @@ class AlignmentWindow(QMainWindow):
 
     def invalidate_wafer_map(self):
         self.prepared_map = None
+        self.planned_rings = ()
         self.show_wafer_map()
 
     def toggle_standalone_wafer(self):
@@ -425,19 +441,24 @@ class AlignmentWindow(QMainWindow):
     def compute_wafer_map(self):
         if not self.compute_map_button.isEnabled():
             return
+        self.invalidate_wafer_map()
         try:
             setup = self.mark_setup()
         except (MotionError, ValueError) as error:
-            self.invalidate_wafer_map()
             self.status.setText(str(error))
             self.refresh()
             return
 
         def done(result):
             plan, _ = result
+            try:
+                self.planned_rings = planned_ring_pixels(setup.calibration, plan)
+            except (MotionError, ValueError, np.linalg.LinAlgError) as error:
+                self.status.setText(str(error))
+                return
             self.show_wafer_map(plan)
             self.prepared_map = (setup, plan) if plan.targets else None
-            self.status.setText('G54 좌표 계산 완료 · 마킹 버튼을 누르면 이동합니다.'
+            self.status.setText('예정 원 표시 · 마킹 버튼을 누르면 이동합니다.'
                                 if plan.targets else '정상 원판 · 마킹할 불량이 없습니다.')
 
         self.execute('CAM2 웨이퍼맵과 G54 좌표 계산 중', lambda: scan_wafer_map(setup), done)
@@ -448,6 +469,7 @@ class AlignmentWindow(QMainWindow):
         setup, plan = self.prepared_map
         setup = replace(setup, feed=self.feed.value())
         self.prepared_map = None
+        self.planned_rings = ()
         self.standalone_clear.setChecked(False)
         self.mark_clear.setChecked(False)
         self.r1_clear.setChecked(False)
@@ -1172,7 +1194,8 @@ class AlignmentWindow(QMainWindow):
         selected = self.table.currentRow()
         sharpen = self.sharp_preview.isChecked()
         view_width, view_height = self.video.width(), self.video.height()
-        key = (stamp, view_width, view_height, zoom, selected, id(self.reference) if valid else None, sharpen)
+        key = (stamp, view_width, view_height, zoom, selected,
+               id(self.reference) if valid else None, sharpen, self.planned_rings)
         if key == self.preview_key:
             return
         self.preview_key = key
@@ -1199,6 +1222,15 @@ class AlignmentWindow(QMainWindow):
                 label = name if i < CHECK_ROW else 'V' if i == CHECK_ROW else f'P{i-CHECK_ROW}'
                 cv2.putText(small, label, (x+9, y-6),
                             cv2.FONT_HERSHEY_SIMPLEX, .58, color, 2, cv2.LINE_AA)
+            origin = (x0, y0)
+            color = (50, 245, 90)  # BGR
+            for die, center, rim in self.planned_rings:
+                polygon = np.rint((np.asarray(rim) - origin) * scale).astype(np.int32)
+                x, y = np.rint((np.asarray(center) - origin) * scale).astype(int)
+                cv2.polylines(small, [polygon], True, color, 2, cv2.LINE_AA)
+                cv2.drawMarker(small, (x, y), color, cv2.MARKER_CROSS, 7, 1, cv2.LINE_AA)
+                cv2.putText(small, f'{die} PLAN', (x+10, y-6),
+                            cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1, cv2.LINE_AA)
         h, w = small.shape[:2]
         self.video.setPixmap(QPixmap.fromImage(QImage(small.data,w,h,small.strides[0],QImage.Format.Format_BGR888)))
         size_text = f'원본 {width}×{height} · 좌표 px'
