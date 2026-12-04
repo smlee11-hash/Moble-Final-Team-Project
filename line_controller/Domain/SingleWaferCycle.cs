@@ -33,6 +33,7 @@ internal sealed class SingleWaferCycle(
     public bool LoadingCompleted { get; private set; }
     public RejectWaferCycle? Reject { get; private set; }
     public bool OperatorDischargeRecorded { get; set; }
+    public bool ClampRemovalRecorded { get; set; }
     public bool Removed { get; private set; }
     public bool Completed => LoadingCompleted || Removed || Reject?.Completed == true;
 

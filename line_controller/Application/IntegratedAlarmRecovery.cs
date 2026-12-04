@@ -33,6 +33,8 @@ internal sealed partial class IntegratedLine
             Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime ? _r2Observed : null;
         if (alarm.Code == ClampAlarmCode && ReadClampRecoveryBlock(supply) is { } clampBlock)
             reasons.Add(clampBlock);
+        if (verifyActiveRecipes && _appliedLot is { } lot && ClampRecipeRecoveryRequired(alarm, lot))
+            reasons.Add(new("ACTIVE_RECIPE_UNCONFIRMED", "R2에 현재 로트의 레시피와 벨트 속도가 적용됐는지 확인하세요."));
         if (_r2UsbUnavailable)
             reasons.Add(new("R2_USB_UNAVAILABLE", "R2 USB 연결이 끊겼습니다. 벨트와 밀대의 정지 상태를 확인할 수 없습니다."));
         else if (supply is null)

@@ -197,6 +197,9 @@ internal sealed partial class IntegratedLine
             return "진행 중이던 로봇 이송 건부터 확인하세요.";
         if (CheckRecoveryRemoval(wafer, cycleId == wafer.CycleId, r2State) is { } recoveryReason)
             return recoveryReason;
+        if (_activeAlarm is { Code: ClampAlarmCode } clampAlarm &&
+            wafer.Reject is { MarkArrivalId: not null, RobotHandoffComplete: true })
+            return RemoveWaferFromClamp(wafer, clampAlarm, r2State, command);
         bool recheckEntry = wafer == _recheckAtAuxEntry && wafer.Reject is { AtAuxEntry: true, RobotHandoffComplete: true };
         bool auxRemoval = CanCloseAuxRemoval(wafer);
         if (auxRemoval && (cycleId != wafer.CycleId || !RecoveryPenParked))

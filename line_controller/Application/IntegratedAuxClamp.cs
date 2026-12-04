@@ -14,6 +14,7 @@ internal sealed partial class IntegratedLine
     private bool _clampReported;
     private bool _clampHoldingWafer;
     private bool _clampMustRecover;
+    private string? _approvedClampAlarmId;
     private ClampMotion? _clampMotion;
 
     private sealed class ClampPositionException(string message) : InvalidOperationException(message);
@@ -49,6 +50,73 @@ internal sealed partial class IntegratedLine
     {
         if (UseAuxClamp && (_clampMustRecover || !ClampAt(state, "OPEN")))
             throw new ClampPositionException(ClampNotOpenReason);
+    }
+
+    private void RenewClampAlarmAfterLoss()
+    {
+        if (_activeAlarm is not { Code: ClampAlarmCode } alarm || _approvedClampAlarmId != alarm.AlarmId ||
+            LatestClampState is not { ClampState: "UNKNOWN" })
+            return;
+
+        // WPF는 열기 DONE을 받은 알람 번호를 잠근다. 승인 뒤 새로 위치를 잃었을 때만 새 번호로 열기를 받는다.
+        _approvedClampAlarmId = null;
+        _clampMustRecover = true;
+        if (_activeRecipeRepair is { Requests.Count: 1 } repair && repair.Requests.ContainsKey("r2"))
+            _activeRecipeRepair = null;
+        _alarmRaisedAt = Stopwatch.GetTimestamp();
+        _nextPoll = DateTimeOffset.MinValue;
+        const string detail = "열기 승인 뒤 R2가 고정부 위치 미확인을 보고했습니다.";
+        string id = NewId();
+        _activeAlarm = alarm with
+        {
+            AlarmId = id, Ts = DateTimeOffset.UtcNow, Detail = detail, Acknowledged = false, ClearBlockReasons = null,
+        };
+        Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+        EmitEvent("ALARM", alarm.Disc, detail, level: alarm.Level, alarmId: id, cycleId: alarm.CycleId);
+    }
+
+    private bool ClampRecipeRecoveryRequired(ActiveAlarm alarm, MesLot lot) =>
+        alarm.Code == ClampAlarmCode && _approvedClampAlarmId == alarm.AlarmId &&
+        ActiveRecipeState("r2", lot) != AppliedRecipeState.Matched;
+
+    private bool CanRepairClampRecipe(ActiveAlarm alarm, MesLot lot) =>
+        _state == RunState.Alarm && ClampRecipeRecoveryRequired(alarm, lot) && !_clampMustRecover && _clampMotion is null &&
+        !HasActiveWafer && _unfinishedCycles.Count == 0 &&
+        !_mainOn && !_auxOn && !_mainStopRequired && !_auxStopRequired &&
+        _dockReservation?.GrantedRequestId is null && !_dockPaused &&
+        LatestClampState is { MainPulseOutput: false, AuxPulseOutput: false, FeederReady: true } supply &&
+        ClampAt(supply, "OPEN") && RecoveryPenParked &&
+        RobotAtStandby && _robotState!.RequestedAt >= _alarmRaisedAt;
+
+    private string? RemoveWaferFromClamp(SingleWaferCycle wafer, ActiveAlarm alarm, R2Reply supply, LineCommand command)
+    {
+        if (Argument(command, "cycleId") != wafer.CycleId || alarm.CycleId != wafer.CycleId)
+            return "마킹 위치에서 제거한 원판의 처리 건을 고정부 알람과 대조하세요.";
+        if (_approvedClampAlarmId != alarm.AlarmId || _clampMustRecover || _clampMotion is not null || !ClampAt(supply, "OPEN"))
+            return "[복구 확인]에서 고정부 열기를 승인하고 최신 열림을 확인하세요.";
+        if (!RecoveryPenParked || !RobotAtStandby || _robotState!.RequestedAt < _alarmRaisedAt)
+            return "알람 이후 R4 로봇 대기와 R5 펜 복귀를 다시 확인하세요.";
+        if (_localMesWriteError is not null)
+            return _localMesWriteError;
+
+        // 실제 원판 제거는 R6가 이미 처리하는 DISC_REMOVED로 기록한다. IR 수거 완료 처리는 만들지 않는다.
+        if (!wafer.ClampRemovalRecorded)
+        {
+            RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = alarm.AlarmId,
+                detail = "고정부 복구 중 작업자 원판 제거 확인" });
+            wafer.ClampRemovalRecorded = true;
+            if (_localMesWriteError is not null)
+                return _localMesWriteError;
+        }
+        if (!wafer.TryCloseAuxRecovery(handoffKnown: true))
+            return "마킹 위치의 원판 인계 결과를 확인하세요.";
+        if (!HasOtherAuxiliaryWafer(wafer))
+            _auxMarkOccupied = false;
+        FinishOperatorRemoval(wafer);
+        RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
+        CompleteMesDiscCommands(wafer);
+        _nextPoll = DateTimeOffset.MinValue;
+        return null;
     }
 
     private R2Reply ObserveClampState(CancellationToken token)
@@ -94,6 +162,9 @@ internal sealed partial class IntegratedLine
         try
         {
             var state = ObserveR2(token, ClampStatusTimeout);
+            RenewClampAlarmAfterLoss();
+            if (_activeAlarm?.AlarmId != alarm.AlarmId)
+                return "고정부 위치 상태가 바뀌었습니다. 새 알람에서 열기를 승인하세요.";
             var block = ReadClampRecoveryBlock(state);
             if (block?.Code != ClampOpenRequired)
                 return block?.Reason ?? "이미 고정부의 열림을 확인했습니다.";
@@ -181,7 +252,10 @@ internal sealed partial class IntegratedLine
                 RecordWaferProgress(wafer);
             }
             if (motion.OperatorCmdId is { } approval)
+            {
+                _approvedClampAlarmId = _activeAlarm?.AlarmId;
                 Reply(approval, AckStatus.Done);
+            }
         }
         catch (Exception error) when (IsClampTransportError(error))
         {

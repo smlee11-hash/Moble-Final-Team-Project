@@ -155,6 +155,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             UpdateMesStorageFlags(DateTimeOffset.UtcNow);
             UpdateLineClearance();
             CheckIdleClamp(token);
+            RenewClampAlarmAfterLoss();
             TryClearOperatorAlarm(token);
         }
         catch (JsonException error)
