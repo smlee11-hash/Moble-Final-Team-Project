@@ -6,7 +6,7 @@ internal sealed record MarkTarget(string Die, double X, double Y)
 }
 
 internal enum MarkObservation { Ok, Missing, Outside, Unknown }
-internal enum MarkOutcome { Pending, Skipped, Ok, Failed }
+internal enum MarkOutcome { Pending, Skipped, Ok, Failed, Unverified }
 
 internal sealed record RejectPickupRequest(string CmdId, string ArrivalId);
 internal sealed record MarkRequest(string CmdId, string ArrivalId, int? DiscNo, string MarkFrame, IReadOnlyList<MarkTarget> Targets);
@@ -41,6 +41,13 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     public RejectPickupRequest Pickup { get; } = new($"{cycleId}-reject-pick", pickupArrival.Id);
     public MarkOutcome Outcome { get; private set; } =
         inspection.Verdict == InspectionVerdict.Ng ? MarkOutcome.Pending : MarkOutcome.Skipped;
+    public string OutcomeDetail => Outcome switch
+    {
+        MarkOutcome.Ok => "마킹 성공",
+        MarkOutcome.Failed => "마킹 실패",
+        MarkOutcome.Unverified => "마킹 확인 불가",
+        _ => "마킹 생략",
+    };
     public bool Completed => _phase == Phase.Complete;
     public bool IsMarking => _phase == Phase.Marking;
     public bool AwaitingMarkArrival =>
@@ -219,8 +226,9 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     private void FinishMarkAttempt()
     {
         var observations = _observations;
+        // R5의 UNKNOWN은 다이의 점을 판독하지 못했다는 결과다. 결과가 빠진 다이는 계속 기다린다.
         if (!_markDone || !_penClear || observations is null ||
-            _targets.Any(target => !observations.TryGetValue(target.Die, out var result) || result == MarkObservation.Unknown))
+            _targets.Any(target => !observations.ContainsKey(target.Die)))
             return;
 
         foreach (MarkTarget target in _targets)
@@ -236,7 +244,9 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
             return;
         }
 
-        Outcome = !outside && missing.Length == 0 ? MarkOutcome.Ok : MarkOutcome.Failed;
+        Outcome = outside || missing.Length > 0 ? MarkOutcome.Failed
+            : _verifiedDies.Values.Any(observation => observation.Result == MarkObservation.Unknown)
+                ? MarkOutcome.Unverified : MarkOutcome.Ok;
         _phase = Phase.ReadyToDischarge;
     }
 }
