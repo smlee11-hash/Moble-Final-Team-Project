@@ -9,7 +9,7 @@ using MQTTnet;
 using MQTTnet.Protocol;
 using MQTTnet.Server;
 
-int port = 21884;
+int port = int.TryParse(Environment.GetEnvironmentVariable("R1_TEST_MQTT_PORT"), out int testPort) ? testPort : 21884;
 const string cursor = "sim-CAM1";
 // 착수 응답 유실, 장비 상태 만료, AGV 복구, CAM2 미도착과 공급 지연의 실제 대기를 포함한 시험 전체 제한이다.
 using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(10));
@@ -90,6 +90,20 @@ try
         await Wait("line/link", j => LinkIsConnected(j, "R1", false));
         await VerifyAuxClamp();
         Console.WriteLine("PASS H-013: CIRCLE lot, operator recovery, two fresh stop checks, lost/unknown clamp results and discharge interlock");
+        passed = true;
+        return;
+    }
+    if (args.Contains("--recovery-only"))
+    {
+        await Wait("line/link", j => LinkIsConnected(j, "R1", true));
+        process.Kill();
+        await process.WaitForExitAsync(token);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+        await VerifyCameraRecovery();
+        await VerifyMqttRobotRecovery();
+        await VerifyMqttDockRecovery();
+        await VerifyNgExitSensor();
+        Console.WriteLine("H-009 operation recovery integration passed.");
         passed = true;
         return;
     }
@@ -494,6 +508,7 @@ try
     await VerifyLostLotActivation();
     await VerifyFirstLotClearanceRecovery();
     await VerifyNgExitSensor();
+    await VerifyMqttRobotRecovery();
     await VerifyLotRollback();
     await VerifyRepeatedDiscHold();
     await VerifyNgPickupClearance();
@@ -509,6 +524,8 @@ try
     await VerifyMesStorageCapacity();
     await VerifyMesStorageDelayAndBatch();
     await VerifyMesStorageWriteFailure();
+    // 저장 장애 시험의 최종 알람을 다음 실행의 레시피 시험으로 넘기지 않는다.
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     await VerifyActiveRecipeStartup();
     await VerifyLongFeedKeepsStateCurrent();
     await VerifyUnavailableR2UsbAtStartup();
@@ -604,6 +621,138 @@ Task VerifyRobotFault(string code) => WithFreshLine(code, async dir =>
     Assert(code == "R4_COMMAND_MISMATCH" ? invalidations == 0 : invalidations > 0,
         "CAM3 slots must be invalidated only for unhealthy R4 or expired replies");
 });
+
+// 실제 45초 대기를 두 번 재현하는 시험은 --recovery-only에서 실행한다.
+async Task VerifyCameraRecovery()
+{
+    foreach (bool inspected in new[] { false, true })
+    {
+        await SendLot(inspected ? "LOT-ARRIVAL-TIMEOUT" : "LOT-INSPECTION-TIMEOUT");
+        string code = inspected ? "STATION_ARRIVE_FAIL" : "CAM1_RESULT_TIMEOUT";
+        await WithFreshLine(code, async dir =>
+        {
+            expectRobotAlarm = true;
+            await Fed(1, dir);
+            if (inspected)
+                await Inspect(1, false, sendArrival: false);
+            var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == code))[0];
+            string? cycleId = Str(alarm, "cycleId");
+            string? alarmId = Str(alarm, "alarmId");
+            int checkpoint = seen.Count;
+            if (!inspected)
+                await Inspect(1, false, sendArrival: false);
+            await Arrive(1);
+            await Operate("camera-ack", "ALARM_ACK", args: new { alarmId });
+            await Operate("camera-unverified-removal", "DISC_REMOVED", "ERR", new { cycleId });
+            await WaitRobotPoll("camera-recovery-devices");
+            await Send("line/r4/event", new { type = "STATION_EMPTY" });
+            await Operate("camera-remove", "DISC_REMOVED", args: new { cycleId });
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+            Assert(R2CommandCount(dir, "MAIN_RUN") == 1 && !seen.Skip(checkpoint).Any(row =>
+                row.Topic == "line/r4/cmd" && Str(row.Body, "cmd") == "PICK_OK"), "Late camera data cannot trigger a pick");
+            await Operate("camera-recovery-run", "RUN");
+            await Fed(2, dir);
+        }, concurrent: inspected);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    }
+
+}
+
+async Task VerifyMqttRobotRecovery()
+{
+    await SendLot("LOT-MQTT-IN-FLIGHT");
+    await WithFreshLine("mqtt-r4-lost-result", async dir =>
+    {
+        expectRobotAlarm = true;
+        string? originalId = CurrentConnectionId((await ReadRetained("line/link"))["line/link"]);
+        await Fed(1, dir);
+        await Inspect(1, false);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK"), "cmdId");
+        robotBusyId = pickId;
+        await WaitRobotPoll("before-broker-kick");
+
+        var connection = (await server.GetClientsAsync()).Single(connected => connected.Id.StartsWith("r1-", StringComparison.Ordinal));
+        await server.DisconnectClientAsync(connection.Id);
+        var links = await Wait("line/link", j => LinkIsConnected(j, "R1", true) &&
+            CurrentConnectionId(j) is { } onlineId && onlineId != originalId);
+        Assert(CurrentConnectionId(links) is not null, "Reconnect must create a new R1 connection ID");
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "COMM_LOST"))[0];
+        await Send("line/cmd/result/get", new { cmdId = "trial-run" });
+        var remembered = await Wait("line/cmd/result", j => Str(j, "cmdId") == "trial-run");
+        Assert(Str(remembered, "status") == "DONE", "Reconnect must retain the same R1 command history");
+        await Send("mes/line/cmd", new { cmd = "HOLD_DISC", cmdId = "stale-session-hold", discNo = 1, cycleId = Str(alarm, "cycleId"),
+            r1ConnectionId = originalId });
+        await WaitMes("stale-session-hold", "ERR");
+        await Operate("mqtt-ack", "ALARM_ACK", args: new { alarmId = Str(alarm, "alarmId") });
+        var query = seen.LastOrDefault(row => row.Topic == "line/r4/cmd" && Str(row.Body, "cmd") == "RESULT?" &&
+            Str(row.Body, "targetCmdId") == pickId).Body;
+        if (query.ValueKind == JsonValueKind.Undefined)
+            query = await Wait("line/r4/cmd", j => Str(j, "cmd") == "RESULT?" && Str(j, "targetCmdId") == pickId);
+        string? queryId = Str(query, "cmdId");
+        Assert(Str(query, "targetCmdId") == pickId && queryId != pickId, "Result query must have its own request ID");
+        robotBusyId = null;
+        await WaitRobotPoll("mqtt-robot-idle");
+        await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "OCCUPIED", palletPresent = true });
+        var slotVerification = new { slot = "A1", state = "OCCUPIED", angleResult = "OK" };
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = queryId, targetCmdId = "different-pick", targetStatus = "DONE", slotVerification });
+        await Checkpoint("wrong-target");
+        Assert(!seen.Any(row => row.Topic == "line/mes/event" && Str(row.Body, "lotNo") == "LOT-MQTT-IN-FLIGHT" &&
+            Str(row.Body, "event") == "SLOT_VERIFIED"), "A mismatched pickup result must not complete the slot");
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = queryId, targetCmdId = pickId, targetStatus = "DONE", slotVerification });
+        await Wait("line/mes/event", j => Str(j, "lotNo") == "LOT-MQTT-IN-FLIGHT" && Str(j, "event") == "SLOT_VERIFIED");
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        Assert(R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1,
+            "Recovering a prior pickup must not feed or restart motion");
+    });
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+
+}
+
+static string? CurrentConnectionId(JsonElement links) =>
+    Str(links.EnumerateArray().Single(row => Str(row, "owner") == "R1"), "r1ConnectionId");
+
+async Task VerifyMqttDockRecovery()
+{
+    const string trial = "mqtt-dock-recovery";
+    const string jobId = "test-agv-dock-a";
+    string scope = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"False|127.0.0.1|{port}")));
+    string storage = Path.Combine(logDir, trial, "mes-pending", scope);
+    Directory.CreateDirectory(storage);
+    string reservationFile = Path.Combine(storage, "dock-reservation.state");
+    File.WriteAllText(reservationFile,
+        """{"jobId":"test-agv-dock-a","dock":"A","grantedRequestId":"dock-before-disconnect"}""");
+
+    await SendLot("LOT-MQTT-DOCK");
+    await WithFreshLine(trial, async dir =>
+    {
+        expectRobotAlarm = true;
+        string? originalId = CurrentConnectionId((await ReadRetained("line/link"))["line/link"]);
+        var connection = (await server.GetClientsAsync()).Single(connected => connected.Id.StartsWith("r1-", StringComparison.Ordinal));
+        await server.DisconnectClientAsync(connection.Id);
+        await Wait("line/link", links => LinkIsConnected(links, "R1", true) &&
+            CurrentConnectionId(links) is { } onlineId && onlineId != originalId);
+        var alarm = (await ReadRetained("line/alarm"))["line/alarm"][0];
+        Assert(Str(alarm, "code") == "COMM_LOST", "Reconnect must hold the line while the dock is reserved");
+        await Operate("mqtt-dock-ack", "ALARM_ACK", args: new { alarmId = Str(alarm, "alarmId") });
+        await WaitRobotPoll("dock-robot-standby");
+        await DockAccess(jobId, "no-current-pause", "A", granted: false, position: "INSIDE");
+        await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId, dock = "A", stage = "PAUSED" });
+        await DockAccess(jobId, "unknown-position", "A", granted: false, position: "UNKNOWN");
+        await DockAccess(jobId, "dock-before-disconnect", "A", granted: false, position: "INSIDE");
+        await DockAccess(jobId, "dock-after-disconnect", "A", granted: true, position: "INSIDE");
+
+        var state = (await ReadRetained("line/state"))["line/state"];
+        Assert(Str(state, "run") == "ALARM" && File.Exists(reservationFile),
+            "Dock permission must leave the line stopped and preserve the reservation");
+        await Send("mes/line/reply", new { type = "SWAP_DONE", jobId, dock = "A", fullRemoved = true, emptyPlaced = true });
+        await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == "A");
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        Assert(!File.Exists(reservationFile) && R2CommandCount(dir, "MAIN_RUN") == 0 && R2CommandCount(dir, "FEED") == 0,
+            "Finishing the recovered dock job must release its reservation without restarting the line");
+    }, start: false);
+    await Wait("line/link", links => LinkIsConnected(links, "R1", false));
+    Console.WriteLine("PASS H-009: reconnect grants only the confirmed paused dock job and keeps the line stopped");
+}
 
 async Task VerifyPlacementRecoveryAfterRobotReturn()
 {
@@ -3189,13 +3338,31 @@ async Task VerifyNgExitSensor()
             await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId });
             if (fixture == "reset")
             {
-                await Wait("line/state", j => Str(j, "run") == "ALARM");
+                var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1 &&
+                    Str(j[0], "code") == "AUX_DISCHARGE_UNCONFIRMED"))[0];
+                await Checkpoint("ng-exit-stopped");
                 // 알람 정지는 공정 명령 로그를 거치지 않으므로 R2가 확인한 출력 OFF를 본다.
-                await Wait("line/equip/auxbelt", j => Str(j, "sub") == "펄스 출력 꺼짐");
+                var stopped = await ReadRetained("line/state", "line/equip/auxbelt");
+                Assert(Str(stopped["line/state"], "run") == "ALARM" &&
+                    Str(stopped["line/equip/auxbelt"], "sub") == "펄스 출력 꺼짐",
+                    "The counter alarm must confirm that the auxiliary belt is stopped");
                 Assert(R2CommandCount(dir, "AUX_RUN") == 2 &&
                     !seen.Skip(start).Any(row => row.Topic == "line/mes/event" &&
                         Str(row.Body, "event") == "AUX_DISCHARGED" && Str(row.Body, "lotNo") == lot),
                     "A reset exit counter must stop the auxiliary belt without recording discharge");
+                var recovery = new { cycleId = Str(alarm, "cycleId"), alarmId = Str(alarm, "alarmId") };
+                await Operate("ng-exit-ack", "ALARM_ACK", args: new { alarmId = recovery.alarmId });
+                await WaitRobotPoll("ng-exit-device-states");
+                await Operate("ng-exit-wrong-cycle", "CONFIRM_AUX_DISCHARGE", "ERR", new { cycleId = "wrong", recovery.alarmId });
+                await Operate("ng-exit-manual", "CONFIRM_AUX_DISCHARGE", args: recovery);
+                var confirmed = seen.Last(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "AUX_DISCHARGE_CONFIRMED").Body;
+                Assert(Str(confirmed, "lotNo") == lot && Str(confirmed, "cycleId") == recovery.cycleId,
+                    "Operator collection confirmation must record the original wafer and lot");
+                await Operate("ng-exit-manual", "CONFIRM_AUX_DISCHARGE", args: recovery);
+                await Checkpoint("ng-exit-no-duplicate");
+                Assert(seen.Skip(start).Count(row => row.Topic == "line/mes/event" &&
+                    Str(row.Body, "event") == "AUX_DISCHARGE_CONFIRMED" && Str(row.Body, "lotNo") == lot) == 1,
+                    "Repeating an operator confirmation must not double-count a collection");
             }
             else
             {
@@ -3262,9 +3429,20 @@ static object? PendingLot(string? lotNo, decimal beltSpeed = 35) => lotNo is nul
 static object ReservationRecipe(decimal beltSpeed = 35) => new
     { id = 1, name = "STD", version = 1, belt_speed_mm_s = beltSpeed, @params = new { inspect = new { open_px = 7 }, marking = "DOT" } };
 
-async Task Send(string topic, object payload, bool retain = false) =>
+async Task Send(string topic, object payload, bool retain = false)
+{
+    var message = JsonSerializer.SerializeToNode(payload);
+    if (topic == "mes/line/cmd" && message is JsonObject request &&
+        request["cmd"]?.GetValue<string>() == "HOLD_DISC" && !request.ContainsKey("r1ConnectionId"))
+    {
+        // 모의 R6도 현재 R1 연결에서 만든 재검 요청임을 함께 보낸다.
+        var links = (await ReadRetained("line/link"))["line/link"];
+        var r1 = links.EnumerateArray().Single(row => Str(row, "owner") == "R1");
+        request["r1ConnectionId"] = Str(r1, "r1ConnectionId") ?? throw new InvalidOperationException("R1 connection ID missing");
+    }
     await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic).WithRetainFlag(retain)
-        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).WithPayload(JsonSerializer.Serialize(payload)).Build(), token);
+        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).WithPayload(message!.ToJsonString()).Build(), token);
+}
 async Task<Dictionary<string, JsonElement>> ReadRetained(params string[] topics)
 {
     using var reconnect = factory.CreateMqttClient();

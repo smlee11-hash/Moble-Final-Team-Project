@@ -30,7 +30,6 @@ internal sealed partial class IntegratedLine
         {
             string reason = $"재검 정지 위치 또는 장비 대기 미확인 · {RecheckLocation(hold.Point)}";
             Alarm(reason, token, "RECHECK_STOP_UNCONFIRMED");
-            ReplyMesDisc(hold.CmdId, "ERR", reason, RecheckPointName(hold.Point));
             return;
         }
 
@@ -43,8 +42,12 @@ internal sealed partial class IntegratedLine
         }
 
         AdvanceForRecheck(_auxiliaryWafer, hold, token);
+        if (_state == RunState.Alarm)
+            return;
         RecordFinishedPallet();
         AdvanceForRecheck(Wafer, hold, token);
+        if (_state == RunState.Alarm)
+            return;
 
         bool positioned = hold.Point switch
         {
@@ -107,4 +110,12 @@ internal sealed partial class IntegratedLine
     private string? RecheckHoldReason() => _discHold is { } hold
         ? $"재검 {(hold.Applied ? "보류" : "정지 확인 중")} · {hold.DiscNo}번 · {RecheckLocation(hold.Point)}"
         : null;
+
+    private void FailPendingDiscRecheck(string reason)
+    {
+        if (_discHold is not { Applied: false } hold)
+            return;
+        _discHold = null;
+        ReplyMesDisc(hold.CmdId, "ERR", reason, RecheckPointName(hold.Point));
+    }
 }

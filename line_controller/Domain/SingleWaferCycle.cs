@@ -24,12 +24,15 @@ internal sealed class SingleWaferCycle(
     public bool FeedCompleted { get; private set; }
     public PusherReturn ReturnState { get; private set; }
     public WaferInspection? Inspection { get; private set; }
+    public long ExitConfirmedAt { get; private set; }
+    public long InspectionReceivedAt { get; private set; }
     public WaferArrival? Arrival { get; private set; }
     public PickupRequest? Pickup { get; private set; }
     public bool RobotTransferObserved { get; private set; }
     public bool IdentityAmbiguous => _ambiguousIdentity;
     public bool LoadingCompleted { get; private set; }
     public RejectWaferCycle? Reject { get; private set; }
+    public bool OperatorDischargeRecorded { get; set; }
     public bool Removed { get; private set; }
     public bool Completed => LoadingCompleted || Removed || Reject?.Completed == true;
 
@@ -48,10 +51,14 @@ internal sealed class SingleWaferCycle(
         return true;
     }
 
-    public void ReportFeedExit(string cmdId)
+    public void ReportFeedExit(string cmdId, long confirmedAt = 0)
     {
         if (_feedRequested && cmdId == FeedCmdId)
+        {
             ExitPassed = true;
+            if (ExitConfirmedAt == 0)
+                ExitConfirmedAt = confirmedAt;
+        }
     }
 
     public void ReportFeedDone(string cmdId, bool exitPassed, bool pusherOutput, PusherReturn returnState)
@@ -68,7 +75,7 @@ internal sealed class SingleWaferCycle(
     public static bool IsFeedComplete(bool exitPassed, bool pusherOutput, PusherReturn returnState) =>
         exitPassed && !pusherOutput && returnState != PusherReturn.Unknown;
 
-    public void ReportInspection(WaferInspection inspection)
+    public void ReportInspection(WaferInspection inspection, long receivedAt = 0)
     {
         // CAM1은 투입 직전 조회한 세션과 통과 순번 이후의 검사 결과만 현재 작업에 연결한다.
         if (!_feedRequested || Completed || _inspectionRecoveryPending || Pickup is not null || Reject is not null ||
@@ -85,6 +92,7 @@ internal sealed class SingleWaferCycle(
         }
 
         Inspection = inspection;
+        InspectionReceivedAt = receivedAt;
     }
 
     public void ReportArrival(WaferArrival arrival)
@@ -248,6 +256,15 @@ internal sealed class SingleWaferCycle(
         if (Completed || Reject is not { AtAuxEntry: true, RobotHandoffComplete: true })
             return false;
 
+        Removed = true;
+        return true;
+    }
+
+    public bool TryCloseAuxRecovery(bool handoffKnown)
+    {
+        // 확인된 현장 조치로 원판 추적을 닫는다. IR 수거 성공이나 보조 벨트 전체 비움을 대신 보고하지 않는다.
+        if (Completed || Reject is null || (handoffKnown && !Reject.RobotHandoffComplete))
+            return false;
         Removed = true;
         return true;
     }

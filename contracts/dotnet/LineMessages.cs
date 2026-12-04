@@ -65,7 +65,7 @@ public sealed record EquipmentStatus(EquipmentState State, string Sub);
 // connected는 통신 연결 여부이며, 장비의 동작 준비 상태는 line/equip에서 읽는다.
 public sealed record LineLinkStatus(
     string Device, string Owner, string Address, bool Connected,
-    int? LatencyMs = null, DateTimeOffset? LastSeen = null);
+    int? LatencyMs = null, DateTimeOffset? LastSeen = null, string? R1ConnectionId = null);
 
 public sealed record LineEvent(
     long Id, DateTimeOffset Ts, string Type, int? Disc = null, string? To = null,

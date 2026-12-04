@@ -25,11 +25,17 @@ internal sealed partial class IntegratedLine
     {
         if (topic == "line/r3/reply" && ReportSnapTest(body))
             return;
+        if (topic == "line/r4/reply" && body.Str("type") == "RESULT")
+        {
+            ReportRobotRecovery(body, receivedAt);
+            return;
+        }
         if (ReportLotStart(topic, body))
             return;
         ReportClearanceObservation(topic, body, receivedAt);
         if (StateReplyTopics.TryGetValue(topic, out string? device) && _polls.TryGetValue(device, out var poll)
             && poll.Id == body.Str("cmdId") && body.Str("status") != "ACK"
+            && receivedAt >= poll.Sent && Stopwatch.GetElapsedTime(poll.Sent, receivedAt) < DeviceReplyLifetime
             && (device != "r4" || body.Str("type") == "STATE"))
         {
             _polls.Remove(device);
@@ -52,7 +58,7 @@ internal sealed partial class IntegratedLine
         }
         if (topic == "mes/line/reply")
         {
-            ReportSwap(body);
+            ReportSwap(body, receivedAt);
             return;
         }
         if (topic == "line/r4/event" && body.Str("type") == "SLOT_STATE")
@@ -69,18 +75,24 @@ internal sealed partial class IntegratedLine
                 if (Wafer is { } candidate)
                     candidate.ReportSlotState(slot, IsCamSlotEmpty(slot) ? SlotObservation.Empty : SlotObservation.Unknown,
                         body.IsTrue("palletPresent"));
+                ObserveRecoverySlot(slot, body, receivedAt);
             }
             return;
         }
+        if (topic is "line/r4/event" or "line/r4/reply" && ObserveRecoveredRobotCommand(body))
+            return;
         if (topic is "line/r4/event" or "line/r4/reply" &&
             body.Str("cmdId") is { } robotId && robotId == _activeRobotCommand)
         {
             if (body.Str("status") == "ERR")
             {
-                WaferForRobotCommand(robotId)?.ReportPickupFailed(robotId);
+                var wafer = WaferForRobotCommand(robotId);
+                wafer?.ReportPickupFailed(robotId);
+                if (wafer?.Reject is not null)
+                    _robotRecovery = new(wafer, robotId) { Status = "ERR" };
                 SetRobotCommand(null);
                 _nextPoll = DateTimeOffset.MinValue;
-                Alarm($"R4 이송 실패 · {body.Str("reason") ?? robotId}", token, "R4_PICK_FAILED");
+                Alarm($"R4 이송 실패 · {body.Str("reason") ?? robotId}", token, "R4_PICK_FAILED", affectedWafer: wafer);
                 return;
             }
             if (body.Str("status") == "DONE")
@@ -94,11 +106,21 @@ internal sealed partial class IntegratedLine
             return;
         }
         if (topic == "line/r3/event" && Wafer is { Completed: false } main)
-            ReportInspection(main, body);
+        {
+            if (body.Str("type") is "INSPECTED" or "INSPECT_FAIL" && !CheckCameraProgress(main, receivedAt, token) &&
+                _activeAlarm?.Code is not (Cam1ResultUnconfirmed or StationArrivalUnconfirmed or "COMM_LOST"))
+                ReportInspection(main, body, receivedAt);
+            else if (body.Str("type") is "INSPECTED" or "INSPECT_FAIL")
+                log.Write("inspection-not-applied", new { main.CycleId, body });
+        }
         else if (topic is "line/r4/event" or "line/r4/reply")
         {
             // 받침 도착은 주 벨트 원판에, 로봇 결과는 명령 ID를 가진 원판에 연결한다.
             var target = body.Str("type") == "STATION_ARRIVED" ? Wafer : WaferForRobotCommand(body.Str("cmdId"));
+            if (body.Str("type") == "STATION_ARRIVED" && (target is null ||
+                CheckCameraProgress(target, receivedAt, token) ||
+                _activeAlarm?.Code is Cam1ResultUnconfirmed or StationArrivalUnconfirmed or "COMM_LOST"))
+                return;
             if (target is { Completed: false })
                 ReportRobot(target, body);
         }
@@ -143,8 +165,10 @@ internal sealed partial class IntegratedLine
                 _r5UnhealthyUntil = body.TryGetProperty("healthy", out var r5Health) && r5Health.ValueKind == JsonValueKind.False
                     ? receivedAt + DeviceReplyLifetime : default;
                 _r5ClearancePoll = body.Str("status") == "ERR" ? 0 : requestTimestamp;
+                bool markIdReported = body.TryGetProperty("activeCmdId", out var activeMark);
                 _plotterParked = ready && operational && body.IsTrue("penClear") &&
-                    (!body.TryGetProperty("activeCmdId", out var activeMark) || activeMark.ValueKind == JsonValueKind.Null);
+                    (!markIdReported || activeMark.ValueKind == JsonValueKind.Null);
+                _r5RecoveryParked = _plotterParked && markIdReported && body.IsTrue("healthy");
                 _penClear = operational && body.IsTrue("penClear");
                 if (requestTimestamp >= _markRequestedAt && MarkingWafer?.Reject?.ActiveMarkId is { } expectedMark &&
                     body.Str("activeCmdId") is { } reportedMark && expectedMark != reportedMark)
@@ -174,7 +198,7 @@ internal sealed partial class IntegratedLine
         ReportActiveRecipeSnapshot(device, body, operational, requestTimestamp);
     }
 
-    private void ReportInspection(SingleWaferCycle wafer, JsonElement body)
+    private void ReportInspection(SingleWaferCycle wafer, JsonElement body, long receivedAt)
     {
         if (body.Str("type") is not ("INSPECTED" or "INSPECT_FAIL") || body.Str("inspectionId") is not { } id ||
             body.Str("sessionId") is not { } session || body.Int("passSeq") is not int sequence)
@@ -198,7 +222,7 @@ internal sealed partial class IntegratedLine
             }
         }
         wafer.ReportInspection(new WaferInspection(id, session, sequence, body.Int("discNo"),
-            verdict, body.Str("markFrame"), defects));
+            verdict, body.Str("markFrame"), defects), receivedAt);
         if (wafer.Inspection?.Id == id && _inspectionRecorded != wafer.CycleId)
         {
             _inspectionRecorded = wafer.CycleId;
@@ -351,12 +375,12 @@ internal sealed partial class IntegratedLine
                 }
                 reject.ReportMarkVerification(id, observations);
                 break;
-            case "AUX_DISCHARGED" when arrivalId is not null && _ngExitWatch?.Wafer != wafer:
+            case "AUX_DISCHARGED" when _state != RunState.Alarm && arrivalId is not null && _ngExitWatch?.Wafer != wafer:
                 // 수거 IR 상태가 없는 기존 실행본은 R5의 도착 ID로 수거 확인을 받는다.
                 if (reject.ReportDischarge(arrivalId, binConfirmed: true))
                     RecordMes("AUX_DISCHARGED", wafer, new { });
                 break;
-            case "AUX_EMPTY" when arrivalId is not null && _ngExitWatch?.Wafer != wafer:
+            case "AUX_EMPTY" when _state != RunState.Alarm && arrivalId is not null && _ngExitWatch?.Wafer != wafer:
                 reject.ReportDischarge(arrivalId, beltEmpty: true);
                 break;
         }
@@ -402,8 +426,8 @@ internal sealed partial class IntegratedLine
         if (allowAuxTransfer && reject.TryStartTransfer(_penClear) is { } transfer)
         {
             // 판정 불가 원판은 마킹 정지 없이 이동한 벨트에서 바로 수거한다.
-            if (reject.Outcome == MarkOutcome.Skipped)
-                WatchNgExit(wafer, token);
+            if (reject.Outcome == MarkOutcome.Skipped && !WatchNgExit(wafer, token))
+                return;
             StepAux(wafer, reject, transfer, true, token);
         }
         if (reject.TryStopAtMark() is { } stop)
@@ -440,10 +464,12 @@ internal sealed partial class IntegratedLine
             MoveClampForWafer(wafer, open: true, token);
         if (allowDischarge && reject.TryStartDischarge() is { } discharge)
         {
-            WatchNgExit(wafer, token);
+            if (!WatchNgExit(wafer, token))
+                return;
             StepAux(wafer, reject, discharge, true, token);
         }
-        ConfirmNgExit(wafer, reject);
+        if (!ConfirmNgExit(wafer, reject, token))
+            return;
         if (reject.TryStopAfterDischarge() is { } discharged)
             StepAux(wafer, reject, discharged, false, token);
     }
@@ -522,7 +548,7 @@ internal sealed partial class IntegratedLine
         }
     }
 
-    private void ReportSwap(JsonElement body)
+    private void ReportSwap(JsonElement body, long receivedAt)
     {
         if (body.Str("dock") is not { } dock || !_swapJobs.TryGetValue(dock, out string? id) || id != body.Str("jobId"))
             return;
@@ -544,6 +570,7 @@ internal sealed partial class IntegratedLine
             {
                 case "PAUSED":
                     _dockPaused = true;
+                    _dockPauseConfirmedAfterReconnect = _dockReconnectAt != 0 && receivedAt >= _dockReconnectAt;
                     break;
                 case "DELAYED":
                     // R6 배차가 같은 교체 작업의 지연을 보고했다. 차량 이탈을 확인할 때까지 기존 도크 예약과 허가를 유지한다.

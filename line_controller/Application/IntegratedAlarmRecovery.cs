@@ -8,6 +8,8 @@ internal sealed partial class IntegratedLine
     private static bool SupportsAutomaticAlarmClear(string code) =>
         code is "COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
             "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE" or
+            "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "RECHECK_STOP_UNCONFIRMED" or
+            StationArrivalUnconfirmed or Cam1ResultUnconfirmed or AuxRecoveryRequired or AuxDischargeUnconfirmed or
             R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm or ClampAlarmCode;
 
     private AlarmClearBlockReason[] ReadAlarmClearBlockReasons(ActiveAlarm alarm)
@@ -21,6 +23,10 @@ internal sealed partial class IntegratedLine
             reasons.Add(new("FEED_RESULT_PENDING", "R2의 원판 공급 결과를 기다리고 있습니다."));
         if (_unfinishedCycles.Count != 0 || HasActiveWafer)
             reasons.Add(new("UNFINISHED_WAFER", "미완료 원판의 위치와 제거 여부를 확인하세요."));
+        if (_discHold is { Applied: true })
+            reasons.Add(new("RECHECK_RELEASE_REQUIRED", "MES에서 해당 원판의 재검 보류를 해제하세요."));
+        if (alarm.Code is StationArrivalUnconfirmed or Cam1ResultUnconfirmed && !RecoveryStationEmpty)
+            reasons.Add(new("STATION_NOT_CLEAR", "CAM3의 최신 픽업 받침 비움 응답을 기다리고 있습니다."));
 
         // 알람 이후에 R2가 보고한 상태만 해제 판단에 사용한다.
         var supply = _r2ClearanceSample >= _alarmRaisedAt &&
@@ -47,16 +53,18 @@ internal sealed partial class IntegratedLine
         if (_mainOn || _auxOn || _mainStopRequired || _auxStopRequired ||
             supply is not null && (supply.MainPulseOutput != false || supply.AuxPulseOutput != false))
             reasons.Add(new("BELTS_STOP_UNCONFIRMED", "주·보조 벨트의 정지 상태를 확인하세요."));
-        if (!Ready("r3"))
+        if (!Ready("r3") || _cam1ClearancePoll < _alarmRaisedAt)
             reasons.Add(new("CAM1_NOT_READY", "CAM1 검사 장비가 준비됐는지 확인하세요."));
-        if (!Ready("r5"))
+        if (!Ready("r5") || _r5ClearancePoll < _alarmRaisedAt)
             reasons.Add(new("CAM2_NOT_READY", "CAM2 마킹 장비가 준비됐는지 확인하세요."));
         if (_dockReservation?.GrantedRequestId is not null || _dockPaused)
             reasons.Add(new("DOCK_ACCESS_ACTIVE", "AGV 도크 작업 상태를 확인하세요."));
-        if (!RobotAtStandby)
+        if (!RobotAtStandby || _robotState!.RequestedAt < _alarmRaisedAt)
             reasons.Add(new("ROBOT_NOT_AT_STANDBY", "로봇이 대기 자세인지 확인하세요."));
         if (!_plotterParked)
             reasons.Add(new("PEN_NOT_PARKED", "플로터 펜이 대기 위치인지 확인하세요."));
+        if (!SupportsAutomaticAlarmClear(alarm.Code))
+            reasons.Add(new("FAULT_DIAGNOSIS_REQUIRED", "알람 상세 원인과 장비 동작을 확인하세요."));
 
         return reasons.DistinctBy(reason => reason.Code).ToArray();
     }

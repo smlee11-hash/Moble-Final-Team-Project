@@ -12,6 +12,8 @@ internal sealed partial class IntegratedLine
     private static readonly TimeSpan RestoredSwapQueryInterval = TimeSpan.FromSeconds(5);
     private DockReservation? _dockReservation;
     private bool _dockPaused;
+    private long _dockReconnectAt;
+    private bool _dockPauseConfirmedAfterReconnect;
     private RestoredSwapQuery? _restoredSwapQuery;
     private bool _restoredSwapTimedOut;
     private string? _swapDelayDetail;
@@ -76,7 +78,8 @@ internal sealed partial class IntegratedLine
         bool resume = body.IsTrue("resume");
         string? reason = null;
         if (_dockReservation is not { } current || current.JobId != jobId || current.Dock != dock ||
-            !_blockedDocks.Contains(dock) || _state is RunState.Alarm or RunState.EStop || _discHold is not null || _resumeAfterRecheck ||
+            !_blockedDocks.Contains(dock) || _state == RunState.EStop ||
+            (_state == RunState.Alarm && !CanResumeDockAfterReconnect(resume)) || _discHold is not null || _resumeAfterRecheck ||
             (_dockPaused && (!resume || current.GrantedRequestId == requestId)) ||
             (resume && body.Str("dockPosition") is not ("OUTSIDE" or "INSIDE")) ||
             (body.Str("dockPosition") == "INSIDE" && current.GrantedRequestId is null))
@@ -88,11 +91,22 @@ internal sealed partial class IntegratedLine
             // R6가 이 허가를 받아 움직일 수 있으므로, 응답을 발행하기 전에 예약과 허가를 디스크에 남긴다.
             SaveDockReservation(current with { GrantedRequestId = requestId });
             _dockPaused = false;
+            _dockReconnectAt = 0;
         }
 
         Send(DockAccessReplyTopic, new { type = "DOCK_ACCESS_RESULT", requestId, jobId, dock,
             granted = reason is null, reason });
     }
+
+    private bool CanResumeDockAfterReconnect(bool resume) =>
+        // 차량이 도크 안에 남아 있으면 전체 알람 해제 전에 해당 교체만 마쳐야 한다.
+        // R6가 현장 확인 후 같은 작업으로 재개를 요청하고, 현재 R2 출력·로봇 대기를 확인한 경우만 허용한다.
+        resume && _dockPaused && _dockReconnectAt != 0 && _dockPauseConfirmedAfterReconnect &&
+        _activeAlarm is { } alarm && SupportsAutomaticAlarmClear(alarm.Code) &&
+        !_mainStopRequired && !_auxStopRequired && !_mainOn && !_auxOn &&
+        _r2ClearanceSample >= _dockReconnectAt && Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime &&
+        _r2Observed is { MainPulseOutput: false, AuxPulseOutput: false, PusherOutput: false, ActiveCmdId: null } &&
+        RecoveryRobotParked;
 
     private bool HasDockGrant(string jobId, string dock) =>
         _dockReservation is { GrantedRequestId: not null } reservation &&
@@ -103,6 +117,7 @@ internal sealed partial class IntegratedLine
         pendingMes.ClearLineState("dock-reservation");
         _dockReservation = null;
         _dockPaused = false;
+        _dockReconnectAt = 0;
         StopRestoredSwapQueries();
         _swapDelayDetail = null;
         _swapJobs.Remove(dock);

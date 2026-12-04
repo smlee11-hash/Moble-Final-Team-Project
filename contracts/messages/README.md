@@ -1,6 +1,6 @@
 # 메시지 명세·예제
 
-> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-11-24
+> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-12-03
 
 ## R1 ↔ R7 MQTT
 
@@ -11,7 +11,7 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 | `line/cmd` | WPF → R1 | 끔 | `cmdId`, `ts`, `user`, `cmd`, 선택 `args` |
 | `line/cmd/ack` | R1 → WPF | 끔 | 같은 `cmdId`, `status`(ACK·DONE·ERR), 선택 `reason`·`result` |
 | `line/state` | R1 → WPF | 켬 | `run`, `mode`, `recipe`, 정수 `recipeVersion`, 현재 로트 `lot`, 대기 로트 `nextLot`, 숫자 `uptimeSec`, 불리언 `startLotAllowed`, 선택 `startLotBlockReason` |
-| `line/link` | R1 → WPF | 켬 | 배열. `device`, `owner`, `address`, 불리언 `connected`, 선택 정수 `latencyMs`·시각 `lastSeen` |
+| `line/link` | R1 → WPF·MES | 켬 | 배열. `device`, `owner`, `address`, 불리언 `connected`, 선택 정수 `latencyMs`·시각 `lastSeen`. 통합 R1이 온라인이면 R1 행에 문자열 `r1ConnectionId` |
 | `line/cmd/result/get` | WPF → R1 | 끔 | 조회할 `cmdId` |
 | `line/cmd/result` | R1 → WPF | 끔 | `cmdId`, 불리언 `found`, 기록이 있으면 `status`와 선택 `reason`·`result` |
 | `line/equip/{설비}` | R1 → WPF | 켬 | `state`(RUN·IDLE·WARN·DOWN), 설명 `sub` |
@@ -21,6 +21,10 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 **운전 시작.** `ACK`는 접수, `DONE`은 메인 벨트 펄스 출력 확인 후 운전 전환 완료, `ERR`는 실행 불가 또는 실패입니다. WPF는 실제 운전 상태를 `line/state`에서 읽습니다. 같은 ID를 다시 보내면 해당 실행 세션의 기존 상태나 결과를 받고, 구동은 중복되지 않습니다. 재접속 후 놓친 응답은 `line/cmd/result/get`으로 조회합니다. `found:false`는 현재 R1 실행 세션에 그 ID의 기록이 없다는 뜻입니다.
 
 **알람 해제 대기.** R1은 해제에 필요한 조건이 바뀌면 같은 `alarmId`로 최신 활성 알람 배열을 다시 발행합니다. `clearBlockReasons`가 있으면 WPF는 기존 알람 카드의 「운전 재개 전 확인」에 각 요소의 한국어 `reason`을 표시합니다. `code`는 문자열 식별자이며 `UNFINISHED_WAFER`, `R2_FEED_FAULT`, `R2_USB_UNAVAILABLE` 등이 들어갑니다. 필드가 생략되면 기존 안내를 표시합니다. `ALARM_ACK`의 `DONE`은 작업자 확인 기록입니다. 해제된 알람은 배열에서 빠지며 실제 운전 상태는 `line/state`에서 확인합니다. R1 연결이 끊긴 동안에는 마지막 목록을 최신 상태로 표시하지 않습니다.
+
+**운전 복구 · H-009 R1 구현, 담당자 연동 대기.** CAM1 검사 결과 미수신은 `CAM1_RESULT_TIMEOUT`, CAM3 픽업 받침 도착 미확인은 `STATION_ARRIVE_FAIL`입니다. 이미 정지한 원판을 찾고 직접 제거했다면 `DISC_REMOVED.args.cycleId`에 그 처리 건을 담습니다. 수거함에서 동일한 NG 원판을 찾았다면 `AUX_DISCHARGE_UNCONFIRMED` 알람을 대상으로 `CONFIRM_AUX_DISCHARGE.args`에 문자열 `cycleId`·`alarmId`를 보냅니다. 작업자 수거 확인의 `DONE`은 R1 확인 기록과 해당 처리 건의 정리가 끝났다는 뜻입니다. 알람이 해제되면 라인은 정지한 채 `IDLE`로 돌아갑니다. [담당자 적용 요청](../../docs/협의/2026-12-01_재시작_없는_운전복구/회신_R1_2026-12-03.md) · [JSON 예제](r1-r7-mqtt-examples.json)
+
+**재검 요청 연결 구분 · H-009.** R1 연결마다 새로운 `r1ConnectionId`를 받습니다. MES는 `mes/line/cmd`의 새 `HOLD_DISC`에 최신 문자열 `r1ConnectionId`를 담습니다. 값이 없거나 이전 연결 값이면 R1은 기존 `line/mes/cmd/result`로 `ERR`를 돌려줍니다. 이미 R1이 처리한 같은 `cmdId`에는 기존 응답을 돌려줍니다. R6가 연결 ID를 첨부하는 실행본을 먼저 적용하거나 함께 배포합니다.
 
 **공급 중단 뒤 밀대 복귀 · R1 제안, R2·R4·R7 검토 대기.** 최초 알람이 R4여도 공급 중단 건에 R2 복구 조건이 함께 표시될 수 있습니다. `R2_PUSHER_RETRACT_REQUIRED`는 현장에서 원판과 밀대 주변을 확인한 다음 후퇴 승인으로 이어집니다. 작업자가 승인하면 WPF는 `DISC_REMOVED.args`에 해당 `cycleId`와 문자열 `allowPusherRetract:"true"`를 보냅니다. `R2_PUSHER_RECOVERY_PENDING`은 기존 요청 처리 중이며 WPF는 중복 조치를 막습니다. 같은 WPF 명령 ID의 재수신은 남아 있는 `ACK` 또는 최종 결과를 돌려줍니다. `DONE` 이후 운전은 별도의 `RUN`으로 재개합니다. [H-007 R1 제안과 검토 사항](../../docs/협의/2026-11-29_실물시험_후속/회신_R1.md) · [요청과 알람 JSON 예제](r1-r7-mqtt-examples.json)
 

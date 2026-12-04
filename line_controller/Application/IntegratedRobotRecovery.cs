@@ -1,0 +1,152 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace LineController;
+
+internal sealed partial class IntegratedLine
+{
+    private RobotRecovery? _robotRecovery;
+
+    private sealed class RobotRecovery(SingleWaferCycle wafer, string targetId)
+    {
+        public SingleWaferCycle Wafer { get; } = wafer;
+        public string TargetId { get; } = targetId;
+        public string? QueryId { get; set; }
+        public long QueriedAt { get; set; }
+        public string? Status { get; set; }
+        public SlotObservation Slot { get; set; }
+        public long SlotObservedAt { get; set; }
+        public SlotAngle? VerifiedAngle { get; set; }
+        public bool Released { get; set; }
+        public bool ClearAux { get; set; }
+    }
+
+    private void BeginRobotRecovery()
+    {
+        if (_robotRecovery is null && _activeRobotCommand is { } target && WaferForRobotCommand(target) is { } wafer)
+            _robotRecovery = new(wafer, target);
+    }
+
+    private void PollRobotRecovery()
+    {
+        if (_interruptedRecheckId is { } id && Ready("mes") && _mesDiscReplies.TryGetValue(id, out var previous))
+        {
+            Send(MesDiscResultTopic, previous);
+            _interruptedRecheckId = null;
+        }
+        if (_robotRecovery is not { } recovery)
+            return;
+        if (recovery.Wafer.Completed)
+        {
+            _robotRecovery = null;
+            return;
+        }
+        if (TryReconcileRobotPickup(recovery) || recovery.Status is "DONE" or "ERR" ||
+            recovery.QueryId is not null && Stopwatch.GetElapsedTime(recovery.QueriedAt) < DeviceReplyLifetime)
+            return;
+
+        recovery.QueryId = NewId();
+        recovery.QueriedAt = Stopwatch.GetTimestamp();
+        Send("line/r4/cmd", new { cmd = "RESULT?", cmdId = recovery.QueryId, targetCmdId = recovery.TargetId });
+    }
+
+    private void ReportRobotRecovery(JsonElement body, long receivedAt)
+    {
+        if (_robotRecovery is not { QueryId: not null } recovery || body.Str("cmdId") != recovery.QueryId ||
+            body.Str("targetCmdId") != recovery.TargetId || receivedAt < recovery.QueriedAt ||
+            Stopwatch.GetElapsedTime(recovery.QueriedAt, receivedAt) >= DeviceReplyLifetime ||
+            body.Str("targetStatus") is not ("RUNNING" or "DONE" or "ERR" or "UNKNOWN"))
+            return;
+
+        recovery.Status = body.Str("targetStatus");
+        if (body.TryGetProperty("slotVerification", out var verification) && verification.ValueKind == JsonValueKind.Object)
+            RecordRecoverySlotVerification(recovery, verification);
+        recovery.Released |= body.IsTrue("released");
+        recovery.ClearAux |= body.IsTrue("clearAux");
+        log.Write("r4-recovery-result", body);
+        TryReconcileRobotPickup(recovery);
+    }
+
+    private bool ObserveRecoveredRobotCommand(JsonElement body)
+    {
+        if (_robotRecovery is not { } recovery || body.Str("cmdId") != recovery.TargetId)
+            return false;
+        if (body.Str("status") is "DONE" or "ERR" && recovery.Status is not ("DONE" or "ERR"))
+            recovery.Status = body.Str("status");
+        switch (body.Str("type"))
+        {
+            case "SLOT_VERIFIED":
+                RecordRecoverySlotVerification(recovery, body);
+                break;
+            case "RELEASED":
+                recovery.Released = true;
+                break;
+            case "CLEAR_AUX":
+                recovery.ClearAux = true;
+                break;
+        }
+        TryReconcileRobotPickup(recovery);
+        return true;
+    }
+
+    private static void RecordRecoverySlotVerification(RobotRecovery recovery, JsonElement verification)
+    {
+        if (recovery.Wafer.Pickup is not { } pick || verification.Str("slot") != pick.Slot)
+            return;
+        recovery.VerifiedAngle = verification.Str("state") == "OCCUPIED" ? verification.Str("angleResult") switch
+        {
+            "OK" => SlotAngle.Ok, "NG" => SlotAngle.Ng, _ => SlotAngle.Unknown,
+        } : null;
+    }
+
+    private void ObserveRecoverySlot(string slot, JsonElement body, long receivedAt)
+    {
+        if (_robotRecovery is not { } recovery || recovery.Wafer.Pickup?.Slot != slot || receivedAt < _alarmRaisedAt)
+            return;
+        recovery.SlotObservedAt = receivedAt;
+        recovery.Slot = body.IsTrue("palletPresent") ? body.Str("state") switch
+        {
+            "EMPTY" => SlotObservation.Empty, "OCCUPIED" => SlotObservation.Occupied, _ => SlotObservation.Unknown,
+        } : SlotObservation.Unknown;
+        TryReconcileRobotPickup(recovery);
+    }
+
+    private bool RecoveryRobotParked =>
+        _robotState is { Healthy: true, Ready: true, Busy: false, AtStandby: true, ActiveCmdId: null, GripperEmpty: true } state &&
+        state.RequestedAt >= _alarmRaisedAt && state.ValidUntil > DateTimeOffset.UtcNow;
+
+    private bool FreshRecoverySlot(RobotRecovery recovery, SlotObservation state) =>
+        recovery.Slot == state && recovery.SlotObservedAt >= _alarmRaisedAt &&
+        recovery.SlotObservedAt != 0 && Stopwatch.GetElapsedTime(recovery.SlotObservedAt) < DeviceReplyLifetime;
+
+    private bool TryReconcileRobotPickup(RobotRecovery recovery)
+    {
+        if (recovery.Status != "DONE" || !RecoveryRobotParked)
+            return false;
+        var wafer = recovery.Wafer;
+        if (wafer.Pickup is { } pick)
+        {
+            if (!FreshRecoverySlot(recovery, SlotObservation.Occupied) || recovery.VerifiedAngle is not { } angle)
+                return false;
+            wafer.ReportLoadingVerification(pick.CmdId, pick.Slot, SlotObservation.Occupied, angle);
+            wafer.ReportRobotReturned(pick.CmdId);
+            if (!wafer.LoadingCompleted)
+                return false;
+        }
+        else if (wafer.Reject is { } reject)
+        {
+            if (!recovery.Released || !recovery.ClearAux ||
+                _r2Observed is not { AuxLoadOccupied: true, AuxPulseOutput: false } ||
+                _r2ClearanceSample < _alarmRaisedAt || Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime)
+                return false;
+            reject.ReportRobotHandoff(recovery.TargetId, released: true, clearAux: true);
+            wafer.ReportRobotReturned(recovery.TargetId);
+        }
+        else
+            return false;
+
+        SetRobotCommand(null);
+        _robotRecovery = null;
+        return true;
+    }
+}

@@ -27,6 +27,8 @@ dotnet build .\line_controller\LineController.sln
 dotnet run --project .\tests\line_integration\LineIntegrationTest.csproj -- .\line_controller\bin\Debug\net8.0\LineController.dll
 ```
 
+H-009의 CAM1·CAM3 45초 대기와 복구만 시험하려면 두 번째 명령 끝에 `--recovery-only`를 붙입니다.
+
 H-013의 고정부와 원형 마킹만 시험하려면 두 번째 명령 끝에 `--aux-clamp-only`를 붙입니다. 실물 시험은 한 장 순차 운전으로 실행하고, MES에서 `params.marking:"CIRCLE"`로 예약한 로트를 착수합니다.
 
 같은 브로커에서는 R1을 한 번만 실행합니다. 한 장 순차 경로인 `--line`은 모의 R2를 쓰고 R3~R6는 MQTT로 연결합니다. `--line COM6`은 같은 순차 경로에서 R2를 실물 USB에 연결합니다. 팀 브로커 주소와 포트는 `R1_MQTT_HOST`, `R1_MQTT_PORT`에 설정합니다.
@@ -78,6 +80,8 @@ dotnet run --project .\line_controller\LineController.csproj -- --r2-feed COM6
 공급 걸림으로 R2 잠금이 남았을 때 WPF의 [현장 조치 완료]는 `CLEAR_FEED_FAULT`와 새 상태 조회로 이어집니다. R4 이상과 공급 중단이 겹친 경우도 다루며, 정지 응답이 없으면 새 R2 상태에서 벨트 펄스가 꺼졌는지 확인합니다. 복귀 미확인이면 작업자 승인을 받아 한 번만 후퇴를 요청하는 R1 제안을 구현했습니다. R2의 잠금 해제·후퇴 명령과 R7의 승인 화면은 담당자 검토와 실물 연동이 남아 있습니다. [H-007 회신](../docs/협의/2026-11-29_실물시험_후속/회신_R1.md)
 
 [원판 뺌]·[복구 확인]이 거절되면 `ERR.reason`에서 먼저 조치할 조건 하나를 반환합니다. 알람 해제에 남은 조건 전체는 `line/alarm.clearBlockReasons`로 발행합니다. [H-008-R1-3 회신](../docs/협의/2026-12-01_재시험_후속/회신_R1.md)
+
+통합 실행에서 MQTT가 끊기면 R2 정지를 요청하고 같은 프로세스에서 재접속합니다. CAM1 결과 미수신과 CAM3 받침 도착 미확인은 각각 45초로 감시합니다. 복구 시 원래 원판·예약과 최신 상태를 대조하고, 해제 뒤 별도 `RUN`으로 시작합니다. R4의 이전 이송 조회, R6의 새 재검 요청 연결 ID와 작업자 수거 이력, R7의 수거 확인 버튼은 담당자 연동이 필요합니다. [H-009 담당자 요청](../docs/협의/2026-12-01_재시작_없는_운전복구/회신_R1_2026-12-03.md)
 
 마킹 위치로 이동하는 NG 원판은 `AUX_RUN DONE`부터 CAM2 도착을 10초 기다립니다. 미도착이면 보조 벨트부터 정지를 요청하고 `AUX_MARK_ARRIVAL_TIMEOUT`을 알립니다. 최신 R5 상태가 `healthy:false`이거나 진행 중인 마킹 명령이 실패하면 `R5_UNHEALTHY`로 마킹 장치 이상을 알립니다.
 

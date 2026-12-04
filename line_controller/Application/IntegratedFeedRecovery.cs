@@ -31,7 +31,8 @@ internal sealed partial class IntegratedLine
             {
                 log.Write("r2-reply", recovery.Result.GetAwaiter().GetResult());
             }
-            catch (TimeoutException error)
+            catch (Exception error) when (error is TimeoutException ||
+                error is OperationCanceledException && !token.IsCancellationRequested)
             {
                 // 후퇴가 실행됐을 수 있다. 같은 작업에서 다시 움직이지 않고 새 STATE?로 결과를 대조한다.
                 log.Write("r2-pusher-recovery-unconfirmed", error.Message);
