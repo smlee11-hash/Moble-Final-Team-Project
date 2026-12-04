@@ -89,7 +89,7 @@ try
         await process.WaitForExitAsync(token);
         await Wait("line/link", j => LinkIsConnected(j, "R1", false));
         await VerifyAuxClamp();
-        Console.WriteLine("PASS H-013 / R1-32: CIRCLE, clamp motion and three UNO-reset recovery scenarios");
+        Console.WriteLine("PASS H-013 / R1-32: CIRCLE, UNKNOWN mark results, clamp motion and three UNO-reset recovery scenarios");
         passed = true;
         return;
     }
@@ -3189,7 +3189,7 @@ async Task VerifyFirstLotClearanceRecovery()
 async Task VerifyAuxClamp()
 {
     const string alarmCode = "AUX_CLAMP_UNCONFIRMED";
-    foreach (string fixture in new[] { "recover", "close-ack-lost", "close-lost", "close-unconfirmed", "open-unconfirmed",
+    foreach (string fixture in new[] { "mark-unknown", "recover", "close-ack-lost", "close-lost", "close-unconfirmed", "open-unconfirmed",
         "reset-close", "reset-open", "reset-after-approval" })
     {
         string lot = $"LOT-CLAMP-{fixture}";
@@ -3255,7 +3255,8 @@ async Task VerifyAuxClamp()
                     !j.GetProperty("runHold").GetBoolean());
             await Operate($"clamp-run-{suffix}", "RUN");
             await Fed(1, dir);
-            await Inspect(1, true);
+            bool markUnknown = fixture == "mark-unknown";
+            await Inspect(1, true, failedDies: markUnknown ? ["D2", "D4"] : null);
             string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
             await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
             await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
@@ -3292,12 +3293,30 @@ async Task VerifyAuxClamp()
             await StopConfirmed(after);
             string? markId = Str(await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK"), "cmdId");
             await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
-            await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId, results = new[] { new { die = "D2", result = "OK" } } });
             int openCount = fixture == "recover" ? 1 : 0;
+            if (markUnknown)
+            {
+                // 잘못된 값은 결과가 빠진 것으로 본다. 명시적인 UNKNOWN과 같은 명령의 펜 복귀가 필요하다.
+                await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId,
+                    results = new[] { new { die = "D2", result = "UNKNOWN" }, new { die = "D4", result = "INVALID" } } });
+                await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = "previous-mark" });
+            }
+            else
+                await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId,
+                    results = new[] { new { die = "D2", result = "OK" } } });
             await Checkpoint($"clamp-await-pen-{suffix}");
             Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == openCount && R2CommandCount(dir, "AUX_RUN") == 1,
                 "Marking DONE and verification must still wait for the pen to park");
             await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = markId });
+            if (markUnknown)
+            {
+                await Checkpoint("clamp-await-missing-die-result");
+                Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == openCount && R2CommandCount(dir, "AUX_RUN") == 1 &&
+                    !seen.Skip(from).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "MARK_RESULT"),
+                    "A missing valid result must still hold the clamp and withhold MES marking results");
+                await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId,
+                    results = new[] { new { die = "D2", result = "UNKNOWN" }, new { die = "D4", result = "UNKNOWN" } } });
+            }
             if (fixture == "reset-open")
             {
                 await VerifyClampRemoval(dir, lot, fixture);
@@ -3313,6 +3332,18 @@ async Task VerifyAuxClamp()
             await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" && Str(j, "lotNo") == lot);
             Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == openCount + 1 && R2CommandCount(dir, "AUX_RUN") == 2,
                 "The auxiliary belt must discharge only after confirmed reopening");
+            if (markUnknown)
+            {
+                var messages = seen.Skip(from).ToArray();
+                var marks = messages.Where(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "MARK_RESULT" &&
+                    Str(row.Body, "markRequestId") == markId).Select(row => row.Body).ToArray();
+                Assert(marks.Select(j => Str(j, "die")).Order().SequenceEqual(new[] { "D2", "D4" }) &&
+                    marks.All(j => Str(j, "result") == "UNKNOWN" && Str(j, "lotNo") == lot) &&
+                    messages.Count(row => row.Topic == "line/r5/cmd" && Str(row.Body, "cmd") == "MARK") == 1 &&
+                    messages.Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "AUX_DISCHARGED" &&
+                        Str(row.Body, "cycleId") == Str(marks[0], "cycleId")),
+                    "Explicit UNKNOWN must be recorded per die and discharged without re-marking");
+            }
 
             Task StopConfirmed(JsonElement check) => Send("line/r5/reply",
                 new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });

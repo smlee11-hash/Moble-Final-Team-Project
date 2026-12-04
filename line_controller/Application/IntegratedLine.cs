@@ -503,13 +503,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             RecordAuxEmpty(completed);
             _binEmptyReported = false;
             _binConfirmed = true;
-            string detail = reject.Outcome switch
-            {
-                MarkOutcome.Ok => "마킹 성공",
-                MarkOutcome.Failed => "마킹 실패",
-                _ => "마킹 생략",
-            };
-            EmitEvent("BINNED", disc, detail);
+            EmitEvent("BINNED", disc, reject.OutcomeDetail);
         }
         RecordMes("DISC_COMPLETED", completed, new { outcome });
         RecordClearanceCompletion(completed);
