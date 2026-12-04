@@ -9,6 +9,7 @@ from align_test import AlignmentWindow, CHECK_ROW, OUTER_ROWS, POINTS, Reference
 from aligned_mark import CIRCLE_DIAMETER_MM
 from engine import BenchPlotter
 from r5.geometry import transform
+from r5.plotter import MotionError
 
 
 def run(app, folder):
@@ -213,6 +214,16 @@ def run(app, folder):
         window.compute_map_button.click()
         wait_for(lambda: not window.busy)
         assert window.mark_map_button.isEnabled(), window.status.text()
+        assert window.planned_rings
+        with patch('align_test.circle_targets', side_effect=MotionError('원 둘레가 보정 영역 밖입니다.')):
+            window.compute_map_button.click()
+            assert not window.planned_rings
+            wait_for(lambda: not window.busy)
+        assert '원 둘레가 보정 영역 밖' in window.status.text()
+        assert not window.planned_rings and not window.mark_map_button.isEnabled()
+        window.compute_map_button.click()
+        wait_for(lambda: not window.busy)
+        assert window.mark_map_button.isEnabled(), window.status.text()
         assert window.plotter.commands == motion_before and window.r1.client is None
         assert window.wafer_map_table.item(0, 1).text() == '끊김'
         assert window.wafer_map_table.item(1, 1).text() == '정상'
@@ -222,8 +233,32 @@ def run(app, folder):
         assert all(abs(a-b) < .15 for a,b in zip(centre, d1_xy)), centre
         planned = [float(x) for x in window.wafer_map_table.item(0, 3).text().split(',')]
         assert all(abs(a-b) < .001 for a,b in zip(planned, prepared.targets[0]['work_mm']))
+        [(die, pixel, rim)] = window.planned_rings
+        assert die == 'D1' and 'circle_work_mm' not in prepared.targets[0]
+        matrix = window.prepared_map[0].calibration.matrix
+        np.testing.assert_allclose(transform(matrix, [pixel])[0], prepared.targets[0]['work_mm'])
+        shown_work_rim = transform(matrix, rim)
+        np.testing.assert_allclose(
+            np.linalg.norm(shown_work_rim - prepared.targets[0]['work_mm'], axis=1),
+            CIRCLE_DIAMETER_MM / 2,
+        )
+        window.table.selectRow(0)
+        for zoom in (1, 2, 4):
+            window.zoom.setCurrentIndex(window.zoom.findData(zoom))
+            window.preview()
+            preview = window.video.pixmap().toImage()
+            height, width = window.camera.snapshot(False)[0].shape[:2]
+            crop_w, crop_h = width // zoom, height // zoom
+            cx, cy = window.reference.pixels[0]
+            x0 = min(max(0, round(cx - crop_w / 2)), width - crop_w)
+            y0 = min(max(0, round(cy - crop_h / 2)), height - crop_h)
+            scale = min(window.video.width() / crop_w, window.video.height() / crop_h)
+            color = preview.pixelColor(round((pixel[0] - x0) * scale), round((pixel[1] - y0) * scale))
+            assert color.green() > max(color.red(), color.blue()) + 40, (zoom, color.name())
+        window.zoom.setCurrentIndex(window.zoom.findData(1))
         window.feed.setValue(600)
         window.mark_map_button.click()
+        assert not window.planned_rings
         wait_for(lambda: not window.busy)
         assert 'D1 마킹 확인' in window.status.text(), window.status.text()
         new_motion = window.plotter.commands[len(motion_before):]
@@ -234,6 +269,8 @@ def run(app, folder):
         assert new_motion.count('G53 G1 Z-0.400 F100') == 1
         assert window.plotter.xy == park and window.plotter.z == 0.
         assert not window.mark_map_button.isEnabled() and window.prepared_map is None
+        np.testing.assert_allclose(shown_work_rim, prepared.targets[0]['circle_work_mm'])
+        result['planned_ring_matches_marking_and_clears'] = True
 
         add_circle = window.camera.add_circle
 

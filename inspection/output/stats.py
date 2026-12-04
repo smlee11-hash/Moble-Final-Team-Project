@@ -15,7 +15,7 @@ class Stats:
         self.spc_n = spc_n
         self.total = 0
         self.by_result = Counter()          # OK / NG / UNKNOWN
-        self.by_kind = Counter()            # OPEN / BRIDGE / MISSING_PAD / OTHER (다이 수)
+        self.by_kind = Counter()            # OPEN / BRIDGE / PAD_MISSING / OTHER (다이 수)
         self.by_die = Counter()             # 1~4 위치별 불량 다이 수
         self.ids_unread = 0
         self.streak = {d: 0 for d in (1, 2, 3, 4)}
@@ -58,7 +58,7 @@ class Stats:
             "total": self.total,
             "ok": self.by_result["OK"], "ng": self.by_result["NG"], "unknown": self.by_result["UNKNOWN"],
             "yield_pct": self.yield_pct,
-            "kinds": {STATE_LABELS[k]: self.by_kind[k] for k in ("OPEN", "BRIDGE", "MISSING_PAD", "OTHER")},
+            "kinds": {STATE_LABELS[k]: self.by_kind[k] for k in ("OPEN", "BRIDGE", "PAD_MISSING", "OTHER")},
             "dies": {f"D{d}": self.by_die[d] for d in (1, 2, 3, 4)},
             "ids_unread": self.ids_unread,
         }

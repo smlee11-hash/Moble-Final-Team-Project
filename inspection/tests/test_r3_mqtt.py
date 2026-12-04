@@ -41,6 +41,25 @@ def _service(tmp_path, *, cpp_pass=False):
     return R3Mqtt(client, cfg, cpp_pass=cpp_pass), client
 
 
+def test_pad_missing_type_matches_mqtt_and_saved_result(tmp_path):
+    service, client = _service(tmp_path)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    image, _ = render_frame(14, {3: "패드누락"}, Conditions())
+
+    for index in range(7):
+        source._store(Frame(image, time.monotonic(), index))
+        service.step(source)
+
+    event, = [payload for topic, payload in client.sent if topic == EVENT_TOPIC]
+    assert event["type"] == "INSPECTED" and event["verdict"] == "NG"
+    assert event["discNo"] == 14 and event["dies"]["D3"] == "NG"
+    defect, = event["defects"]
+    assert defect["die"] == "D3" and defect["type"] == "PAD_MISSING"
+    assert defect["markMm"]["x"] > 0 and defect["markMm"]["y"] < 0
+    saved, = tmp_path.glob("r3_pass_events_*.jsonl")
+    assert json.loads(saved.read_text(encoding="utf-8")) == event
+
+
 @pytest.mark.skipif(os.name != "nt" or not _DLL.is_file(), reason="build the optional CAM1 C++ DLL first")
 def test_cpp_service_uses_conveyor_path_and_publishes_once(tmp_path, monkeypatch):
     service, client = _service(tmp_path, cpp_pass=True)
@@ -70,7 +89,7 @@ def test_cpp_service_uses_conveyor_path_and_publishes_once(tmp_path, monkeypatch
     assert len(rois) == 19 and all(roi is None for roi in rois)
     assert [(entry["discNo"], entry["passSeq"]) for entry in records] == [(14, 1), (14, 2)]
     for entry in records:
-        assert [(defect["die"], defect["type"]) for defect in entry["defects"]] == [("D3", "MISSING_PAD")]
+        assert [(defect["die"], defect["type"]) for defect in entry["defects"]] == [("D3", "PAD_MISSING")]
     audit = service.coordinator.aggregator.last_audit
     assert audit["passEngine"] == "cpp"
     assert audit["recipe"]["inspect"] == recipe["params"]["inspect"]
