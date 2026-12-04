@@ -539,6 +539,7 @@ def load_records(args):
 
 def camera_window(args):
     import cv2
+    from contextlib import nullcontext
     cv2.setNumThreads(2)
     folder, frame_size, records = load_records(args)
     a_data = records["A"].field.data
@@ -563,7 +564,12 @@ def camera_window(args):
     camera = cv2.VideoCapture(args.camera, getattr(cv2,"CAP_"+args.backend))
     heartbeat_relay=CameraHeartbeatRelay(lambda:(line.link,) if line else (session.link,ng.link))
     camera_feed=None
+    diagnostics=None
     try:
+        if r1_mode:
+            from r4_session_trace import SessionTrace
+            diagnostics=SessionTrace.start()
+            if diagnostics:diagnostics.record('SESSION_START', camera=args.camera, backend=args.backend, config=Path(args.config).name)
         camera.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*"MJPG"))
         camera.set(cv2.CAP_PROP_FRAME_WIDTH,frame_size[0]);camera.set(cv2.CAP_PROP_FRAME_HEIGHT,frame_size[1])
         camera.set(cv2.CAP_PROP_AUTOFOCUS,0)
@@ -600,7 +606,7 @@ def camera_window(args):
                     print('R1_STATION_CLEARANCE: no unobscured reference; standby-only empty reports.', flush=True)
                 line = R1Session(args, records, ng.data, broker, reader,
                                  recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
-                                 station_clearance=station_clearance)
+                                 station_clearance=station_clearance, diagnostics=diagnostics)
                 print('R1_EARLY_STATION_EMPTY: '+('ON' if line.early_station_empty else 'OFF')+' | O toggles at idle CENTER.', flush=True)
             except (OSError, ValueError):
                 broker.close()
@@ -673,9 +679,11 @@ def camera_window(args):
             if camera_feed is None:heartbeat_relay.frame_received()
             now=time.monotonic()
             if line is None or line.needs_vision():
-                for record in records.values():record.observe(frame,captured)
+                with diagnostics.phase('PALLET_VISION') if diagnostics else nullcontext():
+                    for record in records.values():record.observe(frame,captured)
             if line:
-                line.tick(frame, now, captured=captured)
+                with diagnostics.phase('R1_TICK') if diagnostics else nullcontext():
+                    line.tick(frame, now, captured=captured)
                 if line.job and line.job.slot:
                     selected = line.job.slot[0]
                 cv2.imshow(title, paint(cv2, frame, records, selected, line.message,
@@ -763,6 +771,9 @@ def camera_window(args):
                     session.message='Saved %s %s reference'%(selected,key.upper())
             except (ValueError,KeyError,OSError,RuntimeError) as exc:
                 session.message=str(exc);print('SETUP:',exc,flush=True)
+    except BaseException as error:
+        if diagnostics:diagnostics.record('APP_ERROR', errorType=type(error).__name__, detail=str(error))
+        raise
     finally:
         heartbeat_relay.close()
         if camera_feed is not None:camera_feed.close()
@@ -771,6 +782,7 @@ def camera_window(args):
                 line.close()
         finally:
             ng.close();session.close();camera.release();cv2.destroyAllWindows()
+            if diagnostics:diagnostics.close()
 
 
 def main(argv=None):

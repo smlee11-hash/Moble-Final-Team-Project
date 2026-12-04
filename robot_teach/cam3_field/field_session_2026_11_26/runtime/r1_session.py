@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 import math
 import queue
+import time
 
 import r4_auto_cycle_pallet as core
 from r4_ng_conveyor import validate_route
@@ -35,9 +36,10 @@ class DockLink:
 
 class R1Session:
     def __init__(self, args, records, ng_data, broker, disc_reader, link_factory=core.Link,
-                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None):
+                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None, diagnostics=None):
         self.args, self.records, self.ng_data = args, records, ng_data
         self.broker, self.disc_reader, self.link_factory = broker, disc_reader, link_factory
+        self.diagnostics = diagnostics
         self.station = Station(broker.publish)
         self.station_clearance = station_clearance
         self.early_station_empty = bool(getattr(args, 'early_station_empty', False)
@@ -59,6 +61,10 @@ class R1Session:
         self.last_recovery_report = -math.inf
         self.message = (f"R1 recovery {self.recovery.slot}: verify CENTER and press G."
                         if self.recovery else "R1: press G at CENTER to confirm standby.")
+
+    def trace(self, event, **fields):
+        if self.diagnostics is not None:
+            self.diagnostics.record(event, **fields)
 
     def set_early_station_empty(self, enabled, now):
         """Local O key: change report timing only at confirmed idle CENTER."""
@@ -172,33 +178,44 @@ class R1Session:
         self.recovery_state = core.UNKNOWN
         self.last_recovery_report = -math.inf
 
-    def observe_recovery(self, frame, now):
+    def observe_recovery(self, frame, now, captured=None):
         pending = self.recovery
         if pending is None or self.recovery_pocket_empty is None:
             return
+        # empty_seen is a persisted terminal report marker, not a live sensor
+        # state. Keep it to reject the old command; never re-publish that ID.
+        if pending.empty_seen:
+            self.recovery_state = core.EMPTY
+            if self.snapshot(now)['atStandby']:
+                self.message = f'R1 recovery {pending.slot}: EMPTY already reported; waiting for a new R1 request.'
+            return
+        stamp = now if captured is None else captured
+        if (not math.isfinite(stamp) or stamp > now or now-stamp > 1
+                or (self.recovery_frames and stamp <= self.recovery_frames[-1])):
+            self.recovery_frames.clear()
+            return
         record = self.records[pending.slot[0]]
-        index = int(pending.slot[1]) - 1
-        empty = (self.snapshot(now)["atStandby"] and record.scene.pallet_visible
+        index = int(pending.slot[1])-1
+        empty = (self.snapshot(now)['atStandby'] and record.scene.pallet_visible
                  and record.scene.slot_states[index] == core.EMPTY
                  and self.recovery_pocket_empty(frame, record, index))
-        if not empty or (self.recovery_frames and now - self.recovery_frames[-1] > .5):
+        if not empty or (self.recovery_frames and stamp-self.recovery_frames[-1] > .5):
             self.recovery_frames.clear()
         if empty:
-            self.recovery_frames.append(now)
-        confirmed = len(self.recovery_frames) == 3 and now - self.recovery_frames[0] <= 1
-        state = core.EMPTY if confirmed else core.UNKNOWN
-        changed = state != self.recovery_state
-        if changed or (confirmed and now - self.last_recovery_report >= REPORT_INTERVAL):
-            if confirmed and not pending.empty_seen:
-                pending = replace(pending, empty_seen=True)
-                self.recovery_store.save(pending)
-                self.recovery = pending
-            self.verified(pending, state)
+            self.recovery_frames.append(stamp)
+        confirmed = len(self.recovery_frames) == 3 and stamp-self.recovery_frames[0] <= 1
+        if confirmed:
+            pending = replace(pending, empty_seen=True)
+            # Save before publishing: restarts must not replay an old EMPTY.
+            self.recovery_store.save(pending)
+            self.recovery = pending
+            self.verified(pending, core.EMPTY)
+            self.trace('RECOVERY_EMPTY_ONCE', cmdId=pending.cmd_id, slot=pending.slot)
+            self.recovery_state = core.EMPTY
             self.last_recovery_report = now
-        self.recovery_state = state
-        if self.snapshot(now)["atStandby"]:
-            detail = "EMPTY reported. Confirm removal in WPF." if confirmed else "waiting for a clear, empty pocket."
-            self.message = f"R1 recovery {pending.slot}: {detail}"
+        if self.snapshot(now)['atStandby']:
+            detail = 'EMPTY reported once. Confirm removal in WPF.' if confirmed else 'waiting for a clear, empty pocket.'
+            self.message = f'R1 recovery {pending.slot}: {detail}'
 
     def fail(self, reason):
         if self.faulted:
@@ -206,6 +223,8 @@ class R1Session:
         self.faulted, self.standby = True, False
         self.maintenance=False
         if self.station_clearance is not None:self.station_clearance.reset()
+        self.trace("SESSION_FAULT", reason=reason, jobId=self.job.cmd_id if self.job else None,
+                   brokerConnected=self.broker.connected, brokerGeneration=self.broker.generation)
         self.message = "R1 HOLD: " + reason
         print(self.message, flush=True)
         if self.link is not None:
@@ -225,7 +244,9 @@ class R1Session:
             return
         command = body.get("cmd")
         if command == "STATE?":
-            self.broker.publish(REPLY, {"type": "STATE", "cmdId": cmd_id, **self.snapshot(now)})
+            state = self.snapshot(now)
+            self.trace('STATE_REPLY', cmdId=cmd_id, **state)
+            self.broker.publish(REPLY, {"type": "STATE", "cmdId": cmd_id, **state})
             return
         if cmd_id in self.replies:
             self.broker.publish(REPLY, self.replies[cmd_id])
@@ -245,6 +266,11 @@ class R1Session:
             if not self.snapshot(now)["ready"]:
                 raise ValueError("Robot is not ready at CENTER.")
             source = self.records["A"].scene
+            self.trace('PICK_IDENTITY_CHECK', cmdId=cmd_id, requestedArrivalId=body.get('arrivalId'),
+                       arrival=self.station.arrival,
+                       latestNumbers=[sample[2] for sample in list(self.station.samples)[-3:]],
+                       pickupVisible=source.pick_center is not None,
+                       identityMatches=self.station.matches(body.get('arrivalId')))
             if source.pick_center is None or not self.station.matches(body.get("arrivalId")):
                 raise ValueError("Fresh, matching numbered wafer required at pickup.")
             if command == "PICK_NG":
@@ -270,6 +296,7 @@ class R1Session:
                 job = Transfer(cmd_id, goal, now + 120, cycle)
         except ValueError as exc:
             reason = str(exc)
+            self.trace('REQUEST_REJECTED', cmdId=cmd_id, command=command, reason=reason)
             if self.recovery_store is not None and pallet_request and self.job is None and not self.faulted:
                 try:
                     pending = PendingSlot(cmd_id, goal)
@@ -381,7 +408,13 @@ class R1Session:
             roi = vision.regions["PICK"]
             _, contour = core.find_wafer(vision.cv2, vision.adjust(frame), roi)
             if contour is not None:
-                number = self.disc_reader(frame, roi, contour)
+                started = time.monotonic()
+                try:
+                    number = self.disc_reader(frame, roi, contour)
+                finally:
+                    elapsed = time.monotonic()-started
+                    if elapsed >= .25:
+                        self.trace('SLOW_DISC_READ', elapsedMs=round(elapsed*1000,1))
         self.station.observe(now, scene.pick_center if clear else None,
                              number, (clear and scene.pick_cleared) or early_empty)
         report = tuple((name, clear and record.scene.pallet_visible,
@@ -437,7 +470,7 @@ class R1Session:
             # The frame was captured before receiving the waypoint; discard it.
             if fresh:
                 self.observe_station(frame, now, captured)
-                self.observe_recovery(frame, now)
+                self.observe_recovery(frame, now, captured)
                 self.advance(now)
             for _ in range(32):
                 try:

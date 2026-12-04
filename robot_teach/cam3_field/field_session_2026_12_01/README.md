@@ -1,6 +1,6 @@
 # 12-01-12 · CAM3 A/B 적재 및 R1 연동
 
-> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-03
+> 상태: 참고 · 담당: R4 김상원 · 최종 수정: 2026-12-04
 
 ## 하는 일과 현재 상태
 
@@ -111,3 +111,9 @@ runtime/r4_station_clearance.npz는 팔에 가리지 않은 빈 받침 기준이
 py -3.11 -m unittest discover -s robot_teach/cam3_field/field_session_2026_12_01/tests -v
 py -3.11 robot_teach/cam3_field/field_session_2026_12_01/run_cycle.py --help
 ```
+
+## 실패 복구 결과와 진단
+
+같은 실패 이송의 비움은 새 빈 칸 영상 3장을 확인한 뒤 EMPTY를 한 번만 보고한다. 저장된 emptySeen 표식은 재실행 뒤 자동 반복을 막고 옛 PICK_OK 재이송도 차단한다. 가림 때 UNKNOWN을 같은 복구 ID로 반복 보내지 않으며 실시간 SLOT_STATE와 STATION_EMPTY는 별개로 유지한다.
+
+R1 시작 출력 R4_DIAGNOSTICS에 실행별 local_data/r4_diagnostics/JSONL 경로가 표시된다. 상태 응답·번호 매칭 거절·250ms 이상 비전 처리 지연·오류 종료를 기록한다. 기록은 실행당 10MB로 제한되고 저장 실패가 이송 판단을 바꾸지 않는다. [R4-08·R4-09 원인 점검과 남은 시험](../../docs/2026-12-04_R4-08_R4-09_점검.md)을 참고한다. 당시 오후 원본 로그 대조와 실제 R1/WPF·OK/NG 3장 시험은 아직 완료하지 않았다.
