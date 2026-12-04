@@ -26,6 +26,7 @@ from r5.workflow import stable_capture, write_image
 
 COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
 MARKING_MODE = 'CIRCLE'
+MARK_OUTSIDE_MARGIN_MM = 1.5
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
 
@@ -535,6 +536,7 @@ class R1Link:
                 setup.origin, setup.feed, self.progress, frame, detection, points,
                 interlock=guard_marking, verify_before_approach=True,
                 record_frame=record_frame if body is not None else None,
+                outside_margin_mm=MARK_OUTSIDE_MARGIN_MM,
             )
         finally:
             if pictures and self.photo_root is not None:

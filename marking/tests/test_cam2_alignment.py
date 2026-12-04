@@ -14,7 +14,7 @@ from r5.defects import Inspection
 from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
 from r5.plotter import MotionError, SerialPlotter
 from r5.preview import detect_preview
-from r5.vision import detect, detect_near_calibration, synthetic_frame, verify_marks
+from r5.vision import _distance_to_ink, detect, detect_near_calibration, synthetic_frame, verify_circles, verify_marks
 from r5.workflow import stable_capture
 from test_station import Emulator
 
@@ -284,6 +284,82 @@ class Cam2AlignmentTests(unittest.TestCase):
         with self.assertRaisesRegex(MotionError, 'CAM2 error'):
             move_z(plotter, -.4, status['wco'], before_send=camera_fault)
         self.assertFalse(controller.z_moves)
+
+
+class R1CircleVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.before, self.pose = synthetic_frame(angle=0)
+        self.calibration = SimpleNamespace(matrix=np.linalg.inv(self.pose))
+        self.target = self.plan('D1')
+
+    @staticmethod
+    def ring(center, radius=.75):
+        angles = np.linspace(0., 2 * np.pi, 25)
+        return np.asarray(center) + np.column_stack((np.cos(angles), np.sin(angles))) * radius
+
+    def plan(self, die, radius=.75):
+        center = np.asarray(DIES[die])
+        return {'die': die, 'sticker_mm': center, 'work_mm': center, 'circle_work_mm': self.ring(center, radius),
+                'circle_sticker_mm': self.ring(center, radius)}
+
+    def verify(self, after, targets=None, margin=1.5):
+        return verify_circles(self.before, self.pose, after, self.pose, targets or [self.target],
+                              calibration=self.calibration, outside_margin_mm=margin)
+
+    def test_ring_at_or_across_tolerance_boundary(self):
+        center = self.target['sticker_mm']
+        for shift, expected in ((0., 'OK'), (1.2, 'OK'), (1.8, 'OK'), (2.6, 'OK'),
+                                (3.0, 'OK'), (3.35, 'UNKNOWN')):
+            with self.subTest(shift=shift):
+                rim = self.ring(center + [shift, 0.])
+                after, _ = synthetic_frame(angle=0, circles=[rim])
+                self.assertEqual(self.verify(after)[0]['result'], expected)
+        after, _ = synthetic_frame(angle=0, circles=[self.ring(center + [1.2, 0.])])
+        self.assertNotEqual(self.verify(after, margin=0.)[0]['result'], 'OK')
+
+    def test_distance_checks_between_vertices_and_includes_tangency(self):
+        rim = np.array([[2.25, -.5], [3., -.5], [3., .5], [2.25, .5]])
+        self.assertTrue(all(np.linalg.norm(point) > 2.25 for point in rim))
+        self.assertAlmostEqual(_distance_to_ink(np.zeros(2), [rim]), 2.25)
+
+    def test_active_plan_radius_changes_the_tolerance(self):
+        center = self.target['sticker_mm']
+        after, _ = synthetic_frame(angle=0, circles=[self.ring(center + [3.22, 0.])])
+        self.assertEqual(self.verify(after)[0]['result'], 'UNKNOWN')
+        self.assertEqual(self.verify(after, [self.plan('D1', radius=1.)])[0]['result'], 'OK')
+
+    def test_distance_is_measured_in_calibrated_g54(self):
+        center = self.target['sticker_mm']
+        sticker_to_work = np.diag([1.5, 1., 1.])
+        self.calibration.matrix = sticker_to_work @ np.linalg.inv(self.pose)
+        self.target['work_mm'] = transform(sticker_to_work, [center])[0]
+        self.target['circle_work_mm'] = self.ring(self.target['work_mm'])
+        sticker_rim = transform(np.linalg.inv(sticker_to_work),
+                                self.ring(self.target['work_mm'] + [3.35, 0.]))
+        after, _ = synthetic_frame(angle=0, circles=[sticker_rim])
+        self.assertEqual(self.verify(after)[0]['result'], 'UNKNOWN')
+
+    def test_half_circle_dot_non_circular_outline_and_old_ink_are_not_verified(self):
+        center = self.target['sticker_mm']
+        for segments in (13, 21):
+            after = self.before.copy()
+            arc = transform(self.pose, self.ring(center)[:segments]).round().astype(np.int32)
+            cv2.polylines(after, [arc], False, (20, 20, 190), 3, cv2.LINE_AA)
+            self.assertEqual(self.verify(after)[0]['result'], 'UNKNOWN')
+        dot, _ = synthetic_frame(angle=0, ink=[center])
+        self.assertEqual(self.verify(dot)[0]['result'], 'UNKNOWN')
+        square = self.before.copy()
+        corners = center + np.array([[-.65, -.65], [.65, -.65], [.65, .65], [-.65, .65]])
+        box = transform(self.pose, corners).round().astype(np.int32)
+        cv2.polylines(square, [box], True, (20, 20, 190), 3, cv2.LINE_AA)
+        self.assertEqual(self.verify(square)[0]['result'], 'UNKNOWN')
+        self.before, _ = synthetic_frame(angle=0, circles=[self.ring(center)])
+        self.assertEqual(self.verify(self.before.copy())[0]['result'], 'MISSING')
+
+    def test_one_ring_only_verifies_its_own_die(self):
+        after, _ = synthetic_frame(angle=0, circles=[self.ring(DIES['D1'])])
+        results = self.verify(after, [self.target, self.plan('D2')])
+        self.assertEqual([(row['die'], row['result']) for row in results], [('D1', 'OK'), ('D2', 'MISSING')])
 
 
 class WaferMapContactTests(unittest.TestCase):

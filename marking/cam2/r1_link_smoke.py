@@ -129,13 +129,18 @@ def run(app, folder, broker):
         expect(send('MARK', 'bad-coordinates', **{**command, 'targets': wrong_die}), status='ERR')
         assert set(window.r1.photo_root.glob('virtual/*/*/planned.png')) == previous_photos
 
-        command_id = send('MARK', 'mark', **command)
-        expect(command_id, status='ACK')
-        expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False,
-               **identity)
-        expect(command_id, status='DONE')
-        expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
-        expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
+        add_circle = window.camera.add_circle
+        # The shown path stays centred. The deposited ring overlaps the
+        # tolerance area even though its centre lies beyond the boundary.
+        with patch.object(window.camera, 'add_circle',
+                          side_effect=lambda path: add_circle(np.asarray(path) + [2.7, 0.])):
+            command_id = send('MARK', 'mark', **command)
+            expect(command_id, status='ACK')
+            expect(send('STATE?', 'during-mark'), healthy=True, ready=False, activeCmdId=command_id, acceptsMark=False,
+                   **identity)
+            expect(command_id, status='DONE')
+            expect(command_id, type='MARK_VERIFIED', results=[{'die': 'D1', 'result': 'OK'}])
+            expect(command_id, type='PEN_CLEAR', basis='VERIFIED_SEQUENCE')
         motion = window.plotter.commands[:]
         xy_moves = [command for command in motion if command.startswith('$J=')]
         assert len(xy_moves) == 2 and all(command.endswith(' F600.00') for command in xy_moves), motion

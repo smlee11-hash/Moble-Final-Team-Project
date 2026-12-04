@@ -128,7 +128,8 @@ def draw_planned_rings(frame, rings, origin=(0, 0), scale=1.):
 
 def mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed,
                report=lambda _: None, *, calibration, interlock=None, check_target=None,
-               verify_before_approach=False, return_between_targets=False, record_frame=None):
+               verify_before_approach=False, return_between_targets=False, record_frame=None,
+               outside_margin_mm=0.):
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
@@ -217,7 +218,8 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                 raise MotionError('카메라 또는 보정이 바뀌어 원형 마킹을 확인할 수 없습니다.')
             if record_frame:
                 record_frame('after', after)
-            checks = verify_circles(before, detection.pose, after, verified_pose.pose, targets)
+            checks = verify_circles(before, detection.pose, after, verified_pose.pose, targets,
+                                   calibration=calibration, outside_margin_mm=outside_margin_mm)
         except (MotionError, ValueError) as error:
             return MarkResult(result, 'VERIFY_FAILED', dies, str(error))
         return MarkResult(result, 'VERIFIED' if all(check['verified'] for check in checks)
@@ -264,13 +266,15 @@ def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, rep
 
 
 def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
-                  before, detection, points, *, interlock=None, verify_before_approach=False, record_frame=None):
+                  before, detection, points, *, interlock=None, verify_before_approach=False, record_frame=None,
+                  outside_margin_mm=0.):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     targets = work_targets(calibration, detection, points)
     return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
                       calibration=calibration, interlock=interlock,
-                      verify_before_approach=verify_before_approach, record_frame=record_frame)
+                      verify_before_approach=verify_before_approach, record_frame=record_frame,
+                      outside_margin_mm=outside_margin_mm)
 
 
 def work_targets(calibration, detection, points):
