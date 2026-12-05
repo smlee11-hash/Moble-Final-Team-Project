@@ -8,6 +8,7 @@ import time
 import r4_auto_cycle_pallet as core
 from r4_ng_conveyor import validate_route
 from r4_slot_recovery import PendingSlot
+from r4_result_history import ResultHistory, valid_id
 from robot_teach.cam3_field.r1_link import EVENT, REPLY, MAX_STATUS_AGE, REPORT_INTERVAL, Station
 
 
@@ -46,7 +47,7 @@ class DockLink:
 
 class R1Session:
     def __init__(self, args, records, ng_data, broker, disc_reader, link_factory=core.Link,
-                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None, diagnostics=None, state_mirror=None):
+                 recovery_store=None, recovery_pocket_empty=None, station_clearance=None, diagnostics=None, state_mirror=None, result_history=None):
         self.args, self.records, self.ng_data = args, records, ng_data
         self.broker, self.disc_reader, self.link_factory = broker, disc_reader, link_factory
         self.diagnostics = diagnostics
@@ -66,6 +67,7 @@ class R1Session:
         self.status_pending = False
         self.report = None
         self.replies = {}
+        self.results = result_history if result_history is not None else ResultHistory()
         self.recovery_store = recovery_store
         self.recovery_pocket_empty = recovery_pocket_empty
         self.recovery = recovery_store.load() if recovery_store is not None else None
@@ -178,12 +180,41 @@ class R1Session:
         if self.faulted:state['reason']=self.message
         return state
 
+    def record_result(self, cmd_id, **facts):
+        try:
+            self.results.update(cmd_id, **facts)
+        except OSError as error:
+            self.trace('RESULT_SAVE_FAILED', cmdId=cmd_id, reason=str(error))
+
+    def begin_result(self, cmd_id):
+        try:
+            self.results.begin(cmd_id)
+        except OSError as error:
+            raise ValueError('Cannot persist transfer before pickup; no robot motion sent: '+str(error)) from error
+
+    def result_query(self, body):
+        target = body.get('targetCmdId')
+        if not valid_id(target):
+            self.broker.publish(REPLY, {'cmdId': body['cmdId'], 'status': 'ERR',
+                                       'reason': 'RESULT? requires a nonempty targetCmdId (max 256 characters).'})
+            return
+        facts = self.results.query(target)
+        self.broker.publish(REPLY, {'type': 'RESULT', 'cmdId': body['cmdId'],
+                                   'targetCmdId': target, **facts})
+        self.trace('RESULT_QUERY', cmdId=body['cmdId'], targetCmdId=target,
+                   targetStatus=facts['targetStatus'])
+
     def reply(self, cmd_id, status, **fields):
         body = {"cmdId": cmd_id, "status": status, **fields}
+        if status in ('DONE', 'ERR'):
+            facts = {'targetStatus': status}
+            if 'reason' in fields: facts['reason'] = fields['reason']
+            self.record_result(cmd_id, **facts)
         self.replies[cmd_id] = body
         self.broker.publish(REPLY, body)
 
     def verified(self, job, state):
+        self.record_result(job.cmd_id, slotVerification={'slot': job.slot, 'state': state, 'angleResult': 'UNKNOWN'})
         self.broker.publish(EVENT, {"type": "SLOT_VERIFIED", "cmdId": job.cmd_id,
                                     "slot": job.slot, "state": state, "angleResult": "UNKNOWN"})
 
@@ -274,6 +305,7 @@ class R1Session:
                 self.fail(reason)
                 return
             self.set_recovery(None)
+        self.begin_result(body['cmdId'])
         self.pending_pick=PendingPick(dict(body),now+PICK_RECHECK_SECONDS,self.last_capture)
         self.reply(body['cmdId'],'ACK')
         requirement='number and notch' if body['cmd']=='PICK_OK' else 'number and center'
@@ -309,6 +341,9 @@ class R1Session:
         if not isinstance(cmd_id, str) or not 0 < len(cmd_id) <= 256:
             return
         command = body.get("cmd")
+        if command == 'RESULT?':
+            self.result_query(body)
+            return
         if command == "STATE?":
             state = self.snapshot(now)
             self.trace('STATE_REPLY', cmdId=cmd_id, **state)
@@ -327,6 +362,10 @@ class R1Session:
             return
         if cmd_id in self.replies and not _preflight:
             self.broker.publish(REPLY, self.replies[cmd_id])
+            return
+        if cmd_id in self.results.records and not _preflight:
+            self.broker.publish(REPLY, {'cmdId': cmd_id, 'status': 'ERR',
+                'reason': 'Previous transfer ID is recorded; use RESULT?; no robot motion sent.'})
             return
         if self.recovery is not None and self.recovery.cmd_id == cmd_id:
             self.reply(cmd_id, "ERR", reason="Previous PICK_OK is pending recovery; it cannot be repeated.")
@@ -377,6 +416,8 @@ class R1Session:
                 cycle = core.Cycle(record.field, DockLink(self.link, goal[0]))
                 cycle.arm(True, target_slot=goal[1])
                 job = Transfer(cmd_id, goal, now + 120, cycle)
+            if not _preflight:
+                self.begin_result(cmd_id)
         except ValueError as exc:
             reason = str(exc)
             self.trace('REQUEST_REJECTED', cmdId=cmd_id, command=command, reason=reason)
@@ -463,8 +504,10 @@ class R1Session:
                 self.message = 'R1 NG: transferring from pickup ABOVE to conveyor.'
             elif kind == "NG_RELEASED" and job.stage == "PLACING":
                 job.stage = "RELEASED"
+                self.record_result(job.cmd_id, released=True)
                 self.broker.publish(EVENT, {"type": "RELEASED", "cmdId": job.cmd_id})
             elif kind == "AT_CENTER" and job.stage == "RELEASED":
+                self.record_result(job.cmd_id, clearAux=True)
                 self.broker.publish(EVENT, {"type": "CLEAR_AUX", "cmdId": job.cmd_id})
                 self.reply(job.cmd_id, "DONE")
                 self.job = None
