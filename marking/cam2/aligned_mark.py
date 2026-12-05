@@ -6,12 +6,12 @@ import time
 import cv2
 import numpy as np
 
-from contact_check import FiducialTracker, check_at_contact, contact_frame
+from contact_check import MOTION_LIMIT_MM, FiducialTracker, check_at_contact, contact_frame
 from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
 from r5.geometry import DIES, pose_from_fids, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, PEN_Z_FEED_MM_MIN, MotionError
-from r5.vision import Detection, detect_near_calibration, verify_circles
+from r5.vision import Detection, detect_near_calibration, pose_drift_mm, verify_circles
 from r5.workflow import stable_capture, stable_inspection
 
 
@@ -130,7 +130,7 @@ def draw_planned_rings(frame, rings, origin=(0, 0), scale=1.):
 def mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed,
                report=lambda _: None, *, calibration, interlock=None, check_target=None,
                verify_before_approach=False, return_between_targets=False, record_frame=None,
-               outside_margin_mm=0.):
+               outside_margin_mm=0., fixed_coordinates=False):
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
@@ -175,7 +175,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                     above_point(plotter, park, up, feed, wco)
                     parked = True
                 approach_frame = before
-                if verify_before_approach and (index == 0 or return_between_targets):
+                if verify_before_approach and not fixed_coordinates and (index == 0 or return_between_targets):
                     # Confirm the fiducials at park, where the holder leaves them visible.
                     approach_frame, _, approach = stable_capture(
                         camera, reference=detection.pose, stop=plotter.cancel,
@@ -190,7 +190,16 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                 rim = target['circle_work_mm']
                 parked = False
                 above_point(plotter, rim[0], up, feed, wco)
-                if verify_before_approach:
+                if fixed_coordinates:
+                    landing = detector(fresh_frame(camera, plotter, newer_than=time.monotonic()))
+                    if landing is not None:
+                        drift = pose_drift_mm(detection.pose, landing.pose)
+                        if drift > MOTION_LIMIT_MM:
+                            raise MotionError(f'원판이 이동했습니다. 기준점 이동 {drift:.3f} mm '
+                                              f'(허용 {MOTION_LIMIT_MM:.2f} mm 초과).')
+                        if check_target:
+                            check_target(target, landing.pose)
+                elif verify_before_approach:
                     points = check_at_contact(camera, plotter, tracker, interlock)
                     if check_target and np.isfinite(points).all():
                         check_target(target, pose_from_fids(points))
@@ -277,14 +286,14 @@ def mark_defects(camera, plotter, calibration, park, up, down, origin, feed, rep
 
 def mark_detected(camera, plotter, calibration, park, up, down, origin, feed, report,
                   before, detection, points, *, interlock=None, verify_before_approach=False, record_frame=None,
-                  outside_margin_mm=0.):
+                  outside_margin_mm=0., fixed_coordinates=False):
     if not calibration.usable(camera.binding(), origin[1]):
         raise MotionError('카메라 보정과 중앙 확인점 오차를 확인하세요.')
     targets = work_targets(calibration, detection, points)
     return mark_route(camera, plotter, before, detection, targets, park, up, down, origin, feed, report,
                       calibration=calibration, interlock=interlock,
                       verify_before_approach=verify_before_approach, record_frame=record_frame,
-                      outside_margin_mm=outside_margin_mm)
+                      outside_margin_mm=outside_margin_mm, fixed_coordinates=fixed_coordinates)
 
 
 def work_targets(calibration, detection, points):

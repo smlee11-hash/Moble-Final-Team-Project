@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -634,6 +635,54 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 3)
         self.assertEqual(self.plotter.xy, self.setup.park)
         self.assertEqual(self.plotter.z, self.setup.up)
+
+    def test_r1_uses_fixed_coordinates_after_confirming_the_clamped_wafer(self):
+        link = self.r1_link()
+        link.db = sqlite3.connect(':memory:')
+        link.db.execute('CREATE TABLE jobs (id TEXT PRIMARY KEY, request TEXT, result TEXT)')
+        link.publish = Mock(return_value=True)
+        link.applied_recipe['lotNo'] = 'LOT-TEST'
+        now = time.monotonic()
+        link.last_position, link.last_poll = self.plotter.query(), now
+        link.arrival = Arrival('arrived', stop_pose=self.pose, stop_id='cycle-disc-stop-clamped',
+                               stop_until=now + 5.)
+        points = {die: list(DIES[die]) for die in ('D2', 'D3')}
+        covered = self.obscure_marks(range(3))
+        after, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
+        self.camera.snapshot.side_effect = lambda *_: (
+            covered if self.plotter.xy != self.setup.park else after if self.camera.add_circle.called else self.frame,
+            time.monotonic(),
+        )
+        body = {'cmdId': 'clamped-mark', 'arrivalId': 'arrived', 'discNo': 22, 'markFrame': 'sticker-v0.2',
+                'targets': [{'die': die, 'markMm': {'x': x, 'y': y}} for die, (x, y) in points.items()]}
+        with patch('aligned_mark.check_at_contact') as check_at_xy:
+            link.accept_mark(body)
+            result = link.task[2].result(timeout=8.)
+            check_at_xy.assert_not_called()
+        self.assertEqual(result.state, 'VERIFIED')
+        self.assertEqual(self.camera.add_circle.call_count, 2)
+        self.assertEqual(sum(command.startswith('$J=') for command in self.plotter.commands), 3)
+        self.assertEqual((self.plotter.xy, self.plotter.z), (self.setup.park, self.setup.up))
+
+    def test_r1_clamped_wafer_still_requires_live_camera_before_lowering(self):
+        link = self.r1_link()
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame, time.monotonic() if self.plotter.xy == self.setup.park else time.monotonic() - 1.,
+        )
+        with self.assertRaisesRegex(MotionError, '최신 영상'):
+            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])}, fixed_coordinates=True)
+        self.assert_no_contact()
+
+    def test_r1_clamped_wafer_with_visible_motion_blocks_pen_before_lowering(self):
+        link = self.r1_link()
+        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else moved, time.monotonic(),
+        )
+
+        with self.assertRaisesRegex(MotionError, r'기준점 이동 0\.7\d+ mm .*허용 0\.35 mm 초과'):
+            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])}, fixed_coordinates=True)
+        self.assert_no_contact()
 
     def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
         link = self.r1_link()
