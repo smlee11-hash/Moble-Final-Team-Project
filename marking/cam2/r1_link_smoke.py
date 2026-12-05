@@ -124,7 +124,15 @@ def run(app, folder, broker):
         expect(send('MARK', 'before-stop', **command), status='ERR')
         expect(send('CHECK_DISC_STOP', 'wrong-arrival', arrivalId='another-one'), stopped=False)
         assert not window.plotter.commands
-        expect(send('CHECK_DISC_STOP', 'stop', arrivalId=arrival), stopped=True)
+        expect(send('CHECK_DISC_STOP', 'disc-stop', arrivalId=arrival), stopped=True)
+        clamped_requested_at = time.monotonic()
+        clamped_check = send('CHECK_DISC_STOP', 'disc-stop-clamped', arrivalId=arrival)
+        expect(send('STATE?', 'clamped-pending'), acceptsMark=False, penClear=True)
+        assert find(clamped_check, stopped=True) is None
+        send('CHECK_DISC_STOP', 'disc-stop-clamped', arrivalId=arrival)
+        expect(clamped_check, stopped=True, arrivalId=arrival)
+        assert 1.5 <= time.monotonic() - clamped_requested_at <= 3.
+        expect(send('STATE?', 'clamped-confirmed'), acceptsMark=True)
         wrong_die = [{'die': 'D1', 'markMm': {'x': 5.25, 'y': 5.25}}]
         expect(send('MARK', 'bad-coordinates', **{**command, 'targets': wrong_die}), status='ERR')
         assert set(window.r1.photo_root.glob('virtual/*/*/planned.png')) == previous_photos

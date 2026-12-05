@@ -20,24 +20,39 @@ def write_image(path,image):
     Path(path).write_bytes(data.tobytes())
 
 
-def stable_capture(camera,timeout=3.,reference=None,stop=None,newer_than=0.,*,detector=None):
+def stable_capture(camera, timeout=3., reference=None, stop=None, newer_than=0., *,
+                   detector=None, min_stable_s=0.):
     if detector is None:
         detector = detect
-    deadline=time.monotonic()+timeout;poses=[];last_stamp=0.
-    while time.monotonic()<deadline:
-        if stop and stop.is_set():raise Cancelled('중지됨')
-        frame,stamp=camera.snapshot()
-        if frame is None or time.monotonic()-stamp>.65:raise MotionError('카메라 최신 영상이 없습니다.')
-        if stamp<=newer_than or stamp==last_stamp:time.sleep(.02);continue
-        last_stamp=stamp;d=detector(frame)
-        if d is None:poses=[];time.sleep(.02);continue
+    deadline = time.monotonic() + timeout
+    first_pose, first_stamp, frame_count = None, 0., 0
+    last_stamp = newer_than
+    while time.monotonic() < deadline:
+        if stop and stop.is_set():
+            raise Cancelled('중지됨')
+        frame, stamp = camera.snapshot()
+        if frame is None or time.monotonic() - stamp > .65:
+            raise MotionError('카메라 최신 영상이 없습니다.')
+        if stamp <= last_stamp:
+            time.sleep(.02)
+            continue
+        if min_stable_s and stamp - last_stamp > .65:
+            first_pose = None
+        last_stamp = stamp
+        detection = detector(frame)
+        if detection is None:
+            first_pose = None
+            time.sleep(.02)
+            continue
         if reference is not None:
-            drift = pose_drift_mm(reference, d.pose)
+            drift = pose_drift_mm(reference, detection.pose)
             if drift > .35:
                 raise MotionError(f'원판이 이동했습니다. 기준점 이동 {drift:.3f} mm (허용 0.35 mm 초과).')
-        if poses and pose_drift_mm(poses[0],d.pose)>.2:poses=[]
-        poses.append(d.pose)
-        if len(poses)>=4:return frame,stamp,d
+        if first_pose is None or pose_drift_mm(first_pose, detection.pose) > .2:
+            first_pose, first_stamp, frame_count = detection.pose, stamp, 0
+        frame_count += 1
+        if frame_count >= 4 and stamp - first_stamp >= min_stable_s:
+            return frame, stamp, detection
     raise MotionError('원판 기준점/정지 상태를 안정적으로 확인하지 못했습니다.')
 
 
