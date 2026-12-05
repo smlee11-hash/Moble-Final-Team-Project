@@ -160,9 +160,12 @@ internal sealed partial class IntegratedLine
             return "AGV 도크 작업이 끝났는지 확인하세요.";
         if (!RobotAtStandby && !(_robotRecovery is not null && RecoveryRobotParked))
             return "R4 로봇의 대기 자세를 확인하세요.";
-        if (!Ready("r5"))
+        string? cycleId = Argument(command, "cycleId");
+        bool operatorPen = _activeAlarm is { Code: ClampAlarmCode } alarm && _approvedClampAlarmId == alarm.AlarmId &&
+            ClampAt(LatestClampState, "OPEN") && HasClampPenApproval(alarm, cycleId, LatestClampState);
+        if (!operatorPen && !Ready("r5"))
             return "R5 마킹 장비가 준비됐는지 확인하세요.";
-        if (!_plotterParked)
+        if (!operatorPen && !_plotterParked)
             return "R5 펜의 대기 위치를 확인하세요.";
 
         var r2State = ObserveR2(token, TimeSpan.FromMilliseconds(500));
@@ -171,7 +174,6 @@ internal sealed partial class IntegratedLine
         if (r2State.PusherOutput != false || r2State.ActiveCmdId is not null)
             return "R2 밀대 동작이 끝났는지 확인하세요.";
 
-        string? cycleId = Argument(command, "cycleId");
         string? discText = Argument(command, "disc");
         if (discText is not null && !int.TryParse(discText, out _))
             return "원판 번호 형식을 확인하세요.";

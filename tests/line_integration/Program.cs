@@ -29,6 +29,7 @@ int pass = 0;
 bool allowFeed = true;
 bool markingReady = true;
 bool penParked = true;
+bool markCommandReported = true;
 bool legacyAuxLoadClear = false;
 string? busyMarkId = null;
 bool cam1Busy = false;
@@ -89,7 +90,7 @@ try
         await process.WaitForExitAsync(token);
         await Wait("line/link", j => LinkIsConnected(j, "R1", false));
         await VerifyAuxClamp();
-        Console.WriteLine("PASS H-013 / R1-32: CIRCLE, UNKNOWN mark results, clamp motion and three UNO-reset recovery scenarios");
+        Console.WriteLine("PASS H-013 / R1-32 and H-016 / R1-35: clamp motion, marking results, UNO reset, and local pen confirmation");
         passed = true;
         return;
     }
@@ -2225,6 +2226,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     allowFeed = true;
     markingReady = true;
     penParked = true;
+    markCommandReported = true;
     legacyAuxLoadClear = false;
     busyMarkId = null;
     cam1Busy = false;
@@ -2462,9 +2464,15 @@ async Task React((string Topic, JsonElement Body) msg)
             for (int i = pass + 1; i <= 4; i++) await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
             await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
         }
-        if (topic == "line/r5/cmd") await Send("line/r5/reply", new { cmdId, healthy = markingReady, ready = markingReady && busyMarkId is null,
-            activeCmdId = busyMarkId, penClear = penParked && busyMarkId is null, loadPositionClear = legacyAuxLoadClear,
-            lotNo = recoveryMarkingLot, recipeId = 1, recipeVersion = 1 });
+        if (topic == "line/r5/cmd")
+        {
+            var state = JsonSerializer.SerializeToNode(new { cmdId, healthy = markingReady, ready = markingReady && busyMarkId is null,
+                activeCmdId = busyMarkId, penClear = penParked && busyMarkId is null, loadPositionClear = legacyAuxLoadClear,
+                lotNo = recoveryMarkingLot, recipeId = 1, recipeVersion = 1 })!.AsObject();
+            if (!markCommandReported)
+                state.Remove("activeCmdId");
+            await Send("line/r5/reply", state);
+        }
         if (topic == "line/mes/cmd" && reportMesState)
             await Send("mes/line/reply", new
             {
@@ -3190,7 +3198,7 @@ async Task VerifyAuxClamp()
 {
     const string alarmCode = "AUX_CLAMP_UNCONFIRMED";
     foreach (string fixture in new[] { "mark-unknown", "recover", "close-ack-lost", "close-lost", "close-unconfirmed", "open-unconfirmed",
-        "reset-close", "reset-open", "reset-after-approval" })
+        "reset-close", "reset-open", "reset-after-approval", "operator-pen-confirm" })
     {
         string lot = $"LOT-CLAMP-{fixture}";
         var recipe = new { id = 1, name = "CIRCLE-TEST", version = 1, belt_speed_mm_s = 25,
@@ -3292,6 +3300,11 @@ async Task VerifyAuxClamp()
                 "The first stop result cannot authorize marking after closing");
             await StopConfirmed(after);
             string? markId = Str(await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK"), "cmdId");
+            if (fixture == "operator-pen-confirm")
+            {
+                await VerifyOperatorPenConfirmation(dir, lot, markId!);
+                return;
+            }
             await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
             int openCount = fixture == "recover" ? 1 : 0;
             if (markUnknown)
@@ -3401,6 +3414,64 @@ async Task VerifyAuxClamp()
             "Only one operator removal and one R2 reapply should occur, with no discharge or automatic restart");
         await Operate("clamp-run-after-restore", "RUN");
         await Fed(2, dir);
+    }
+
+    async Task VerifyOperatorPenConfirmation(string dir, string lot, string markId)
+    {
+        const string penRequired = "AUX_CLAMP_PEN_CONFIRM_REQUIRED";
+        const string removalRequired = "AUX_CLAMP_REMOVAL_REQUIRED";
+        markingReady = penParked = false;
+        busyMarkId = markId;
+        expectRobotAlarm = true;
+        int since = seen.Count;
+        await Send("line/r5/reply", new { cmdId = markId, status = "ERR", reason = "test mark failure", penClear = false });
+        var alarm = (await Wait("line/alarm", j => HasClampCondition(j, "PEN_NOT_PARKED")))[0];
+        string? alarmId = Str(alarm, "alarmId");
+        string? cycleId = Str(alarm, "cycleId");
+        Assert(cycleId is not null, "The manual confirmation must identify the marking wafer");
+        var approval = new { alarmId, penParkConfirmed = "true" };
+        await Operate("operator-pen-mark-active", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+
+        markCommandReported = false;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-missing-active-id");
+        await Operate("operator-pen-id-missing", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+        markCommandReported = true;
+        busyMarkId = null;
+        await Wait("line/alarm", j => HasClampCondition(j, penRequired));
+        await Operate("operator-pen-legacy", "CONFIRM_AUX_CLAMP_OPEN", "ERR", new { alarmId });
+        await Operate("operator-pen-before-open", "DISC_REMOVED", "ERR", new { cycleId });
+        Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == 0, "Missing confirmation or an active mark must hold the clamp");
+
+        await Operate("operator-pen-open", "CONFIRM_AUX_CLAMP_OPEN", args: approval);
+        if (!seen.Skip(since).Any(row => row.Topic == "line/alarm" && HasClampCondition(row.Body, removalRequired)))
+            await Wait("line/alarm", j => HasClampCondition(j, removalRequired));
+        await Operate("operator-pen-open", "CONFIRM_AUX_CLAMP_OPEN", args: approval);
+        await Operate("operator-pen-repeat", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+        await Operate("operator-pen-wrong-cycle", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle" });
+
+        // 열기 뒤 새 마킹 동작이 보고되면 이 원판의 작업자 확인도 다시 받아야 한다.
+        busyMarkId = "new-mark";
+        var renewed = (await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "alarmId") != alarmId))[0];
+        await Operate("operator-pen-stale-removal", "DISC_REMOVED", "ERR", new { cycleId });
+        await Operate("operator-pen-stale-alarm", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+        busyMarkId = null;
+        await Wait("line/alarm", j => HasClampCondition(j, penRequired));
+        await Operate("operator-pen-reconfirm", "CONFIRM_AUX_CLAMP_OPEN",
+            args: new { alarmId = Str(renewed, "alarmId"), penParkConfirmed = "true" });
+
+        await Operate("operator-pen-remove", "DISC_REMOVED", args: new { cycleId });
+        await Operate("operator-pen-remove", "DISC_REMOVED", args: new { cycleId });
+        await Operate("operator-pen-run-unready", "RUN", "ERR");
+        bool IsRemoval(JsonElement j) => Str(j, "event") == "DISC_REMOVED" && Str(j, "cycleId") == cycleId;
+        if (!seen.Skip(since).Any(row => row.Topic == "line/mes/event" && IsRemoval(row.Body)))
+            await Wait("line/mes/event", IsRemoval);
+        Assert(seen.Skip(since).Count(row => row.Topic == "line/mes/event" && IsRemoval(row.Body) &&
+                Str(row.Body, "lotNo") == lot && Str(row.Body, "eventId") == $"{cycleId}-DISC_REMOVED") == 1 &&
+            !seen.Skip(since).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "AUX_DISCHARGED") &&
+            R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            R2CommandCount(dir, "AUX_RUN") == 1,
+            "The original cycle must be removed once, with no reopen, discharge or restart");
     }
 
     static bool HasClampCondition(JsonElement alarms, string code) =>

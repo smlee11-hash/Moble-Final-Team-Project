@@ -166,6 +166,7 @@ internal sealed partial class IntegratedLine
                     ? receivedAt + DeviceReplyLifetime : default;
                 _r5ClearancePoll = body.Str("status") == "ERR" ? 0 : requestTimestamp;
                 bool markIdReported = body.TryGetProperty("activeCmdId", out var activeMark);
+                _r5ReportedNoActiveMark = _r5ClearancePoll != 0 && markIdReported && activeMark.ValueKind == JsonValueKind.Null;
                 _plotterParked = ready && operational && body.IsTrue("penClear") &&
                     (!markIdReported || activeMark.ValueKind == JsonValueKind.Null);
                 _r5RecoveryParked = _plotterParked && markIdReported && body.IsTrue("healthy");

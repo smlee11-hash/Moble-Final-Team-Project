@@ -7,6 +7,8 @@ internal sealed partial class IntegratedLine
 {
     private const string ClampAlarmCode = "AUX_CLAMP_UNCONFIRMED";
     private const string ClampOpenRequired = "AUX_CLAMP_OPEN_REQUIRED";
+    private const string ClampPenConfirmRequired = "AUX_CLAMP_PEN_CONFIRM_REQUIRED";
+    private const string ClampRemovalRequired = "AUX_CLAMP_REMOVAL_REQUIRED";
     private const string ClampRecoveryPending = "AUX_CLAMP_RECOVERY_PENDING";
     private const string ClampNotOpenReason = "R2의 최신 고정부 열림 상태를 확인하세요.";
     private static readonly TimeSpan ClampStatusTimeout = TimeSpan.FromMilliseconds(500);
@@ -15,9 +17,12 @@ internal sealed partial class IntegratedLine
     private bool _clampHoldingWafer;
     private bool _clampMustRecover;
     private string? _approvedClampAlarmId;
+    private bool _r5ReportedNoActiveMark;
+    private ClampPenApproval? _clampPenApproval;
     private ClampMotion? _clampMotion;
 
     private sealed class ClampPositionException(string message) : InvalidOperationException(message);
+    private sealed record ClampPenApproval(string AlarmId, string CycleId, long? UsbSession);
     private sealed record ClampMotion(string Id, bool Open, long? UsbSession, SingleWaferCycle? Wafer,
         string? OperatorCmdId, long StartedAt, Task<R2Reply> Result, long? QueriedAt = null)
     {
@@ -34,6 +39,49 @@ internal sealed partial class IntegratedLine
     private R2Reply? LatestClampState => !_r2UsbUnavailable && r2.TransportConnected is not false &&
         _r2ClearanceSample != 0 && Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime
         ? _r2Observed : null;
+
+    private SingleWaferCycle? ClampRecoveryWafer(ActiveAlarm alarm) =>
+        MarkingWafer is { Completed: false, Reject: { MarkArrivalId: not null, RobotHandoffComplete: true, IsDischarging: false } } wafer &&
+        wafer.CycleId == alarm.CycleId ? wafer : null;
+
+    // R5의 명시적인 null은 진행 중인 마킹이 없다는 뜻이다. 실제 펜 위치는 작업자가 현장에서 확인한다.
+    private bool CanUseClampPenConfirmation(ActiveAlarm alarm, R2Reply? supply) =>
+        ClampRecoveryWafer(alarm) is not null &&
+        _r5ReportedNoActiveMark && _r5ClearancePoll >= _alarmRaisedAt && _r5ClearancePoll != 0 &&
+        Stopwatch.GetElapsedTime(_r5ClearancePoll) < DeviceReplyLifetime &&
+        _r2ClearanceSample >= _alarmRaisedAt && !_r2UsbUnavailable && r2.TransportConnected is not false &&
+        supply is { MainPulseOutput: false, AuxPulseOutput: false, PusherOutput: false, ActiveCmdId: null } &&
+        _pendingFeed is null && _pendingPusherRecovery is null &&
+        !_mainOn && !_auxOn && !_mainStopRequired && !_auxStopRequired &&
+        CanRequestRobotPickup && _robotState!.RequestedAt >= _alarmRaisedAt;
+
+    private bool HasClampPenApproval(ActiveAlarm alarm, string? cycleId, R2Reply? supply) =>
+        _clampPenApproval is { } approval && approval.AlarmId == alarm.AlarmId &&
+        approval.CycleId == cycleId && supply?.UsbSession == approval.UsbSession &&
+        CanUseClampPenConfirmation(alarm, supply);
+
+    private void InvalidateClampPenApproval()
+    {
+        if (_clampPenApproval is not { } approval)
+            return;
+        _clampPenApproval = null;
+        if (_activeAlarm is not { Code: ClampAlarmCode } alarm || alarm.AlarmId != approval.AlarmId ||
+            ClampRecoveryWafer(alarm) is null)
+            return;
+        if (_clampMotion is { OperatorCmdId: not null })
+            StopOutputs(auxiliaryFirst: true);
+        if (_approvedClampAlarmId == alarm.AlarmId)
+            RenewClampApprovalAlarm(alarm, "이전 작업자 확인이 만료됐습니다. 현장에서 펜과 막대를 다시 확인하세요.");
+    }
+
+    private void CheckClampPenApproval()
+    {
+        if (_clampPenApproval is { } approval &&
+            (_activeAlarm is not { Code: ClampAlarmCode } alarm ||
+                !HasClampPenApproval(alarm, approval.CycleId, LatestClampState) ||
+                _clampMotion is null && !ClampAt(LatestClampState, "OPEN")))
+            InvalidateClampPenApproval();
+    }
 
     private void CheckIdleClamp(CancellationToken token)
     {
@@ -58,14 +106,19 @@ internal sealed partial class IntegratedLine
             LatestClampState is not { ClampState: "UNKNOWN" })
             return;
 
-        // WPF는 열기 DONE을 받은 알람 번호를 잠근다. 승인 뒤 새로 위치를 잃었을 때만 새 번호로 열기를 받는다.
+        RenewClampApprovalAlarm(alarm, "열기 승인 뒤 R2가 고정부 위치 미확인을 보고했습니다.");
+    }
+
+    // WPF는 열기 DONE을 받은 알람 번호를 잠근다. 새 현장 확인이 필요하면 새 알람 번호를 발행한다.
+    private void RenewClampApprovalAlarm(ActiveAlarm alarm, string detail)
+    {
+        _clampPenApproval = null;
         _approvedClampAlarmId = null;
         _clampMustRecover = true;
         if (_activeRecipeRepair is { Requests.Count: 1 } repair && repair.Requests.ContainsKey("r2"))
             _activeRecipeRepair = null;
         _alarmRaisedAt = Stopwatch.GetTimestamp();
         _nextPoll = DateTimeOffset.MinValue;
-        const string detail = "열기 승인 뒤 R2가 고정부 위치 미확인을 보고했습니다.";
         string id = NewId();
         _activeAlarm = alarm with
         {
@@ -94,7 +147,8 @@ internal sealed partial class IntegratedLine
             return "마킹 위치에서 제거한 원판의 처리 건을 고정부 알람과 대조하세요.";
         if (_approvedClampAlarmId != alarm.AlarmId || _clampMustRecover || _clampMotion is not null || !ClampAt(supply, "OPEN"))
             return "[복구 확인]에서 고정부 열기를 승인하고 최신 열림을 확인하세요.";
-        if (!RecoveryPenParked || !RobotAtStandby || _robotState!.RequestedAt < _alarmRaisedAt)
+        if ((!RecoveryPenParked && !HasClampPenApproval(alarm, wafer.CycleId, supply)) ||
+            !RobotAtStandby || _robotState!.RequestedAt < _alarmRaisedAt)
             return "알람 이후 R4 로봇 대기와 R5 펜 복귀를 다시 확인하세요.";
         if (_localMesWriteError is not null)
             return _localMesWriteError;
@@ -113,6 +167,7 @@ internal sealed partial class IntegratedLine
         if (!HasOtherAuxiliaryWafer(wafer))
             _auxMarkOccupied = false;
         FinishOperatorRemoval(wafer);
+        _clampPenApproval = null;
         RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
         CompleteMesDiscCommands(wafer);
         _nextPoll = DateTimeOffset.MinValue;
@@ -131,24 +186,30 @@ internal sealed partial class IntegratedLine
         }
     }
 
-    private AlarmClearBlockReason? ReadClampRecoveryBlock(R2Reply? supply)
+    private AlarmClearBlockReason? ReadClampRecoveryBlock(ActiveAlarm alarm, R2Reply? supply)
     {
         if (_clampMotion is not null)
             return new(ClampRecoveryPending, "고정부 열기 결과를 확인하고 있습니다.");
         if (!_clampMustRecover && ClampAt(supply, "OPEN"))
-            return null;
+            return _approvedClampAlarmId == alarm.AlarmId && _localMesWriteError is null &&
+                HasClampPenApproval(alarm, alarm.CycleId, supply)
+                ? new(ClampRemovalRequired, "고정부 열림을 확인했습니다. 해당 원판을 꺼낸 뒤 [원판 뺌]을 누르세요.")
+                : null;
         if (supply is null || supply.ClampState is null)
             return new("AUX_CLAMP_STATE_UNCONFIRMED", "R2의 최신 고정부 상태 응답을 확인하세요.");
         if (_mainOn || _auxOn || _mainStopRequired || _auxStopRequired ||
             supply.MainPulseOutput != false || supply.AuxPulseOutput != false)
             return new("BELTS_STOP_UNCONFIRMED", "주·보조 벨트의 정지 출력을 확인하세요.");
-        if (!_plotterParked || !Ready("r5") || _r5ClearancePoll < _alarmRaisedAt)
+        bool automaticPenPark = _plotterParked && Ready("r5") && _r5ClearancePoll >= _alarmRaisedAt;
+        if (!automaticPenPark && !CanUseClampPenConfirmation(alarm, supply))
             return new("PEN_NOT_PARKED", "플로터 펜이 대기 위치인지 확인하세요.");
         if (!CanRequestRobotPickup || _robotState!.RequestedAt < _alarmRaisedAt)
             return new("ROBOT_NOT_AT_STANDBY", "로봇이 고정부 작업 구역을 벗어나 대기 중인지 확인하세요.");
         if (supply.ClampActiveCmdId is not null || supply.ClampState is not ("UNKNOWN" or "CLOSED" or "OPEN"))
             return new("AUX_CLAMP_MOTION_UNCONFIRMED", "이전 고정부 동작의 정지 상태를 확인하세요.");
-        return new(ClampOpenRequired, "막대 주변을 확인한 뒤 [복구 확인]에서 열기를 승인하세요.");
+        return automaticPenPark
+            ? new(ClampOpenRequired, "막대 주변을 확인한 뒤 [복구 확인]에서 열기를 승인하세요.")
+            : new(ClampPenConfirmRequired, "펜이 올라가 대기 중이고 막대 주변이 비었는지 현장에서 확인하세요.");
     }
 
     private string? ConfirmAuxClampOpen(LineCommand command, CancellationToken token)
@@ -163,13 +224,29 @@ internal sealed partial class IntegratedLine
         {
             var state = ObserveR2(token, ClampStatusTimeout);
             RenewClampAlarmAfterLoss();
+            CheckClampPenApproval();
             if (_activeAlarm?.AlarmId != alarm.AlarmId)
                 return "고정부 위치 상태가 바뀌었습니다. 새 알람에서 열기를 승인하세요.";
-            var block = ReadClampRecoveryBlock(state);
-            if (block?.Code != ClampOpenRequired)
+            var block = ReadClampRecoveryBlock(alarm, state);
+            bool operatorPenRequired = block?.Code == ClampPenConfirmRequired;
+            bool operatorPen = Argument(command, "penParkConfirmed") == "true" &&
+                CanUseClampPenConfirmation(alarm, state);
+            if (operatorPenRequired && !operatorPen)
+                return block!.Reason;
+            if (!operatorPenRequired && block?.Code != ClampOpenRequired)
                 return block?.Reason ?? "이미 고정부의 열림을 확인했습니다.";
-            BeginClampMotion(open: true, state, wafer: null, command.CmdId, token);
-            EmitEvent("OPERATOR", alarm.Disc, "고정부 열기 승인", alarmId: alarm.AlarmId,
+            if (operatorPen)
+                _clampPenApproval = new(alarm.AlarmId, alarm.CycleId!, state.UsbSession);
+            if (operatorPen && ClampAt(state, "OPEN"))
+            {
+                // 확인 갱신 때 이미 열려 있으면 구동하지 않고 최신 OPEN을 사용한다.
+                _clampHoldingWafer = _clampMustRecover = false;
+                _approvedClampAlarmId = alarm.AlarmId;
+            }
+            else
+                BeginClampMotion(open: true, state, wafer: null, command.CmdId, token);
+            EmitEvent("OPERATOR", alarm.Disc, operatorPen ? "작업자 펜 대기 확인 및 고정부 열기 승인" : "고정부 열기 승인",
+                alarmId: alarm.AlarmId,
                 user: command.User, cycleId: alarm.CycleId);
             return null;
         }
@@ -242,6 +319,9 @@ internal sealed partial class IntegratedLine
             if (latest.UsbSession != motion.UsbSession || latest.AuxPulseOutput != false ||
                 motion.OperatorCmdId is not null && latest.MainPulseOutput != false || !ClampAt(latest, expected))
                 throw new ClampPositionException("같은 R2 연결에서 고정부의 최신 위치와 벨트 정지를 확인하지 못했습니다.");
+            if (_clampPenApproval is { } operatorPen &&
+                (_activeAlarm is not { Code: ClampAlarmCode } alarm || !HasClampPenApproval(alarm, operatorPen.CycleId, latest)))
+                throw new ClampPositionException("고정부 열기 중 작업자 확인의 적용 조건이 바뀌었습니다.");
 
             _clampMotion = null;
             if (motion.Open)
@@ -273,6 +353,7 @@ internal sealed partial class IntegratedLine
         if (_clampMotion is not { } motion)
             return null;
         _clampMotion = null;
+        _clampPenApproval = null;
         _clampMustRecover = true;
         string id = NewId();
         const string command = "AUX_CLAMP_STOP";

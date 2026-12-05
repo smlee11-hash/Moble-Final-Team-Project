@@ -31,7 +31,7 @@ internal sealed partial class IntegratedLine
         // 알람 이후에 R2가 보고한 상태만 해제 판단에 사용한다.
         var supply = _r2ClearanceSample >= _alarmRaisedAt &&
             Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime ? _r2Observed : null;
-        if (alarm.Code == ClampAlarmCode && ReadClampRecoveryBlock(supply) is { } clampBlock)
+        if (alarm.Code == ClampAlarmCode && ReadClampRecoveryBlock(alarm, supply) is { } clampBlock)
             reasons.Add(clampBlock);
         if (verifyActiveRecipes && _appliedLot is { } lot && ClampRecipeRecoveryRequired(alarm, lot))
             reasons.Add(new("ACTIVE_RECIPE_UNCONFIRMED", "R2에 현재 로트의 레시피와 벨트 속도가 적용됐는지 확인하세요."));
