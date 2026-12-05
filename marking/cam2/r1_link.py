@@ -31,6 +31,7 @@ POSITION_INTERVAL = .5
 STOP_LEASE = 12.
 STOP_CHECK_TIMEOUT_S = 3.
 CLAMPED_STOP_STABLE_S = 1.5
+CLAMPED_STOP_SUFFIX = '-disc-stop-clamped'
 EMPTY_DWELL_S = .7
 
 
@@ -453,7 +454,7 @@ class R1Link:
         self.last_false = 0.
         self.log(f"수신 · CHECK_DISC_STOP · {arrival.id}")
         # R1 gives the post-clamp check its own command ID for the same arrival.
-        min_stable_s = CLAMPED_STOP_STABLE_S if body['cmdId'].endswith('-disc-stop-clamped') else 0.
+        min_stable_s = CLAMPED_STOP_STABLE_S if body['cmdId'].endswith(CLAMPED_STOP_SUFFIX) else 0.
         self.launch('check', body, self.check_position_and_stop, self.setup, request_time, min_stable_s)
 
     def check_position_and_stop(self, setup, request_time, min_stable_s=0.):
@@ -523,7 +524,8 @@ class R1Link:
         arrival.disc = body.get('discNo')
         targets = ', '.join(f'{die} ({x:.3f}, {y:.3f})' for die, (x, y) in points.items())
         self.log(f'수신 · MARK · 원판 {arrival.disc} · {targets} mm · {cmd_id}')
-        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points, body)
+        fixed_coordinates = bool(arrival.stop_id and arrival.stop_id.endswith(CLAMPED_STOP_SUFFIX))
+        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points, body, fixed_coordinates)
 
     def replay(self, cmd_id, signature, row):
         if signature != row[0]:
@@ -538,7 +540,7 @@ class R1Link:
             self.error({'cmdId': cmd_id}, '이전 실행 결과를 확인할 수 없습니다. 원판과 펜을 확인하세요.')
         self.log(f'중복 MARK · 이전 응답 사용 · {cmd_id}')
 
-    def run_mark(self, setup, stop_pose, points, body=None):
+    def run_mark(self, setup, stop_pose, points, body=None, fixed_coordinates=False):
         self.guard()
         self.read_position(setup)
         detector = partial(detect_near_calibration, calibration=setup.calibration)
@@ -572,7 +574,7 @@ class R1Link:
                 setup.origin, setup.feed, self.progress, frame, detection, points,
                 interlock=guard_marking, verify_before_approach=True,
                 record_frame=record_frame if body is not None else None,
-                outside_margin_mm=MARK_OUTSIDE_MARGIN_MM,
+                outside_margin_mm=MARK_OUTSIDE_MARGIN_MM, fixed_coordinates=fixed_coordinates,
             )
         finally:
             if pictures and self.photo_root is not None:
