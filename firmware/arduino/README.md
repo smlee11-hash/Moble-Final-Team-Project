@@ -1,6 +1,6 @@
 # 공급·이송 아두이노 펌웨어
 
-> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-12-04
+> 상태: 참고 · 담당: R2 김승환 · 최종 수정: 2026-12-05
 
 Arduino UNO로 주 컨베이어와 밀대를 수동 점검하고, R1에서 USB를 통해 상태 조회·주/보조 벨트 가동 및 정지·한 장 공급과 NG 센서를 시험합니다.
 
@@ -93,14 +93,14 @@ R1이 정지 상태에서 `APPLY_RECIPE`를 보내면 UNO가 로트 번호·레�
 
 | 명령 | 처리 |
 |---|---|
-| `AUX_CLAMP_OPEN` | NG 벨트 출력 OFF에서 열기. 3초 완료 판단 후 `DONE`, `clampState:OPEN`, `clampBasis:ESTIMATED` |
-| `AUX_CLAMP_CLOSE` | NG 벨트 출력 OFF에서 닫기. 3초 완료 판단 후 `DONE`, `clampState:CLOSED`, `clampBasis:ESTIMATED` |
+| `AUX_CLAMP_OPEN` | NG 벨트 출력 OFF에서 열기. 4.5초 완료 판단 후 `DONE`, `clampState:OPEN`, `clampBasis:ESTIMATED` |
+| `AUX_CLAMP_CLOSE` | NG 벨트 출력 OFF에서 닫기. 4.5초 완료 판단 후 `DONE`, `clampState:CLOSED`, `clampBasis:ESTIMATED` |
 | `AUX_CLAMP_STOP` | NG 벨트를 먼저 정지하고 마지막 지시 각도 유지. 중단된 이동은 `ERR / CLAMP_STOPPED`, STOP 자체는 `DONE`, `clampState:UNKNOWN`, `clampBasis:UNKNOWN` |
 | `STATE?` | 기존 필드에 `clampState`, `clampBasis`, `clampActiveCmdId` 추가. `targetCmdId`로 공급 또는 고정부 명령의 `targetStatus` 조회 |
 
 - **기동 시 서보 자동 이동 없음.** 고정부는 `UNKNOWN`이며 NG 벨트 가동을 거부합니다. R1은 벨트 정지·펜 복귀·작업자 승인 확인 후 새 ID로 열기 한 번을 요청해야 합니다. 이 승인과 펜 복귀 판단은 R1·R7이 담당하며 R2 USB에서 이를 확인한 것으로 간주하지 않습니다. 중단 후에도 별도 승인 복구·운전 시작이 필요합니다.
 - A0(왼쪽)·A1(오른쪽), 닫힘 170°·160°, 열림 68°·58°를 유지합니다. 부팅 후 첫 이동은 실제 시작 위치를 알 수 없으므로 **요청한 목표 각도의 펄스부터** 출력하며, 첫 OPEN 전에 닫힘 펄스를 출력하지 않습니다. 이후 이동은 25 ms마다 1°씩 바뀝니다. Timer2로 서보 펄스를 만들며 Timer1 주 벨트와 Timer0 NG PWM·`millis()`는 유지합니다. 위치 센서가 없어 `OPEN`·`CLOSED`는 항상 시간 기반 **추정**입니다.
-- 명령·조회 대상 ID는 최대 64바이트이며 ASCII **`A-Z a-z 0-9 . _ : -`만 허용**합니다. 제어문자·공백·따옴표·역슬래시·비ASCII는 `INVALID_REQUEST`로 거부합니다. R1의 현재 32자리 GUID와 기존 하이픈 ID는 지원합니다. ACK 후 완료 또는 ERR를 반환합니다. 지시 각도 이동을 끝낸 경우에도 접수 후 3초까지 기다립니다. 3초에 이동을 끝내지 못한 경우 `CLAMP_TIMEOUT`과 `UNKNOWN`으로 보류합니다. R1의 ACK 대기 1.5초·전체 5초 제한은 R1이 관리합니다.
+- 명령·조회 대상 ID는 최대 64바이트이며 ASCII **`A-Z a-z 0-9 . _ : -`만 허용**합니다. 제어문자·공백·따옴표·역슬래시·비ASCII는 `INVALID_REQUEST`로 거부합니다. R1의 현재 32자리 GUID와 기존 하이픈 ID는 지원합니다. ACK 후 완료 또는 ERR를 반환합니다. 지시 각도 이동을 끝낸 경우에도 접수 후 4.5초까지 기다립니다. 4.5초에 이동을 끝내지 못한 경우 `CLAMP_TIMEOUT`과 `UNKNOWN`으로 보류합니다. R1의 ACK 대기 1.5초·전체 5초 제한은 R1이 관리합니다.
 - UNO RAM 한계로 **최근 고정부 요청 2건**의 명령·최종 결과를 보관하며 진행 중인 항목은 보관에서 제외하지 않습니다. 보관된 같은 ID·같은 명령은 재동작하지 않고 기존 결과를 반환하며 다른 명령은 `CMD_ID_CONFLICT`입니다. 과거 완료 응답의 상태와 현재 `STATE?`의 상태는 다를 수 있으므로 둘 다 대조합니다. 보관에서 밀린 ID는 조회 시 `UNKNOWN`이며 재전송하지 않고 R1 보류·승인 복구 경로를 사용합니다. 재시작 시 기록은 초기화됩니다. 무기한 결과 보관은 지원하지 않습니다.
 - 이동 중 다른 이동 요청은 `CLAMP_BUSY`, NG 출력 ON에서 열기·닫기는 `BELT_RUNNING`입니다. 거부된 요청도 보관 중에는 같은 결과를 반환합니다. 새 시도에는 새 ID를 사용합니다. 주 벨트·공급기에는 고정부 인터록을 추가하지 않아 기존 동작을 유지합니다.
 - `AUX_STOP`은 NG 벨트만 정지합니다. 고정부 이동까지 중단하려면 `AUX_CLAMP_STOP`을 사용합니다. STOP은 서보 펄스·전원을 끄지 않으며 마지막 지시 각도를 유지합니다. USB 단절 감지·작업자 승인·펜 복귀 확인은 R1·R7의 연동 구현이 필요합니다.
