@@ -275,6 +275,10 @@ class R1Session:
     def fail(self, reason):
         if self.faulted:
             return
+        # A network STATE query can race with logging/stop below. Invalidate
+        # the published mirror before exposing the fault to any other thread.
+        if self.state_mirror is not None:
+            self.state_mirror.invalidate(reason)
         self.faulted, self.standby = True, False
         self.maintenance=False
         if self.station_clearance is not None:self.station_clearance.reset()

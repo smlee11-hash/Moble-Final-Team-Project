@@ -66,6 +66,23 @@ def test_stalled_status_reply_does_not_hide_behind_general_health_or_stop_state_
     assert not s.broker.messages[-1][1]['healthy']
 
 
+def test_fault_invalidates_network_state_before_slow_log_or_stop(station):
+    s,_=station;entered=threading.Event();release=threading.Event()
+    mirror=StatusMirror(lambda _: (True,None),max_age=10)
+    now=time.monotonic();s.last_status=now
+    s.state_mirror=mirror;mirror.update(s.snapshot(now),s.generation)
+    assert mirror.snapshot(s.generation)['healthy']
+    def blocked_log(*args,**kwargs):entered.set();release.wait(2)
+    s.trace=blocked_log
+    thread=threading.Thread(target=s.fail,args=('Pi test failure',),daemon=True)
+    try:
+        thread.start();assert entered.wait(1)
+        assert s.faulted
+        state=mirror.snapshot(s.generation)
+        assert not state['healthy'] and not state['ready'] and state['reason']=='Pi test failure'
+    finally:release.set();thread.join(timeout=1)
+
+
 def test_real_mqtt_state_stays_responsive_while_ssh_write_is_blocked(station):
     s,_=station;entered=threading.Event();release=threading.Event();done=threading.Event()
     class Pipe:
