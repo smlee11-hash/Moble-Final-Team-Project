@@ -669,7 +669,18 @@ class WaferMapContactTests(unittest.TestCase):
         self.camera.snapshot.side_effect = lambda *_: (
             self.frame, time.monotonic() if self.plotter.xy == self.setup.park else time.monotonic() - 1.,
         )
-        with self.assertRaisesRegex(MotionError, '최신 CAM2 영상'):
+        with self.assertRaisesRegex(MotionError, '최신 영상'):
+            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])}, fixed_coordinates=True)
+        self.assert_no_contact()
+
+    def test_r1_clamped_wafer_with_visible_motion_blocks_pen_before_lowering(self):
+        link = self.r1_link()
+        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
+        self.camera.snapshot.side_effect = lambda *_: (
+            self.frame if self.plotter.xy == self.setup.park else moved, time.monotonic(),
+        )
+
+        with self.assertRaisesRegex(MotionError, r'기준점 이동 0\.7\d+ mm .*허용 0\.35 mm 초과'):
             link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])}, fixed_coordinates=True)
         self.assert_no_contact()
 

@@ -6,12 +6,12 @@ import time
 import cv2
 import numpy as np
 
-from contact_check import FiducialTracker, check_at_contact, contact_frame
+from contact_check import MOTION_LIMIT_MM, FiducialTracker, check_at_contact, contact_frame
 from engine import check_status, fresh_frame, ready_session, work_xyz
 from r5.defects import Inspection
 from r5.geometry import DIES, pose_from_fids, targets_for, transform
 from r5.plotter import MANUAL_JOG_MAX_MM, PEN_Z_FEED_MM_MIN, MotionError
-from r5.vision import Detection, detect_near_calibration, verify_circles
+from r5.vision import Detection, detect_near_calibration, pose_drift_mm, verify_circles
 from r5.workflow import stable_capture, stable_inspection
 
 
@@ -190,16 +190,24 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                 rim = target['circle_work_mm']
                 parked = False
                 above_point(plotter, rim[0], up, feed, wco)
-                if not fixed_coordinates:
-                    if verify_before_approach:
-                        points = check_at_contact(camera, plotter, tracker, interlock)
-                        if check_target and np.isfinite(points).all():
-                            check_target(target, pose_from_fids(points))
-                    elif interlock:
-                        stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
-                                       newer_than=time.monotonic(), detector=detector)
-                    else:
-                        fresh_frame(camera, plotter)
+                if fixed_coordinates:
+                    landing = detector(fresh_frame(camera, plotter, newer_than=time.monotonic()))
+                    if landing is not None:
+                        drift = pose_drift_mm(detection.pose, landing.pose)
+                        if drift > MOTION_LIMIT_MM:
+                            raise MotionError(f'원판이 이동했습니다. 기준점 이동 {drift:.3f} mm '
+                                              f'(허용 {MOTION_LIMIT_MM:.2f} mm 초과).')
+                        if check_target:
+                            check_target(target, landing.pose)
+                elif verify_before_approach:
+                    points = check_at_contact(camera, plotter, tracker, interlock)
+                    if check_target and np.isfinite(points).all():
+                        check_target(target, pose_from_fids(points))
+                elif interlock:
+                    stable_capture(camera, reference=detection.pose, stop=plotter.cancel,
+                                   newer_than=time.monotonic(), detector=detector)
+                else:
+                    fresh_frame(camera, plotter)
                 move_z(plotter, down, wco, before_send=before_contact, expected_position=(rim[0], up))
                 for xy in rim[1:]:
                     if interlock:
