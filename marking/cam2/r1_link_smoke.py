@@ -139,13 +139,14 @@ def run(app, folder, broker):
 
         add_circle = window.camera.add_circle
         snapshot = window.camera.snapshot
-        x, y = transform(window.reference.pose, FIDS[:1])[0].round().astype(int)
+        fiducials = transform(window.reference.pose, FIDS).round().astype(int)
 
         def holder_snapshot(*args):
             frame, stamp = snapshot(*args)
             if frame is not None and tuple(window.plotter.xy) != tuple(window.park):
                 frame = frame.copy()
-                frame[y-22:y+23, x-22:x+23] = (35, 150, 40)
+                for x, y in fiducials:
+                    frame[y-22:y+23, x-22:x+23] = (35, 150, 40)
             return frame, stamp
 
         # The shown path stays centred. The deposited ring overlaps the
