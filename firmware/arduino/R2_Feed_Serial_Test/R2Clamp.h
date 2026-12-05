@@ -1,8 +1,8 @@
 #pragma once
 
 // H-013-R1-1, PR #112 draft. No physical position feedback is available.
-constexpr byte CLAMP_LEFT_CLOSE = 170, CLAMP_RIGHT_CLOSE = 160;
-constexpr byte CLAMP_LEFT_OPEN = 68, CLAMP_RIGHT_OPEN = 58;
+constexpr byte CLAMP_LEFT_CLOSE = 68, CLAMP_RIGHT_CLOSE = 58;
+constexpr byte CLAMP_LEFT_OPEN = 170, CLAMP_RIGHT_OPEN = 160;
 constexpr byte CLAMP_LEFT_PIN = 14, CLAMP_RIGHT_PIN = 15;  // UNO A0 / A1.
 constexpr unsigned long CLAMP_STEP_MS = 25;
 constexpr unsigned long CLAMP_COMPLETE_MS = 3000;

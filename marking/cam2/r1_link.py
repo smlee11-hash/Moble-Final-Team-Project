@@ -29,6 +29,8 @@ MARKING_MODE = 'CIRCLE'
 MARK_OUTSIDE_MARGIN_MM = 1.5
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
+STOP_CHECK_TIMEOUT_S = 3.
+CLAMPED_STOP_STABLE_S = 1.5
 EMPTY_DWELL_S = .7
 
 
@@ -229,9 +231,9 @@ class R1Link:
     def launch(self, action, body, function, *args):
         self.task = (action, body, self.worker.submit(function, *args))
 
-    def read_position(self, setup, verify_configuration=True):
+    def read_position(self, setup, verify_configuration=True, *, timeout=1.):
         if not verify_configuration:
-            status = setup.plotter.query(timeout=1)
+            status = setup.plotter.query(timeout=timeout)
             if not setup.parked(status):
                 raise MotionError('대기 XY 또는 펜 올림 상태가 바뀌었습니다.')
             return status
@@ -432,6 +434,7 @@ class R1Link:
         return None
 
     def check_stop(self, body):
+        request_time = time.monotonic()
         arrival = self.arrival
         if not arrival or not arrival.last_sent or body.get('arrivalId') != arrival.id:
             self.stop_reply(body, False, '카메라 도착 ID 또는 준비 상태를 확인하세요.')
@@ -449,14 +452,27 @@ class R1Link:
         arrival.stop_drift_mm = None
         self.last_false = 0.
         self.log(f"수신 · CHECK_DISC_STOP · {arrival.id}")
-        self.launch('check', body, self.check_position_and_stop, self.setup, time.monotonic())
+        # R1 gives the post-clamp check its own command ID for the same arrival.
+        min_stable_s = CLAMPED_STOP_STABLE_S if body['cmdId'].endswith('-disc-stop-clamped') else 0.
+        self.launch('check', body, self.check_position_and_stop, self.setup, request_time, min_stable_s)
 
-    def check_position_and_stop(self, setup, request_time):
+    def check_position_and_stop(self, setup, request_time, min_stable_s=0.):
         self.guard()
-        self.read_position(setup)
+        if not min_stable_s:
+            status = self.read_position(setup)
+            status_stamp = time.monotonic()
+        deadline = (request_time if min_stable_s else time.monotonic()) + STOP_CHECK_TIMEOUT_S
         detector = partial(detect_near_calibration, calibration=setup.calibration)
-        return stable_capture(setup.camera, timeout=3, stop=setup.plotter.cancel, newer_than=request_time,
-                              detector=detector)
+        capture = stable_capture(setup.camera, timeout=deadline - time.monotonic(), stop=setup.plotter.cancel,
+                                 newer_than=request_time, detector=detector, min_stable_s=min_stable_s)
+        if min_stable_s:
+            # Refresh park status before R1 is allowed to send MARK.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MotionError('고정부 닫힘 이후 원판 정지 확인 시간을 초과했습니다.')
+            status = self.read_position(setup, verify_configuration=False, timeout=min(1., remaining))
+            status_stamp = time.monotonic()
+        return capture, status, status_stamp, deadline if min_stable_s else None
 
     def stop_reply(self, body, stopped, reason=''):
         arrival_id = body.get('arrivalId')
@@ -617,8 +633,11 @@ class R1Link:
                 elif first:
                     self.show_state('R1 자동 운전 중 · 원판 도착 대기')
         elif action == 'check':
-            _, stamp, detection = result
-            if self.healthy() and self.arrival and body.get('arrivalId') == self.arrival.id:
+            (_, stamp, detection), status, status_stamp, deadline = result
+            if deadline is not None and time.monotonic() >= deadline:
+                self.stop_reply(body, False, '고정부 닫힘 이후 원판 정지 확인 시간을 초과했습니다.')
+            elif self.healthy() and self.arrival and body.get('arrivalId') == self.arrival.id:
+                self.last_position, self.last_poll = status, status_stamp
                 self.arrival.stop_pose = detection.pose
                 self.arrival.stop_until = stamp + STOP_LEASE
                 self.arrival.stop_id = body['cmdId']

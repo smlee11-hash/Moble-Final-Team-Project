@@ -541,11 +541,72 @@ class WaferMapContactTests(unittest.TestCase):
         self.camera.snapshot.side_effect = lambda *_: (frame, time.monotonic())
         link = self.r1_link()
 
-        captured, _, found = link.check_position_and_stop(self.setup, time.monotonic())
+        (captured, _, found), _, _, _ = link.check_position_and_stop(self.setup, time.monotonic())
 
         self.assertIs(captured, frame)
         self.assertIsNone(detect(frame))
         np.testing.assert_allclose(found.pose, detect_near_calibration(frame, calibration).pose)
+
+    def test_continuous_stop_restarts_after_motion_and_missing_fiducials(self):
+        original = SimpleNamespace(pose=self.pose)
+        moved = SimpleNamespace(pose=self.pose.copy())
+        moved.pose[0, 2] += 8.
+        samples = iter([
+            (10., original), (10.25, original), (10.5, original), (10.75, moved),
+            (11., moved), (11.25, None), (11.5, moved), (11.75, moved),
+            (12., moved), (12.25, moved), (12.5, moved), (12.75, moved), (13., moved),
+        ])
+        clock = Mock()
+        clock.monotonic.return_value = 10.
+
+        def snapshot():
+            stamp, detection = next(samples)
+            clock.monotonic.return_value = stamp
+            return (detection,), stamp
+
+        with patch('r5.workflow.time', clock):
+            result = stable_capture(SimpleNamespace(snapshot=snapshot), timeout=3.25,
+                                    newer_than=10., detector=lambda frame: frame[0], min_stable_s=1.5)
+
+        self.assertEqual(result[1], 13.)
+        self.assertIs(result[2], moved)
+
+    def test_continuous_stop_times_out_after_late_movement(self):
+        original = SimpleNamespace(pose=self.pose)
+        moved = SimpleNamespace(pose=self.pose.copy())
+        moved.pose[0, 2] += 8.
+        clock = Mock()
+        clock.monotonic.return_value = 10.
+
+        def snapshot():
+            stamp = clock.monotonic.return_value + .25
+            clock.monotonic.return_value = stamp
+            return (original if stamp < 11.5 else moved,), stamp
+
+        with patch('r5.workflow.time', clock):
+            with self.assertRaisesRegex(MotionError, '안정적으로 확인하지 못했습니다'):
+                stable_capture(SimpleNamespace(snapshot=snapshot), timeout=2.75,
+                               newer_than=10., detector=lambda frame: frame[0], min_stable_s=1.5)
+
+    def test_r1_expired_clamped_confirmation_does_not_authorize_marking(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.arrival = Arrival('arrived')
+        check = {'cmdId': 'cycle-disc-stop-clamped', 'arrivalId': 'arrived'}
+        now = time.monotonic()
+        result = Future()
+        result.set_result(((self.frame, now, SimpleNamespace(pose=self.pose)),
+                           self.plotter.query(), now, now))
+        link.task = ('check', check, result)
+
+        link.finish()
+
+        reply = link.publish.call_args.args[1]
+        self.assertEqual(reply['cmdId'], check['cmdId'])
+        self.assertEqual(reply['arrivalId'], check['arrivalId'])
+        self.assertFalse(reply['stopped'])
+        self.assertIsNone(link.arrival.stop_pose)
+        self.assertFalse(self.plotter.commands)
 
     def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
         link = self.r1_link()
