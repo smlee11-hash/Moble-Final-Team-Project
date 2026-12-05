@@ -17,7 +17,7 @@ from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
 from r5.plotter import MotionError, SerialPlotter
 from r5.preview import detect_preview
 from r5.vision import _distance_to_ink, detect, detect_near_calibration, synthetic_frame, verify_circles, verify_marks
-from r5.workflow import stable_capture
+from r5.workflow import stable_capture, write_image
 from test_station import Emulator
 
 
@@ -476,8 +476,8 @@ class WaferMapContactTests(unittest.TestCase):
             mark.call_args.kwargs['reference'], detect_near_calibration(frame, self.setup.calibration).pose,
         )
 
-    def r1_link(self):
-        link = R1Link(None, Mock(), Mock(), Mock(), Mock())
+    def r1_link(self, folder=None):
+        link = R1Link(folder, Mock(), Mock(), Mock(), Mock())
         self.addCleanup(link.close)
         link.setup = self.setup
         link.permit.set()
@@ -608,6 +608,45 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertFalse(reply['stopped'])
         self.assertIsNone(link.arrival.stop_pose)
         self.assertFalse(self.plotter.commands)
+
+    def test_r1_diagnostic_write_failure_does_not_change_mark_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            link = self.r1_link(Path(folder))
+            link.publish = Mock(return_value=True)
+            link.db = sqlite3.connect(':memory:')
+            link.db.execute('CREATE TABLE jobs (id TEXT PRIMARY KEY, request TEXT, result TEXT)')
+            link.applied_recipe['lotNo'] = 'LOT-TEST'
+            link.arrival = Arrival('arrived')
+            now = time.monotonic()
+            detection = detect_near_calibration(self.frame, self.setup.calibration)
+            checked = Future()
+            checked.set_result(((self.frame, now, detection), self.plotter.query(), now, now + 3.))
+            link.task = ('check', {'cmdId': 'cycle-disc-stop-clamped', 'arrivalId': 'arrived'}, checked)
+            link.finish()
+            shifted, _ = synthetic_frame(angle=0, shift=(14, 0))
+            self.camera.snapshot.side_effect = lambda *_: (shifted, time.monotonic())
+            body = {'cmdId': 'pre-mark-drift', 'arrivalId': 'arrived', 'discNo': 19, 'markFrame': 'sticker-v0.2',
+                    'targets': [{'die': 'D1', 'markMm': {'x': -5.25, 'y': 5.25}}]}
+
+            def fail_second_image(path, image):
+                if path.name == 'failure.png':
+                    raise OSError('simulated write failure')
+                write_image(path, image)
+
+            with patch('r1_link.write_image', side_effect=fail_second_image) as writer:
+                link.accept_mark(body)
+                link.task[2].exception(timeout=5.)
+                link.finish()
+                link.photo_worker.submit(lambda: None).result(timeout=5.)
+
+            reply = link.publish.call_args.args[1]
+            self.assertEqual((reply['cmdId'], reply['status'], reply['penClear']), ('pre-mark-drift', 'ERR', False))
+            self.assertIn('기준점 이동', reply['reason'])
+            self.assertFalse(self.plotter.commands)
+            self.assertIsNone(link.arrival.stop_capture)
+            self.assertEqual(writer.call_count, 2)
+            self.assertIn('pre-mark-drift · simulated write failure', link.photo_messages.get_nowait())
+            self.assertEqual(list(link.photo_root.glob('virtual/*/*')), [])
 
     def test_r1_marks_two_targets_with_holder_occlusion_and_verifies_at_park(self):
         link = self.r1_link()

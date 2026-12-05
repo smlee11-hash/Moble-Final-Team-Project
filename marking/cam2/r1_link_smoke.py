@@ -14,6 +14,7 @@ from paho.mqtt import client as mqtt
 from align_test import AlignmentWindow, POINTS
 from r1_link import COMMAND, EVENT, REPLY
 from r5.geometry import FIDS, transform
+from r5.vision import detect_near_calibration, pose_drift_mm
 
 
 def run(app, folder, broker):
@@ -27,6 +28,7 @@ def run(app, folder, broker):
     window = AlignmentWindow(folder / 'camera_settings.json')
     window.show()
     previous_photos = set(window.r1.photo_root.glob('virtual/*/*/planned.png'))
+    previous_diagnostics = set(window.r1.photo_root.glob('virtual/*/*/diagnostic.json'))
     incoming = queue.Queue()
     peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='r1-smoke-' + uuid.uuid4().hex[:12])
     peer.on_connect = lambda client, *_: client.subscribe([(REPLY, 1), (EVENT, 1)])
@@ -186,6 +188,7 @@ def run(app, folder, broker):
             assert green > max(blue, red) + 30, (x, y, planned[y, x])
         changed = (after[:, :, 2].astype(int) - after[:, :, 1].astype(int)) > 70
         assert changed.any()
+        assert set(window.r1.photo_root.glob('virtual/*/*/diagnostic.json')) == previous_diagnostics
 
         counts = sum(item.get('cmdId') == command_id and item.get('status') == 'DONE' for item in received)
         send('MARK', 'mark', **command)
@@ -208,7 +211,12 @@ def run(app, folder, broker):
                          for item in received), 'Second wafer arrived')
         second = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
         expect(send('CHECK_DISC_STOP', 'stop-for-error', arrivalId=second), stopped=True)
+        first_stop_stamp = window.r1.arrival.stop_capture[1]
+        expect(send('CHECK_DISC_STOP', 'error-disc-stop-clamped', arrivalId=second), stopped=True)
+        stop_frame, stop_stamp, stop_detection = window.r1.arrival.stop_capture
+        assert stop_stamp > first_stop_stamp
         run_mark = window.r1.run_mark
+        shifted_frames = {}
 
         def shifted_snapshot(*args):
             frame, stamp = snapshot(*args)
@@ -216,6 +224,7 @@ def run(app, folder, broker):
                 height, width = frame.shape[:2]
                 frame = cv2.warpAffine(frame, np.float32([[1, 0, 14], [0, 1, 0]]), (width, height),
                                        borderMode=cv2.BORDER_REPLICATE)
+                shifted_frames[stamp] = frame
             return frame, stamp
 
         def mark_shifted_wafer(*args):
@@ -227,6 +236,27 @@ def run(app, folder, broker):
             expect(failed_mark, status='ACK')
             reply = expect(failed_mark, status='ERR', penClear=False)
             assert '기준점 이동' in reply['reason'] and ' mm' in reply['reason']
+        wait(lambda: f'CAM2 오류 영상 저장 · {failed_mark}' in window.r1_log.toPlainText(),
+             'Pre-mark drift evidence saved')
+        [diagnostic_file] = set(window.r1.photo_root.glob('virtual/*/*/diagnostic.json')) - previous_diagnostics
+        diagnostic = json.loads(diagnostic_file.read_text(encoding='utf-8'))
+        assert diagnostic['cmdId'] == failed_mark and diagnostic['arrivalId'] == second
+        assert diagnostic['discNo'] == command['discNo'] and diagnostic['stage'] == 'pre_mark'
+        assert diagnostic['limitMm'] == .35 and diagnostic['driftMm'] > diagnostic['limitMm']
+        assert {path.name for path in diagnostic_file.parent.iterdir()} == {'stop.png', 'failure.png',
+                                                                             'diagnostic.json'}
+        saved_stop, saved_failure = [
+            cv2.imdecode(np.frombuffer((diagnostic_file.parent / name).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+            for name in ('stop.png', 'failure.png')
+        ]
+        np.testing.assert_array_equal(saved_stop, stop_frame)
+        assert diagnostic['stop']['capturedMonotonicS'] == stop_stamp
+        assert diagnostic['failure']['capturedMonotonicS'] > stop_stamp
+        np.testing.assert_array_equal(saved_failure, shifted_frames[diagnostic['failure']['capturedMonotonicS']])
+        np.testing.assert_allclose(diagnostic['stop']['fiducialsPx'], stop_detection.fiducials)
+        detected_failure = detect_near_calibration(saved_failure, window.r1.setup.calibration)
+        np.testing.assert_allclose(diagnostic['failure']['fiducialsPx'], detected_failure.fiducials)
+        np.testing.assert_allclose(diagnostic['driftMm'], pose_drift_mm(stop_detection.pose, detected_failure.pose))
         wait(window.r1.available, 'Fresh parked position after MARK error')
         expect(send('STATE?', 'recovered-after-mark'), healthy=True, ready=True, penClear=True,
                activeCmdId=None, acceptsMark=False, **identity)
