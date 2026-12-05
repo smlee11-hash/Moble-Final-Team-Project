@@ -171,13 +171,22 @@ class R1Session:
     def snapshot(self, now):
         healthy = (self.link is not None and self.broker.connected and not self.faulted and not self.maintenance
                    and self.broker.generation == self.generation
-                   and now - self.last_status <= MAX_STATUS_AGE)
+                   and now - self.last_status <= MAX_STATUS_AGE
+                   and not (self.status_pending and now-self.last_query > MAX_STATUS_AGE
+                            and (self.job is None or self.job.stage == 'VERIFY_SLOT')))
         busy = self.pending_pick is not None or (self.job is not None and self.job.stage != 'VERIFY_SLOT')
         at_standby = healthy and self.standby and self.job is None and self.pending_pick is None
         state = {'healthy':healthy, 'ready':at_standby, 'atStandby':at_standby,
                  'busy':busy, 'gripperEmpty':at_standby,
                  'activeCmdId':self.pending_pick.body['cmdId'] if self.pending_pick else (self.job.cmd_id if busy else None)}
         if self.faulted:state['reason']=self.message
+        elif not healthy:
+            if self.link is None:state['reason']='Pi link is not initialized.'
+            elif not self.broker.connected or self.broker.generation != self.generation:
+                state['reason']='MQTT connection changed; local rearm required.'
+            elif self.maintenance:state['reason']='Local CENTER recovery in progress.'
+            elif self.status_pending:state['reason']='Pi status reply pending or expired.'
+            else:state['reason']='Pi progress feedback expired.'
         return state
 
     def record_result(self, cmd_id, **facts):

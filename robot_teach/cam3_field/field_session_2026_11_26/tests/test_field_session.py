@@ -28,11 +28,16 @@ class FieldSessionTests(unittest.TestCase):
     def test_concurrent_pipe_writes_remain_complete_commands(self):
         chunks=[]
         def write(s):time.sleep(.001);chunks.append(s)
-        link=core.Link.__new__(core.Link);link.send_lock=threading.Lock()
+        from r4_link_transport import CommandWriter
+        link=core.Link.__new__(core.Link)
         link.process=SimpleNamespace(stdin=SimpleNamespace(write=write,flush=lambda:None))
-        threads=[threading.Thread(target=link.send,args=({'action':'heartbeat','n':i},)) for i in range(8)]
+        link.writer=CommandWriter(link.process.stdin,lambda reason:self.fail(reason))
+        threads=[threading.Thread(target=link.send,args=({'action':'status','n':i},)) for i in range(8)]
         for t in threads:t.start()
         for t in threads:t.join()
+        until=time.monotonic()+2
+        while len(chunks)<8 and time.monotonic()<until:time.sleep(.01)
+        link.writer.close()
         self.assertEqual({json.loads(x)['n'] for x in chunks},set(range(8)))
 
     def test_notch_solver_changes_only_j6_and_rejects_wrist_limit(self):
@@ -42,7 +47,7 @@ class FieldSessionTests(unittest.TestCase):
             def validate_pose(self,a):
                 if len(a)!=6 or not all(math.isfinite(v) for v in a):raise ValueError('Invalid pose')
                 if abs(a[5])>180:raise RuntimeError('J6 outside documented limits')
-        obj=SimpleNamespace(robot=Fake(),helper=Helper(),field=SimpleNamespace(pick_joints=[0]*6))
+        obj=SimpleNamespace(robot=Fake(),helper=Helper(),field=SimpleNamespace(pick_joints=[0]*6),bench=SimpleNamespace(error_check=lambda:None))
         for angle in (-170,-90,-10,135,179):
             seed=[10,20,-30,40,5,0]
             goal=core.PiRobot.aligned_wrist(obj,seed,{'notchAngleDeg':angle,'cameraAxes':[[1,0],[0,1]]})
