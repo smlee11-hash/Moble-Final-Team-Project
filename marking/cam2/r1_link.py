@@ -6,8 +6,10 @@ from functools import partial
 import hashlib
 import json
 import math
+from pathlib import Path
 import queue
 import sqlite3
+from tempfile import TemporaryDirectory
 import threading
 import time
 import uuid
@@ -20,8 +22,8 @@ from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import MotionError
 from r5.preview import PreviewDetector
-from r5.vision import detect, detect_near_calibration, pose_drift_mm
-from r5.workflow import stable_capture, write_image
+from r5.vision import Detection, detect, detect_near_calibration, pose_drift_mm
+from r5.workflow import REFERENCE_DRIFT_LIMIT_MM, stable_capture, write_image
 
 
 COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
@@ -90,6 +92,7 @@ class Arrival:
     missing: dict | None = None
     disc: int | None = None
     stop_drift_mm: float | None = None
+    stop_capture: tuple[np.ndarray, float, Detection] | None = None
 
 
 class R1Link:
@@ -311,6 +314,7 @@ class R1Link:
             self.last_false = 0.
             if self.arrival:
                 self.arrival.stop_pose = None
+                self.arrival.stop_capture = None
             return
         now = time.monotonic()
         if found is None:
@@ -331,6 +335,7 @@ class R1Link:
                 drift = pose_drift_mm(self.arrival.stop_pose, found.pose)
                 if drift > .35:
                     self.arrival.stop_pose = None
+                    self.arrival.stop_capture = None
                     self.arrival.stop_drift_mm = drift
         else:
             try:
@@ -450,6 +455,7 @@ class R1Link:
             self.stop_reply(body, False, '플로터 대기 상태를 확인하세요.')
             return
         arrival.stop_pose = None
+        arrival.stop_capture = None
         arrival.stop_drift_mm = None
         self.last_false = 0.
         self.log(f"수신 · CHECK_DISC_STOP · {arrival.id}")
@@ -525,7 +531,8 @@ class R1Link:
         targets = ', '.join(f'{die} ({x:.3f}, {y:.3f})' for die, (x, y) in points.items())
         self.log(f'수신 · MARK · 원판 {arrival.disc} · {targets} mm · {cmd_id}')
         fixed_coordinates = bool(arrival.stop_id and arrival.stop_id.endswith(CLAMPED_STOP_SUFFIX))
-        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points, body, fixed_coordinates)
+        self.launch('mark', body, self.run_mark, self.setup, arrival.stop_pose, points, body,
+                    fixed_coordinates, arrival.stop_capture)
 
     def replay(self, cmd_id, signature, row):
         if signature != row[0]:
@@ -540,12 +547,23 @@ class R1Link:
             self.error({'cmdId': cmd_id}, '이전 실행 결과를 확인할 수 없습니다. 원판과 펜을 확인하세요.')
         self.log(f'중복 MARK · 이전 응답 사용 · {cmd_id}')
 
-    def run_mark(self, setup, stop_pose, points, body=None, fixed_coordinates=False):
+    def run_mark(self, setup, stop_pose, points, body=None, fixed_coordinates=False, stop_capture=None):
         self.guard()
         self.read_position(setup)
         detector = partial(detect_near_calibration, calibration=setup.calibration)
+
+        def record_drift(frame, stamp, detection, drift):
+            if self.photo_root is None or body is None or stop_capture is None:
+                return
+            try:
+                self.photo_worker.submit(self.save_drift_evidence, body, setup.plotter.simulated,
+                                         stop_capture, (frame, stamp, detection), drift)
+            except RuntimeError as error:
+                self.photo_messages.put(f"CAM2 오류 영상 저장 실패 · {body['cmdId']} · {error}")
+
         frame, _, detection = stable_capture(setup.camera, reference=stop_pose, stop=setup.plotter.cancel,
-                                              newer_than=time.monotonic(), detector=detector)
+                                              newer_than=time.monotonic(), detector=detector,
+                                              on_reference_drift=record_drift)
         self.guard()
 
         def guard_marking():
@@ -580,14 +598,44 @@ class R1Link:
             if pictures and self.photo_root is not None:
                 self.photo_worker.submit(self.save_mark_photos, body, pictures, setup.plotter.simulated)
 
-    def save_mark_photos(self, body, pictures, simulated):
+    def evidence_path(self, body, simulated):
         now = datetime.now()
         disc = body.get('discNo')
         disc_label = str(disc) if type(disc) is int else 'unknown'
         mode = 'virtual' if simulated else 'field'
-        path = self.photo_root / mode / now.strftime('%Y-%m-%d') / (
+        return self.photo_root / mode / now.strftime('%Y-%m-%d') / (
             now.strftime('%H%M%S') + f'_disc-{disc_label}_{uuid.uuid4().hex[:8]}'
         )
+
+    def save_drift_evidence(self, body, simulated, stop_capture, failure_capture, drift):
+        path = self.evidence_path(body, simulated)
+        captures = {'stop': stop_capture, 'failure': failure_capture}
+        diagnostic = {
+            'cmdId': body['cmdId'], 'arrivalId': body['arrivalId'], 'discNo': body.get('discNo'),
+            'stage': 'pre_mark', 'driftMm': drift, 'limitMm': REFERENCE_DRIFT_LIMIT_MM,
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=path.parent, prefix='.cam2-diagnostic-') as staging:
+                pending = Path(staging) / 'evidence'
+                pending.mkdir()
+                for name, (frame, stamp, detection) in captures.items():
+                    write_image(pending / f'{name}.png', frame)
+                    diagnostic[name] = {
+                        'capturedMonotonicS': stamp, 'fiducialsPx': detection.fiducials.tolist(),
+                        'pose': detection.pose.tolist(), 'score': float(detection.score),
+                    }
+                (pending / 'diagnostic.json').write_text(
+                    json.dumps(diagnostic, ensure_ascii=False, allow_nan=False, indent=2), encoding='utf-8',
+                )
+                pending.rename(path)
+        except (OSError, RuntimeError, cv2.error, ValueError) as error:
+            self.photo_messages.put(f"CAM2 오류 영상 저장 실패 · {body['cmdId']} · {error}")
+            return
+        self.photo_messages.put(f"CAM2 오류 영상 저장 · {body['cmdId']} · {path}")
+
+    def save_mark_photos(self, body, pictures, simulated):
+        path = self.evidence_path(body, simulated)
         try:
             path.mkdir(parents=True)
             for name, (frame, rings) in pictures.items():
@@ -616,6 +664,7 @@ class R1Link:
                 self.last_position = None
                 if self.arrival:
                     self.arrival.stop_pose = None
+                    self.arrival.stop_capture = None
                     self.arrival.missing = None
                 self.complete(body, self.error_messages(body, str(error)))
                 if self.healthy():
@@ -635,12 +684,13 @@ class R1Link:
                 elif first:
                     self.show_state('R1 자동 운전 중 · 원판 도착 대기')
         elif action == 'check':
-            (_, stamp, detection), status, status_stamp, deadline = result
+            (frame, stamp, detection), status, status_stamp, deadline = result
             if deadline is not None and time.monotonic() >= deadline:
                 self.stop_reply(body, False, '고정부 닫힘 이후 원판 정지 확인 시간을 초과했습니다.')
             elif self.healthy() and self.arrival and body.get('arrivalId') == self.arrival.id:
                 self.last_position, self.last_poll = status, status_stamp
                 self.arrival.stop_pose = detection.pose
+                self.arrival.stop_capture = (frame, stamp, detection)
                 self.arrival.stop_until = stamp + STOP_LEASE
                 self.arrival.stop_id = body['cmdId']
                 self.last_detection = max(self.last_detection, stamp)
