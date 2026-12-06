@@ -39,7 +39,7 @@ void expect(const char* field, const char* value) {
 }
 void waitMove() {
   const auto started = clampStartedAt;
-  for (unsigned int i = 0; i < 3200 && clampActive != NO_CLAMP_COMMAND; ++i) tick();
+  for (unsigned int i = 0; i < CLAMP_COMPLETE_MS + 200 && clampActive != NO_CLAMP_COMMAND; ++i) tick();
   require(clampActive == NO_CLAMP_COMMAND, "Clamp failed to finish");
   require(millis() - started >= CLAMP_COMPLETE_MS, "Clamp reported DONE before CLAMP_COMPLETE_MS (4.5 s)");
 }
