@@ -239,6 +239,14 @@
       "args": {"recoveryId": "example-recovery", "openClamp": "true"}
     }
   },
+  "r5StateCam2Unknown": {
+    "topic": "line/r5/reply",
+    "payload": {"cmdId":"r5-state-unknown","healthy":true,"ready":true,"penClear":true,"activeCmdId":null,"auxOccupied":null,"auxArrivalId":null}
+  },
+  "r5StateCam2Empty": {
+    "topic": "line/r5/reply",
+    "payload": {"cmdId":"r5-state-empty","healthy":true,"ready":true,"penClear":true,"activeCmdId":null,"auxOccupied":false,"auxArrivalId":null}
+  },
   "r5StateWithCam2Occupancy": {
     "topic": "line/r5/reply",
     "payload": {"cmdId":"r5-state-example","healthy":true,"ready":true,"penClear":true,"activeCmdId":null,"auxOccupied":true,"auxArrivalId":"cam2-example"}
