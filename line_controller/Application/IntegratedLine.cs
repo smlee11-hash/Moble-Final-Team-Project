@@ -795,6 +795,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         if (code is "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "R4_UNHEALTHY" ||
             code == "COMM_LOST" && RobotFault() is not null)
             BeginRobotRecovery();
+        BeginPendingHandoffRecovery();
         int? disc = affected is null ? null : ObservedDisc(affected);
         _activeAlarm = new ActiveAlarm(alarmId, clampRecovery ? ClampAlarmCode : code, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
             clampRecovery ? "NG 고정부 위치 확인 필요" : "라인 운전 보류", reason, disc, "장비 상태와 원판 위치를 확인하세요.",

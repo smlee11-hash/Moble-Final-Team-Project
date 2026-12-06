@@ -85,6 +85,18 @@ internal sealed partial class IntegratedLine
         public bool ClearAux { get; set; }
     }
 
+    // 3차 [2]: 원 DONE 뒤 인계가 미확정인 NG 이송은 알람 때 수동 복구 경로(로봇 정지·받침·시작 IR 확인)로 넘긴다.
+    private void BeginPendingHandoffRecovery()
+    {
+        if (_robotRecovery is null && _slotVerifyWait is { Wafer.Reject: { RobotHandoffComplete: false } } wait &&
+            !wait.Wafer.Completed)
+        {
+            _robotRecovery = new(wait.Wafer, wait.CmdId);
+            _slotVerifyWait = null;
+            log.Write("r4-handoff-recovery", new { wait.CmdId, wait.Wafer.CycleId });
+        }
+    }
+
     private void BeginRobotRecovery()
     {
         if (_robotRecovery is null && _activeRobotCommand is { } target && WaferForRobotCommand(target) is { } wafer)
@@ -213,6 +225,7 @@ internal sealed partial class IntegratedLine
                 return false;
             reject.ReportRobotHandoff(recovery.TargetId, released: true, clearAux: true);
             wafer.ReportRobotReturned(recovery.TargetId);
+            log.Write("r4-handoff-restored", new { recovery.TargetId, wafer.CycleId });
         }
         else
             return false;

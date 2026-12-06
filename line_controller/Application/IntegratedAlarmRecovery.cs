@@ -23,6 +23,9 @@ internal sealed partial class IntegratedLine
             reasons.Add(new("FEED_RESULT_PENDING", "R2의 원판 공급 결과를 기다리고 있습니다."));
         if (_unfinishedCycles.Count != 0 || HasActiveWafer)
             reasons.Add(new("UNFINISHED_WAFER", "미완료 원판의 위치와 제거 여부를 확인하세요."));
+        // 3차 [1]: 제거를 확정했지만 DISC_REMOVED가 로컬에 아직 저장되지 않았으면 알람을 풀지 않는다.
+        if (_removalAwaitingStorage.Count != 0)
+            reasons.Add(new("REMOVAL_RECORD_PENDING", "원판 제거 기록의 로컬 저장을 확인한 뒤 같은 원판으로 다시 확인하세요."));
         if (_discHold is { Applied: true })
             reasons.Add(new("RECHECK_RELEASE_REQUIRED", "MES에서 해당 원판의 재검 보류를 해제하세요."));
         if (alarm.Code is StationArrivalUnconfirmed or Cam1ResultUnconfirmed && !RecoveryStationEmpty)

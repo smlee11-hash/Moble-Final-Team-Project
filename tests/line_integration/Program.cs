@@ -529,6 +529,7 @@ try
     await VerifyRestartClampRecovery();
     await VerifyRestartClampAlarmAfterUsbDrop();
     await VerifyNgHandoffRestored();
+    await VerifyNgClearedBeforeRemoval();
     await VerifyRobotStoppedRemovalAndLateVerification();
     await VerifyMesStorageInitialThresholds();
     await VerifyMesStorageCapacity();
@@ -1636,34 +1637,51 @@ async Task VerifyOperatorRemoval()
         await Operate("remove-wrong-cycle", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle", disc = "7" });
         await Operate("remove-station-unknown", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" });
         await Send("line/r4/event", new { type = "STATION_EMPTY" });
-        // R1-40: 스풀·미완료 목록 저장이 각각 실패하면 ERR, 같은 처리 건 재시도로 이어 가고 기록은 한 번만 만든다.
+        // 3차 [1]: 목록 저장 실패 뒤 받침이 다시 점유되면 재시도는 최신 관측으로 다시 검사해 거부하고 목록을 지우지 않는다.
+        // MES가 끊긴 동안 확정된 제거는 재연결 뒤 같은 cycleId의 DISC_REMOVED가 정확히 1건 발행된다.
         string storage = StorageFixtureDirectory("operator-removal");
-        string spoolBlock = Path.Combine(storage, "pending.tmp");
         string listBlock = Path.Combine(storage, "line-clearance.state.tmp");
-        Directory.CreateDirectory(spoolBlock);
+        string spoolBlock = Path.Combine(storage, "pending.tmp");
+        string removedId = $"{cycleId}-DISC_REMOVED";
+        int SpoolCount(string eventId) => Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories)
+            .Select(File.ReadAllText).Count(payload => payload.Contains($"\"eventId\":\"{eventId}\"", StringComparison.Ordinal));
+        int Published(string eventId) => seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == eventId);
+        bool Listed() => ReadClearance(dir).GetProperty("unfinishedCycles").EnumerateArray().Any(c => c.GetString() == cycleId);
+        storageMesWritable = false;
+        await Wait("line/mes/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("remove-mes-offline");
         Directory.CreateDirectory(listBlock);
+        await Operate("remove-list-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
+            "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
+        Assert(Listed() && SpoolCount(removedId) == 0, "A failed list save keeps the wafer listed and records no removal");
+        await Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = "station-reoccupied", discNo = 7 });
+        Directory.Delete(listBlock);
+        await Operate("remove-reoccupied", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
+            "CAM3에서 픽업 받침이 비었는지 다시 확인하세요.");
+        Assert(Listed() && SpoolCount(removedId) == 0 && Published(removedId) == 0,
+            "A retry re-checks the latest observation; a reoccupied station keeps the disk list and records nothing");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        Directory.CreateDirectory(spoolBlock);
         await Operate("remove-spool-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
             "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
         Directory.Delete(spoolBlock);
-        // 스풀이 회복되면 메모리에 한 번 보관한 DISC_REMOVED가 파일로 확정되고 MES로 발행된다.
-        await Wait("line/mes/event", j => Str(j, "event") == "DISC_REMOVED" && Str(j, "cycleId") == cycleId);
-        await Operate("remove-list-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
-            "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
-        Assert(ReadClearance(dir).GetProperty("unfinishedCycles").EnumerateArray().Any(c => c.GetString() == cycleId),
-            "The unfinished list must keep the wafer until its removal is saved");
-        Directory.Delete(listBlock);
+        await WaitRobotPoll("remove-spool-restored");
         await Operate("remove-right-cycle", "DISC_REMOVED", args: new { cycleId, disc = "7" });
-        Assert(!ReadClearance(dir).GetProperty("unfinishedCycles").EnumerateArray().Any(c => c.GetString() == cycleId) &&
-            seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_COMPLETED" &&
-                Str(row.Body, "cycleId") == cycleId) == 1,
-            "Retrying the same cycle must finish both stores and record the removal once");
-        Assert(Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories).Select(File.ReadAllText)
-            .Count(payload => payload.Contains($"{cycleId}-DISC_REMOVED", StringComparison.Ordinal)) <= 1 &&
-            seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == $"{cycleId}-DISC_REMOVED") >= 1,
-            "The DISC_REMOVED spool record is made once and published for MES");
+        Assert(!Listed() && SpoolCount(removedId) == 1 && SpoolCount($"{cycleId}-DISC_COMPLETED") == 1 && Published(removedId) == 0,
+            "While MES is offline the confirmed removal is spooled exactly once and not yet published");
+        storageMesWritable = true;
+        var published = await Wait("line/mes/event", j => Str(j, "eventId") == removedId);
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = removedId });
+        await Task.Delay(TimeSpan.FromSeconds(7), token);
+        await Checkpoint("remove-mes-replayed");
+        Assert(Published(removedId) == 1 && SpoolCount(removedId) == 0 && Str(published, "cycleId") == cycleId,
+            "After reconnecting, MES receives exactly one DISC_REMOVED for the cycle");
         Assert(seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "DISC_REMOVED" &&
             Str(row.Body, "cycleId") == cycleId), "Removal must publish the exact processing ID");
-        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        if (!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "ALARM_CLEARED" &&
+                Str(row.Body, "alarmId") == alarmId))
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        await Checkpoint("remove-finished");
         Assert(R2CommandCount(dir, "MAIN_RUN") == 1, "Paperwork and verified recovery must not restart the conveyor");
     });
 }
@@ -1952,7 +1970,13 @@ async Task VerifyNgHandoffRestored()
         await Operate("ng-handoff-ir-occupied", "DISC_REMOVED", "ERR", new { cycleId = Str(alarm, "cycleId") },
             "보조 벨트 투입부의 시작 IR에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.");
         var query = await Wait("line/r4/cmd", j => Str(j, "cmd") == "RESULT?" && Str(j, "targetCmdId") == pickId);
-        await Send("line/r4/reply", new { type = "RESULT", cmdId = Str(query, "cmdId"), targetCmdId = pickId, targetStatus = "DONE",
+        // 첫 응답에 released·clearAux가 빠지면 인계를 확정하지 않고 다시 묻는다.
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = Str(query, "cmdId"), targetCmdId = pickId, targetStatus = "DONE" });
+        await Checkpoint("ng-handoff-partial");
+        Assert(LogOccurrenceCount(dir, "\"kind\":\"r4-handoff-restored\"") == 0, "A RESULT without released/clearAux must not restore the handoff");
+        var requery = await Wait("line/r4/cmd", j => Str(j, "cmd") == "RESULT?" && Str(j, "targetCmdId") == pickId &&
+            Str(j, "cmdId") != Str(query, "cmdId"));
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = Str(requery, "cmdId"), targetCmdId = pickId, targetStatus = "DONE",
             released = true, clearAux = true });
         await Checkpoint("ng-handoff-result");
         Assert(LogOccurrenceCount(dir, "\"kind\":\"r4-handoff-restored\"") == 1,
@@ -1960,6 +1984,33 @@ async Task VerifyNgHandoffRestored()
         await Checkpoint("ng-handoff-finished");
     }, auxLoadScenario: "occupied-after-main-stop");
     Console.WriteLine("PASS integrated MQTT: NG handoff restored by RESULT? after DONE, start IR blocks removal without robot recovery (R1-42)");
+}
+
+// 3차 [2]: PICK_NG 원 DONE만 오고 인계가 유실된 채 알람 → 작업자가 시작부 원판을 먼저 치움 → [원판 뺌]으로 확정·알람 해제.
+async Task VerifyNgClearedBeforeRemoval()
+{
+    await SendLot("LOT-NG-CLEARED");
+    await WithFreshLine("ng-cleared-before-removal", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, true);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });   // RELEASED·CLEAR_AUX 유실
+        robotHealthy = false;
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1))[0];
+        string? alarmId = Str(alarm, "alarmId");
+        await Operate("ng-cleared-ack", "ALARM_ACK", args: new { alarmId });
+        robotHealthy = true;
+        await WaitRobotPoll("ng-cleared-robot-back");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await WaitRobotPoll("ng-cleared-station-empty");
+        await Operate("ng-cleared-remove", "DISC_REMOVED", args: new { cycleId = Str(alarm, "cycleId"), alarmId });
+        if (!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "ALARM_CLEARED" && Str(row.Body, "alarmId") == alarmId))
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+        await Checkpoint("ng-cleared-finished");
+    });
+    Console.WriteLine("PASS integrated MQTT: NG handoff lost, operator cleared the start first, removal confirmed and alarm cleared");
 }
 
 // R1-42·#139: 로봇이 멈췄지만 이송 결과가 미확정이면 [원판 뺌]을 받는다. 원 DONE 뒤 칸 검증이 없으면 RESULT?로 다시 묻는다.

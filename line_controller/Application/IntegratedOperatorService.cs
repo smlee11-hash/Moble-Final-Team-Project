@@ -154,9 +154,10 @@ internal sealed partial class IntegratedLine
         // R7-25: WPF가 승인한 알람 번호를 보냈으면 지금 알람과 같아야 한다. 바뀌었으면 새 알람에서 다시 승인받는다.
         if (Argument(command, "alarmId") is { } approvedAlarm && approvedAlarm != _activeAlarm?.AlarmId)
             return "알람이 바뀌었습니다. 새 알람에서 원판 위치를 다시 확인하세요.";
-        // R1-40: 제거 기록을 로컬에 확정하지 못해 보류한 건은 저장이 회복된 뒤 같은 처리 건으로 마무리한다.
+        // R1-40: 이미 확정했고 제거 기록 스풀만 기다리는 건은 저장이 회복된 뒤 같은 처리 건으로 마무리한다.
+        // 확정 전 건은 보관하지 않는다. 재시도는 아래 처음 제거와 같은 조건을 최신 관측으로 다시 검사한다.
         if (Argument(command, "cycleId") is { } heldCycle && _removalAwaitingStorage.TryGetValue(heldCycle, out var held))
-            return CommitOperatorRemoval(held, command);
+            return FinishConfirmedRemoval(held, command);
         // 버튼 응답에는 이 요청을 막는 첫 조건만 보낸다. 알람 화면은 해제에 남은 조건을 별도로 모두 받는다.
         if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm))
             return "라인을 정지한 뒤 원판 제거를 확인하세요.";
@@ -263,43 +264,55 @@ internal sealed partial class IntegratedLine
                 auxRemoval ? () => wafer.TryCloseAuxRecovery(handoffKnown) : wafer.TryConfirmRemovalBeforeTransfer;
         }
 
-        var pending = new PendingRemoval(wafer, confirm);
-        _removalAwaitingStorage[wafer.CycleId] = pending;
-        return CommitOperatorRemoval(pending, command);
+        return CommitOperatorRemoval(wafer, confirm, command);
     }
-
-    private sealed record PendingRemoval(SingleWaferCycle Wafer, Func<bool> Confirm);
 
     private const string RemovalStorageReason =
         "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
     private const string RemovalListReason =
         "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
-    private readonly Dictionary<string, PendingRemoval> _removalAwaitingStorage = new(StringComparer.Ordinal);
+    // 확정됐고 DISC_REMOVED 스풀 확정만 기다리는 제거 건.
+    private readonly Dictionary<string, SingleWaferCycle> _removalAwaitingStorage = new(StringComparer.Ordinal);
 
-    // R1-40: DISC_REMOVED 스풀(한 번) → 미완료 목록 저장 → 그다음 Removed 설정·추적 해제·DONE.
-    private string? CommitOperatorRemoval(PendingRemoval pending, LineCommand command)
+    // 3차 [1]: 방금 검사를 통과한 제거만 → 미완료 목록 저장 확정 → Confirm(Removed) → DISC_REMOVED 스풀 한 번 → 추적 해제·DONE.
+    // 목록 저장이 실패하면 아무것도 바꾸지 않는다(재시도는 처음부터 다시 검사). MES 발행은 확정된 제거만.
+    private string? CommitOperatorRemoval(SingleWaferCycle wafer, Func<bool> confirm, LineCommand command)
     {
-        var wafer = pending.Wafer;
-        if (!wafer.RemovalRecorded && _localMesWriteError is null)
-        {
-            // MES 재연결 뒤에도 같은 ID·본문으로 다시 발행되도록 로컬 스풀에 먼저 남긴다.
-            RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = _activeAlarm?.AlarmId,
-                detail = "작업자 원판 제거 확인" });
-            wafer.RemovalRecorded = true;
-        }
-        if (_localMesWriteError is not null)
-        {
-            log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "spool" });
-            return RemovalStorageReason;
-        }
+        bool listed = _unfinishedCycles.TryGetValue(wafer.CycleId, out string? lotNo);
         if (!TrySaveUnfinishedRemoval(wafer.CycleId))
         {
             log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "line-clearance" });
             return RemovalListReason;
         }
-        _removalAwaitingStorage.Remove(wafer.CycleId);
-        if (!pending.Confirm())
+        if (!confirm())
+        {
+            // 방금 검사한 조건이라 실패하지 않아야 한다. 실패하면 목록을 되돌려 기록을 잃지 않게 한다.
+            if (listed)
+            {
+                _unfinishedCycles[wafer.CycleId] = lotNo;
+                SaveLineClearance(false);
+            }
             return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+        }
+        if (!wafer.RemovalRecorded)
+        {
+            // MES 재연결 뒤에도 같은 ID·본문으로 다시 발행되도록 로컬 스풀에 한 번 남긴다(쓰기 장애면 메모리에 한 번 보관).
+            RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = _activeAlarm?.AlarmId,
+                detail = "작업자 원판 제거 확인" });
+            wafer.RemovalRecorded = true;
+        }
+        _removalAwaitingStorage[wafer.CycleId] = wafer;
+        return FinishConfirmedRemoval(wafer, command);
+    }
+
+    private string? FinishConfirmedRemoval(SingleWaferCycle wafer, LineCommand command)
+    {
+        if (_localMesWriteError is not null)
+        {
+            log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "spool" });
+            return RemovalStorageReason;
+        }
+        _removalAwaitingStorage.Remove(wafer.CycleId);
         RecordWaferCompletion(wafer);
         FinishOperatorRemoval(wafer);
         if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
