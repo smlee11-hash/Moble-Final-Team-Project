@@ -489,3 +489,45 @@ def test_recovery_save_failure_does_not_publish_empty(station,tmp_path,monkeypat
     with pytest.raises(OSError,match='disk unavailable'):session.observe_recovery('empty',.6,.6)
     assert not any(b.get('type')=='SLOT_VERIFIED' for _,b in session.broker.messages)
     assert not store.load().empty_seen
+
+
+class DoneOrderMirror:
+    """#139 보완: DONE을 발행하는 순간 STATE 사본이 이미 종료 상태인지 기록한다."""
+    def __init__(self, session):
+        self.state = None
+        self.at_done = {}
+        publish = session.broker.publish
+
+        def watch(topic, body):
+            if body.get("status") == "DONE":
+                self.at_done[body["cmdId"]] = dict(self.state or {})
+            publish(topic, body)
+        session.broker.publish = watch
+
+    def update(self, state, _generation):
+        self.state = dict(state)
+
+
+def test_ng_done_is_published_after_state_copy_is_idle(station):
+    session, arrival_id = station
+    mirror = session.state_mirror = DoneOrderMirror(session)
+    command(session, 0.5, {"cmdId": "reject", "cmd": "PICK_NG", "arrivalId": arrival_id})
+    event(session, 8.0, "AT_PICK_ABOVE")
+    session.records["A"].scene.pick_cleared = True
+    session.tick(None, 8.1)
+    event(session, 14.0, "NG_RELEASED")
+    event(session, 18.0, "AT_CENTER")
+    seen = mirror.at_done["reject"]
+    assert seen["busy"] is False and seen["activeCmdId"] is None
+
+
+def test_pallet_done_is_published_after_state_copy_is_idle(station):
+    session, arrival_id = station
+    mirror = session.state_mirror = DoneOrderMirror(session)
+    command(session, 0.5, {"cmdId": "place", "cmd": "PICK_OK", "arrivalId": arrival_id,
+                           "slot": "A1", "targetAngleDeg": 0})
+    event(session, 10.0, "AT_PICK_ABOVE")
+    session.tick(None, 10.2)
+    event(session, 20, "AT_CENTER")
+    seen = mirror.at_done["place"]
+    assert seen["busy"] is False and seen["activeCmdId"] is None

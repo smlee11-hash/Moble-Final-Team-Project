@@ -24,7 +24,7 @@ public class FlowDetailTests
         Assert.True(robot.IsOpen);
         Assert.Equal(LongStatus, robot.FullStatus);                         // 잘리지 않은 전체 문구
         Assert.StartsWith("마지막 갱신 ", robot.UpdatedText);
-        Assert.StartsWith("알람 화면에서", robot.TodoText);
+        Assert.StartsWith("알람 없음", robot.TodoText);                      // R7-24: 알람이 없으면 실제 사유
         Assert.Contains(LongStatus, robot.ToolTipText);                     // 마우스만 올려도 전체 문구
 
         var other = shell.FlowNodes.First(n => n.Station.Key == "feeder");

@@ -213,6 +213,11 @@ class R1Session:
         self.trace('RESULT_QUERY', cmdId=body['cmdId'], targetCmdId=target,
                    targetStatus=facts['targetStatus'])
 
+    def sync_state(self):
+        """Refresh the STATE copy now, so a STATE? answered right after DONE never shows the finished job."""
+        if self.state_mirror is not None:
+            self.state_mirror.update(self.snapshot(time.monotonic()), self.generation)
+
     def reply(self, cmd_id, status, **fields):
         body = {"cmdId": cmd_id, "status": status, **fields}
         if status in ('DONE', 'ERR'):
@@ -506,6 +511,7 @@ class R1Session:
                 if kind == "AT_CENTER":
                     job.lift_confirmed = False
                     job.stage = "VERIFY_SLOT"
+                    self.sync_state()  # busy:false, activeCmdId:null before DONE
                     self.reply(job.cmd_id, "DONE")
             elif kind == "AT_PICK_ABOVE" and job.stage == "PICKING":
                 # Pickup/grip and ABOVE arrival were checked by Pi. The raised
@@ -522,8 +528,9 @@ class R1Session:
             elif kind == "AT_CENTER" and job.stage == "RELEASED":
                 self.record_result(job.cmd_id, clearAux=True)
                 self.broker.publish(EVENT, {"type": "CLEAR_AUX", "cmdId": job.cmd_id})
-                self.reply(job.cmd_id, "DONE")
                 self.job = None
+                self.sync_state()  # busy:false, activeCmdId:null before DONE
+                self.reply(job.cmd_id, "DONE")
                 self.message = "R1 NG: returned to CENTER."
             else:
                 self.fail("Unexpected Pi event during NG transfer: " + kind)

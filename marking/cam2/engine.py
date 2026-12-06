@@ -64,8 +64,8 @@ class BenchPlotter(FakePlotter):
         self.xy = list(BENCH_START_XY)
         self.z = 0.
 
-    def query(self, timeout=2):
-        return {**super().query(timeout), 'MPos': [*self.xy, self.z]}
+    def read_status(self, timeout=2):
+        return {**super().read_status(timeout), 'MPos': [*self.xy, self.z]}
 
     def jog_xy(self, dx, dy, feed):
         self.send(f'$J=G91 G21 X{dx:.3f} Y{dy:.3f} F{feed:.2f}')

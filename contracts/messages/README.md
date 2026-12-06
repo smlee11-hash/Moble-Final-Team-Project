@@ -1,6 +1,6 @@
 # 메시지 명세·예제
 
-> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-12-03
+> 상태: 기준 · 담당: R1 우지훈 · 최종 수정: 2026-12-06
 
 ## R1 ↔ R7 MQTT
 
@@ -26,7 +26,7 @@ JSON 키는 camelCase, 명령과 상태 값은 대문자 문자열입니다. 시
 
 **재검 요청 연결 구분 · H-009.** R1 연결마다 새로운 `r1ConnectionId`를 받습니다. MES는 `mes/line/cmd`의 새 `HOLD_DISC`에 최신 문자열 `r1ConnectionId`를 담습니다. 값이 없거나 이전 연결 값이면 R1은 기존 `line/mes/cmd/result`로 `ERR`를 돌려줍니다. 이미 R1이 처리한 같은 `cmdId`에는 기존 응답을 돌려줍니다. R6가 연결 ID를 첨부하는 실행본을 먼저 적용하거나 함께 배포합니다.
 
-**공급 중단 뒤 밀대 복귀 · R1 제안, R2·R4·R7 검토 대기.** 최초 알람이 R4여도 공급 중단 건에 R2 복구 조건이 함께 표시될 수 있습니다. `R2_PUSHER_RETRACT_REQUIRED`는 현장에서 원판과 밀대 주변을 확인한 다음 후퇴 승인으로 이어집니다. 작업자가 승인하면 WPF는 `DISC_REMOVED.args`에 해당 `cycleId`와 문자열 `allowPusherRetract:"true"`를 보냅니다. `R2_PUSHER_RECOVERY_PENDING`은 기존 요청 처리 중이며 WPF는 중복 조치를 막습니다. 같은 WPF 명령 ID의 재수신은 남아 있는 `ACK` 또는 최종 결과를 돌려줍니다. `DONE` 이후 운전은 별도의 `RUN`으로 재개합니다. [H-007 R1 제안과 검토 사항](../../docs/협의/2026-11-29_실물시험_후속/회신_R1.md) · [요청과 알람 JSON 예제](r1-r7-mqtt-examples.json)
+**공급 중단 뒤 밀대 복귀 · R1 제안, R2·R4·R7 검토 대기.** 최초 알람이 R4여도 공급 중단 건에 R2 복구 조건이 함께 표시될 수 있습니다. `R2_PUSHER_RETRACT_REQUIRED`는 현장에서 원판과 밀대 주변을 확인한 다음 후퇴 승인으로 이어집니다. 작업자가 승인하면 WPF는 `DISC_REMOVED.args`에 해당 `cycleId`, 지금 알람의 `alarmId`, 문자열 `allowPusherRetract:"true"`를 보냅니다(12-06 PR #141: `alarmId`가 없거나 지금 알람과 다르면 R1은 후퇴하지 않고 거부). `R2_PUSHER_RECOVERY_PENDING`은 기존 요청 처리 중이며 WPF는 중복 조치를 막습니다. 같은 WPF 명령 ID의 재수신은 남아 있는 `ACK` 또는 최종 결과를 돌려줍니다. `DONE` 이후 운전은 별도의 `RUN`으로 재개합니다. [H-007 R1 제안과 검토 사항](../../docs/협의/2026-11-29_실물시험_후속/회신_R1.md) · [요청과 알람 JSON 예제](r1-r7-mqtt-examples.json)
 
 ## 로트 표시와 착수
 
@@ -48,6 +48,15 @@ WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답�
 
 - `line/state`의 `runHold:true`와 `runHoldReason`은 운전 보류와 화면 표시 이유입니다. `mesStorage`에는 저장 대기·충돌 건수, 지연, 로컬 한도 경고와 투입 보류 사유가 들어갑니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `mesStorageState`를 확인합니다.
 - `restartRecovery`가 있으면 WPF는 작업자의 현장 확인을 안내합니다. [복구 확인]의 `CONFIRM_RESTART_RECOVERY` 요청에는 화면이 받은 `restartRecovery.id`를 `args.recoveryId`로 보냅니다. 복구 완료 뒤 운전 시작은 별도 `RUN`입니다.
+- **복구 승인 선택 인자 (12-06 PR #141).** 문자열 `"true"`는 승인 인자 `allowPusherRetract`·`openClamp`에만 쓰며(다른 값·불리언은 승인 아님), `recoveryId`·`alarmId`·`cycleId`는 ID 문자열입니다. R1은 매번 지금 ID와 대조합니다. 승인 인자가 없으면 R1은 해당 동작을 하지 않고 필요한 승인을 거부 사유 한 줄로 알려 줍니다.
+  - `CONFIRM_RESTART_RECOVERY.args.allowPusherRetract`: R2 밀대 복귀가 `UNKNOWN`일 때만 쓰입니다(공급 고장 유무와 무관). 지금 `recoveryId`와 함께 오면 R2에 `RECOVER_PUSHER`를 한 번 보내고, 후퇴·새 상태 확인 뒤 같은 재시작 복구를 이어서 판단합니다. `DONE`이면 복구 완료, `ERR`이면 남은 조건 한 줄입니다.
+  - `CONFIRM_RESTART_RECOVERY.args.openClamp`: CAM2에 원판이 있고 NG 고정부가 열림 미확인일 때 고정부 열기만 승인합니다(ALARM 중에도). **이 요청의 `DONE`은 열기 완료**이며 미완료 원판 목록은 그대로입니다. 원판을 뺀 뒤 같은 `recoveryId`의 [복구 확인]으로 라인 복구를 끝냅니다.
+  - `DISC_REMOVED.args.alarmId`: WPF가 승인한 알람 번호입니다. 있으면 지금 알람과 같아야 하며, 후퇴를 수반하는 승인(`allowPusherRetract`)에는 반드시 있어야 합니다.
+- **R5 STATE의 현재 CAM2 점유 (12-06 PR #141).** R5의 `STATE?` 응답에 `auxOccupied`와 `auxArrivalId`(점유 중인 도착 ID, 없으면 `null`)를 담습니다.
+  - `true`: CAM2가 원판을 보고 있거나, 본 원판의 제거가 아직 확인되지 않았습니다.
+  - `false`: 원판 없음을 연속으로 확인했고 그 확인이 최근(1 s 이내)입니다. 이때만 비움 근거입니다.
+  - `null`: 모름 — 첫 검출 전, 검출 오류, 관측 만료, CAM2 이상. R1은 비움으로 보지 않고 복구·제거 확정을 보류합니다.
+  - 필드가 없으면(이전 R5) R1은 `AUX_AT_MARK`·`AUX_EMPTY` 이벤트 기준을 씁니다. `AUX_EMPTY`는 지금 점유로 본 것과 같은 `arrivalId`일 때만 점유를 풉니다. 1장 운전에서는 최신 점유가 `true`이면 도착 ID가 바뀌어도(R5 재시작 등) 고정부 제거·재시작 복구를 확정하지 않습니다.
 - **고정부 열기 승인 · H-016-R7-1 R1 구현, R7 연동 대기.** `line/alarm`의 `AUX_CLAMP_UNCONFIRMED` 알람에 `AUX_CLAMP_OPEN_REQUIRED`가 있을 때 기존 [복구 확인]을 사용합니다. 확인창의 [예]로 `line/cmd`에 `CONFIRM_AUX_CLAMP_OPEN`과 현재 알람의 문자열 `args.alarmId`를 보냅니다. 응답은 같은 `cmdId`의 `ACK` 뒤 `DONE` 또는 사유가 있는 `ERR`입니다. `DONE`은 R2 열기 완료와 최신 `OPEN` 보고를 대조했다는 뜻입니다. 응답 유실 시 원래 ID를 기존 토픽으로 조회합니다. [토픽·대기 시간·완료 조건](../../docs/협의/2026-12-03_고정부_열기승인/요청.md#통신-규격--r1-확정) · [요청·응답·조회 예제](r1-r7-mqtt-examples.json)
 - `line/discs`는 현재 원판의 위치 배열입니다. 재검으로 보조 벨트 입구 정지가 확인되면 `location:"AUX_BELT"`, `pos:0`으로 표시합니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `lineDiscs`를 확인합니다.
 - `line/counters`는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. `line/discs`·`line/counters`·`line/pallets`는 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.

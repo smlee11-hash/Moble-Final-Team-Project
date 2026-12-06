@@ -489,6 +489,8 @@ class SerialPlotter:
 
     def stop(self,limit_axis=None):
         with self.home_lock:
+            # Counted so a later explicit stop is never cleared by an automatic recovery (R5-07).
+            self.stop_count=getattr(self,'stop_count',0)+1
             self.limit_stop_axis=limit_axis if not self.cancel.is_set() else None
             self.cancel.set()
             try:
@@ -496,6 +498,7 @@ class SerialPlotter:
                 self._write(b'\x18' if self.homing_y else b'!')
             except Exception:
                 pass
+            return self.stop_count
 
     def close(self):
         self.closed.set();self.cancel.set()
@@ -512,12 +515,15 @@ class FakePlotter:
     def check(self):
         if self.cancel.is_set():raise Cancelled('가상 장치 중지됨')
     def ready(self):self.check();return self.query()
-    def query(self,timeout=2):self.check();return {'state':'Idle','xy':self.xy[:],'wco':self.wco[:],'raw':'SIMULATED'}
+    def query(self,timeout=2):self.check();return self.read_status(timeout)
+    def read_status(self,timeout=2):return {'state':'Idle','xy':self.xy[:],'wco':self.wco[:],'raw':'SIMULATED'}
     def send(self,command,timeout=5):self.check();self.commands.append(command);self.log('SIM TX '+command)
     def idle(self,timeout=20,expected=None):self.check();return self.query()
     def move(self,xy,profile):profile.bounds(xy);self.send(f'G1 X{xy[0]:.4f} Y{xy[1]:.4f} F{profile.feed}');self.pause(.1);self.xy=list(xy);return self.query()
     def pen(self,up,profile):self.send(profile.pen_up if up else profile.pen_down);self.pause(.05)
     def pause(self,seconds):
         if self.cancel.wait(seconds):raise Cancelled('가상 장치 중지됨')
-    def stop(self):self.cancel.set();self.log('SIM HOLD')
+    def stop(self):
+        self.stop_count=getattr(self,'stop_count',0)+1;self.cancel.set();self.log('SIM HOLD')
+        return self.stop_count
     def close(self):self.cancel.set()

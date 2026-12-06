@@ -189,7 +189,9 @@ internal sealed partial class IntegratedLine
             RecordWaferCompletion(auxiliary);
             _auxiliaryWafer = null;
         }
-        if (Wafer is { Completed: true } completed && _activeRecorded != completed.CycleId)
+        // R1-40: 저장 대기 중인 작업자 제거 건은 자동 완료로 기록하지 않는다(제거 확정 경로가 기록).
+        if (Wafer is { Completed: true } completed && _activeRecorded != completed.CycleId &&
+            !_removalAwaitingStorage.ContainsKey(completed.CycleId))
         {
             _activeRecorded = completed.CycleId;
             RecordWaferCompletion(completed);

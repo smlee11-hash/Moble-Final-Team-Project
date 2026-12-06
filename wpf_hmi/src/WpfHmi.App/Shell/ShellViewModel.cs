@@ -47,7 +47,14 @@ public sealed partial class ShellViewModel : ObservableObject
             p.PropertyChanged += OnPagePropertyChanged;
         main.IsSelected = true;
 
-        FlowNodes = LineFlow.Stations.Select(s => new FlowNodeViewModel(s, store.Equip[s.Key])).ToList();
+        FlowNodes = LineFlow.Stations.Select(s => new FlowNodeViewModel(s, store.Equip[s.Key])
+        {
+            NoAlarmReason = () => DisplayText.NoAlarmDownText(_store.ActiveAlarms.Count > 0,
+                _store.R1ExtrasKnown ? _store.R1Extras.RunHold : null, _store.R1Extras.RunHoldReason, _commands.LastRejectText),
+        }).ToList();
+        _commands.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(CommandService.LastRejectText)) RefreshFlowReasons(); };
+        _store.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasReceived)) RefreshFlowReasons(); };
+        _store.AlarmsChanged += RefreshFlowReasons;
 
         _store.PropertyChanged += OnStoreChanged;
         _store.AlarmsChanged += UpdateAlarms;
@@ -58,6 +65,11 @@ public sealed partial class ShellViewModel : ObservableObject
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) => Now = DateTime.Now;
         _clockTimer.Start();
+    }
+
+    private void RefreshFlowReasons()
+    {
+        foreach (var node in FlowNodes) node.RefreshReason();
     }
 
     // ---------- 탭 · 화면 ----------

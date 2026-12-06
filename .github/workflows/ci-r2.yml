@@ -54,3 +54,17 @@ jobs:
             -isystem "$ARDUINO_DIRECTORIES_USER/libraries/ArduinoJson/src" \
             "$test_dir/r2_clear_feed_fault_test.cpp" -o "$RUNNER_TEMP/r2-clear-feed-fault-test"
           "$RUNNER_TEMP/r2-clear-feed-fault-test"
+
+      - name: USB JSON 밀대 후퇴(RECOVER_PUSHER) 시험
+        run: |
+          test_dir=tests/merge_readiness/arduino
+          g++ -std=c++17 -Wall -Wextra -Werror -I "$test_dir"             -isystem "$ARDUINO_DIRECTORIES_USER/libraries/ArduinoJson/src"             "$test_dir/r2_recover_pusher_test.cpp" -o "$RUNNER_TEMP/r2-recover-pusher-test"
+          "$RUNNER_TEMP/r2-recover-pusher-test"
+
+      - name: 고정부·NG·응답 크기 시험(firmware/arduino/tests)
+        run: |
+          test_dir=tests/merge_readiness/arduino
+          for t in r2_clamp_serial_test r2_ng_serial_test r2_reply_limits_test; do
+            g++ -std=c++17 -Wall -Wextra -DR2_CLAMP_HOST_TEST -I "$test_dir"               -isystem "$ARDUINO_DIRECTORIES_USER/libraries/ArduinoJson/src"               "firmware/arduino/tests/$t.cpp" -o "$RUNNER_TEMP/$t"
+            "$RUNNER_TEMP/$t"
+          done

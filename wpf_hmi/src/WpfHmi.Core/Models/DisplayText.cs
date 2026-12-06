@@ -232,4 +232,16 @@ public static class DisplayText
         AlarmLevel.Warn => "▲ 경고",
         _ => l.ToString(),
     };
+
+    /// <summary>
+    /// R7-24: 알람이 없는데 칸이 빨강(■)일 때 할 일 한 줄 = 최신 운전 보류 사유 → 마지막 거부 사유 → 상태 응답 확인.
+    /// 알람이 있으면 null (기존 "알람 화면에서 …" 안내).
+    /// </summary>
+    public static string? NoAlarmDownText(bool hasAlarm, bool? runHold, string? runHoldReason, string? lastReject)
+    {
+        if (hasAlarm) return null;
+        if (runHold == true && !string.IsNullOrWhiteSpace(runHoldReason)) return "알람 없음 · 운전 보류: " + runHoldReason;
+        if (!string.IsNullOrWhiteSpace(lastReject)) return "알람 없음 · 최근 " + lastReject;
+        return "알람 없음 · 이 장비의 상태 응답·전원·연결을 확인";
+    }
 }

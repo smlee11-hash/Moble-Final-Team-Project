@@ -4,6 +4,9 @@
 #include <string.h>
 #include "R2UsbRequest.h"
 #include "R2ClampTimer2.h"
+#if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
+#include <avr/eeprom.h>
+#endif
 
 // Command literals stay in flash on UNO to leave RAM for the expanded STATE.
 #ifdef __AVR__
@@ -87,6 +90,48 @@ constexpr byte CLEAR_FEED_FAULT_CACHE_SIZE = 4;
 // Keep the most recent results. A retry does not refresh the insertion order.
 ClearFeedFaultResult clearFeedFaultResults[CLEAR_FEED_FAULT_CACHE_SIZE] = {};
 byte nextClearFeedFaultResult = 0;
+
+// R2-13 RECOVER_PUSHER: one operator-approved retraction without FEED.
+struct RecoverPusherResult {
+  char id[MAX_ID_BYTES + 1];
+  R2Text error;
+  bool running;
+};
+// One record keeps UNO stack headroom. Only a retraction that actually started is
+// kept; refusals and no-motion answers never replace it, so the last run replays.
+constexpr byte RECOVER_PUSHER_CACHE_SIZE = 1;
+constexpr byte NO_RECOVER_PUSHER = 255;
+RecoverPusherResult recoverPusherResults[RECOVER_PUSHER_CACHE_SIZE] = {};
+byte nextRecoverPusherResult = 0;
+byte recoverPusherActive = NO_RECOVER_PUSHER;
+byte recoverPusherPending = NO_RECOVER_PUSHER;
+unsigned long recoverPusherStartedAt = 0;
+
+// A retraction cut by a reset must not look complete after boot, so the
+// marker survives power loss until the retraction finishes. Only the erased
+// value counts as "no retraction pending"; any other value boots as UNKNOWN.
+constexpr byte RECOVER_MARKER_SET = 0xA5;
+constexpr byte RECOVER_MARKER_CLEAR = 0xFF;
+#if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
+uint8_t* const RECOVER_MARKER_ADDRESS = nullptr;  // EEPROM byte 0.
+byte readRecoverMarker() { return eeprom_read_byte(RECOVER_MARKER_ADDRESS); }
+bool writeRecoverMarker(bool set) {
+  const byte value = set ? RECOVER_MARKER_SET : RECOVER_MARKER_CLEAR;
+  eeprom_update_byte(RECOVER_MARKER_ADDRESS, value);
+  eeprom_busy_wait();
+  return readRecoverMarker() == value;  // Verified before any motion depends on it.
+}
+#else
+byte hostRecoverMarker = RECOVER_MARKER_CLEAR;
+bool hostMarkerWriteFails = false;
+byte readRecoverMarker() { return hostRecoverMarker; }
+bool writeRecoverMarker(bool set) {
+  const byte value = set ? RECOVER_MARKER_SET : RECOVER_MARKER_CLEAR;
+  hostRecoverMarker = hostMarkerWriteFails ? 0x5A : value;
+  return readRecoverMarker() == value;
+}
+#endif
+bool recoverMarkerSet() { return readRecoverMarker() == RECOVER_MARKER_SET; }
 
 ISR(TIMER1_COMPA_vect) {
   PIND = _BV(PD2);
@@ -196,6 +241,7 @@ bool validCommandId(JsonString value) {
 }
 
 void checkFeed();
+void checkRecoverPusher();
 void checkClamp();
 
 struct SerialReplyWriter {
@@ -205,6 +251,7 @@ struct SerialReplyWriter {
     do {
       checkSensors();
       checkFeed();
+      checkRecoverPusher();
       checkClamp();
     } while (Serial.availableForWrite() == 0);
     return Serial.write(value);
@@ -237,8 +284,13 @@ bool feedRunning() {
   return feedPhase != FeedPhase::Idle;
 }
 
+bool recoveringPusher() {
+  return recoverPusherActive != NO_RECOVER_PUSHER;
+}
+
 bool pusherOutput() {
-  return feedPhase == FeedPhase::Extending || feedPhase == FeedPhase::Retracting;
+  return feedPhase == FeedPhase::Extending || feedPhase == FeedPhase::Retracting ||
+      recoveringPusher();
 }
 
 void drivePusher(bool extend) {
@@ -317,10 +369,20 @@ void checkFeed() {
   }
 }
 
+byte findRecoverPusher(const char* id);
+
 void handleFeed(const char* id) {
   if (strcmp(id, feedId) == 0) {
     replyAck(id);
     if (!feedRunning()) replyFeedResult();
+    return;
+  }
+  if (recoveringPusher()) {
+    replyError(id, R2_TEXT("RECOVER_ACTIVE"));
+    return;
+  }
+  if (findRecoverPusher(id) != NO_RECOVER_PUSHER) {
+    replyError(id, R2_TEXT("CMD_ID_CONFLICT"));
     return;
   }
   if (appliedLot[0] == '\0' || feedRunning() || !returnEstimated || feedFault ||
@@ -343,6 +405,7 @@ void handleFeed(const char* id) {
 
 R2Text checkClearFeedFault() {
   if (feedRunning()) return R2_TEXT("FEED_ACTIVE");
+  if (recoveringPusher()) return R2_TEXT("RECOVER_ACTIVE");
   if (mainPulseOutput() || auxPulseOutput())
     return R2_TEXT("BELT_RUNNING");
   if (digitalRead(ACT_IN1_PIN) == HIGH || digitalRead(ACT_IN2_PIN) == HIGH) return R2_TEXT("PUSHER_OUTPUT_ON");
@@ -374,9 +437,113 @@ void handleClearFeedFault(const char* id) {
   replyClearFeedFault(id, result.error);
 }
 
+byte findRecoverPusher(const char* id) {
+  if (!id) return NO_RECOVER_PUSHER;
+  for (byte i = 0; i < RECOVER_PUSHER_CACHE_SIZE; ++i)
+    if (recoverPusherResults[i].id[0] != '\0' && strcmp(id, recoverPusherResults[i].id) == 0)
+      return i;
+  return NO_RECOVER_PUSHER;
+}
+
+void replyRecoverPusher(byte slot) {
+  const auto& result = recoverPusherResults[slot];
+  if (result.error) { replyError(result.id, result.error); return; }
+  R2JsonStream reply;
+  reply.field(CLAMP_TEXT("cmdId"), static_cast<const char*>(result.id));
+  reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+  reply.field(CLAMP_TEXT("pusherOutput"), false);
+  reply.text(CLAMP_TEXT("returnState"), CLAMP_TEXT("ESTIMATED"));
+  reply.end();
+}
+
+void finishRecoverPusher(R2Text error) {
+  stopPusher();
+  auto& result = recoverPusherResults[recoverPusherActive];
+  result.running = false;
+  result.error = error;
+  // Only a full retraction restores the estimate. Interrupted motion stays UNKNOWN.
+  returnEstimated = error == nullptr;
+  if (!error) writeRecoverMarker(false);
+  recoverPusherPending = recoverPusherActive;
+  recoverPusherActive = NO_RECOVER_PUSHER;
+}
+
+void cancelRecoverPusher(R2Text reason) {
+  if (recoveringPusher()) finishRecoverPusher(reason);
+}
+
+void checkRecoverPusher() {
+  if (!recoveringPusher()) return;
+  if (exitBlocked || rawExitBlocked) {
+    finishRecoverPusher(R2_TEXT("EXIT_BLOCKED"));
+  } else if (millis() - recoverPusherStartedAt >= PUSHER_RETRACT_MS) {
+    finishRecoverPusher(nullptr);
+  }
+}
+
+R2Text checkRecoverPusherStart() {
+  if (feedRunning()) return R2_TEXT("FEED_ACTIVE");
+  if (recoveringPusher()) return R2_TEXT("RECOVER_ACTIVE");
+  if (mainPulseOutput() || auxPulseOutput()) return R2_TEXT("BELT_RUNNING");
+  if (digitalRead(ACT_IN1_PIN) == HIGH || digitalRead(ACT_IN2_PIN) == HIGH) return R2_TEXT("PUSHER_OUTPUT_ON");
+  if (exitBlocked || rawExitBlocked || digitalRead(EXIT_IR_PIN) == LOW) return R2_TEXT("EXIT_BLOCKED");
+  return nullptr;
+}
+
+void handleRecoverPusher(const char* id) {
+  const byte prior = findRecoverPusher(id);
+  if (prior != NO_RECOVER_PUSHER) {
+    // Same ID: report the existing progress or result and never move again.
+    replyAck(id);
+    if (!recoverPusherResults[prior].running) replyRecoverPusher(prior);
+    return;
+  }
+  // A different ID while retracting is refused without replacing the active record.
+  if (recoveringPusher()) { replyError(id, R2_TEXT("RECOVER_ACTIVE")); return; }
+  if (strcmp(id, feedId) == 0) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
+  for (const auto& priorClear : clearFeedFaultResults) {
+    if (strcmp(id, priorClear.id) == 0) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
+  }
+  replyAck(id);
+  // Return already estimated and the pusher output off: nothing to retract.
+  // This also makes an unknown retransmission harmless after the last run finished.
+  if (returnEstimated && !feedRunning() &&
+      digitalRead(ACT_IN1_PIN) == LOW && digitalRead(ACT_IN2_PIN) == LOW) {
+    R2JsonStream reply;
+    reply.field(CLAMP_TEXT("cmdId"), id);
+    reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+    reply.field(CLAMP_TEXT("pusherOutput"), false);
+    reply.text(CLAMP_TEXT("returnState"), CLAMP_TEXT("ESTIMATED"));
+    reply.end();
+    return;
+  }
+  // Refusals are answered but never stored over the last executed retraction.
+  if (const R2Text refused = checkRecoverPusherStart()) { replyError(id, refused); return; }
+  // feedFault stays set. CLEAR_FEED_FAULT remains a separate request.
+  if (!writeRecoverMarker(true)) { replyError(id, R2_TEXT("MARKER_WRITE_FAILED")); return; }
+
+  const byte slot = nextRecoverPusherResult;
+  nextRecoverPusherResult = (slot + 1) % RECOVER_PUSHER_CACHE_SIZE;
+  if (slot == recoverPusherPending) recoverPusherPending = NO_RECOVER_PUSHER;
+  auto& result = recoverPusherResults[slot];
+  strcpy(result.id, id);
+  result.error = nullptr;
+  result.running = true;
+  returnEstimated = false;
+  recoverPusherActive = slot;
+  recoverPusherStartedAt = millis();
+  drivePusher(false);
+}
+
 #include "R2Clamp.h"
 
 void handleBelt(const char* id, bool mainBelt, bool run) {
+  if (run && recoveringPusher()) {
+    replyError(id, R2_TEXT("RECOVER_ACTIVE"));
+    return;
+  }
+  // A stop request also interrupts an operator-approved retraction.
+  if (!run) cancelRecoverPusher(R2_TEXT("RECOVER_CANCELED"));
   // Only the NG/AUX belt is interlocked; main feed stays independent.
   if (!mainBelt && run && clampState != ClampState::Open) {
     stopAux();
@@ -470,7 +637,7 @@ void parseRequest(R2UsbRequest& parsed) {
     return;
   }
   if (COMMAND_EQUALS(parsed.command, "APPLY_RECIPE")) {
-    if (mainPulseOutput() || auxPulseOutput() || feedRunning()) {
+    if (mainPulseOutput() || auxPulseOutput() || feedRunning() || recoveringPusher()) {
       parsed.error = R2_TEXT("BELT_RUNNING"); return;
     }
     const JsonString lot = request["lotNo"].as<JsonString>();
@@ -493,6 +660,7 @@ void parseRequest(R2UsbRequest& parsed) {
       COMMAND_EQUALS(parsed.command, "MAIN_STOP") || COMMAND_EQUALS(parsed.command, "AUX_RUN") ||
       COMMAND_EQUALS(parsed.command, "AUX_STOP") || COMMAND_EQUALS(parsed.command, "FEED") ||
       COMMAND_EQUALS(parsed.command, "CLEAR_FEED_FAULT") ||
+      COMMAND_EQUALS(parsed.command, "RECOVER_PUSHER") ||
       COMMAND_EQUALS(parsed.command, "AUX_CLAMP_OPEN") || COMMAND_EQUALS(parsed.command, "AUX_CLAMP_CLOSE") ||
       COMMAND_EQUALS(parsed.command, "AUX_CLAMP_STOP");
   if (!supported) parsed.error = R2_TEXT("UNSUPPORTED_COMMAND");
@@ -503,6 +671,7 @@ void replyState(const char* id, const char* target) {
   // Snapshot before the first byte: a full TX buffer still services all motion.
   const bool flags[] = {exitBlocked, mainPulseOutput(), auxPulseOutput(), auxLoadOccupied,
       ngExitBlocked, pusherOutput(), returnEstimated, feedRunning(), exitPassed};
+  const byte recovering = recoverPusherActive, recoverRecord = findRecoverPusher(target);
   const unsigned long count = ngExitCount;
   R2Text fault = feedFault;
   R2Text feedFailure = feedError;
@@ -520,7 +689,8 @@ void replyState(const char* id, const char* target) {
   reply.field(CLAMP_TEXT("ngExitBlocked"), flags[4]);
   reply.field(CLAMP_TEXT("pusherOutput"), flags[5]);
   reply.text(CLAMP_TEXT("returnState"), flags[6] ? CLAMP_TEXT("ESTIMATED") : CLAMP_TEXT("UNKNOWN"));
-  reply.field(CLAMP_TEXT("activeCmdId"), flags[7] ? static_cast<const char*>(feedId) : nullptr);
+  reply.field(CLAMP_TEXT("activeCmdId"), flags[7] ? static_cast<const char*>(feedId) :
+      recovering != NO_RECOVER_PUSHER ? static_cast<const char*>(recoverPusherResults[recovering].id) : nullptr);
   if (fault) reply.text(CLAMP_TEXT("fault"), fault);
   else reply.field(CLAMP_TEXT("fault"), static_cast<const char*>(nullptr));
   const bool recipe = appliedLot[0] != '\0';
@@ -547,6 +717,9 @@ void replyState(const char* id, const char* target) {
       reply.text(CLAMP_TEXT("targetStatus"), flags[7] ? CLAMP_TEXT("RUNNING") :
           feedFailure ? CLAMP_TEXT("ERR") : CLAMP_TEXT("DONE"));
       reply.field(CLAMP_TEXT("exitPassed"), flags[8]);
+    } else if (recoverRecord != NO_RECOVER_PUSHER) {
+      reply.text(CLAMP_TEXT("targetStatus"), recoverRecord == recovering ? CLAMP_TEXT("RUNNING") :
+          recoverPusherResults[recoverRecord].error ? CLAMP_TEXT("ERR") : CLAMP_TEXT("DONE"));
     } else reply.text(CLAMP_TEXT("targetStatus"), CLAMP_TEXT("UNKNOWN"));
   }
   reply.end();
@@ -567,6 +740,7 @@ void handleRequest() {
   if (COMMAND_EQUALS(command, "APPLY_RECIPE")) { handleRecipe(request); return; }
   if (COMMAND_EQUALS(command, "FEED")) { handleFeed(request.id); return; }
   if (COMMAND_EQUALS(command, "CLEAR_FEED_FAULT")) { handleClearFeedFault(request.id); return; }
+  if (COMMAND_EQUALS(command, "RECOVER_PUSHER")) { handleRecoverPusher(request.id); return; }
   const bool main = COMMAND_EQUALS(command, "MAIN_RUN") || COMMAND_EQUALS(command, "MAIN_STOP");
   const bool run = COMMAND_EQUALS(command, "MAIN_RUN") || COMMAND_EQUALS(command, "AUX_RUN");
   handleBelt(request.id, main, run);
@@ -602,6 +776,8 @@ void setup() {
   // An object already blocking the exit at boot is not a new complete passage.
   ngExitPassageStarted = false;
   ngExitCount = 0;
+  // Pusher position is estimated at boot unless a retraction was cut by a reset.
+  returnEstimated = readRecoverMarker() == RECOVER_MARKER_CLEAR;
   Serial.begin(115200);
   beginClamp();
 }
@@ -609,10 +785,16 @@ void setup() {
 void loop() {
   checkSensors();
   checkFeed();
+  checkRecoverPusher();
   checkClamp();
   if (feedResultPending) {
     feedResultPending = false;
     replyFeedResult();
+  }
+  if (recoverPusherPending != NO_RECOVER_PUSHER) {
+    const byte slot = recoverPusherPending;
+    recoverPusherPending = NO_RECOVER_PUSHER;
+    replyRecoverPusher(slot);
   }
   for (byte i = 0; i < CLAMP_CACHE_SIZE; ++i) {
     if (clampRecords[i].pending) replyClampResult(i);

@@ -6,6 +6,70 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private RobotRecovery? _robotRecovery;
+    private SlotVerifyWait? _slotVerifyWait;
+    private static readonly TimeSpan SlotVerifyQueryAfter = TimeSpan.FromSeconds(5);
+
+    // #139 연동: DONE 뒤 SLOT_VERIFIED를 기다리는 OK 원판. 일정 시간 없으면 원 이송 ID로 RESULT?를 묻는다.
+    private sealed class SlotVerifyWait(SingleWaferCycle wafer, string cmdId, long doneAt)
+    {
+        public SingleWaferCycle Wafer { get; } = wafer;
+        public string CmdId { get; } = cmdId;
+        public long DoneAt { get; } = doneAt;
+        public long WaitingSince { get; set; } = doneAt;
+        public string? QueryId { get; set; }
+    }
+
+    private void PollSlotVerification()
+    {
+        if (_slotVerifyWait is not { } wait)
+            return;
+        if (wait.Wafer.Completed || wait.Wafer.LoadingCompleted || wait.Wafer.Reject?.RobotHandoffComplete == true ||
+            _robotRecovery?.Wafer == wait.Wafer)
+        {
+            _slotVerifyWait = null;
+            return;
+        }
+        if (Stopwatch.GetElapsedTime(wait.WaitingSince) < SlotVerifyQueryAfter)
+            return;
+        wait.QueryId = NewId();
+        wait.WaitingSince = Stopwatch.GetTimestamp();
+        log.Write("r4-slot-verify-query", new { wait.CmdId, wait.QueryId });
+        Send("line/r4/cmd", new { cmd = "RESULT?", cmdId = wait.QueryId, targetCmdId = wait.CmdId });
+    }
+
+    private bool ReportSlotVerifyResult(JsonElement body)
+    {
+        if (_slotVerifyWait is not { QueryId: { } queryId } wait || body.Str("cmdId") != queryId ||
+            body.Str("targetCmdId") != wait.CmdId)
+            return false;
+        log.Write("r4-slot-verify-result", body);
+        if (wait.Wafer.Pickup is { } pick && body.TryGetProperty("slotVerification", out var verification) &&
+            verification.ValueKind == JsonValueKind.Object && verification.Str("slot") == pick.Slot)
+        {
+            var state = verification.Str("state") switch
+            {
+                "OCCUPIED" => SlotObservation.Occupied, "EMPTY" => SlotObservation.Empty, _ => SlotObservation.Unknown,
+            };
+            var angle = verification.Str("angleResult") switch
+            {
+                "OK" => SlotAngle.Ok, "NG" => SlotAngle.Ng, _ => SlotAngle.Unknown,
+            };
+            wait.Wafer.ReportLoadingVerification(wait.CmdId, pick.Slot, state, angle);
+        }
+        else if (wait.Wafer.Reject is { RobotHandoffComplete: false } reject && body.IsTrue("released") && body.IsTrue("clearAux"))
+        {
+            // R4의 인계 보고만으로 확정하지 않는다. 조회 이후의 R2 보조 벨트 시작 IR 점유와 벨트 정지를 함께 본다.
+            if (_r2Observed is { AuxLoadOccupied: true, AuxPulseOutput: false } && _r2ClearanceSample >= wait.DoneAt &&
+                Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime)
+            {
+                reject.ReportRobotHandoff(wait.CmdId, released: true, clearAux: true);
+                log.Write("r4-handoff-restored", new { wait.CmdId, wait.Wafer.CycleId });
+            }
+            else
+                log.Write("r4-handoff-unconfirmed", new { wait.CmdId, aux = _r2Observed?.AuxLoadOccupied });
+        }
+        return true;
+    }
 
     private sealed class RobotRecovery(SingleWaferCycle wafer, string targetId)
     {
@@ -21,6 +85,18 @@ internal sealed partial class IntegratedLine
         public bool ClearAux { get; set; }
     }
 
+    // 3차 [2]: 원 DONE 뒤 인계가 미확정인 NG 이송은 알람 때 수동 복구 경로(로봇 정지·받침·시작 IR 확인)로 넘긴다.
+    private void BeginPendingHandoffRecovery()
+    {
+        if (_robotRecovery is null && _slotVerifyWait is { Wafer.Reject: { RobotHandoffComplete: false } } wait &&
+            !wait.Wafer.Completed)
+        {
+            _robotRecovery = new(wait.Wafer, wait.CmdId);
+            _slotVerifyWait = null;
+            log.Write("r4-handoff-recovery", new { wait.CmdId, wait.Wafer.CycleId });
+        }
+    }
+
     private void BeginRobotRecovery()
     {
         if (_robotRecovery is null && _activeRobotCommand is { } target && WaferForRobotCommand(target) is { } wafer)
@@ -29,6 +105,7 @@ internal sealed partial class IntegratedLine
 
     private void PollRobotRecovery()
     {
+        PollSlotVerification();
         if (_interruptedRecheckId is { } id && Ready("mes") && _mesDiscReplies.TryGetValue(id, out var previous))
         {
             Send(MesDiscResultTopic, previous);
@@ -41,7 +118,7 @@ internal sealed partial class IntegratedLine
             _robotRecovery = null;
             return;
         }
-        if (TryReconcileRobotPickup(recovery) || recovery.Status is "DONE" or "ERR" ||
+        if (TryReconcileRobotPickup(recovery) || recovery.Status == "ERR" || RecoveryDoneWithEvidence(recovery) ||
             recovery.QueryId is not null && Stopwatch.GetElapsedTime(recovery.QueriedAt) < DeviceReplyLifetime)
             return;
 
@@ -52,6 +129,8 @@ internal sealed partial class IntegratedLine
 
     private void ReportRobotRecovery(JsonElement body, long receivedAt)
     {
+        if (ReportSlotVerifyResult(body))
+            return;
         if (_robotRecovery is not { QueryId: not null } recovery || body.Str("cmdId") != recovery.QueryId ||
             body.Str("targetCmdId") != recovery.TargetId || receivedAt < recovery.QueriedAt ||
             Stopwatch.GetElapsedTime(recovery.QueriedAt, receivedAt) >= DeviceReplyLifetime ||
@@ -111,6 +190,11 @@ internal sealed partial class IntegratedLine
         TryReconcileRobotPickup(recovery);
     }
 
+    // #139 연동: 원 명령 DONE만 먼저 오고 칸 검증·인계 근거가 없으면 RESULT?로 다시 묻는다.
+    private static bool RecoveryDoneWithEvidence(RobotRecovery recovery) =>
+        recovery.Status == "DONE" && (recovery.Wafer.Pickup is not null ? recovery.VerifiedAngle is not null
+            : recovery.Wafer.Reject is null || recovery.Released && recovery.ClearAux);
+
     private bool RecoveryRobotParked =>
         _robotState is { Healthy: true, Ready: true, Busy: false, AtStandby: true, ActiveCmdId: null, GripperEmpty: true } state &&
         state.RequestedAt >= _alarmRaisedAt && state.ValidUntil > DateTimeOffset.UtcNow;
@@ -141,6 +225,7 @@ internal sealed partial class IntegratedLine
                 return false;
             reject.ReportRobotHandoff(recovery.TargetId, released: true, clearAux: true);
             wafer.ReportRobotReturned(recovery.TargetId);
+            log.Write("r4-handoff-restored", new { recovery.TargetId, wafer.CycleId });
         }
         else
             return false;

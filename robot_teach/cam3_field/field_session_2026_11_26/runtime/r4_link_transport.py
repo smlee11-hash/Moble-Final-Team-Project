@@ -14,6 +14,8 @@ class CommandWriter:
         self.writing = None
         self.heartbeat_pending = False
         self.failed = False
+        # STOP generation: a command dequeued before STOP but not yet written is discarded.
+        self.stop_epoch = 0
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
         self.watchdog = threading.Thread(target=self.watch, daemon=True)
@@ -38,8 +40,9 @@ class CommandWriter:
                     try:self.pending.get_nowait()
                     except queue.Empty:break
                 self.heartbeat_pending = False
+                self.stop_epoch += 1
             try:
-                self.pending.put_nowait((text, timeout or self.timeout, heartbeat))
+                self.pending.put_nowait((text, timeout or self.timeout, heartbeat, stop, self.stop_epoch))
             except queue.Full:
                 raise OSError('Pi command queue is full; no command sent.') from None
             if heartbeat:
@@ -51,12 +54,14 @@ class CommandWriter:
 
     def run(self):
         while not self.done.is_set():
-            try:text, timeout, heartbeat = self.pending.get(timeout=.05)
+            try:text, timeout, heartbeat, stop, epoch = self.pending.get(timeout=.05)
             except queue.Empty:continue
             with self.lock:
                 if self.done.is_set():return
-                self.writing = (time.monotonic(), timeout)
                 if heartbeat:self.heartbeat_pending = False
+                if not stop and epoch != self.stop_epoch:
+                    continue  # STOP arrived after this was dequeued; never write motion after STOP.
+                self.writing = (time.monotonic(), timeout)
             try:
                 self.stream.write(text)
                 self.stream.flush()
