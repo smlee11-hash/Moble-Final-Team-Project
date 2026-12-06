@@ -78,7 +78,8 @@ internal sealed partial class IntegratedLine
         if (Argument(command, "openClamp") == "true")
             return firstLot is null ? OpenClampForRestartRecovery(command, token)
                 : "첫 착수 복구에서는 고정부 열기를 따로 승인하지 않습니다.";
-        if (_state is not (RunState.Idle or RunState.Paused))
+        // R1-17·R1-39: 재시작 복구는 USB 단절 등으로 알람이 난 뒤에도 최신 정지 증거로 다시 확인할 수 있다.
+        if (_state is not (RunState.Idle or RunState.Paused) && !(firstLot is null && _state == RunState.Alarm))
             return "라인을 정지한 뒤 복구를 확인하세요.";
         if (BeltStopHoldReason(!_mainOn && !_mainStopRequired, !_auxOn && !_auxStopRequired) is { } beltReason)
             return beltReason;
@@ -146,7 +147,8 @@ internal sealed partial class IntegratedLine
     private string? RestartFeedRecoveryReason(LineCommand command, CancellationToken token, bool retractAttempted)
     {
         // 장비 응답 없음·벨트 출력은 아래 비움 조건이 한 줄로 알려준다.
-        if (_r2Observed is not { Fault: not null, FeederReady: false } supply ||
+        // R1-17: UNO 리셋 뒤에는 fault 없이 복귀만 UNKNOWN일 수 있다. 둘을 따로 본다.
+        if (_r2Observed is not { } supply || supply.Fault is null && supply.ReturnState != "UNKNOWN" ||
             supply.MainPulseOutput != false || supply.AuxPulseOutput != false)
             return null;
         if (supply.PusherOutput != false || supply.ActiveCmdId is not null)
@@ -191,18 +193,14 @@ internal sealed partial class IntegratedLine
             log.Write("restart-clamp-approval-unconfirmed", error.Message);
             return "R2 응답 없음 · USB 연결과 전원을 확인하세요.";
         }
-        if (state.MainPulseOutput != false || state.AuxPulseOutput != false)
-            return "R2 벨트의 정지 출력을 확인하지 못했습니다.";
-        if (!_clampMustRecover && ClampAt(state, "OPEN"))
+        if (_dockReservation?.GrantedRequestId is not null || _dockPaused)
+            return "AGV 도크 작업이 끝났는지 확인하세요.";
+        // R1-39: 기존 고정부 열기 승인과 같은 안전 검사(벨트 출력, 알람 이후 R5 펜·R4 대기 재조회, 동작 없음)를 쓴다.
+        var block = ReadClampRecoveryBlock(state);
+        if (block is null)
             return null; // 이미 열림. 원판을 뺀 뒤 [복구 확인]으로 이어간다.
-        if (state.ClampState is null)
-            return "R2가 고정부 상태를 보고하지 않습니다. 펌웨어를 확인하세요.";
-        if (state.ClampActiveCmdId is not null || state.ClampState is not ("UNKNOWN" or "CLOSED" or "OPEN"))
-            return "이전 고정부 동작이 끝났는지 확인하세요.";
-        if (!Ready("r5") || !_plotterParked)
-            return "R5 펜이 대기 위치로 확인되지 않았습니다.";
-        if (!RobotAtStandby)
-            return RobotNotReadyReason();
+        if (block.Code != ClampOpenRequired)
+            return block.Reason;
         BeginClampMotion(open: true, state, wafer: null, command.CmdId, token);
         log.Write("restart-clamp-open-approved", new { recoveryId = Argument(command, "recoveryId"), command.CmdId });
         EmitEvent("OPERATOR", detail: "재시작 복구 · 고정부 열기 승인", user: command.User);
@@ -279,6 +277,12 @@ internal sealed partial class IntegratedLine
                 InvalidateFirstLotClearance();
                 break;
             case ("line/r5/event", "AUX_EMPTY"):
+                // R1-41: 지금 점유로 본 도착 건의 비움만 점유를 푼다. 다른 ID의 비움은 무시한다.
+                if (_auxMarkOccupied && body.Str("arrivalId") != _latestAuxArrivalId)
+                {
+                    log.Write("aux-empty-ignored", new { arrivalId = body.Str("arrivalId"), occupiedBy = _latestAuxArrivalId });
+                    break;
+                }
                 _auxEmptyAt = receivedAt;
                 _auxMarkOccupied = false;
                 _latestAuxArrivalId = body.Str("arrivalId");
@@ -303,6 +307,22 @@ internal sealed partial class IntegratedLine
             FailLotStart(reason);
     }
 
+    // R1-41: R5 STATE의 현재 CAM2 점유(auxOccupied·auxArrivalId)를 최신 관측으로 쓴다. 필드가 없으면 그대로 둔다.
+    private void ObserveCam2Occupancy(JsonElement body, long receivedAt)
+    {
+        if (!body.TryGetProperty("auxOccupied", out var occupied) || occupied.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            return;
+        _auxMarkOccupied = occupied.ValueKind == JsonValueKind.True;
+        _latestAuxArrivalId = body.Str("auxArrivalId");
+        if (_auxMarkOccupied)
+        {
+            _auxEmptyAt = 0;
+            _operatorConfirmedClear = false;
+        }
+        else
+            _auxEmptyAt = receivedAt;
+    }
+
     private string? LotCameraOccupancyReason() => (_auxMarkOccupied, _stationOccupied) switch
     {
         (true, _) => "CAM2 마킹 구역에 원판이 남아 있습니다.",
@@ -314,7 +334,8 @@ internal sealed partial class IntegratedLine
     {
         if ((!operatorChecking && _unfinishedCycles.Count != 0) || HasActiveWafer)
             return "적재·수거가 확인되지 않은 원판의 위치를 확인하세요.";
-        if (_state is not (RunState.Idle or RunState.Paused) || _mainStopRequired || _auxStopRequired)
+        if (_state is not (RunState.Idle or RunState.Paused) && !(operatorChecking && _state == RunState.Alarm) ||
+            _mainStopRequired || _auxStopRequired)
             return "라인이 정지 상태인지 확인하세요.";
         if (_r2ClearanceSample < _clearanceBoundary || Stopwatch.GetElapsedTime(_r2ClearanceSample) >= DeviceReplyLifetime ||
             _r2Observed is not { } supply)

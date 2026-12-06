@@ -96,7 +96,13 @@ internal sealed partial class IntegratedLine
                 return;
             }
             if (body.Str("status") == "DONE")
+            {
+                // #139 연동: 원 명령 DONE이 칸 검증보다 먼저 와도 이송 ID를 보관해 검증이 끝날 때까지 지켜본다.
+                if (WaferForRobotCommand(robotId) is { Pickup: { } placed } placedWafer && placed.CmdId == robotId &&
+                    !placedWafer.LoadingCompleted)
+                    _slotVerifyWait = new(placedWafer, robotId, Stopwatch.GetTimestamp());
                 SetRobotCommand(null);
+            }
         }
         // CAM2·플로터 보고는 보조 벨트의 원판에 연결한다. CAM1·CAM3 보고는 주 벨트의 원판에 연결한다.
         if (topic is "line/r5/event" or "line/r5/reply")
@@ -170,6 +176,8 @@ internal sealed partial class IntegratedLine
                     (!markIdReported || activeMark.ValueKind == JsonValueKind.Null);
                 _r5RecoveryParked = _plotterParked && markIdReported && body.IsTrue("healthy");
                 _penClear = operational && body.IsTrue("penClear");
+                if (operational)
+                    ObserveCam2Occupancy(body, requestTimestamp);
                 if (requestTimestamp >= _markRequestedAt && MarkingWafer?.Reject?.ActiveMarkId is { } expectedMark &&
                     body.Str("activeCmdId") is { } reportedMark && expectedMark != reportedMark)
                 {

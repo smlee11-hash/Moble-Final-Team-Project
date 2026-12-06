@@ -17,7 +17,8 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private bool _feedClearRejected;
     private string? _simulatedFeedId;
     private TaskCompletionSource<R2Reply>? _interruptedFeed;
-    private bool _returnUnknown = interruptedFeedFixture == "boot-return-unknown";
+    // "boot-reset-unknown": UNO만 리셋돼 fault 없이 밀대 복귀가 UNKNOWN인 상황(U13).
+    private bool _returnUnknown = interruptedFeedFixture is "boot-return-unknown" or "boot-reset-unknown";
     private sealed record ClampSample(string? State, string? ActiveId = null, string? LastDoneId = null);
     private ClampSample _clamp = new(clampFixture switch { null => null, "recover" => "UNKNOWN", _ => "OPEN" });
     private bool _reportedClampRunning;

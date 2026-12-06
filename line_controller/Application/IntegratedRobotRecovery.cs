@@ -6,6 +6,56 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private RobotRecovery? _robotRecovery;
+    private SlotVerifyWait? _slotVerifyWait;
+    private static readonly TimeSpan SlotVerifyQueryAfter = TimeSpan.FromSeconds(5);
+
+    // #139 연동: DONE 뒤 SLOT_VERIFIED를 기다리는 OK 원판. 일정 시간 없으면 원 이송 ID로 RESULT?를 묻는다.
+    private sealed class SlotVerifyWait(SingleWaferCycle wafer, string cmdId, long doneAt)
+    {
+        public SingleWaferCycle Wafer { get; } = wafer;
+        public string CmdId { get; } = cmdId;
+        public long WaitingSince { get; set; } = doneAt;
+        public string? QueryId { get; set; }
+    }
+
+    private void PollSlotVerification()
+    {
+        if (_slotVerifyWait is not { } wait)
+            return;
+        if (wait.Wafer.Completed || wait.Wafer.LoadingCompleted || _robotRecovery?.Wafer == wait.Wafer)
+        {
+            _slotVerifyWait = null;
+            return;
+        }
+        if (Stopwatch.GetElapsedTime(wait.WaitingSince) < SlotVerifyQueryAfter)
+            return;
+        wait.QueryId = NewId();
+        wait.WaitingSince = Stopwatch.GetTimestamp();
+        log.Write("r4-slot-verify-query", new { wait.CmdId, wait.QueryId });
+        Send("line/r4/cmd", new { cmd = "RESULT?", cmdId = wait.QueryId, targetCmdId = wait.CmdId });
+    }
+
+    private bool ReportSlotVerifyResult(JsonElement body)
+    {
+        if (_slotVerifyWait is not { QueryId: { } queryId } wait || body.Str("cmdId") != queryId ||
+            body.Str("targetCmdId") != wait.CmdId)
+            return false;
+        log.Write("r4-slot-verify-result", body);
+        if (wait.Wafer.Pickup is { } pick && body.TryGetProperty("slotVerification", out var verification) &&
+            verification.ValueKind == JsonValueKind.Object && verification.Str("slot") == pick.Slot)
+        {
+            var state = verification.Str("state") switch
+            {
+                "OCCUPIED" => SlotObservation.Occupied, "EMPTY" => SlotObservation.Empty, _ => SlotObservation.Unknown,
+            };
+            var angle = verification.Str("angleResult") switch
+            {
+                "OK" => SlotAngle.Ok, "NG" => SlotAngle.Ng, _ => SlotAngle.Unknown,
+            };
+            wait.Wafer.ReportLoadingVerification(wait.CmdId, pick.Slot, state, angle);
+        }
+        return true;
+    }
 
     private sealed class RobotRecovery(SingleWaferCycle wafer, string targetId)
     {
@@ -29,6 +79,7 @@ internal sealed partial class IntegratedLine
 
     private void PollRobotRecovery()
     {
+        PollSlotVerification();
         if (_interruptedRecheckId is { } id && Ready("mes") && _mesDiscReplies.TryGetValue(id, out var previous))
         {
             Send(MesDiscResultTopic, previous);
@@ -52,6 +103,8 @@ internal sealed partial class IntegratedLine
 
     private void ReportRobotRecovery(JsonElement body, long receivedAt)
     {
+        if (ReportSlotVerifyResult(body))
+            return;
         if (_robotRecovery is not { QueryId: not null } recovery || body.Str("cmdId") != recovery.QueryId ||
             body.Str("targetCmdId") != recovery.TargetId || receivedAt < recovery.QueriedAt ||
             Stopwatch.GetElapsedTime(recovery.QueriedAt, receivedAt) >= DeviceReplyLifetime ||
