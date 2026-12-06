@@ -538,7 +538,7 @@ class WaferMapContactTests(unittest.TestCase):
         link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
         link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
         # aligned_mark stops the plotter itself when an error happens while not parked.
-        self.plotter.stop()
+        self.plotter.mark_error_stop = self.plotter.stop()
         if before_finish:
             before_finish()
         failed = Future()
@@ -579,6 +579,54 @@ class WaferMapContactTests(unittest.TestCase):
         link.finish()
         self.assertIsNone(link.setup)
         self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_stop_before_mark_error_is_not_recovered(self):
+        # An operator stop came first; the MARK error then found cancel already set and issued no stop.
+        def operator_stop_first():
+            self.plotter.mark_error_stop = None
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), operator_stop_first)
+        self.assertIsNone(link.task)
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_stop_after_mark_error_is_not_recovered(self):
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), self.plotter.stop)
+        self.assertIsNone(link.task)
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_stop_inside_compare_and_release_window_keeps_plotter_stopped(self):
+        plotter = self.plotter
+
+        class StopOnEnter:
+            # Another stop arrives right as the compare-and-release section is entered.
+            def __enter__(self):
+                plotter.stop()
+            def __exit__(self, *_):
+                return False
+
+        def install():
+            plotter.home_lock = StopOnEnter()
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), install)
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(plotter.cancel.is_set())
+
+    def test_r5_07_stop_right_after_release_is_not_lost(self):
+        plotter = self.plotter
+
+        def install():
+            original = plotter.cancel.clear
+            def clear_then_stop():
+                original()
+                plotter.stop()
+            plotter.cancel.clear = clear_then_stop
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), install)
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(plotter.cancel.is_set())
 
     def test_r5_07_explicit_stop_is_never_cleared_automatically(self):
         link = self.failed_mark_after_plotter_stop(Cancelled('중지됨'))

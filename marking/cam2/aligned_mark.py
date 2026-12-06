@@ -226,7 +226,8 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
             result = above_point(plotter, park, up, feed, wco)
         except Exception:
             if not parked and not plotter.cancel.is_set():
-                plotter.stop()
+                # R5-07: remember which stop this MARK error issued; only that one may be recovered.
+                plotter.mark_error_stop = plotter.stop()
             raise
         dies = [target['die'] for target in targets]
         try:

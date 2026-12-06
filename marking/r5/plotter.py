@@ -498,6 +498,7 @@ class SerialPlotter:
                 self._write(b'\x18' if self.homing_y else b'!')
             except Exception:
                 pass
+            return self.stop_count
 
     def close(self):
         self.closed.set();self.cancel.set()
@@ -522,5 +523,7 @@ class FakePlotter:
     def pen(self,up,profile):self.send(profile.pen_up if up else profile.pen_down);self.pause(.05)
     def pause(self,seconds):
         if self.cancel.wait(seconds):raise Cancelled('가상 장치 중지됨')
-    def stop(self):self.stop_count=getattr(self,'stop_count',0)+1;self.cancel.set();self.log('SIM HOLD')
+    def stop(self):
+        self.stop_count=getattr(self,'stop_count',0)+1;self.cancel.set();self.log('SIM HOLD')
+        return self.stop_count
     def close(self):self.cancel.set()

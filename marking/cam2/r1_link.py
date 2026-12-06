@@ -1,5 +1,6 @@
 """Receive R1 commands without tying up the GUI or the MQTT network loop."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -253,7 +254,12 @@ class R1Link:
     def stopped_by_mark_error(self, error):
         """Only a stop issued by the failed MARK itself may be re-read for recovery."""
         setup = self.setup
+        plotter = setup.plotter if setup else None
+        mark_stop = getattr(plotter, 'mark_error_stop', None)
+        # The latest stop must be the one the failed MARK issued: no stop before it was skipped,
+        # and no operator or other stop came after it.
         return bool(setup and not isinstance(error, Cancelled)
+                    and mark_stop is not None and mark_stop == getattr(plotter, 'stop_count', None)
                     and self.permit.is_set() and self.connected.is_set()
                     and setup.plotter.cancel.is_set() and not setup.plotter.fault
                     and not getattr(setup.plotter, 'link_error', '')
@@ -261,7 +267,7 @@ class R1Link:
                     and callable(getattr(setup.plotter, 'read_status', None))
                     and self.camera_frame()[0] is not None)
 
-    def confirm_stopped_at_park(self, setup, stops, settle=STOPPED_RECHECK_S):
+    def confirm_stopped_at_park(self, setup, mark_stop, settle=STOPPED_RECHECK_S):
         """R5-07: after MARK ERR stopped the plotter, re-read it before deciding.
 
         Recover only when two fresh controller reads show Idle with no limit input,
@@ -280,14 +286,18 @@ class R1Link:
         a, b = work_xyz(first), work_xyz(second)
         if a is None or b is None or math.dist(a, b) > .02:
             raise MotionError('마킹 ERR 뒤 플로터 위치가 바뀌었습니다. 펜과 축을 확인하세요.')
-        if plotter.fault or getattr(plotter, 'link_error', '') or plotter.epoch != setup.origin[0]:
-            raise MotionError('마킹 ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
         if not self.permit.is_set() or not self.connected.is_set():
             raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
-        if getattr(plotter, 'stop_count', 0) != stops:
-            raise MotionError('마킹 ERR 뒤 정지가 다시 요청됐습니다. 작업자 확인 뒤 자동 운전을 켜세요.')
-        # The MARK's own stop is now proven harmless: the controller is idle at park.
-        plotter.cancel.clear()
+        # Compare and release under the same lock stop() takes, so no stop can slip in between.
+        with getattr(plotter, 'home_lock', None) or nullcontext():
+            if (getattr(plotter, 'stop_count', None) != mark_stop
+                    or getattr(plotter, 'mark_error_stop', None) != mark_stop):
+                raise MotionError('마킹 ERR 뒤 정지가 다시 요청됐습니다. 작업자 확인 뒤 자동 운전을 켜세요.')
+            if plotter.fault or getattr(plotter, 'link_error', '') or plotter.epoch != setup.origin[0]:
+                raise MotionError('마킹 ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
+            # The MARK's own stop is now proven harmless: the controller is idle at park.
+            plotter.mark_error_stop = None
+            plotter.cancel.clear()
         return self.read_position(setup)
 
     def camera_frame(self):
@@ -716,7 +726,7 @@ class R1Link:
                 elif self.stopped_by_mark_error(error):
                     self.show_state('마킹 ERR · 플로터 정지 · 펜 올림과 대기 위치 재조회 중')
                     self.launch('recover-stopped', {}, self.confirm_stopped_at_park, self.setup,
-                                getattr(self.setup.plotter, 'stop_count', 0))
+                                self.setup.plotter.mark_error_stop)
                 else:
                     self.disarm('R1 마킹 중단 · 펜과 원판 상태를 확인하세요.')
             elif self.setup:
