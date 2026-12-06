@@ -277,18 +277,17 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             Reply(id, AckStatus.Err, "로트가 변경됐습니다. 라인을 비우고 정지한 뒤 다시 시작하세요.");
             return;
         }
-        if (_state is not (RunState.Idle or RunState.Paused or RunState.Draining) || _drainPaused)
+        if (RunStateHoldReason() is { } stateReason)
         {
-            Reply(id, AckStatus.Err, "운전 상태와 CAM1·로봇·CAM3·CAM2·플로터의 최신 준비 응답을 확인하세요.");
+            Reply(id, AckStatus.Err, stateReason);
             return;
         }
 
         if (_state == RunState.Draining)
         {
-            if (!Ready("r3") || !Ready("r5") || RobotFault() is not null ||
-                ObserveR2(token) is not { FeederReady: true } belts || belts.AuxPulseOutput != _auxOn || belts.MainPulseOutput != _mainOn)
+            if (DrainingDeviceHoldReason(token) is { } drainingReason)
             {
-                Reply(id, AckStatus.Err, "비우기 중인 장비의 운전 상태를 확인할 수 없습니다.");
+                Reply(id, AckStatus.Err, drainingReason);
                 return;
             }
             if (ActiveRecipeHoldReason() is { } changedRecipe)
@@ -783,6 +782,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         StopOutputs(auxiliaryFirst);
         if (_pauseId is { } id) Reply(id, AckStatus.Err, reason);
         _pauseId = null;
+        // R1-36: 알람으로 끝난 일시정지는 대기 표시도 지운다. 남으면 [운전]이 내부 상태로 계속 거부된다.
+        _drainPaused = false;
         _alarmRaisedAt = Stopwatch.GetTimestamp();
         _nextPoll = DateTimeOffset.MinValue;
         SetState(RunState.Alarm);
@@ -809,6 +810,48 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         ApplyMesLotIfStopped();
         PublishState();
     }
+
+    // R1-36: [운전]을 실제로 막는 조건 하나만 구체적으로 돌려준다.
+    private string? RunStateHoldReason()
+    {
+        if (_drainPaused)
+            return "일시정지 처리 중입니다. 진행 중인 원판 처리가 끝난 뒤 다시 요청하세요.";
+        return _state switch
+        {
+            RunState.Idle or RunState.Paused or RunState.Draining => null,
+            RunState.Running => "이미 운전 중입니다.",
+            RunState.EStop => "비상정지 상태입니다. 현장에서 해제한 뒤 다시 요청하세요.",
+            RunState.Alarm => "알람을 먼저 해제하세요.",
+            _ => $"현재 상태({_state})에서는 운전을 시작할 수 없습니다.",
+        };
+    }
+
+    private string? DrainingDeviceHoldReason(CancellationToken token)
+    {
+        if (!Ready("r3"))
+            return "CAM1 응답 없음 · 검사 장비의 준비 응답을 확인하세요.";
+        if (!Ready("r5"))
+            return "R5 응답 없음 · CAM2·플로터의 준비 응답을 확인하세요.";
+        if (RobotFault() is { } fault)
+            return RobotFaultReason(fault);
+        var belts = ObserveR2(token);
+        if (!belts.FeederReady)
+            return belts.Fault is not null ? "R2 공급기 오류를 해제하세요." : "R2 공급기가 대기 상태가 아닙니다.";
+        if (belts.MainPulseOutput != _mainOn)
+            return "R2 주 벨트 출력이 운전 기록과 다릅니다. 벨트 상태를 확인하세요.";
+        if (belts.AuxPulseOutput != _auxOn)
+            return "R2 보조 벨트 출력이 운전 기록과 다릅니다. 벨트 상태를 확인하세요.";
+        return null;
+    }
+
+    private static string RobotFaultReason((string Code, string Reason) fault) =>
+        fault.Code == "COMM_LOST" ? "R4 응답 없음 · 로봇·CAM3의 상태 응답을 확인하세요." : fault.Reason;
+
+    private string RobotNotReadyReason() =>
+        RobotFault() is { } fault ? RobotFaultReason(fault)
+        : _activeRobotCommand is not null ? "R4 이송 작업이 아직 끝나지 않았습니다."
+        : _dockReservation?.GrantedRequestId is not null || _dockPaused ? "AGV 도크 작업이 끝났는지 확인하세요."
+        : "R4 로봇이 대기 자세가 아닙니다.";
 
     private string? RunHoldReason()
     {

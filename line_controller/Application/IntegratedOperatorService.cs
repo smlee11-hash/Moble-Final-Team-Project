@@ -151,6 +151,18 @@ internal sealed partial class IntegratedLine
     {
         if (_pendingPusherRecovery is not null)
             return "이미 밀대 복귀를 확인하고 있습니다.";
+        // R7-25: WPF가 승인한 알람 번호를 보냈으면 지금 알람과 같아야 한다. 바뀌었으면 새 알람에서 다시 승인받는다.
+        if (Argument(command, "alarmId") is { } approvedAlarm && approvedAlarm != _activeAlarm?.AlarmId)
+            return "알람이 바뀌었습니다. 새 알람에서 원판 위치를 다시 확인하세요.";
+        // R1-40: 제거 기록을 로컬에 확정하지 못해 보류한 건은 저장이 회복된 뒤 같은 처리 건으로 마무리한다.
+        if (Argument(command, "cycleId") is { } heldCycle && _removalAwaitingStorage.Contains(heldCycle))
+        {
+            if (_localMesWriteError is not null)
+                return RemovalStorageReason;
+            _removalAwaitingStorage.Remove(heldCycle);
+            RecordOperatorRemoval(heldCycle, command, disc: null);
+            return null;
+        }
         // 버튼 응답에는 이 요청을 막는 첫 조건만 보낸다. 알람 화면은 해제에 남은 조건을 별도로 모두 받는다.
         if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm))
             return "라인을 정지한 뒤 원판 제거를 확인하세요.";
@@ -197,6 +209,8 @@ internal sealed partial class IntegratedLine
             return "진행 중이던 로봇 이송 건부터 확인하세요.";
         if (CheckRecoveryRemoval(wafer, cycleId == wafer.CycleId, r2State) is { } recoveryReason)
             return recoveryReason;
+        if (_localMesWriteError is not null && !(_activeAlarm is { Code: ClampAlarmCode } && wafer.Reject is not null))
+            return RemovalStorageReason;
         if (_activeAlarm is { Code: ClampAlarmCode } clampAlarm &&
             wafer.Reject is { MarkArrivalId: not null, RobotHandoffComplete: true })
             return RemoveWaferFromClamp(wafer, clampAlarm, r2State, command);
@@ -248,9 +262,20 @@ internal sealed partial class IntegratedLine
         FinishOperatorRemoval(wafer);
         if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
             _discHold = null;
+        if (_localMesWriteError is not null)
+        {
+            // R1-40: 기록은 메모리에 한 번만 보관했다. 로컬 파일에 확정될 때까지 미완료 목록과 DONE을 미룬다.
+            _removalAwaitingStorage.Add(wafer.CycleId);
+            log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId });
+            return RemovalStorageReason;
+        }
         RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
         return null;
     }
+
+    private const string RemovalStorageReason =
+        "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
+    private readonly HashSet<string> _removalAwaitingStorage = new(StringComparer.Ordinal);
 
     private void RecordOperatorRemoval(string cycleId, LineCommand command, int? disc, bool collection = false)
     {
@@ -262,13 +287,29 @@ internal sealed partial class IntegratedLine
 
     private string? StoppedDeviceHoldReason(CancellationToken token, bool refreshR2 = true)
     {
-        if (_mainOn || _auxOn || _mainStopRequired || _auxStopRequired)
-            return "주·보조 벨트를 정지하세요.";
-        if (!Ready("r3") || !Ready("r5") || !_plotterParked || !CanRequestRobotPickup)
-            return "CAM1·CAM2 준비, 로봇 대기 자세와 펜 대기 위치를 확인하세요.";
+        // R1-36: 막는 조건 하나만 장비 이름과 함께 돌려준다.
+        if (_mainOn || _mainStopRequired)
+            return "주 벨트를 정지하세요.";
+        if (_auxOn || _auxStopRequired)
+            return "보조 벨트를 정지하세요.";
+        if (!Ready("r3"))
+            return "CAM1 응답 없음 · 검사 장비의 준비 응답을 확인하세요.";
+        if (!Ready("r5"))
+            return "R5 응답 없음 · CAM2·플로터의 준비 응답을 확인하세요.";
+        if (!_plotterParked)
+            return "R5 펜이 대기 위치로 확인되지 않았습니다.";
+        if (!CanRequestRobotPickup)
+            return RobotNotReadyReason();
         var supply = refreshR2 ? ObserveR2(token) : _r2Observed;
-        return supply is { FeederReady: true, MainPulseOutput: false, AuxPulseOutput: false }
-            ? null : "R2 공급 준비와 두 벨트의 정지 출력을 확인할 수 없습니다.";
+        if (supply is null)
+            return "R2 응답 없음 · USB 연결과 전원을 확인하세요.";
+        if (!supply.FeederReady)
+            return supply.Fault is not null ? "R2 공급기 오류를 해제하세요." : "R2 공급기가 대기 상태가 아닙니다.";
+        if (supply.MainPulseOutput != false)
+            return "R2 주 벨트의 정지 출력을 확인하지 못했습니다.";
+        if (supply.AuxPulseOutput != false)
+            return "R2 보조 벨트의 정지 출력을 확인하지 못했습니다.";
+        return null;
     }
 
     private string? ChangeControlMode(LineCommand command, CancellationToken token)

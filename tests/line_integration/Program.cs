@@ -12,7 +12,7 @@ using MQTTnet.Server;
 int port = int.TryParse(Environment.GetEnvironmentVariable("R1_TEST_MQTT_PORT"), out int testPort) ? testPort : 21884;
 const string cursor = "sim-CAM1";
 // 착수 응답 유실, 장비 상태 만료, AGV 복구, CAM2 미도착과 공급 지연의 실제 대기를 포함한 시험 전체 제한이다.
-using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(12));
 var token = stop.Token;
 var serverFactory = new MqttServerFactory();
 using var server = serverFactory.CreateMqttServer(serverFactory.CreateServerOptionsBuilder()
@@ -520,6 +520,8 @@ try
     await VerifyOperatorRemoval();
     await VerifyFeedFaultRecovery();
     await VerifyInterruptedFeedRecovery();
+    await VerifyPauseThenAlarmRun();
+    await VerifyRestartFeedFaultRecovery();
     await VerifyMesStorageInitialThresholds();
     await VerifyMesStorageCapacity();
     await VerifyMesStorageDelayAndBatch();
@@ -1736,6 +1738,63 @@ async Task VerifyInterruptedFeedRecovery()
             "A STATE with main pulse output still on must preserve the stop hold and reject pusher motion");
     }, interruptedFeedFixture: "stop-still-on");
     Console.WriteLine("PASS integrated MQTT: R4 fault during feed, explicit one-shot retract, lost STOP and retract replies, output still on");
+}
+
+// R1-36: [일시정지] 처리 중 알람으로 끝나면 일시정지 대기 표시도 지워져, 알람 해제 뒤 [운전]이 바로 받아들여진다.
+async Task VerifyPauseThenAlarmRun()
+{
+    await SendLot("LOT-PAUSE-ALARM");
+    await WithFreshLine("pause-then-alarm", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Command("pause-before-alarm", "PAUSE");
+        robotHealthy = false;
+        await WaitAck("pause-before-alarm", "ERR");
+        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY");
+        string? alarmId = Str(alarms[0], "alarmId");
+        string? cycleId = Str(alarms[0], "cycleId");
+        await Operate("pause-alarm-ack", "ALARM_ACK", args: new { alarmId });
+        robotHealthy = true;
+        await WaitRobotPoll("pause-alarm-r4-ready");
+        await Operate("pause-alarm-wrong-alarm", "DISC_REMOVED", "ERR",
+            new { cycleId, allowPusherRetract = "true", alarmId = "old-alarm" },
+            "알람이 바뀌었습니다. 새 알람에서 원판 위치를 다시 확인하세요.");
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0, "A request approved on another alarm must not retract the pusher");
+        await Operate("pause-alarm-recover", "DISC_REMOVED", args: new { cycleId, allowPusherRetract = "true", alarmId });
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        await WaitRobotPoll("pause-alarm-before-run");
+        await Operate("pause-alarm-run", "RUN");
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 2, "RUN after the alarm must start the belt again");
+    }, interruptedFeedFixture: "return-unknown");
+    Console.WriteLine("PASS integrated MQTT: PAUSE ended by alarm clears the pause hold (R1-36), alarm ID check on removal");
+}
+
+// R1-17: R1 재시작 뒤 UNO가 공급 고장·밀대 복귀 미확인이면 [복구 확인]이 승인된 후퇴와 고장 해제를 거쳐 끝난다.
+async Task VerifyRestartFeedFaultRecovery()
+{
+    const string trial = "restart-feed-fault";
+    await SendLot("LOT-RESTART-FEED");
+    await WithFreshLine(trial, async dir => await Fed(1, dir));
+    await WithFreshLine(trial, async dir =>
+    {
+        await WaitRobotPoll("restart-feed-polled");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Send("line/r5/event", new { type = "AUX_EMPTY" });
+        var recovery = (await ReadRetained("line/state"))["line/state"].GetProperty("restartRecovery");
+        string recoveryId = Str(recovery, "id")!;
+        int retracts = R2CommandCount(dir, "RECOVER_PUSHER"), clears = R2CommandCount(dir, "CLEAR_FEED_FAULT");
+        await Operate("restart-feed-no-consent", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId },
+            "밀대 복귀가 미확인입니다. 원판 제거와 손이 밀대 구역 밖인지 확인한 뒤 후퇴를 승인하세요.");
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == retracts, "Recovery without approval must never retract the pusher");
+        await Operate("restart-feed-approved", "CONFIRM_RESTART_RECOVERY",
+            args: new { recoveryId, allowPusherRetract = "true" });
+        await Wait("line/state", j => !j.TryGetProperty("restartRecovery", out _));
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == retracts + 1 && R2CommandCount(dir, "CLEAR_FEED_FAULT") == clears + 1 &&
+            LogOccurrenceCount(dir, "\"kind\":\"restart-recovery-confirmed\"") == 1,
+            "One approved retraction, one fault clear, then the original restart recovery completes");
+    }, start: false, interruptedFeedFixture: "boot-return-unknown");
+    Console.WriteLine("PASS integrated MQTT: restart recovery clears the R2 feed fault after an approved retraction (R1-17)");
 }
 
 async Task VerifyLineClearanceRestart()
@@ -3381,6 +3440,12 @@ async Task VerifyAuxClamp()
         Assert(LogOccurrenceCount(dir, r2Reapply) == 0,
             "R2 recipe must not be applied while the clamp wafer is still tracked");
         await Operate("clamp-wrong-cycle", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle" });
+        // R1-41: CAM2가 아직 원판을 보고 있으면 기록 전에 거부하고, 제거 기록도 만들지 않는다.
+        await Operate("clamp-remove-still-seen", "DISC_REMOVED", "ERR", removal,
+            "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.");
+        Assert(!seen.Skip(resumePoint).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_REMOVED"),
+            "A wafer still seen by CAM2 must not be recorded as removed");
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = "clamp-wafer-removed" });
         await Operate("clamp-remove", "DISC_REMOVED", args: removal);
         bool IsRemoval(JsonElement j) => Str(j, "event") == "DISC_REMOVED" && Str(j, "cycleId") == cycleId;
         var saved = seen.Skip(resumePoint).FirstOrDefault(row => row.Topic == "line/mes/event" && IsRemoval(row.Body)).Body;

@@ -96,18 +96,22 @@ internal sealed partial class IntegratedLine
             return "[복구 확인]에서 고정부 열기를 승인하고 최신 열림을 확인하세요.";
         if (!RecoveryPenParked || !RobotAtStandby || _robotState!.RequestedAt < _alarmRaisedAt)
             return "알람 이후 R4 로봇 대기와 R5 펜 복귀를 다시 확인하세요.";
+        // R1-41: 기록 전에 CAM2 최신 점유를 본다. 같은 도착 ID(또는 ID 모름)로 아직 보이면 거부한다.
+        if (_auxMarkOccupied && (_latestAuxArrivalId is null || _latestAuxArrivalId == wafer.Reject?.MarkArrivalId))
+            return "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.";
         if (_localMesWriteError is not null)
             return _localMesWriteError;
 
         // 실제 원판 제거는 R6가 이미 처리하는 DISC_REMOVED로 기록한다. IR 수거 완료 처리는 만들지 않는다.
+        // R1-40: 같은 처리 건의 재시도는 기록을 다시 만들지 않는다. 로컬 확정 전에는 목록·DONE을 바꾸지 않는다.
         if (!wafer.ClampRemovalRecorded)
         {
             RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = alarm.AlarmId,
                 detail = "고정부 복구 중 작업자 원판 제거 확인" });
             wafer.ClampRemovalRecorded = true;
-            if (_localMesWriteError is not null)
-                return _localMesWriteError;
         }
+        if (_localMesWriteError is not null)
+            return _localMesWriteError;
         if (!wafer.TryCloseAuxRecovery(handoffKnown: true))
             return "마킹 위치의 원판 인계 결과를 확인하세요.";
         if (!HasOtherAuxiliaryWafer(wafer))

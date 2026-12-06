@@ -11,12 +11,13 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private long _ngExitCount = 4;
     private bool _ngExitBlocked;
     private int _ngExitPolls;
-    private string? _feedFault;
+    // 재시작 시험: R1만 다시 켜고 UNO는 공급 중단 고장·밀대 복귀 미확인을 그대로 들고 있는 상황이다.
+    private string? _feedFault = interruptedFeedFixture == "boot-return-unknown" ? "FEED_CANCELED" : null;
     private bool _feedFaultTested;
     private bool _feedClearRejected;
     private string? _simulatedFeedId;
     private TaskCompletionSource<R2Reply>? _interruptedFeed;
-    private bool _returnUnknown;
+    private bool _returnUnknown = interruptedFeedFixture == "boot-return-unknown";
     private sealed record ClampSample(string? State, string? ActiveId = null, string? LastDoneId = null);
     private ClampSample _clamp = new(clampFixture switch { null => null, "recover" => "UNKNOWN", _ => "OPEN" });
     private bool _reportedClampRunning;

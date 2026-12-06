@@ -237,8 +237,12 @@ internal sealed partial class IntegratedLine
         SetEquipment("cam3", RobotEquipment(robotFault, false, "", "관측 대기"));
         SetEquipment("station", RobotEquipment(robotFault, wafer is { Completed: false, Arrival: not null, Pickup: null, Reject: null },
             "원판 도착 확인", "관측 대기"));
-        SetEquipment("robot", RobotEquipment(robotFault, _activeRobotCommand is not null, "이송 작업 중",
-            CanRequestRobotPickup ? "이송 대기" : "새 이송 준비 대기"));
+        // R1-42: 알람 뒤 센서로 로봇 정지(대기·빈 그리퍼)를 확인했으면 이송 결과가 미확정이어도 "이송 중"으로 보내지 않는다.
+        // WPF는 RUN일 때만 [원판 뺌]을 잠그고, 실제 제거 조건은 R1의 CheckRecoveryRemoval이 판정한다.
+        SetEquipment("robot", _robotRecovery is { Status: not "RUNNING" } && RecoveryRobotParked
+            ? new EquipmentStatus(EquipmentState.Idle, "정지 확인 · 이송 결과 미확정")
+            : RobotEquipment(robotFault, _activeRobotCommand is not null, "이송 작업 중",
+                CanRequestRobotPickup ? "이송 대기" : "새 이송 준비 대기"));
         SetEquipment("pallets", robotFault is not null ? RobotEquipment(robotFault, false, "", "관측 대기")
             : _blockedDocks.Count > 0 ? new(EquipmentState.Run, "교체 처리 중")
             : _lastLoadAngle == SlotAngle.Ng ? new(EquipmentState.Warn, "▲ 방향 이상")

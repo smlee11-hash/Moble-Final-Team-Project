@@ -41,7 +41,7 @@ internal sealed partial class IntegratedLine
             _robotRecovery = null;
             return;
         }
-        if (TryReconcileRobotPickup(recovery) || recovery.Status is "DONE" or "ERR" ||
+        if (TryReconcileRobotPickup(recovery) || recovery.Status == "ERR" || RecoveryDoneWithEvidence(recovery) ||
             recovery.QueryId is not null && Stopwatch.GetElapsedTime(recovery.QueriedAt) < DeviceReplyLifetime)
             return;
 
@@ -110,6 +110,11 @@ internal sealed partial class IntegratedLine
         } : SlotObservation.Unknown;
         TryReconcileRobotPickup(recovery);
     }
+
+    // #139 연동: 원 명령 DONE만 먼저 오고 칸 검증·인계 근거가 없으면 RESULT?로 다시 묻는다.
+    private static bool RecoveryDoneWithEvidence(RobotRecovery recovery) =>
+        recovery.Status == "DONE" && (recovery.Wafer.Pickup is not null ? recovery.VerifiedAngle is not null
+            : recovery.Wafer.Reject is null || recovery.Released && recovery.ClearAux);
 
     private bool RecoveryRobotParked =>
         _robotState is { Healthy: true, Ready: true, Busy: false, AtStandby: true, ActiveCmdId: null, GripperEmpty: true } state &&

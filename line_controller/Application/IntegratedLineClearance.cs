@@ -15,6 +15,7 @@ internal sealed partial class IntegratedLine
     private bool _operatorConfirmedClear;
     private bool _stationOccupied;
     private bool _auxMarkOccupied;
+    private string? _latestAuxArrivalId; // R1-41: CAM2가 마지막으로 점유·비움을 보고한 도착 ID.
     private bool _coverageKnown;
     private long _clearanceBoundary = Stopwatch.GetTimestamp();
     private long _r2ClearanceSample;
@@ -62,13 +63,21 @@ internal sealed partial class IntegratedLine
         _coverageKnown = record.CoverageKnown;
     }
 
-    private string? ConfirmRestartRecovery(LineCommand command, CancellationToken token)
+    private string? ConfirmRestartRecovery(LineCommand command, CancellationToken token, bool retractAttempted = false)
     {
         var firstLot = _restartRecovery is null ? _lotRecovery : null;
         var request = _restartRecovery ?? firstLot?.OperatorClearanceRequest;
         if (request is null || Argument(command, "recoveryId") != request.Id ||
             (firstLot is not null && !NeedsFirstLotClearance(firstLot)))
             return "최신 복구 확인 상태를 다시 확인하세요.";
+        if (_pendingPusherRecovery is not null)
+            return "이미 밀대 복귀를 확인하고 있습니다.";
+        if (_clampMotion is not null)
+            return "이미 고정부 열기 결과를 확인하고 있습니다.";
+        // R1-39: 고정부에 원판이 낀 채 재시작했으면 작업자 승인으로 고정부 열기부터 허용한다(알람 중에도).
+        if (Argument(command, "openClamp") == "true")
+            return firstLot is null ? OpenClampForRestartRecovery(command, token)
+                : "첫 착수 복구에서는 고정부 열기를 따로 승인하지 않습니다.";
         if (_state is not (RunState.Idle or RunState.Paused))
             return "라인을 정지한 뒤 복구를 확인하세요.";
         if (BeltStopHoldReason(!_mainOn && !_mainStopRequired, !_auxOn && !_auxStopRequired) is { } beltReason)
@@ -79,6 +88,16 @@ internal sealed partial class IntegratedLine
             return "현재 추적 중인 원판의 위치를 확인하고 [원판 뺌]으로 조치하세요.";
 
         PollR2Equipment(token);
+        if (firstLot is null)
+        {
+            // R1-17: 공급 고장 잠금은 정지·출구 비움·밀대 복귀를 확인한 뒤 여기서 해제한다.
+            if (RestartFeedRecoveryReason(command, token, retractAttempted) is { } feedReason)
+                return feedReason;
+            if (_pendingPusherRecovery?.Command.CmdId == command.CmdId)
+                return null; // 승인된 후퇴의 결과와 최신 STATE?를 확인한 뒤 같은 복구를 이어서 처리한다.
+            if (RestartClampHoldReason() is { } clampReason)
+                return clampReason;
+        }
         if (LineClearanceHoldReason(operatorChecking: true) is { } reason)
             return reason;
 
@@ -121,6 +140,72 @@ internal sealed partial class IntegratedLine
         _nextPoll = DateTimeOffset.MinValue;
         log.Write("restart-recovery-confirmed", check);
         EmitEvent("OPERATOR", detail: $"재시작 복구 확인 · 미완료 {check.CycleIds.Length}건", user: command.User);
+        return null;
+    }
+
+    private string? RestartFeedRecoveryReason(LineCommand command, CancellationToken token, bool retractAttempted)
+    {
+        // 장비 응답 없음·벨트 출력은 아래 비움 조건이 한 줄로 알려준다.
+        if (_r2Observed is not { Fault: not null, FeederReady: false } supply ||
+            supply.MainPulseOutput != false || supply.AuxPulseOutput != false)
+            return null;
+        if (supply.PusherOutput != false || supply.ActiveCmdId is not null)
+            return "R2 밀대 동작이 끝났는지 확인하세요.";
+        if (supply.ExitBlocked != false)
+            return "R2 출구 IR에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.";
+        if (supply.ReturnState == "UNKNOWN")
+        {
+            if (retractAttempted)
+                return "밀대 후퇴 결과를 확인하지 못했습니다. 밀대 주변을 확인한 뒤 다시 승인하세요.";
+            if (Argument(command, "allowPusherRetract") != "true")
+                return "밀대 복귀가 미확인입니다. 원판 제거와 손이 밀대 구역 밖인지 확인한 뒤 후퇴를 승인하세요.";
+            StartPusherRecovery(command, token);
+            return null;
+        }
+        return ConfirmFeedFaultCleared(supply, token);
+    }
+
+    private string? RestartClampHoldReason()
+    {
+        // CAM2가 원판을 보고 있는데 고정부가 열린 것으로 확인되지 않으면 먼저 열어야 원판을 뺄 수 있다.
+        if (!_auxMarkOccupied || !UseAuxClamp || !_clampMustRecover && ClampAt(LatestClampState, "OPEN"))
+            return null;
+        return "CAM2 마킹 구역에 원판이 있고 NG 고정부가 닫혀 있거나 위치 미확인입니다. 고정부 먼저 열기를 승인하세요.";
+    }
+
+    private string? OpenClampForRestartRecovery(LineCommand command, CancellationToken token)
+    {
+        if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm))
+            return "라인을 정지한 뒤 고정부 열기를 승인하세요.";
+        if (_mainOn || _mainStopRequired)
+            return "주 벨트를 정지하세요.";
+        if (_auxOn || _auxStopRequired)
+            return "보조 벨트를 정지하세요.";
+        R2Reply state;
+        try
+        {
+            state = ObserveR2(token, ClampStatusTimeout);
+        }
+        catch (Exception error) when (IsClampTransportError(error))
+        {
+            log.Write("restart-clamp-approval-unconfirmed", error.Message);
+            return "R2 응답 없음 · USB 연결과 전원을 확인하세요.";
+        }
+        if (state.MainPulseOutput != false || state.AuxPulseOutput != false)
+            return "R2 벨트의 정지 출력을 확인하지 못했습니다.";
+        if (!_clampMustRecover && ClampAt(state, "OPEN"))
+            return null; // 이미 열림. 원판을 뺀 뒤 [복구 확인]으로 이어간다.
+        if (state.ClampState is null)
+            return "R2가 고정부 상태를 보고하지 않습니다. 펌웨어를 확인하세요.";
+        if (state.ClampActiveCmdId is not null || state.ClampState is not ("UNKNOWN" or "CLOSED" or "OPEN"))
+            return "이전 고정부 동작이 끝났는지 확인하세요.";
+        if (!Ready("r5") || !_plotterParked)
+            return "R5 펜이 대기 위치로 확인되지 않았습니다.";
+        if (!RobotAtStandby)
+            return RobotNotReadyReason();
+        BeginClampMotion(open: true, state, wafer: null, command.CmdId, token);
+        log.Write("restart-clamp-open-approved", new { recoveryId = Argument(command, "recoveryId"), command.CmdId });
+        EmitEvent("OPERATOR", detail: "재시작 복구 · 고정부 열기 승인", user: command.User);
         return null;
     }
 
@@ -196,10 +281,12 @@ internal sealed partial class IntegratedLine
             case ("line/r5/event", "AUX_EMPTY"):
                 _auxEmptyAt = receivedAt;
                 _auxMarkOccupied = false;
+                _latestAuxArrivalId = body.Str("arrivalId");
                 break;
             case ("line/r5/event", "AUX_AT_MARK"):
                 _auxEmptyAt = 0;
                 _auxMarkOccupied = true;
+                _latestAuxArrivalId = body.Str("arrivalId");
                 _operatorConfirmedClear = false;
                 InvalidateFirstLotClearance();
                 break;
