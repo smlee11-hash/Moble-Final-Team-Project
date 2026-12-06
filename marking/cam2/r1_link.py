@@ -20,7 +20,7 @@ import numpy as np
 from aligned_mark import draw_planned_rings, mark_detected, work_ring_pixels
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
-from r5.plotter import MotionError
+from r5.plotter import Cancelled, MotionError
 from r5.preview import PreviewDetector
 from r5.vision import Detection, detect, detect_near_calibration, pose_drift_mm
 from r5.workflow import REFERENCE_DRIFT_LIMIT_MM, stable_capture, write_image
@@ -31,6 +31,7 @@ MARKING_MODE = 'CIRCLE'
 MARK_OUTSIDE_MARGIN_MM = 1.5
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
+STOPPED_RECHECK_S = .3  # R5-07: gap between the two controller reads after a MARK stop.
 STOP_CHECK_TIMEOUT_S = 3.
 CLAMPED_STOP_STABLE_S = 1.5
 CLAMPED_STOP_SUFFIX = '-disc-stop-clamped'
@@ -249,6 +250,46 @@ class R1Link:
                 raise MotionError('기록한 Z가 서보 범위를 벗어났습니다.')
             return status
 
+    def stopped_by_mark_error(self, error):
+        """Only a stop issued by the failed MARK itself may be re-read for recovery."""
+        setup = self.setup
+        return bool(setup and not isinstance(error, Cancelled)
+                    and self.permit.is_set() and self.connected.is_set()
+                    and setup.plotter.cancel.is_set() and not setup.plotter.fault
+                    and not getattr(setup.plotter, 'link_error', '')
+                    and setup.plotter.epoch == setup.origin[0]
+                    and callable(getattr(setup.plotter, 'read_status', None))
+                    and self.camera_frame()[0] is not None)
+
+    def confirm_stopped_at_park(self, setup, stops, settle=STOPPED_RECHECK_S):
+        """R5-07: after MARK ERR stopped the plotter, re-read it before deciding.
+
+        Recover only when two fresh controller reads show Idle with no limit input,
+        pen-up Z and the recorded park XY, and nothing moved between them.
+        Otherwise raise, and the caller keeps today's disarm.
+        """
+        plotter = setup.plotter
+        first = plotter.read_status(timeout=1.)
+        time.sleep(settle)
+        second = plotter.read_status(timeout=1.)
+        for status in (first, second):
+            if status.get('state') != 'Idle':
+                raise MotionError('마킹 ERR 뒤 플로터가 Idle 정지 상태가 아닙니다. 펜과 축을 확인하세요.')
+            if not setup.parked(status):
+                raise MotionError('마킹 ERR 뒤 펜 올림 Z 또는 대기 XY가 아닙니다. 펜과 원판을 확인하세요.')
+        a, b = work_xyz(first), work_xyz(second)
+        if a is None or b is None or math.dist(a, b) > .02:
+            raise MotionError('마킹 ERR 뒤 플로터 위치가 바뀌었습니다. 펜과 축을 확인하세요.')
+        if plotter.fault or getattr(plotter, 'link_error', '') or plotter.epoch != setup.origin[0]:
+            raise MotionError('마킹 ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
+        if not self.permit.is_set() or not self.connected.is_set():
+            raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
+        if getattr(plotter, 'stop_count', 0) != stops:
+            raise MotionError('마킹 ERR 뒤 정지가 다시 요청됐습니다. 작업자 확인 뒤 자동 운전을 켜세요.')
+        # The MARK's own stop is now proven harmless: the controller is idle at park.
+        plotter.cancel.clear()
+        return self.read_position(setup)
+
     def camera_frame(self):
         if not self.setup:
             return None, 0.
@@ -286,6 +327,9 @@ class R1Link:
         if not self.photo_messages.empty():
             self.log(self.photo_messages.get_nowait())
         if not self.setup:
+            return
+        if self.task and self.task[0] == 'recover-stopped':
+            # R5-07: the stopped plotter is being re-read. Its own result decides recover or disarm.
             return
         if not self.healthy():
             self.disarm('CAM2 또는 플로터 상태가 바뀌었습니다. R1 자동 운전 해제')
@@ -669,11 +713,17 @@ class R1Link:
                 self.complete(body, self.error_messages(body, str(error)))
                 if self.healthy():
                     self.launch('recover', {}, self.read_position, self.setup)
+                elif self.stopped_by_mark_error(error):
+                    self.show_state('마킹 ERR · 플로터 정지 · 펜 올림과 대기 위치 재조회 중')
+                    self.launch('recover-stopped', {}, self.confirm_stopped_at_park, self.setup,
+                                getattr(self.setup.plotter, 'stop_count', 0))
                 else:
                     self.disarm('R1 마킹 중단 · 펜과 원판 상태를 확인하세요.')
             elif self.setup:
                 self.disarm(str(error))
             return
+        if action == 'recover-stopped':
+            action = 'recover'
         if action in ('poll', 'recover'):
             if self.setup:
                 first = self.last_position is None
