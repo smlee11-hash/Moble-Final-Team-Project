@@ -14,6 +14,7 @@ internal sealed partial class IntegratedLine
     {
         public SingleWaferCycle Wafer { get; } = wafer;
         public string CmdId { get; } = cmdId;
+        public long DoneAt { get; } = doneAt;
         public long WaitingSince { get; set; } = doneAt;
         public string? QueryId { get; set; }
     }
@@ -22,7 +23,8 @@ internal sealed partial class IntegratedLine
     {
         if (_slotVerifyWait is not { } wait)
             return;
-        if (wait.Wafer.Completed || wait.Wafer.LoadingCompleted || _robotRecovery?.Wafer == wait.Wafer)
+        if (wait.Wafer.Completed || wait.Wafer.LoadingCompleted || wait.Wafer.Reject?.RobotHandoffComplete == true ||
+            _robotRecovery?.Wafer == wait.Wafer)
         {
             _slotVerifyWait = null;
             return;
@@ -53,6 +55,18 @@ internal sealed partial class IntegratedLine
                 "OK" => SlotAngle.Ok, "NG" => SlotAngle.Ng, _ => SlotAngle.Unknown,
             };
             wait.Wafer.ReportLoadingVerification(wait.CmdId, pick.Slot, state, angle);
+        }
+        else if (wait.Wafer.Reject is { RobotHandoffComplete: false } reject && body.IsTrue("released") && body.IsTrue("clearAux"))
+        {
+            // R4의 인계 보고만으로 확정하지 않는다. 조회 이후의 R2 보조 벨트 시작 IR 점유와 벨트 정지를 함께 본다.
+            if (_r2Observed is { AuxLoadOccupied: true, AuxPulseOutput: false } && _r2ClearanceSample >= wait.DoneAt &&
+                Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime)
+            {
+                reject.ReportRobotHandoff(wait.CmdId, released: true, clearAux: true);
+                log.Write("r4-handoff-restored", new { wait.CmdId, wait.Wafer.CycleId });
+            }
+            else
+                log.Write("r4-handoff-unconfirmed", new { wait.CmdId, aux = _r2Observed?.AuxLoadOccupied });
         }
         return true;
     }

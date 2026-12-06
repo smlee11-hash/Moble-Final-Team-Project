@@ -97,7 +97,11 @@ internal sealed partial class IntegratedLine
         if (!RecoveryPenParked || !RobotAtStandby || _robotState!.RequestedAt < _alarmRaisedAt)
             return "알람 이후 R4 로봇 대기와 R5 펜 복귀를 다시 확인하세요.";
         // R1-41: 기록 전에 CAM2 최신 점유를 본다. 같은 도착 ID(또는 ID 모름)로 아직 보이면 거부한다.
-        if (_auxMarkOccupied && (_latestAuxArrivalId is null || _latestAuxArrivalId == wafer.Reject?.MarkArrivalId))
+        if (_cam2OccupancyUnknown)
+            return Cam2UnknownReason;
+        // 1장 운전에서는 도착 ID가 바뀌어도(R5 재시작 등) CAM2가 원판을 보면 거부한다.
+        if (_auxMarkOccupied && (!allowConcurrentFeed || _latestAuxArrivalId is null ||
+            _latestAuxArrivalId == wafer.Reject?.MarkArrivalId))
             return "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.";
         if (_localMesWriteError is not null)
             return _localMesWriteError;
@@ -112,12 +116,16 @@ internal sealed partial class IntegratedLine
         }
         if (_localMesWriteError is not null)
             return _localMesWriteError;
-        if (!wafer.TryCloseAuxRecovery(handoffKnown: true))
+        if (!wafer.CanCloseAuxRecovery(handoffKnown: true))
             return "마킹 위치의 원판 인계 결과를 확인하세요.";
+        // R1-40: 미완료 목록까지 저장한 뒤에 추적을 닫는다. 실패하면 같은 처리 건 재시도로 이어간다.
+        if (!TrySaveUnfinishedRemoval(wafer.CycleId))
+            return RemovalListReason;
+        wafer.TryCloseAuxRecovery(handoffKnown: true);
         if (!HasOtherAuxiliaryWafer(wafer))
             _auxMarkOccupied = false;
         FinishOperatorRemoval(wafer);
-        RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
+        EmitEvent("DISC_REMOVED", ObservedDisc(wafer), "작업자 원판 제거 확인", user: command.User, cycleId: wafer.CycleId);
         CompleteMesDiscCommands(wafer);
         _nextPoll = DateTimeOffset.MinValue;
         return null;

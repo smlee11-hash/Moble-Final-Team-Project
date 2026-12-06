@@ -16,6 +16,9 @@ internal sealed partial class IntegratedLine
     private bool _stationOccupied;
     private bool _auxMarkOccupied;
     private string? _latestAuxArrivalId; // R1-41: CAM2가 마지막으로 점유·비움을 보고한 도착 ID.
+    // R1-41: R5 STATE가 auxOccupied:null(모름)을 보냈다. 비움 근거로 쓰지 않고 복구·제거 확정을 보류한다.
+    private bool _cam2OccupancyUnknown;
+    private const string Cam2UnknownReason = "CAM2 점유를 확인할 수 없습니다. R5 영상 상태를 확인한 뒤 다시 확인하세요.";
     private bool _coverageKnown;
     private long _clearanceBoundary = Stopwatch.GetTimestamp();
     private long _r2ClearanceSample;
@@ -310,7 +313,10 @@ internal sealed partial class IntegratedLine
     // R1-41: R5 STATE의 현재 CAM2 점유(auxOccupied·auxArrivalId)를 최신 관측으로 쓴다. 필드가 없으면 그대로 둔다.
     private void ObserveCam2Occupancy(JsonElement body, long receivedAt)
     {
-        if (!body.TryGetProperty("auxOccupied", out var occupied) || occupied.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        if (!body.TryGetProperty("auxOccupied", out var occupied))
+            return; // 필드가 없는 이전 R5: 이벤트 기준을 그대로 쓴다.
+        _cam2OccupancyUnknown = occupied.ValueKind is not (JsonValueKind.True or JsonValueKind.False);
+        if (_cam2OccupancyUnknown)
             return;
         _auxMarkOccupied = occupied.ValueKind == JsonValueKind.True;
         _latestAuxArrivalId = body.Str("auxArrivalId");
@@ -357,6 +363,9 @@ internal sealed partial class IntegratedLine
             // 사각지대는 작업자가 확인한다. 장비가 보고한 점유는 현장 확인으로 덮지 않는다.
             if (_stationOccupied)
                 return "CAM3 픽업 받침에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.";
+            // R5가 지금 "모름"을 보내면 예전 점유·비움 어느 쪽도 근거로 쓰지 않는다.
+            if (_cam2OccupancyUnknown)
+                return Cam2UnknownReason;
             if (_auxMarkOccupied)
                 return "CAM2 마킹 구역에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.";
             if (supply.AuxLoadOccupied == true)

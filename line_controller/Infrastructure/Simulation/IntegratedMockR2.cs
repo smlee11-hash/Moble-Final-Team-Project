@@ -20,13 +20,19 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     // "boot-reset-unknown": UNO만 리셋돼 fault 없이 밀대 복귀가 UNKNOWN인 상황(U13).
     private bool _returnUnknown = interruptedFeedFixture is "boot-return-unknown" or "boot-reset-unknown";
     private sealed record ClampSample(string? State, string? ActiveId = null, string? LastDoneId = null);
-    private ClampSample _clamp = new(clampFixture switch { null => null, "recover" => "UNKNOWN", _ => "OPEN" });
+    private ClampSample _clamp = new(clampFixture switch { null => null, "recover" => "UNKNOWN", "closed" => "CLOSED", _ => "OPEN" });
+    // 통합 시험: 이 파일이 있는 동안 USB가 끊긴 것처럼 STATE?가 실패한다(같은 R1에서 단절 → 복귀).
+    private static readonly string? UsbDropFile = Environment.GetEnvironmentVariable("R1_TEST_R2_USB_DROP_FILE");
+    private static bool UsbDropped => UsbDropFile is not null && File.Exists(UsbDropFile);
+    public bool? TransportConnected => UsbDropFile is null ? null : !UsbDropped;
     private bool _reportedClampRunning;
     private int _clampFixtureResetCount;
     private int _openReadsBeforeReset;
 
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null)
     {
+        if (UsbDropped)
+            throw new IOException("모의 R2 USB 단절");
         // 루프백 시험에서는 배출 중 첫 조회에 감지, 다음 조회에 통과 또는 UNO 카운트 초기화를 모의한다.
         if (_aux && _ngExitPolls > 0 && --_ngExitPolls == 0)
         {

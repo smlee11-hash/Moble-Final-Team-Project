@@ -101,6 +101,9 @@ internal sealed partial class IntegratedLine
                 if (WaferForRobotCommand(robotId) is { Pickup: { } placed } placedWafer && placed.CmdId == robotId &&
                     !placedWafer.LoadingCompleted)
                     _slotVerifyWait = new(placedWafer, robotId, Stopwatch.GetTimestamp());
+                // 보완: PICK_NG도 원 DONE 뒤 RELEASED·CLEAR_AUX가 없으면 같은 방식으로 인계를 조회한다.
+                else if (WaferForRobotCommand(robotId) is { Reject: { RobotHandoffComplete: false } } handedWafer)
+                    _slotVerifyWait = new(handedWafer, robotId, Stopwatch.GetTimestamp());
                 SetRobotCommand(null);
             }
         }

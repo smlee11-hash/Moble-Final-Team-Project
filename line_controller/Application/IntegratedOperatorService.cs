@@ -238,37 +238,55 @@ internal sealed partial class IntegratedLine
                 return feedRecoveryReason;
         }
 
+        // R1-40: 여기서는 제거 가능 여부만 확인한다. 상태 변경(Removed)은 두 로컬 저장이 확정된 뒤에 한다.
+        Func<bool> confirm;
         if (wafer.Pickup is { } pick)
         {
             if (_robotState?.GripperEmpty != true)
                 return "R4 그리퍼가 비었는지 확인하세요.";
-            if (!wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true))
+            if (!wafer.CanConfirmRemovalAfterPickupFailure(pick.CmdId))
                 return wafer.FailedPickupSlotObservation switch
                 {
                     null => "R4의 이송 실패가 복구 대상으로 기록됐는지 확인하세요.",
                     SlotObservation.Occupied => $"CAM3에서 목표 칸 {pick.Slot}에 원판을 감지했습니다. 해당 칸을 확인하세요.",
                     _ => $"CAM3에서 목표 칸 {pick.Slot}의 비움을 다시 확인하세요.",
                 };
+            confirm = () => wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true);
         }
-        else if (!(recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() :
-            auxRemoval ? wafer.TryCloseAuxRecovery(_robotRecovery?.Wafer != wafer) : wafer.TryConfirmRemovalBeforeTransfer()))
-            return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+        else
+        {
+            bool handoffKnown = _robotRecovery?.Wafer != wafer;
+            if (!(recheckEntry ? wafer.CanConfirmRemovalAtAuxEntry :
+                auxRemoval ? wafer.CanCloseAuxRecovery(handoffKnown) : wafer.CanConfirmRemovalBeforeTransfer))
+                return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+            confirm = recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry :
+                auxRemoval ? () => wafer.TryCloseAuxRecovery(handoffKnown) : wafer.TryConfirmRemovalBeforeTransfer;
+        }
 
-        // R1-40: 생산 기록(스풀)은 여기서 한 번만 만든다. 재시도는 남은 저장부터 이어간다.
-        RecordWaferCompletion(wafer);
-        _removalAwaitingStorage[wafer.CycleId] = wafer;
-        return CommitOperatorRemoval(wafer, command);
+        var pending = new PendingRemoval(wafer, confirm);
+        _removalAwaitingStorage[wafer.CycleId] = pending;
+        return CommitOperatorRemoval(pending, command);
     }
+
+    private sealed record PendingRemoval(SingleWaferCycle Wafer, Func<bool> Confirm);
 
     private const string RemovalStorageReason =
         "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
     private const string RemovalListReason =
         "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
-    private readonly Dictionary<string, SingleWaferCycle> _removalAwaitingStorage = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PendingRemoval> _removalAwaitingStorage = new(StringComparer.Ordinal);
 
-    // R1-40: 스풀과 미완료 목록 두 로컬 기록이 모두 확정된 뒤에만 추적에서 빼고 DONE.
-    private string? CommitOperatorRemoval(SingleWaferCycle wafer, LineCommand command)
+    // R1-40: DISC_REMOVED 스풀(한 번) → 미완료 목록 저장 → 그다음 Removed 설정·추적 해제·DONE.
+    private string? CommitOperatorRemoval(PendingRemoval pending, LineCommand command)
     {
+        var wafer = pending.Wafer;
+        if (!wafer.RemovalRecorded && _localMesWriteError is null)
+        {
+            // MES 재연결 뒤에도 같은 ID·본문으로 다시 발행되도록 로컬 스풀에 먼저 남긴다.
+            RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = _activeAlarm?.AlarmId,
+                detail = "작업자 원판 제거 확인" });
+            wafer.RemovalRecorded = true;
+        }
         if (_localMesWriteError is not null)
         {
             log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "spool" });
@@ -280,6 +298,9 @@ internal sealed partial class IntegratedLine
             return RemovalListReason;
         }
         _removalAwaitingStorage.Remove(wafer.CycleId);
+        if (!pending.Confirm())
+            return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+        RecordWaferCompletion(wafer);
         FinishOperatorRemoval(wafer);
         if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
             _discHold = null;
