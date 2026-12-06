@@ -160,3 +160,27 @@ def test_stop_discards_unsent_motion_without_waiting_for_pipe():
         until(lambda:len(writes)==2)
         assert [w['action'] for w in writes]==['status','stop']
     finally:release.set();writer.close()
+
+
+def test_stop_right_after_dequeue_discards_that_motion():
+    """#139 보완: 쓰기 스레드가 이동 명령을 큐에서 꺼낸 직후 STOP이 오면 그 명령은 쓰지 않는다."""
+    writes=[]
+    class Pipe:
+        def write(self,line):writes.append(json.loads(line))
+        def flush(self):pass
+    writer=CommandWriter(Pipe(),lambda _:None,timeout=3)
+    class StopAfterTake(queue.Queue):
+        def get(self,*a,**k):
+            item=super().get(*a,**k)
+            if json.loads(item[0])['action']=='pick':
+                writer.send({'action':'stop'})   # STOP between dequeue and write
+            return item
+    try:
+        hooked=StopAfterTake(maxsize=32)
+        writer.pending=hooked
+        time.sleep(.1)   # the writer thread picks up the new queue on its next poll
+        writer.send({'action':'pick'})
+        until(lambda:len(writes)==1)
+        time.sleep(.1)
+        assert [w['action'] for w in writes]==['stop']
+    finally:writer.close()
