@@ -245,4 +245,3 @@ public static class DisplayText
         return "알람 없음 · 이 장비의 상태 응답·전원·연결을 확인";
     }
 }
-
