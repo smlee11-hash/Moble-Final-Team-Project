@@ -285,10 +285,12 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
         if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline) or nameof(LineStore.AlarmsKnown))
+        {
             _clampEpoch++;   // 끊김·재연결 → 열려 있는 고정부 확인창 무효 (#116 점검 ②)
+            _linkEpoch++;    // R7-21·R7-22: 열려 있는 복구 확인창도 무효 → 재승인
+        }
         if (e.PropertyName == nameof(LineStore.LineControllerOnline) && _store.LineControllerOnline == true)
             _clampDoneAlarmIds.Clear();   // R1 재연결 → 완료 목록 비움 (재시작 뒤 같은 번호 재사용 대비)
-            _restartNeed = null;          // R7-21·R1-39: 연결이 바뀌면 후퇴·고정부 승인은 다시 받는다
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)
             or nameof(LineStore.AlarmsKnown) or nameof(LineStore.LineControllerOnline)) UpdateRecovery();
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
@@ -505,6 +507,9 @@ public sealed partial class MainViewModel : PageViewModel
     /// </summary>
     private (string RecoveryId, string Kind)? _restartNeed;
 
+    /// <summary>연결(MQTT·R1·알람 수신)이 바뀔 때만 +1. 복구 확인창을 연 뒤 바뀌면 그 [예]는 무효 — 재승인.</summary>
+    private long _linkEpoch;
+
     public const string RestartWholeLineTitle = "라인 전체 복구 확인";
     public const string RestartChangedText = "복구 상태가 바뀌었습니다 — 보내지 않음. 최신 상태에서 다시 [복구 확인]";
 
@@ -529,8 +534,9 @@ public sealed partial class MainViewModel : PageViewModel
             _ => (RestartWholeLineTitle, $"재시작 전 미완료 원판 {count}은 한 장씩 지정할 수 없습니다.\n" +
                   "라인 전체(공급·검사·받침·로봇·마킹 구역)에서 원판 위치를 확인하고 모두 치웠습니까?", (string?)null),
         };
+        var epoch = _linkEpoch;
         if (!_dialog.Confirm(title, text)) return;
-        if (Recovery?.Id != id || !CanConfirmRecovery())
+        if (_linkEpoch != epoch || Recovery?.Id != id || !CanConfirmRecovery())
         {
             SetClampStatus(RestartChangedText, Tone.Warn);
             _store.AddNote("명령", $"{RestartChangedText} (recoveryId {id})", Tone.Warn);

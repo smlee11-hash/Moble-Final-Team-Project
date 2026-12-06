@@ -96,6 +96,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         FixSignalCommand.NotifyCanExecuteChanged();
         DiscRemovedCommand.NotifyCanExecuteChanged();
         FieldFixDoneCommand.NotifyCanExecuteChanged();
+        _linkEpoch++;                                // R7-21·R7-25: 열려 있는 확인창은 무효
         if (!CommandsOpen) _retractSentKey = null;   // R7-21: 연결이 바뀌면 후퇴는 다시 승인
         PusherRetractCommand.NotifyCanExecuteChanged();
     }
@@ -340,14 +341,16 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     private void FieldFixDone()
     {
         if (!CanFieldFixDone()) return;
-        if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
+        // R7-25: 확인창을 열기 전에 승인 대상(알람·처리 건·연결)을 고정하고 송신 직전마다 대조한다.
         var alarm = Alarm;
-        if (StopIfChanged(alarm.AlarmId)) return;   // R7-25
+        var epoch = _linkEpoch;
+        if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
+        if (!SameApproval(alarm, epoch)) { StaleText = AlarmChangedText; return; }
         var removeArgs = DiscRemovals.Args(alarm.CycleId, alarm.Disc) is { } found ? WithAlarmId(found, alarm.AlarmId) : null;
         var removeKey = RemoveKey;
         SetFieldFixBusy(true);
         // 확인됨이거나 alarmId가 비면 ALARM_ACK 없이 원판 제거만 (빈 번호로 확인을 보내지 않음, #87 점검)
-        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm.AlarmId, removeArgs, removeKey); return; }
+        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm, epoch, removeArgs, removeKey); return; }
 
         var ack = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = alarm.AlarmId });
         Result = ack;
@@ -358,13 +361,19 @@ public sealed partial class AlarmCardViewModel : ObservableObject
             if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !ack.IsFinal) return;
             handled = true;
             // #106 Codex 점검: 확인의 DONE(재연결 조회 답 포함)이 카드가 잠긴 동안 오면 원판 제거를 보내지 않음 — 풀린 뒤 다시 누르면 제거만 보냄
-            if (ack.Done && CommandsOpen) SendRemoval(alarm.AlarmId, removeArgs, removeKey);
+            if (ack.Done && CommandsOpen) SendRemoval(alarm, epoch, removeArgs, removeKey);
             else SetFieldFixBusy(false);
         };
     }
 
-    private void SendRemoval(string alarmId, Dictionary<string, string>? removeArgs, string removeKey)
+    /// <summary>R7-25: 처음 승인한 알람이 지금도 활성이고, 이 카드의 알람·처리 건과 연결이 그대로인가.</summary>
+    private bool SameApproval(ActiveAlarm approved, long epoch) =>
+        _linkEpoch == epoch && StillActive(approved.AlarmId) &&
+        Alarm.AlarmId == approved.AlarmId && Alarm.CycleId == approved.CycleId;
+
+    private void SendRemoval(ActiveAlarm approved, long epoch, Dictionary<string, string>? removeArgs, string removeKey)
     {
+        var alarmId = approved.AlarmId;
         if (removeArgs is null) { SetFieldFixBusy(false); return; }   // cycleId·원판 번호 모두 없음 → 알람 확인까지만
         if (Removals.IsRemoved(removeKey))
         {
@@ -375,7 +384,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         }
         if (!CommandsOpen) { SetFieldFixBusy(false); return; }        // 잠긴 동안은 어떤 경로로도 보내지 않음
         // R7-25: ALARM_ACK 뒤 [원판 뺌]을 보낼 때도 처음 승인한 알람·처리 건이 그대로인지 다시 본다
-        if (StopIfChanged(alarmId) || Alarm.AlarmId != alarmId) { StaleText = AlarmChangedText; SetFieldFixBusy(false); return; }
+        if (!SameApproval(approved, epoch)) { StaleText = AlarmChangedText; SetFieldFixBusy(false); return; }
         var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
         Result = remove;
         Removals.Track(removeKey, remove);   // 맵 탭도 같은 처리 건이면 잠금 (W18)
@@ -405,6 +414,9 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         "밀대를 한 번 후퇴시킵니다. 아래 셋을 모두 확인했습니까?\n\n" +
         "□ 해당 원판을 치웠다\n□ 손이 밀대 구역 밖에 있다\n□ 승인 직후 밀대가 움직인다는 것을 안다";
 
+    /// <summary>연결(알람 수신·R1 연결)이 바뀔 때마다 +1. 확인창 전후·송신 직전에 대조한다.</summary>
+    private long _linkEpoch;
+
     /// <summary>이번 연결에서 후퇴 승인을 보낸 알람|처리 건. 알람·처리 건이 바뀌거나 연결이 끊기면 다시 승인받는다.</summary>
     private string? _retractSentKey;
     private SentCommand? _retractCmd;
@@ -424,8 +436,10 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         if (!CanPusherRetract()) return;
         var alarm = Alarm;
         var key = RetractKey;
+        var epoch = _linkEpoch;
         if (!_dialog.Confirm("밀대 후퇴 승인", PusherRetractConfirmText)) return;
-        if (StopIfChanged(alarm.AlarmId) || RetractKey != key || !CanPusherRetract()) { StaleText = AlarmChangedText; return; }
+        if (StopIfChanged(alarm.AlarmId) || RetractKey != key || _linkEpoch != epoch || !CanPusherRetract())
+        { StaleText = AlarmChangedText; return; }
         _retractSentKey = key;
         var sent = _commands.Send(Cmds.DiscRemoved, new Dictionary<string, string>
         {

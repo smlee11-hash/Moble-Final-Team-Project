@@ -123,6 +123,75 @@ public class R7RecoveryApprovalTests
         Assert.False(rig.Source.Sent.Last().Args!.ContainsKey(arg));
     }
 
+    // ---------- 보완: 승인 유지·재연결 재승인·확인창 중 갱신 ----------
+    private const string FeedFault = """[{"alarmId":"al-f","code":"R2_FEED_FAULT","level":"ALARM","ts":"2026-12-05T05:00:00Z","title":"라인 운전 보류","detail":"EXIT_TIMEOUT","disc":null,"fix":"","acknowledged":false,"cycleId":"cy-f"}]""";
+
+    [Fact]
+    public void 후퇴_안내는_같은_recoveryId에_유지되고_다른_속성_갱신에_지워지지_않는다()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/state", Recovery);
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        var first = rig.Source.Sent.Last();
+        rig.Source.Push(new AckMessage(new CommandAck(first.CmdId, AckStatus.Err, "밀대 복귀가 미확인입니다. … 후퇴를 승인하세요.")));
+        rig.Json("line/state", Recovery.Replace("\"uptimeSec\":12", "\"uptimeSec\":99"));   // 다른 속성 갱신
+        rig.Source.R1Link(false);
+        rig.Source.R1Link(true);                                                              // 재연결 뒤에도 안내 유지
+        rig.Json("line/state", Recovery);
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        Assert.Equal("밀대 후퇴 승인", rig.Dialog.LastTitle);
+        Assert.Equal("true", rig.Source.Sent.Last().Args!["allowPusherRetract"]);
+    }
+
+    [Fact]
+    public void 복구_확인창_중_재연결되면_보내지_않는다()
+    {
+        var rig = new Rig(r1StateV2: true);
+        rig.Json("line/state", Recovery);
+        rig.Dialog.During = () => { rig.Source.R1Link(false); rig.Source.R1Link(true); rig.Json("line/state", Recovery); };
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        Assert.DoesNotContain(rig.Source.Sent, c => c.Cmd == Cmds.ConfirmRestartRecovery);
+        Assert.Equal(MainViewModel.RestartChangedText, rig.Main.ClampStatusText);
+    }
+
+    [Fact]
+    public void 후퇴_확인창_중_재연결되면_보내지_않는다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", RetractAlarm);
+        var card = Assert.Single(rig.AlarmPage.Cards);
+        rig.Dialog.During = () => { rig.Source.R1Link(false); rig.Source.R1Link(true); rig.Json("line/alarm", RetractAlarm); };
+        card.PusherRetractCommand.Execute(null);
+        Assert.DoesNotContain(rig.Source.Sent, c => c.Cmd == Cmds.DiscRemoved);
+    }
+
+    [Fact]
+    public void 현장_조치_완료_확인창_중_카드가_바뀌면_확인도_보내지_않는다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault);
+        var card = Assert.Single(rig.AlarmPage.Cards);
+        rig.Dialog.During = () => rig.Json("line/alarm", FeedFault.Replace("al-f", "al-g"));
+        card.FieldFixDoneCommand.Execute(null);
+        Assert.Empty(rig.Source.Sent);
+        Assert.Equal(AlarmCardViewModel.AlarmChangedText, card.StaleText);
+    }
+
+    [Fact]
+    public void 현장_조치_완료는_ACK_뒤_재연결되면_원판_제거를_보내지_않는다()
+    {
+        var rig = new Rig();
+        rig.Json("line/alarm", FeedFault);
+        var card = Assert.Single(rig.AlarmPage.Cards);
+        card.FieldFixDoneCommand.Execute(null);
+        var ack = Assert.Single(rig.Source.Sent);
+        rig.Source.R1Link(false);
+        rig.Source.R1Link(true);
+        rig.Json("line/alarm", FeedFault);
+        rig.Source.Push(new AckMessage(new CommandAck(ack.CmdId, AckStatus.Done)));
+        Assert.DoesNotContain(rig.Source.Sent, c => c.Cmd == Cmds.DiscRemoved);
+    }
+
     // ---------- R7-24 ----------
     [Fact]
     public void 알람_없는_빨간_칸은_운전_보류_다음_거부_사유를_보인다()
