@@ -423,6 +423,10 @@ class R1Link:
                                  bool(self.arrival and self.arrival.stop_pose is not None
                                                                     and time.monotonic() <= self.arrival.stop_until),
                                  'activeCmdId': self.task[1]['cmdId'] if active else None, 'penClear': idle_parked,
+                                 # R1-41: current CAM2 occupancy so R1 can use a fresh observation after its restart.
+                                 # null when CAM2 is not healthy (no fresh frame), never a guess.
+                                 'auxOccupied': (self.arrival is not None) if healthy else None,
+                                 'auxArrivalId': self.arrival.id if healthy and self.arrival else None,
                                  'loadPositionClear': bool(idle_parked and self.setup.plotter.simulated
                                                            and not self.arrival and self.last_false
                                                            and time.monotonic() - self.last_false >= EMPTY_DWELL_S)})

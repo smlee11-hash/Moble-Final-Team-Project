@@ -580,6 +580,20 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertIsNone(link.setup)
         self.assertTrue(self.plotter.cancel.is_set())
 
+    def test_r1_41_state_reports_current_cam2_occupancy(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        link.handle({'cmdId': 'empty', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertIs(reply['auxOccupied'], False)
+        self.assertIsNone(reply['auxArrivalId'])
+        link.arrival = Arrival('cam2-seen')
+        link.handle({'cmdId': 'seen', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertIs(reply['auxOccupied'], True)
+        self.assertEqual('cam2-seen', reply['auxArrivalId'])
+
     def test_r5_07_stop_before_mark_error_is_not_recovered(self):
         # An operator stop came first; the MARK error then found cancel already set and issued no stop.
         def operator_stop_first():
