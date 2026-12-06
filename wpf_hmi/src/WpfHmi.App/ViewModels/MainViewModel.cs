@@ -288,6 +288,7 @@ public sealed partial class MainViewModel : PageViewModel
             _clampEpoch++;   // 끊김·재연결 → 열려 있는 고정부 확인창 무효 (#116 점검 ②)
         if (e.PropertyName == nameof(LineStore.LineControllerOnline) && _store.LineControllerOnline == true)
             _clampDoneAlarmIds.Clear();   // R1 재연결 → 완료 목록 비움 (재시작 뒤 같은 번호 재사용 대비)
+            _restartNeed = null;          // R7-21·R1-39: 연결이 바뀌면 후퇴·고정부 승인은 다시 받는다
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.Connection)
             or nameof(LineStore.AlarmsKnown) or nameof(LineStore.LineControllerOnline)) UpdateRecovery();
         if (e.PropertyName is nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown))
@@ -498,14 +499,47 @@ public sealed partial class MainViewModel : PageViewModel
         }
     }
 
-    /// <summary>확인창 예 → CONFIRM_RESTART_RECOVERY + args.recoveryId(화면이 받은 id). 운전 시작은 따로 [운전].</summary>
+    /// <summary>
+    /// R7-21·R1-39: R1 거부 사유로 알게 된 다음 [복구 확인]의 승인 종류 (recoveryId별). 한 번 보내면 지움 — 다시 필요하면 R1이 다시 거부한다.
+    /// "retract" = 밀대 후퇴 승인(allowPusherRetract), "clamp" = 고정부 먼저 열기(openClamp).
+    /// </summary>
+    private (string RecoveryId, string Kind)? _restartNeed;
+
+    public const string RestartWholeLineTitle = "라인 전체 복구 확인";
+    public const string RestartChangedText = "복구 상태가 바뀌었습니다 — 보내지 않음. 최신 상태에서 다시 [복구 확인]";
+
+    /// <summary>R1 거부 사유 → 다음 승인 종류 (R1 IntegratedLineClearance 문구 기준).</summary>
+    public static string? RestartNeedOf(string? reason) =>
+        reason is null ? null : reason.Contains("후퇴를 승인") ? "retract" : reason.Contains("고정부 먼저 열기") ? "clamp" : null;
+
+    /// <summary>
+    /// 확인창 예 → CONFIRM_RESTART_RECOVERY + args.recoveryId(화면이 받은 id). 운전 시작은 따로 [운전].
+    /// R7-22: 재시작 전 미완료 원판은 한 장씩 지정할 수 없어(recoveryId·건수만 옴) "라인 전체 복구 확인"으로 묻고, 송신 직전 최신 recoveryId를 다시 본다.
+    /// </summary>
     private void ConfirmRestart()
     {
         if (!CanConfirmRecovery() || Recovery is not { } r) return;   // 결과 기다리는 중 다시 눌러도 보내지 않음
         var count = r.UnfinishedCount is int n ? $"{n}건" : "(건수 미확인)";
-        if (!_dialog.Confirm("복구 확인", $"미완료 원판 {count}의 위치를 현장에서 확인했고 원판을 치웠습니까?")) return;
         var id = r.Id!;
-        var sent = _commands.Send(Cmds.ConfirmRestartRecovery, new Dictionary<string, string> { ["recoveryId"] = id });
+        var need = _restartNeed is { } pending && pending.RecoveryId == id ? pending.Kind : null;
+        var (title, text, extra) = need switch
+        {
+            "retract" => ("밀대 후퇴 승인", AlarmCardViewModel.PusherRetractConfirmText, "allowPusherRetract"),
+            "clamp" => ("고정부 먼저 열기", DisplayText.AuxClampConfirmMessage + "\n\n열린 뒤 원판을 빼고 [복구 확인]을 다시 누르세요.", "openClamp"),
+            _ => (RestartWholeLineTitle, $"재시작 전 미완료 원판 {count}은 한 장씩 지정할 수 없습니다.\n" +
+                  "라인 전체(공급·검사·받침·로봇·마킹 구역)에서 원판 위치를 확인하고 모두 치웠습니까?", (string?)null),
+        };
+        if (!_dialog.Confirm(title, text)) return;
+        if (Recovery?.Id != id || !CanConfirmRecovery())
+        {
+            SetClampStatus(RestartChangedText, Tone.Warn);
+            _store.AddNote("명령", $"{RestartChangedText} (recoveryId {id})", Tone.Warn);
+            return;
+        }
+        var args = new Dictionary<string, string> { ["recoveryId"] = id };
+        if (extra is not null) args[extra] = "true";
+        _restartNeed = null;   // 승인은 한 번만 쓴다
+        var sent = _commands.Send(Cmds.ConfirmRestartRecovery, args, extra is null ? null : title);
         _recoveryCmd = sent;
         _store.AddNote("명령", $"복구 확인 보냄 · {sent.CmdId} · recoveryId {id}", Tone.Neutral);
         // 이벤트 기록: 받음(ACK) 한 번 + 끝(완료·거부+reason·응답 없음·결과 미확인) 한 번
@@ -516,6 +550,14 @@ public sealed partial class MainViewModel : PageViewModel
             {
                 finalLogged = true;
                 _store.AddNote("명령", $"{sent.Text} ({sent.CmdId})", sent.Tone);
+                if (sent.Failed && RestartNeedOf(sent.Reason) is { } next)
+                {
+                    _restartNeed = (id, next);
+                    SetClampStatus(next == "retract" ? "다음 [복구 확인] = 밀대 후퇴 승인 (원판·손 확인 뒤)"
+                        : "다음 [복구 확인] = 고정부 먼저 열기 (막대 주변 확인 뒤)", Tone.Warn);
+                }
+                else if (sent.Failed) SetClampStatus($"복구 확인 거부: {sent.Reason}", Tone.Warn);
+                else if (sent.Done) SetClampStatus(extra == "openClamp" ? "고정부 열림 확인 — 원판을 뺀 뒤 [복구 확인]" : "복구 확인 완료", Tone.Ok);
                 ConfirmRecoveryCommand.NotifyCanExecuteChanged();
             }
             else if (!ackLogged && !sent.IsFinal && e.PropertyName == nameof(SentCommand.Status) && sent.Status.StartsWith("받음"))

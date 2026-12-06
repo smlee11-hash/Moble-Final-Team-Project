@@ -37,10 +37,16 @@ public sealed partial class FlowNodeViewModel : ObservableObject
     public string TodoText => !Equip.Received ? "R1 연결과 이 장비의 상태 발행을 확인"
         : Equip.State switch
         {
-            EquipState.Down => "알람 화면에서 원인·조치 확인 → 고친 뒤 [확인]",
+            EquipState.Down => NoAlarmReason?.Invoke() ?? "알람 화면에서 원인·조치 확인 → 고친 뒤 [확인]",
             EquipState.Warn => "경고 내용 확인 (알람 화면) · 운전은 계속됨",
             _ => "할 일 없음",
         };
+
+    /// <summary>R7-24: 알람이 없을 때 빨간 칸에 보일 실제 사유 (ShellViewModel이 넣어 줌). null = 알람 있음.</summary>
+    public Func<string?>? NoAlarmReason { get; init; }
+
+    /// <summary>운전 보류·거부·알람이 바뀌면 다시 그림.</summary>
+    public void RefreshReason() => Refresh();
 
     /// <summary>칸에 마우스를 올리면 보이는 글 (이름 · 전체 문구 · 갱신 시각 · 클릭 안내).</summary>
     public string ToolTipText => $"{Name} · {FullStatus}\n{UpdatedText}\n누르면 아래에 상세";
