@@ -30,6 +30,7 @@ class Planning(unittest.TestCase):
         self.profiles={d:json.loads((folder/f'r4_feed_profile_{d}_saved.json').read_text()) for d in 'AB'}
         self.r=core.PiRobot.__new__(core.PiRobot)
         self.r.robot=Kinematics()
+        self.r.bench=SimpleNamespace(error_check=lambda:None)
         self.r.helper=SimpleNamespace(validate_pose=validate)
         self.r.field=core.Field(self.profiles['A'])
         self.r.shifted_joints=lambda seed,offset:list(seed)

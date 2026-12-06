@@ -532,17 +532,22 @@ class PiRobot:
         self.move(nominal_high, cartesian=True, near=True, pickup=True)
 
     def shifted_joints(self, angles, offset):
+        self.bench.error_check()
         nominal = self.robot.angles_to_coords(angles)
+        self.bench.error_check()
         if not self.helper.valid(nominal):
             raise RuntimeError("Forward kinematics unavailable.")
         target = nominal[:]
         target[0] += offset[0]
         target[1] += offset[1]
+        self.bench.error_check()
         solution = self.robot.solve_inv_kinematics(target, angles)
+        self.bench.error_check()
         self.helper.validate_pose(solution)
         if self.helper.delta(solution, angles) > 15:
             raise RuntimeError("Correction requires a different arm configuration.")
         verified = self.robot.angles_to_coords(solution)
+        self.bench.error_check()
         if not self.helper.valid(verified) or not vector_near(verified, target, .5, 1):
             raise RuntimeError("Inverse kinematics round-trip failed.")
         return solution
@@ -560,14 +565,19 @@ class PiRobot:
         if not np.allclose(M.T@M,np.eye(2),atol=.02):raise ValueError('Invalid camera direction axes')
         angle=math.radians(theta)
         world=np.r_[M@np.array([math.cos(angle),math.sin(angle)]),0.]
+        self.bench.error_check()
         local=rotation(self.robot.angles_to_coords(self.field.pick_joints)).T@world
+        self.bench.error_check()
         desired=M@np.array([0.,-1.]);goal=list(seed)
         for _ in range(8):
+            self.bench.error_check()
             v=rotation(self.robot.angles_to_coords(goal))@local
             error=(math.degrees(math.atan2(desired[1],desired[0])-math.atan2(v[1],v[0]))+180)%360-180
             if abs(error)<.2:break
+            self.bench.error_check()
             probe=goal[:];probe[5]+=.5
             v2=rotation(self.robot.angles_to_coords(probe))@local
+            self.bench.error_check()
             slope=((math.degrees(math.atan2(v2[1],v2[0])-math.atan2(v[1],v[0]))+180)%360-180)/.5
             if abs(slope)<.5:raise RuntimeError('Invalid J6 rotation response')
             goal[5]=(goal[5]+error/slope+180)%360-180
@@ -804,9 +814,15 @@ class Link:
             ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", args.host, remote],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.inbox = queue.Queue()
-        self.send_lock = threading.Lock()
+        from r4_link_transport import CommandWriter
+        def write_fault(reason):
+            self.inbox.put({'event': 'FAULT', 'detail': reason})
+            if self.process.poll() is None:
+                try:self.process.terminate()
+                except OSError:pass
+        self.writer = CommandWriter(self.process.stdin, write_fault)
         try:
-            self.process.stdin.write(base64.b64encode(Path(__file__).read_bytes()).decode("ascii") + "\n")
+            self.writer.send_raw(base64.b64encode(Path(__file__).read_bytes()).decode("ascii") + "\n", timeout=5.0)
             recovery = (Path(__file__).resolve().parents[2]
                         / 'field_session_2026_12_01' / 'r4_center_recovery.py')
             self.send({"action": "init", "profile": data, "checks": checks, "dry": dry,
@@ -827,9 +843,7 @@ class Link:
             self.inbox.put({"event": "FAULT", "detail": "Pi connection closed."})
 
     def send(self, cmd):
-        with self.send_lock:
-            self.process.stdin.write(json.dumps(cmd) + "\n")
-            self.process.stdin.flush()
+        self.writer.send(cmd)
 
     def stop(self):
         try:
@@ -840,13 +854,11 @@ class Link:
     def close(self):
         self.stop()
         try:
-            self.process.stdin.close()
-        except (OSError, ValueError):
-            pass  # The stopped Pi worker may already have closed its pipe.
-        try:
             self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.process.terminate()
+        finally:
+            self.writer.close()
 
     def wait(self, expected, seconds):
         try:

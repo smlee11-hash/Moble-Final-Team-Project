@@ -54,6 +54,7 @@ class Broker:
         self.generation = 0
         self.connected = False
         self.state_reports = Queue(maxsize=128)
+        self.dropped_state_logs = 0
         self.state_provider = None
         self.diagnostics = None
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"r4-cam3-{uuid4().hex}")
@@ -85,14 +86,22 @@ class Broker:
         fields['type']='STATE'
         if cmd_id is not None:fields['cmdId']=cmd_id
         self.publish(REPLY, fields)
-        try:self.state_reports.put_nowait(fields)
-        except Full:pass
+        self.queue_state_log('MQTT_STATE_REPLY', fields)
+
+    def queue_state_log(self, event, fields):
+        # Never wait for local disk IO in the MQTT network callback.
+        try:self.state_reports.put_nowait(dict(fields, _trace_event=event))
+        except Full:self.dropped_state_logs += 1
 
     def drain_state_logs(self):
         for _ in range(32):
             try:fields=self.state_reports.get_nowait()
             except Empty:break
-            if self.diagnostics:self.diagnostics.record('MQTT_STATE_REPLY',**fields)
+            event=fields.pop('_trace_event','MQTT_STATE_REPLY')
+            if self.diagnostics:self.diagnostics.record(event,**fields)
+        if self.dropped_state_logs and self.diagnostics:
+            count=self.dropped_state_logs;self.dropped_state_logs=0
+            self.diagnostics.record('MQTT_TRACE_DROPPED',count=count)
 
     def on_disconnect(self, _client, _userdata, _flags, _reason, _properties):
         self.connected = False
@@ -108,6 +117,8 @@ class Broker:
             cmd_id=command.get('cmdId')
             if (command.get('cmd')=='STATE?' and self.state_provider is not None
                     and isinstance(cmd_id,str) and 0<len(cmd_id)<=256):
+                self.queue_state_log('MQTT_STATE_QUERY', {'cmdId':cmd_id,
+                    'receivedAtUTC':datetime.now(timezone.utc).isoformat(), 'generation':self.generation})
                 self.publish_current_state(cmd_id)
                 return
             self.commands.put((self.generation, command))
