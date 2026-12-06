@@ -32,6 +32,7 @@ MARKING_MODE = 'CIRCLE'
 MARK_OUTSIDE_MARGIN_MM = 1.5
 POSITION_INTERVAL = .5
 STOP_LEASE = 12.
+AUX_EMPTY_FRESH_S = 1.  # R1-41: an empty CAM2 view older than this is reported as unknown (null).
 STOPPED_RECHECK_S = .3  # R5-07: gap between the two controller reads after a MARK stop.
 STOP_CHECK_TIMEOUT_S = 3.
 CLAMPED_STOP_STABLE_S = 1.5
@@ -113,6 +114,7 @@ class R1Link:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R1-mark')
         self.task = self.arrival = self.last_position = None
         self.last_poll = self.last_submit = self.last_detection = self.last_false = 0.
+        self.aux_empty_at = 0.   # last time CAM2 confirmed an empty mark zone (EMPTY_DWELL_S continuous)
         self.outside_calibration = False
         self.recipe_connection = None
         self.applied_recipe = dict(lotNo=None, recipeId=None, recipeVersion=None)
@@ -192,6 +194,7 @@ class R1Link:
         self.setup = setup
         self.arrival = self.last_position = None
         self.last_submit = self.last_detection = self.last_false = 0.
+        self.aux_empty_at = 0.
         self.outside_calibration = False
         detector = partial(detect_near_calibration, calibration=setup.calibration)
         self.detector = PreviewDetector(detector=detector)
@@ -295,6 +298,9 @@ class R1Link:
                 raise MotionError('마킹 ERR 뒤 정지가 다시 요청됐습니다. 작업자 확인 뒤 자동 운전을 켜세요.')
             if plotter.fault or getattr(plotter, 'link_error', '') or plotter.epoch != setup.origin[0]:
                 raise MotionError('마킹 ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
+            # An operator stop disarms R1 before it stops the plotter; check permit inside the same lock.
+            if not self.permit.is_set() or not self.connected.is_set() or self.setup is not setup:
+                raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
             # The MARK's own stop is now proven harmless: the controller is idle at park.
             plotter.mark_error_stop = None
             plotter.cancel.clear()
@@ -359,13 +365,13 @@ class R1Link:
             self.detector.submit(frame, stamp)
         latest = self.detector.latest()
         if not latest or time.monotonic() - latest[0] > .65:
-            self.last_false = 0.
+            self.last_false = self.aux_empty_at = 0.
             return
         if latest[0] <= self.last_detection:
             return
         self.last_detection, found, _, error, _ = latest
         if error:
-            self.last_false = 0.
+            self.last_false = self.aux_empty_at = 0.
             if self.arrival:
                 self.arrival.stop_pose = None
                 self.arrival.stop_capture = None
@@ -375,6 +381,7 @@ class R1Link:
             if not self.last_false:
                 self.last_false = now
             if now - self.last_false >= EMPTY_DWELL_S:
+                self.aux_empty_at = now
                 if self.arrival and self.arrival.last_sent:
                     arrival_id = self.arrival.id
                     if not self.publish(EVENT, {'type': 'AUX_EMPTY', 'arrivalId': arrival_id}):
@@ -383,7 +390,7 @@ class R1Link:
                 self.arrival = None
                 self.outside_calibration = False
             return
-        self.last_false = 0.
+        self.last_false = self.aux_empty_at = 0.
         if self.arrival:
             if self.arrival.stop_pose is not None:
                 drift = pose_drift_mm(self.arrival.stop_pose, found.pose)
@@ -407,6 +414,18 @@ class R1Link:
                     self.log(f'CAM2 원판 도착 · {self.arrival.id}')
                 self.arrival.last_sent = now
 
+    def aux_occupied(self, healthy):
+        """R1-41: true = a disc is seen (or not yet confirmed removed), false = empty confirmed
+        continuously and recently, null = unknown (before first detection, detection error,
+        expired view, unhealthy CAM2). Never guess false."""
+        if not healthy:
+            return None
+        if self.arrival is not None:
+            return True
+        if self.aux_empty_at and time.monotonic() - self.aux_empty_at <= AUX_EMPTY_FRESH_S:
+            return False
+        return None
+
     def handle(self, body):
         cmd_id, action = body.get('cmdId'), body.get('cmd')
         if not valid_id(cmd_id):
@@ -425,7 +444,7 @@ class R1Link:
                                  'activeCmdId': self.task[1]['cmdId'] if active else None, 'penClear': idle_parked,
                                  # R1-41: current CAM2 occupancy so R1 can use a fresh observation after its restart.
                                  # null when CAM2 is not healthy (no fresh frame), never a guess.
-                                 'auxOccupied': (self.arrival is not None) if healthy else None,
+                                 'auxOccupied': self.aux_occupied(healthy),
                                  'auxArrivalId': self.arrival.id if healthy and self.arrival else None,
                                  'loadPositionClear': bool(idle_parked and self.setup.plotter.simulated
                                                            and not self.arrival and self.last_false

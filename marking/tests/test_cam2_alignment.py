@@ -584,15 +584,68 @@ class WaferMapContactTests(unittest.TestCase):
         link = self.r1_link()
         link.publish = Mock()
         link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
-        link.handle({'cmdId': 'empty', 'cmd': 'STATE?'})
+        link.handle({'cmdId': 'start', 'cmd': 'STATE?'})
         reply = link.publish.call_args.args[1]
-        self.assertIs(reply['auxOccupied'], False)
+        self.assertIsNone(reply['auxOccupied'])            # before the first detection: unknown, not empty
         self.assertIsNone(reply['auxArrivalId'])
+        link.aux_empty_at = time.monotonic()               # empty confirmed for EMPTY_DWELL_S
+        link.handle({'cmdId': 'empty', 'cmd': 'STATE?'})
+        self.assertIs(link.publish.call_args.args[1]['auxOccupied'], False)
+        link.aux_empty_at = time.monotonic() - 5.          # expired view
+        link.handle({'cmdId': 'expired', 'cmd': 'STATE?'})
+        self.assertIsNone(link.publish.call_args.args[1]['auxOccupied'])
         link.arrival = Arrival('cam2-seen')
         link.handle({'cmdId': 'seen', 'cmd': 'STATE?'})
         reply = link.publish.call_args.args[1]
         self.assertIs(reply['auxOccupied'], True)
         self.assertEqual('cam2-seen', reply['auxArrivalId'])
+
+    def test_r1_41_detection_error_reports_unknown(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        link.aux_empty_at = time.monotonic()
+        stamp = time.monotonic()
+        link.camera_frame = Mock(return_value=(np.zeros((4, 4, 3), np.uint8), stamp))
+        link.detector = Mock()
+        link.detector.latest.return_value = (stamp, None, None, 'detector failed', None)
+        link.observe()
+        link.handle({'cmdId': 'error', 'cmd': 'STATE?'})
+        self.assertIsNone(link.publish.call_args.args[1]['auxOccupied'])
+
+    def test_r5_07_operator_stop_after_permit_check_keeps_plotter_stopped(self):
+        # Plotter already stopped by the MARK error; the GUI stop disarms R1 and stops again
+        # right when the compare-and-release section is entered.
+        plotter = self.plotter
+
+        class GuiStopOnEnter:
+            def __init__(self, link):
+                self.link = link
+            def __enter__(self):
+                self.link.disarm('즉시 정지 · R1 자동 운전 해제', stop=False)
+                plotter.stop()
+            def __exit__(self, *_):
+                return False
+
+        holder = {}
+        def install():
+            plotter.home_lock = GuiStopOnEnter(holder['link'])
+        link = self.r1_link()
+        holder['link'] = link
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        plotter.mark_error_stop = plotter.stop()
+        install()
+        failed = Future()
+        failed.set_exception(MotionError('원판이 이동했습니다.'))
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(plotter.cancel.is_set())
 
     def test_r5_07_stop_before_mark_error_is_not_recovered(self):
         # An operator stop came first; the MARK error then found cancel already set and issued no stop.

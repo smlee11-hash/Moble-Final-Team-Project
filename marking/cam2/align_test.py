@@ -1175,8 +1175,9 @@ class AlignmentWindow(QMainWindow):
             self.r1.disarm('즉시 정지 · R1 자동 운전 해제', stop=False)
         if self.standalone is not None:
             self.standalone.stop()
-        if not self.plotter.cancel.is_set():
-            self.plotter.stop()
+        # Always stop, even when already stopped: the stop number must rise so no automatic
+        # recovery can clear an operator stop (R5-07).
+        self.plotter.stop()
         self.status.setText('정지를 요청했습니다. 장치를 확인하고 다시 연결하세요.')
         self.refresh()
 
