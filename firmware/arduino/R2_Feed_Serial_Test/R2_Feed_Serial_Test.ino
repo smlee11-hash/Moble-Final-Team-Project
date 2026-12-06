@@ -97,7 +97,8 @@ struct RecoverPusherResult {
   R2Text error;
   bool running;
 };
-// One record keeps UNO stack headroom. The latest ID replays its result.
+// One record keeps UNO stack headroom. Only a retraction that actually started is
+// kept; refusals and no-motion answers never replace it, so the last run replays.
 constexpr byte RECOVER_PUSHER_CACHE_SIZE = 1;
 constexpr byte NO_RECOVER_PUSHER = 255;
 RecoverPusherResult recoverPusherResults[RECOVER_PUSHER_CACHE_SIZE] = {};
@@ -107,19 +108,30 @@ byte recoverPusherPending = NO_RECOVER_PUSHER;
 unsigned long recoverPusherStartedAt = 0;
 
 // A retraction cut by a reset must not look complete after boot, so the
-// marker survives power loss until the retraction finishes.
+// marker survives power loss until the retraction finishes. Only the erased
+// value counts as "no retraction pending"; any other value boots as UNKNOWN.
 constexpr byte RECOVER_MARKER_SET = 0xA5;
+constexpr byte RECOVER_MARKER_CLEAR = 0xFF;
 #if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
 uint8_t* const RECOVER_MARKER_ADDRESS = nullptr;  // EEPROM byte 0.
-bool recoverMarkerSet() { return eeprom_read_byte(RECOVER_MARKER_ADDRESS) == RECOVER_MARKER_SET; }
-void writeRecoverMarker(bool set) {
-  eeprom_update_byte(RECOVER_MARKER_ADDRESS, set ? RECOVER_MARKER_SET : 0xFF);
+byte readRecoverMarker() { return eeprom_read_byte(RECOVER_MARKER_ADDRESS); }
+bool writeRecoverMarker(bool set) {
+  const byte value = set ? RECOVER_MARKER_SET : RECOVER_MARKER_CLEAR;
+  eeprom_update_byte(RECOVER_MARKER_ADDRESS, value);
+  eeprom_busy_wait();
+  return readRecoverMarker() == value;  // Verified before any motion depends on it.
 }
 #else
-byte hostRecoverMarker = 0xFF;
-bool recoverMarkerSet() { return hostRecoverMarker == RECOVER_MARKER_SET; }
-void writeRecoverMarker(bool set) { hostRecoverMarker = set ? RECOVER_MARKER_SET : 0xFF; }
+byte hostRecoverMarker = RECOVER_MARKER_CLEAR;
+bool hostMarkerWriteFails = false;
+byte readRecoverMarker() { return hostRecoverMarker; }
+bool writeRecoverMarker(bool set) {
+  const byte value = set ? RECOVER_MARKER_SET : RECOVER_MARKER_CLEAR;
+  hostRecoverMarker = hostMarkerWriteFails ? 0x5A : value;
+  return readRecoverMarker() == value;
+}
 #endif
+bool recoverMarkerSet() { return readRecoverMarker() == RECOVER_MARKER_SET; }
 
 ISR(TIMER1_COMPA_vect) {
   PIND = _BV(PD2);
@@ -492,18 +504,31 @@ void handleRecoverPusher(const char* id) {
   for (const auto& priorClear : clearFeedFaultResults) {
     if (strcmp(id, priorClear.id) == 0) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
   }
+  replyAck(id);
+  // Return already estimated and the pusher output off: nothing to retract.
+  // This also makes an unknown retransmission harmless after the last run finished.
+  if (returnEstimated && !feedRunning() &&
+      digitalRead(ACT_IN1_PIN) == LOW && digitalRead(ACT_IN2_PIN) == LOW) {
+    R2JsonStream reply;
+    reply.field(CLAMP_TEXT("cmdId"), id);
+    reply.text(CLAMP_TEXT("status"), CLAMP_TEXT("DONE"));
+    reply.field(CLAMP_TEXT("pusherOutput"), false);
+    reply.text(CLAMP_TEXT("returnState"), CLAMP_TEXT("ESTIMATED"));
+    reply.end();
+    return;
+  }
+  // Refusals are answered but never stored over the last executed retraction.
+  if (const R2Text refused = checkRecoverPusherStart()) { replyError(id, refused); return; }
+  // feedFault stays set. CLEAR_FEED_FAULT remains a separate request.
+  if (!writeRecoverMarker(true)) { replyError(id, R2_TEXT("MARKER_WRITE_FAILED")); return; }
+
   const byte slot = nextRecoverPusherResult;
   nextRecoverPusherResult = (slot + 1) % RECOVER_PUSHER_CACHE_SIZE;
   if (slot == recoverPusherPending) recoverPusherPending = NO_RECOVER_PUSHER;
   auto& result = recoverPusherResults[slot];
   strcpy(result.id, id);
-  result.error = checkRecoverPusherStart();
-  result.running = result.error == nullptr;
-  replyAck(id);
-  if (result.error) { replyRecoverPusher(slot); return; }
-
-  // feedFault stays set. CLEAR_FEED_FAULT remains a separate request.
-  writeRecoverMarker(true);
+  result.error = nullptr;
+  result.running = true;
   returnEstimated = false;
   recoverPusherActive = slot;
   recoverPusherStartedAt = millis();
@@ -752,7 +777,7 @@ void setup() {
   ngExitPassageStarted = false;
   ngExitCount = 0;
   // Pusher position is estimated at boot unless a retraction was cut by a reset.
-  returnEstimated = !recoverMarkerSet();
+  returnEstimated = readRecoverMarker() == RECOVER_MARKER_CLEAR;
   Serial.begin(115200);
   beginClamp();
 }

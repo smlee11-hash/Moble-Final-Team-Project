@@ -130,11 +130,16 @@ int main() {
   setExit(true);
   command("rec-exit", "RECOVER_PUSHER");
   expectReply("rec-exit", "ERR", "EXIT_BLOCKED");
+  require(pusherIdle(), "A rejected retraction moved the pusher.");
   setExit(false);
-  // The rejected ID replays its result without re-checking or moving.
-  command("rec-exit", "RECOVER_PUSHER");
-  expectReply("rec-exit", "ERR", "EXIT_BLOCKED");
-  require(pusherIdle(), "Replay of a rejected ID moved the pusher.");
+  // Refusals are not stored; a later request is checked again (README: R1 queries STATE? instead of resending).
+
+  // A marker that cannot be verified in EEPROM refuses motion.
+  hostMarkerWriteFails = true;
+  command("rec-marker", "RECOVER_PUSHER");
+  expectReply("rec-marker", "ERR", "MARKER_WRITE_FAILED");
+  require(pusherIdle(), "An unverified reset marker must not allow motion.");
+  hostMarkerWriteFails = false;
 
   // Normal retraction.
   const std::string recoverId(MAX_ID_BYTES, 'r');
@@ -232,6 +237,39 @@ int main() {
   setup();
   state(doc);
   expectText(doc, "returnState", "ESTIMATED");
+
+  // Return already estimated: a new request answers DONE without driving or replacing the last run.
+  const auto lastStart = recoverPusherStartedAt;
+  command("rec-noop", "RECOVER_PUSHER");
+  expectDone("rec-noop");
+  advance(10);
+  require(pusherIdle() && recoverPusherStartedAt == lastStart, "An estimated return must not be driven again.");
+  state(doc, "rec-ok");
+  expectText(doc, "targetStatus", "DONE");
+
+  // A refusal for another ID does not replace the last executed run: replaying it never drives again.
+  command("clear-before-feed-3", "CLEAR_FEED_FAULT");
+  expectReply("clear-before-feed-3", "DONE");
+  interruptFeed("feed-3");
+  command("run-feed-3-check", "MAIN_RUN");
+  command("rec-refused", "RECOVER_PUSHER");
+  expectReply("rec-refused", "ERR", "BELT_RUNNING");
+  command("stop-feed-3-check", "MAIN_STOP");
+  command("rec-ok", "RECOVER_PUSHER");
+  expectDone("rec-ok");
+  advance(10);
+  require(pusherIdle() && recoverPusherStartedAt == lastStart, "Replaying the last completed ID must not drive again.");
+  state(doc);
+  expectText(doc, "returnState", "UNKNOWN");
+
+  // A marker value outside the defined set boots as UNKNOWN.
+  command("rec-final", "RECOVER_PUSHER");
+  advance(PUSHER_RETRACT_MS);
+  expectDone("rec-final");
+  hostRecoverMarker = 0x12;
+  setup();
+  state(doc);
+  expectText(doc, "returnState", "UNKNOWN");
 
   std::cout << "RECOVER_PUSHER start checks, replay, interlocks, interruption, and reset marker passed.\n";
   return EXIT_SUCCESS;
