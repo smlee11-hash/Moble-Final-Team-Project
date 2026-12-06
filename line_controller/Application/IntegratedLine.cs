@@ -456,8 +456,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         if (!wafer.Completed && DateTimeOffset.UtcNow - progress > WaferProgressTimeout)
         {
             wafer.ReportPlacementVerificationInterrupted();
+            // 4차 ②: 원 DONE 뒤 NG 인계(RELEASED·CLEAR_AUX)를 기다리다 시간 초과한 경우만 보조 벨트 복구로 분류한다.
+            // 확인된 제거 뒤 알람이 풀리게 한다. 그 밖의 시간 초과 분류는 그대로다.
+            bool handoffTimedOut = wafer.Reject is { RobotHandoffComplete: false } && _slotVerifyWait?.Wafer == wafer;
             string code = wafer.Reject?.IsDischarging == true ? AuxDischargeUnconfirmed :
-                wafer.Reject is not null && wafer.Reject.RobotHandoffComplete ? AuxRecoveryRequired :
+                wafer.Reject is not null && (wafer.Reject.RobotHandoffComplete || handoffTimedOut) ? AuxRecoveryRequired :
                 wafer.Pickup is not null ? "R4_PICK_FAILED" : "R1_FAULT";
             Alarm("현재 원판의 처리 결과를 제한 시간 안에 확인하지 못했습니다.", token, code,
                 auxiliaryFirst: wafer.Reject is not null, affectedWafer: wafer);

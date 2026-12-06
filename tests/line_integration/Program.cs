@@ -530,6 +530,7 @@ try
     await VerifyRestartClampAlarmAfterUsbDrop();
     await VerifyNgHandoffRestored();
     await VerifyNgClearedBeforeRemoval();
+    await VerifyNgHandoffTimeoutRemoval();
     await VerifyRobotStoppedRemovalAndLateVerification();
     await VerifyMesStorageInitialThresholds();
     await VerifyMesStorageCapacity();
@@ -2011,6 +2012,35 @@ async Task VerifyNgClearedBeforeRemoval()
         await Checkpoint("ng-cleared-finished");
     });
     Console.WriteLine("PASS integrated MQTT: NG handoff lost, operator cleared the start first, removal confirmed and alarm cleared");
+}
+
+// 4차 ②: PICK_NG 원 DONE 뒤 인계가 끝까지 오지 않고 R4는 정상 → 45 s 시간 초과 알람 → 작업자가 원판을 치우고 [원판 뺌]
+// → 알람이 풀리고 [운전]을 받아야 한다(진단 필요로 남지 않음).
+async Task VerifyNgHandoffTimeoutRemoval()
+{
+    await SendLot("LOT-NG-TIMEOUT");
+    await WithFreshLine("ng-handoff-timeout", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, true);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });   // RELEASED·CLEAR_AUX는 끝까지 오지 않음
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1))[0];
+        Assert(Str(alarm, "code") == "AUX_RECOVERY_REQUIRED",
+            $"A timed-out NG handoff after DONE must be an aux recovery alarm, received {alarm}");
+        string? alarmId = Str(alarm, "alarmId");
+        await Operate("ng-timeout-ack", "ALARM_ACK", args: new { alarmId });
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await WaitRobotPoll("ng-timeout-parked");
+        await Operate("ng-timeout-remove", "DISC_REMOVED", args: new { cycleId = Str(alarm, "cycleId"), alarmId });
+        if (!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "ALARM_CLEARED" && Str(row.Body, "alarmId") == alarmId))
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+        await WaitRobotPoll("ng-timeout-before-run");
+        await Operate("ng-timeout-run", "RUN");
+        await Checkpoint("ng-timeout-finished");
+    });
+    Console.WriteLine("PASS integrated MQTT: NG handoff timeout after DONE is aux recovery; removal clears the alarm and RUN is accepted");
 }
 
 // R1-42·#139: 로봇이 멈췄지만 이송 결과가 미확정이면 [원판 뺌]을 받는다. 원 DONE 뒤 칸 검증이 없으면 RESULT?로 다시 묻는다.
