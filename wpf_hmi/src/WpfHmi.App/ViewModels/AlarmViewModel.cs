@@ -151,11 +151,34 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool DiscRemovedDone => HasDiscRemoved && Removals.IsRemoved(RemoveKey);
     public const string DiscRemovedDoneText = WaferViewModel.RemovedText;
 
-    private bool CanDiscRemoved() => CommandsOpen && RemoveEligible && Removals.BlockReason is null;
+    private bool CanDiscRemoved() => CommandsOpen && RemoveEligible && !ClampRemovalLocked && Removals.BlockReason is null;
     private bool RemoveEligible => HasDiscRemoved && !Removals.IsRemoved(RemoveKey) && !Removals.IsBusy(RemoveKey);
 
     /// <summary>W23 (R7-17): [원판 뺌]을 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
-    public string DiscRemovedBlockedText => RemoveEligible && Removals.BlockReason is { } r ? WaferViewModel.BlockedPrefix + r : "";
+    public string DiscRemovedBlockedText => !RemoveEligible ? ""
+        : ClampRemovalLocked ? WaferViewModel.BlockedPrefix + ClampRemovalLockText
+        : Removals.BlockReason is { } r ? WaferViewModel.BlockedPrefix + r : "";
+
+    // ---------- R7-26 (R1-35) 작업자 펜 확인 경로의 [원판 뺌] 잠금 ----------
+    // R1 IntegratedAuxClamp.ReadClampRecoveryBlock: 자동 펜 확인 불가 → AUX_CLAMP_PEN_CONFIRM_REQUIRED → 작업자 확인으로 열린 뒤
+    // AUX_CLAMP_REMOVAL_REQUIRED. 이 경로는 열기 승인 전·열기 진행 중(RECOVERY_PENDING·승인 결과 대기)에 [원판 뺌]을 잠그고
+    // REMOVAL_REQUIRED를 받은 뒤에만 켬. 자동 펜 확인 경로(OPEN_REQUIRED → 열림 → 조건 없음)는 기존대로 잠그지 않음.
+
+    /// <summary>고정부 알람별로 마지막으로 본 열기 조건 (PEN_CONFIRM_REQUIRED 또는 OPEN_REQUIRED). AlarmViewModel이 같이 들고 갱신.</summary>
+    public IReadOnlyDictionary<string, string> ClampStages { get; init; } = new Dictionary<string, string>();
+
+    public const string ClampRemovalLockText = "작업자 펜 확인 경로 — [복구 확인]으로 고정부를 연 뒤 R1이 원판 제거를 요청하면 누를 수 있음";
+
+    private bool IsClampAlarm => Alarm.Code == AuxClampCodes.Unconfirmed;
+    private bool HasReason(string code) => Alarm.ClearBlockReasons?.Any(r => r.Code == code) == true;
+
+    /// <summary>R1이 고정부 열림 뒤 원판 제거를 요청함 (작업자 펜 확인 경로).</summary>
+    private bool ClampRemovalRequired => IsClampAlarm && HasReason(AuxClampCodes.RemovalRequired);
+
+    /// <summary>작업자 펜 확인 경로인데 아직 REMOVAL_REQUIRED를 받지 않음 → [원판 뺌] 잠금.</summary>
+    public bool ClampRemovalLocked => IsClampAlarm && !HasReason(AuxClampCodes.RemovalRequired)
+        && (HasReason(AuxClampCodes.PenConfirmRequired)
+            || ClampStages.TryGetValue(Alarm.AlarmId, out var stage) && stage == AuxClampCodes.PenConfirmRequired);
     public bool HasDiscRemovedBlocked => DiscRemovedBlockedText.Length > 0;
 
     /// <summary>맵 탭에서 같은 처리 건을 보내거나 끝났을 때 (AlarmViewModel이 부름).</summary>
@@ -284,12 +307,17 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     {
         if (!CanDiscRemoved()) return;
         var alarm = Alarm;
+        var epoch = _linkEpoch;
+        var clampRemoval = ClampRemovalRequired;
         if (DiscRemovals.Args(alarm.CycleId, alarm.Disc) is not { } args) return;
         args = WithAlarmId(args, alarm.AlarmId);
         var who = alarm.Disc is int n ? $"#{n:00} 원판" : "원판";
         if (alarm.CycleId is { Length: > 0 } c) who += $" (처리 {WaferViewModel.Short(c)})";
         if (!_dialog.Confirm("원판 뺌 신호", who + "\n\n" + WaferViewModel.RemoveConfirmText)) return;
         if (StopIfChanged(alarm.AlarmId)) return;   // R7-25: 창이 열린 동안 알람이 바뀌었으면 보내지 않음
+        // R7-26: 고정부 제거 요청이었으면 알람 ID·cycleId·연결·REMOVAL_REQUIRED가 그대로인지 다시 대조
+        if (clampRemoval && (!SameApproval(alarm, epoch) || !ClampRemovalRequired || !CanDiscRemoved()))
+        { StaleText = AlarmChangedText; return; }
         var key = RemoveKey;
         Result = _commands.Send(Cmds.DiscRemoved, args);
         Removals.Track(key, Result);   // Changed → AlarmViewModel → NotifyRemoval
@@ -562,10 +590,24 @@ public sealed partial class AlarmViewModel : PageViewModel
     private readonly HashSet<string> _ackedIds = [];
     private readonly Dictionary<string, DateTime> _ackedAt = [];
     private readonly HashSet<string> _fieldFixCompletedIds = [];
+    /// <summary>R7-26: 고정부 알람 ID → 마지막으로 본 열기 조건 (PEN_CONFIRM_REQUIRED / OPEN_REQUIRED).</summary>
+    private readonly Dictionary<string, string> _clampStages = [];
+
+    private void UpdateClampStages()
+    {
+        foreach (var a in _store.ActiveAlarms)
+        {
+            if (a.Code != AuxClampCodes.Unconfirmed || string.IsNullOrWhiteSpace(a.AlarmId)) continue;
+            var codes = a.ClearBlockReasons ?? [];
+            if (codes.Any(r => r.Code == AuxClampCodes.PenConfirmRequired)) _clampStages[a.AlarmId] = AuxClampCodes.PenConfirmRequired;
+            else if (codes.Any(r => r.Code == AuxClampCodes.OpenRequired)) _clampStages[a.AlarmId] = AuxClampCodes.OpenRequired;
+        }
+    }
 
     /// <summary>활성 목록이 바뀌어도 같은 알람·같은 경고 묶음의 카드(와 그 결과 줄)는 그대로 둔다.</summary>
     private void SyncCards()
     {
+        UpdateClampStages();   // 카드 갱신 전에 (잠금 판정이 이 값을 봄)
         var byKey = Cards.ToDictionary(c => c.Key);
         var next = new List<AlarmCardViewModel>();
         foreach (var g in AlarmGroup.Make(_store.ActiveAlarms))
@@ -577,6 +619,7 @@ public sealed partial class AlarmViewModel : PageViewModel
                 {
                     CurrentAlarms = () => _store.ActiveAlarms,
                     ShowAcknowledged = _showAcknowledged, AckedIds = _ackedIds, AckedAt = _ackedAt, FieldFixCompletedIds = _fieldFixCompletedIds,
+                    ClampStages = _clampStages,
                     Feeder = _store.Equip.TryGetValue("feeder", out var feeder) ? feeder : null,
                 };
                 card.UpdateElapsed(DateTime.Now);
