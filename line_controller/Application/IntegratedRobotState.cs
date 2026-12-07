@@ -87,9 +87,10 @@ internal sealed partial class IntegratedLine
             return ("R4_UNHEALTHY", "R4 로봇 또는 CAM3 상태가 정상으로 확인되지 않았습니다.");
 
         // R4가 실제 수행 중이라고 답한 작업만 대조한다. 복귀 상태가 DONE보다 먼저 오면 DONE을 기다린다.
+        string? activeRobotId = _manualDeviceCommand is { Device: "r4" } manual ? manual.Id : _activeRobotCommand;
         if (state.RequestedAt >= _robotCommandChangedAt &&
             ((state.Busy == true || state.ActiveCmdId is not null) &&
-             (_activeRobotCommand is null || state.ActiveCmdId != _activeRobotCommand || state.Busy != true)))
+             (activeRobotId is null || state.ActiveCmdId != activeRobotId || state.Busy != true)))
             return ("R4_COMMAND_MISMATCH", "R4가 보고한 이송 명령 ID가 R1 기록과 일치하지 않습니다.");
 
         if (_activeRobotCommand is not null && Stopwatch.GetElapsedTime(_robotCommandChangedAt) > WaferProgressTimeout)

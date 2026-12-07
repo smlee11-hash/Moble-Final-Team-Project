@@ -23,14 +23,19 @@ internal sealed partial class IntegratedLine
 
     private void ReportDevice(string topic, JsonElement body, long receivedAt, CancellationToken token)
     {
+        if (ReportSoftwareStopReply(topic, body, receivedAt))
+            return;
+        bool softwareStopped = CurrentSoftwareStop is not null;
+        if (!softwareStopped && ReportManualDeviceReply(topic, body, receivedAt))
+            return;
         if (topic == "line/r3/reply" && ReportSnapTest(body))
             return;
-        if (topic == "line/r4/reply" && body.Str("type") == "RESULT")
+        if (!softwareStopped && topic == "line/r4/reply" && body.Str("type") == "RESULT")
         {
             ReportRobotRecovery(body, receivedAt);
             return;
         }
-        if (ReportLotStart(topic, body))
+        if (!softwareStopped && ReportLotStart(topic, body))
             return;
         ReportClearanceObservation(topic, body, receivedAt);
         if (StateReplyTopics.TryGetValue(topic, out string? device) && _polls.TryGetValue(device, out var poll)
@@ -40,7 +45,9 @@ internal sealed partial class IntegratedLine
         {
             _polls.Remove(device);
             ReportReady(device, body, poll.Sent, receivedAt);
-            if (device == "r3")
+            if (softwareStopped)
+                ReportSoftwareStopState(device, body, poll.Sent, receivedAt);
+            if (!softwareStopped && device == "r3")
                 ConfirmLotStartClearance(poll.Id, token);
             return;
         }
@@ -61,6 +68,8 @@ internal sealed partial class IntegratedLine
             ReportSwap(body, receivedAt);
             return;
         }
+        if (softwareStopped)
+            return;
         if (topic == "line/r4/event" && body.Str("type") == "SLOT_STATE")
         {
             if (body.Str("slot") is { } slot && _slots.ContainsKey(slot))
@@ -557,24 +566,19 @@ internal sealed partial class IntegratedLine
             if (_blockedDocks.Contains(dock) || !_slots.Values.Where(s => s.SlotId.StartsWith(dock, StringComparison.Ordinal))
                 .All(s => s.State == LoadingSlotState.Occupied))
                 continue;
-            string id = NewId();
-            SaveDockReservation(new DockReservation(id, dock, null));
-            _blockedDocks.Add(dock);
-            _swapJobs[dock] = id;
-            _swapStarted[dock] = DateTimeOffset.UtcNow;
-            foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)))
-                _camEmptySlots.Remove(slot);
-            Send("line/mes/cmd", new { cmd = "SWAP_REQUEST", jobId = id, dock });
+            BeginDockSwap(new(NewId(), dock, null), "SWAP_REQUEST");
             break;
         }
     }
 
     private void ReportSwap(JsonElement body, long receivedAt)
     {
-        if (body.Str("dock") is not { } dock || !_swapJobs.TryGetValue(dock, out string? id) || id != body.Str("jobId"))
+        if (body.Str("dock") is not { } dock || !_swapJobs.TryGetValue(dock, out string? id) ||
+            id != (body.Str("jobId") ?? body.Str("swapId")))
             return;
 
         string? type = body.Str("type");
+        string? manualOperator = _dockReservation?.ManualOperatorId;
         if (type == "SWAP_PROGRESS")
         {
             string? stage = body.Str("stage");
@@ -613,9 +617,32 @@ internal sealed partial class IntegratedLine
         {
             // R6의 SWAP_DONE은 빈 팔레트를 내려놓고 차량이 공유 구역을 벗어난 뒤에만 발행한다.
             ConfirmSwap(dock);
+            if (manualOperator is not null)
+                CompleteManualSwap(manualOperator, null, JsonSerializer.SerializeToElement(new
+                {
+                    jobId = id, dock, fullRemoved = true, emptyPlaced = true, newPallet = body.Str("newPallet"),
+                }, LineMessageJson.Options));
         }
         else if (type is "SWAP_ERR" or "SWAP_DONE")
         {
+            if (manualOperator is not null && type == "SWAP_DONE")
+            {
+                log.Write("manual-swap-incomplete-done", new { dock, id });
+                return; // 최신 허가와 반출·배치 확인을 갖춘 완료가 올 때까지 기존 교환 감시를 유지한다.
+            }
+            if (manualOperator is not null && type == "SWAP_ERR")
+            {
+                string? error = body.Str("reason");
+                if (!HasDockGrant(id, dock) && error is "INVALID_DOCK" or "AGV_NOT_CONFIGURED" or "NO_PALLET_AT_DOCK")
+                {
+                    // 배차 전에 명시적으로 거절된 작업은 팔레트 상태를 바꾸지 않고 예약만 푼다.
+                    ReleaseDockSwap(dock);
+                    CompleteManualSwap(manualOperator, $"AGV 수동 교환 거절 · {error}");
+                    return;
+                }
+                if (error != "UNKNOWN_JOB")
+                    CompleteManualSwap(manualOperator, $"AGV 수동 교환 미완료 · {error ?? "실제 위치 확인 필요"}");
+            }
             if (type == "SWAP_ERR" && body.Str("reason") is { } reason &&
                 !string.IsNullOrWhiteSpace(reason) && reason != "UNKNOWN_JOB")
                 StopRestoredSwapQueries();

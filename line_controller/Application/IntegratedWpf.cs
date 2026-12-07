@@ -26,6 +26,8 @@ internal sealed partial class IntegratedLine
             var state = ObserveR2(token, TimeSpan.FromMilliseconds(500));
             if (_r2UsbUnavailable && alarmOnDisconnect)
                 ConfirmR2AfterReconnect(state);
+            else if (CurrentSoftwareStop is not null)
+                _r2UsbUnavailable = false; // 연결 표시는 복구하되 정지 잠금은 상세 응답으로 별도 대조한다.
         }
         catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException)
@@ -80,6 +82,7 @@ internal sealed partial class IntegratedLine
         _recipeObservations.Remove("r2");
         long requestedAt = Stopwatch.GetTimestamp();
         var reply = r2.State(token, timeout);
+        ObserveSoftwareStopSignal(reply);
         _clampReported |= reply.ClampState is not null;
         if (_mainStopUnconfirmed && reply.MainPulseOutput == false)
         {
@@ -227,6 +230,8 @@ internal sealed partial class IntegratedLine
         };
         var wafer = Wafer;
         bool marking = MarkingWafer?.Reject?.IsMarking == true;
+        bool manualRobot = _manualDeviceCommand is { Device: "r4" };
+        bool manualPlotter = _manualDeviceCommand is { Device: "r5" };
         var robotFault = RobotFault();
 
         SetEquipment("feeder", feeder);
@@ -241,7 +246,7 @@ internal sealed partial class IntegratedLine
         // WPF는 RUN일 때만 [원판 뺌]을 잠그고, 실제 제거 조건은 R1의 CheckRecoveryRemoval이 판정한다.
         SetEquipment("robot", _robotRecovery is { Status: not "RUNNING" } && RecoveryRobotParked
             ? new EquipmentStatus(EquipmentState.Idle, "정지 확인 · 이송 결과 미확정")
-            : RobotEquipment(robotFault, _activeRobotCommand is not null, "이송 작업 중",
+            : RobotEquipment(robotFault, _activeRobotCommand is not null || manualRobot, manualRobot ? "로봇 수동 점검 중" : "이송 작업 중",
                 CanRequestRobotPickup ? "이송 대기" : "새 이송 준비 대기"));
         SetEquipment("pallets", robotFault is not null ? RobotEquipment(robotFault, false, "", "관측 대기")
             : _blockedDocks.Count > 0 ? new(EquipmentState.Run, "교체 처리 중")
@@ -249,7 +254,8 @@ internal sealed partial class IntegratedLine
             : new(EquipmentState.Idle, _camEmptySlots.Keys.Any(IsCamSlotEmpty) ? "빈 칸 확인" : "빈 칸 미확인"));
         SetEquipment("cam2", DeviceStatus("r5", false, "", "관측 대기"));
         SetEquipment("marking", DeviceStatus("r5", marking, "마킹 작업 중", "마킹 대기"));
-        SetEquipment("plotter", DeviceStatus("r5", marking, "마킹 작업 중", _penClear ? "펜 대기 확인" : "펜 위치 미확인"));
+        SetEquipment("plotter", DeviceStatus("r5", marking || manualPlotter, manualPlotter ? "플로터 수동 점검 중" : "마킹 작업 중",
+            _penClear ? "펜 대기 확인" : "펜 위치 미확인"));
         SetEquipment("bin", new(EquipmentState.Idle, _binEmptyReported ? "작업자 비움 확인" : _binConfirmed ? "수거 이력 있음" : "수거 미확인"));
         SetEquipment("agv", AgvEquipment());
     }

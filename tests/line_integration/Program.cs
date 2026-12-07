@@ -93,7 +93,8 @@ try
     bool lcdOnly = args.Contains("--lcd-only");
     bool clampOnly = args.Contains("--aux-clamp-only");
     bool removalOnly = args.Contains("--operator-removal-only");
-    if (clampOnly || lcdOnly || removalOnly)
+    bool manualOnly = args.Contains("--manual-only");
+    if (clampOnly || lcdOnly || removalOnly || manualOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -114,6 +115,11 @@ try
             await VerifyOperatorRemoval();
             await VerifyOperatorRemoval(restartAfterWriteFailure: true);
             await VerifyRobotStoppedRemovalAndLateVerification();
+        }
+        if (manualOnly)
+        {
+            await VerifyOperatorManual();
+            await VerifyManualDeviceRoutes();
         }
         passed = true;
         return;
@@ -541,6 +547,7 @@ try
     await VerifyRecheckAfterAuxEntry();
     await VerifyLineClearanceRestart();
     await VerifyOperatorManual();
+    await VerifyManualDeviceRoutes();
     await VerifyBinReportReplay();
     await VerifyOperatorRemoval();
     await VerifyOperatorRemoval(restartAfterWriteFailure: true);
@@ -1588,7 +1595,7 @@ async Task VerifyOperatorManual()
         }
         Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 3 && R2CommandCount(dir, "MAIN_RUN") == 0,
             "Each valid manual speed must be sent once without starting the belt");
-        await Operate("manual-robot", "MANUAL", "ERR", new { device = "robot", action = "home" });
+        await Operate("manual-removed-gate", "MANUAL", "ERR", new { device = "gate", action = "open" });
         var snapArgs = new { device = "cam1", action = "snapTest" };
         const string snapId = "manual-cam1-snap";
         await Send("line/cmd", new { cmdId = snapId, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test", args = snapArgs });
@@ -1638,6 +1645,80 @@ async Task VerifyOperatorManual()
             LogOccurrenceCount(dir, "\"kind\":\"r2-manual-speed-restored\"") == 1,
             "AUTO selection must restore the active recipe and keep the belt stopped");
     }, start: false);
+}
+
+async Task VerifyManualDeviceRoutes()
+{
+    await SendLot("LOT-MANUAL-DEVICES");
+    await WithFreshLine("manual-device-routes", async dir =>
+    {
+        await WaitRobotPoll("manual-device-ready");
+        await Operate("manual-devices-on", "SET_MODE", args: new { mode = "MANUAL" });
+        await Operate("pusher-forward", "MANUAL", args: new { device = "feeder", action = "push" });
+        await Operate("pusher-forward", "MANUAL", args: new { device = "feeder", action = "push" });
+        await Operate("aux-pusher-extended", "MANUAL", "ERR", new { device = "auxbelt", action = "run" });
+        await Operate("manual-auto-pusher-extended", "SET_MODE", "ERR", new { mode = "AUTO" });
+        await Operate("pusher-return", "MANUAL", args: new { device = "feeder", action = "retract" });
+        Assert(R2CommandCount(dir, "PUSHER_EXTEND") == 1 && R2CommandCount(dir, "PUSHER_RETRACT") == 1 &&
+            R2CommandCount(dir, "FEED") == 0, "Manual pusher commands must not cause a feed cycle or repeat");
+
+        await Operate("manual-old-to-mark", "MANUAL", "ERR", new { device = "auxbelt", action = "toMark" });
+        await Operate("manual-clamp-close", "MANUAL", args: new { device = "auxbelt", action = "clampClose" });
+        await Operate("manual-auto-clamp-closed", "SET_MODE", "ERR", new { mode = "AUTO" });
+        await Operate("manual-clamp-open", "MANUAL", args: new { device = "auxbelt", action = "clampOpen" });
+        await Operate("manual-aux-start", "MANUAL", args: new { device = "auxbelt", action = "run" });
+        await Operate("manual-clamp-while-aux-runs", "MANUAL", "ERR", new { device = "auxbelt", action = "clampClose" });
+        await Operate("manual-aux-stop", "MANUAL", args: new { device = "auxbelt", action = "stop" });
+        Assert(R2CommandCount(dir, "AUX_RUN") == 1 && R2CommandCount(dir, "AUX_CLAMP_CLOSE") == 1,
+            "Only the explicit belt and clamp commands may cause these motions");
+
+        await Operate("manual-gripper-no-target", "MANUAL", "ERR", new { device = "robot", action = "gripper" });
+        await SendManual("manual-robot-pose", "robot", "movePose", "PICK_ABOVE");
+        await WaitAck("manual-robot-pose", "ACK");
+        var robot = await Wait("line/r4/cmd", j => Str(j, "cmd") == "ROBOT_MOVE_POSE");
+        Assert(Str(robot.GetProperty("args"), "poseId") == "PICK_ABOVE", "WPF pose ID must be passed to R4 args");
+        await Send("line/r4/reply", new { cmdId = "incorrect-id", status = "DONE" });
+        await Send("line/r4/reply", new { cmdId = Str(robot, "cmdId"), status = "ACK" });
+        await Operate("manual-plotter-blocked", "MANUAL", "ERR", new { device = "plotter", action = "home" });
+        await Send("line/r4/reply", new { cmdId = Str(robot, "cmdId"), status = "DONE" });
+        await WaitAck("manual-robot-pose", "DONE");
+        await Operate("manual-robot-pose", "MANUAL", args: new { device = "robot", action = "movePose", value = "PICK_ABOVE" });
+        Assert(LogOccurrenceCount(dir, "\"cmd\":\"ROBOT_MOVE_POSE\"") == 1, "Repeated WPF ID must not resend the movement");
+        await WaitRobotPoll("manual-after-robot");
+
+        await Operate("manual-pen-no-target", "MANUAL", "ERR", new { device = "plotter", action = "pen" });
+        await SendManual("manual-trial-dot", "plotter", "testDot");
+        var plotter = await Wait("line/r5/cmd", j => Str(j, "cmd") == "PLOTTER_TEST_DOT");
+        await Send("line/r5/reply", new { cmdId = Str(plotter, "cmdId"), status = "DONE", result = new { pointVerified = (bool?)null } });
+        Assert((await WaitAck("manual-trial-dot", "DONE")).GetProperty("result").GetProperty("pointVerified").ValueKind == JsonValueKind.Null &&
+            LogOccurrenceCount(dir, "\"event\":\"MARK_RESULT\"") == 0, "A trial dot must preserve UNKNOWN and never enter production records");
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("manual-after-plotter");
+
+        await SendManual("manual-agv-a", "agv", "swapA");
+        await WaitAck("manual-agv-a", "ACK");
+        var swap = await Wait("line/mes/cmd", j => Str(j, "cmd") == "SWAP_TEST");
+        Assert(Str(swap, "dock") == "A" && Str(swap, "jobId") == "manual-agv-a",
+            "Manual swap must be available before full and retain the request ID");
+        await Send("mes/line/reply", new { type = "SWAP_DONE", jobId = "manual-agv-a", dock = "A", fullRemoved = true, emptyPlaced = true });
+        await Checkpoint("manual-swap-premature");
+        Assert(!seen.Any(row => row.Topic == "line/cmd/ack" && Str(row.Body, "cmdId") == "manual-agv-a" &&
+            Str(row.Body, "status") == "DONE"), "Swap completion before dock grant must be rejected");
+        await Send("agv/line/dock/request", new { type = "DOCK_ACCESS_REQUEST", jobId = "manual-agv-a", requestId = "permit-a", dock = "A" });
+        await Wait("line/agv/dock/reply", j => Str(j, "requestId") == "permit-a" && j.GetProperty("granted").GetBoolean());
+        await Operate("manual-agv-busy", "SET_MODE", "ERR", new { mode = "AUTO" });
+        await Send("mes/line/reply", new { type = "SWAP_DONE", jobId = "manual-agv-a", dock = "A",
+            fullRemoved = true, emptyPlaced = true, newPallet = "P3" });
+        Assert(Str((await WaitAck("manual-agv-a", "DONE")).GetProperty("result"), "newPallet") == "P3",
+            "The confirmed swap result must return to the original operator command");
+        await Operate("manual-devices-auto", "SET_MODE", args: new { mode = "AUTO" });
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 0, "Returning to AUTO must not start the line");
+    }, start: false, clampFixture: "manual");
+    Console.WriteLine("PASS H-001 / R1-04: manual pusher, auxiliary/clamp, R4/R5 results and dock-authorized AGV swap");
+
+    Task SendManual(string id, string device, string action, string? value = null) =>
+        Send("line/cmd", new { cmdId = id, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test",
+            args = new { device, action, value } });
 }
 
 async Task VerifyBinReportReplay()

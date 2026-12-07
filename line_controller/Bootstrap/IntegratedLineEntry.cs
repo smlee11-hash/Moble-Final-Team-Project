@@ -51,6 +51,7 @@ internal static class IntegratedLineEntry
             line.RestoreLineClearance();
             line.LoadManualBeltSpeedState();
             line.InitializeMesStorage();
+            line.InitializeSoftwareStop();
             try
             {
                 string mode = !allowConcurrentFeed ? "한 장 순차 운전" :

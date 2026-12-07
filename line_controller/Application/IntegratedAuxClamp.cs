@@ -346,7 +346,10 @@ internal sealed partial class IntegratedLine
             if (motion.OperatorCmdId is { } approval)
             {
                 _approvedClampAlarmId = _activeAlarm?.AlarmId;
-                Reply(approval, AckStatus.Done);
+                if (_mode == ControlMode.Manual && _state is RunState.Idle or RunState.Paused)
+                    ReplyManualClamp(approval, expected);
+                else
+                    Reply(approval, AckStatus.Done);
             }
         }
         catch (Exception error) when (IsClampTransportError(error))
