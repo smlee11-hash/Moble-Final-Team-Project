@@ -237,6 +237,68 @@ public class AuxClampPenConfirmTests
         Assert.Single(Removed(rig));
     }
 
+    // ---------- #145 Codex 리뷰: 잠금 기준 = 작업자 펜 승인을 보낸 기록 ----------
+
+    [Fact]
+    public void A_펜_승인을_보낸_뒤_같은_알람이_열기_조건_진행_중으로_바뀌어도_제거_조건_전엔_잠금()
+    {
+        var rig = Open();
+        rig.Json("line/alarm", Pen());
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        Assert.Equal("true", Assert.Single(ClampCmds(rig)).Args!["penParkConfirmed"]);
+        rig.Json("line/alarm", OpenReq());
+        Assert.False(Card(rig).DiscRemovedCommand.CanExecute(null));
+        rig.Json("line/alarm", Pending());
+        Assert.False(Card(rig).DiscRemovedCommand.CanExecute(null));
+        rig.Json("line/alarm", Removal());
+        Assert.True(Card(rig).DiscRemovedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void B_열기_조건에서_연_제거_창이_열린_동안_펜_확인으로_바뀌면_보내지_않는다()
+    {
+        var rig = Open();
+        rig.Json("line/alarm", OpenReq());
+        var card = Card(rig);
+        rig.Dialog.During = () => rig.Json("line/alarm", Pen());
+        card.DiscRemovedCommand.Execute(null);
+        Assert.Empty(Removed(rig));
+        Assert.Equal(AlarmCardViewModel.AlarmChangedText, card.StaleText);
+    }
+
+    [Fact]
+    public void C_펜_승인_뒤_펜_확인_없이_열기_승인을_다시_보내면_자동_경로로_풀린다()
+    {
+        var rig = Open();
+        rig.Json("line/alarm", Pen());
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        var pen = Assert.Single(ClampCmds(rig));
+        rig.Source.Push(new AckMessage(new CommandAck(pen.CmdId, AckStatus.Err, "R2의 고정부 상태를 확인하지 못했습니다.")));
+        rig.Json("line/alarm", OpenReq());
+        Assert.False(Card(rig).DiscRemovedCommand.CanExecute(null));     // 아직 펜 승인 기록이 남음
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        var auto = ClampCmds(rig).Last();
+        Assert.Equal(new Dictionary<string, string> { ["alarmId"] = "A-1" }, auto.Args);
+        rig.Json("line/alarm", Pending());
+        rig.Source.Push(new AckMessage(new CommandAck(auto.CmdId, AckStatus.Done)));
+        rig.Json("line/alarm", Clamp("A-1", null));
+        Assert.True(Card(rig).DiscRemovedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void D_펜_승인_기록은_연결이_끊겼다_다시_붙으면_버린다()
+    {
+        var rig = Open();
+        rig.Json("line/alarm", Pen());
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        rig.Json("line/alarm", Pending());
+        Assert.False(Card(rig).DiscRemovedCommand.CanExecute(null));
+        rig.Source.R1Link(false);
+        rig.Source.R1Link(true);
+        rig.Json("line/alarm", Pending());
+        Assert.True(Card(rig).DiscRemovedCommand.CanExecute(null));      // 기록 없음 → 기존(자동 경로) 규칙, R1이 다시 확인
+    }
+
     [Fact]
     public void 펜_확인에서_자동_경로로_바뀌면_자동_경로_규칙을_따른다()
     {

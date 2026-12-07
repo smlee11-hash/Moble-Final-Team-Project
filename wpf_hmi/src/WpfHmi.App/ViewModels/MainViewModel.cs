@@ -655,6 +655,9 @@ public sealed partial class MainViewModel : PageViewModel
         var alarmId = now.AlarmId;
         var args = new Dictionary<string, string> { ["alarmId"] = alarmId };
         if (penConfirm) args["penParkConfirmed"] = "true";   // R1 ConfirmAuxClampOpen: 작업자 펜 확인 경로에서만 필수
+        // #145 리뷰: 알람 카드 [원판 뺌] 잠금 기준 = 펜 승인을 보낸 기록. 펜 확인 없이 다시 열기 승인 = 자동 경로 → 기록 버림.
+        if (penConfirm) _commands.ClampPenApprovals.RecordPen(alarmId, now.CycleId);
+        else _commands.ClampPenApprovals.RecordAutomatic(alarmId);
         var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, args,
             beforeSend: s => _clampCmd = s);   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
         _store.AddNote("명령", $"고정부 열기 승인 보냄{(penConfirm ? " (작업자 펜 확인)" : "")} · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
