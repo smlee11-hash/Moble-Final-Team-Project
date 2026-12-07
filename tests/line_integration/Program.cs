@@ -81,6 +81,8 @@ info.Environment["R1_LOG_DIR"] = logDir;
 info.Environment["R1_MES_PENDING_DIR"] = pendingDir;
 info.Environment.Remove("R1_MQTT_USERNAME");
 info.Environment.Remove("R1_MQTT_PASSWORD");
+// H-012: LCD 송신은 기본 끔. 켜는 시험만 그 시험의 R1 자식 프로세스 환경에 넣는다(이 시험 프로세스 환경은 바꾸지 않음).
+info.Environment.Remove("R1_ENABLE_LCD_DISPLAY");
 using var process = Process.Start(info)!;
 var stdout = process.StandardOutput.ReadToEndAsync();
 var stderr = process.StandardError.ReadToEndAsync();
@@ -103,7 +105,10 @@ try
             Console.WriteLine("PASS H-013 / R1-32 and H-016 / R1-35: clamp motion, marking results, UNO reset, and local pen confirmation");
         }
         if (lcdOnly)
+        {
+            await VerifyInspectionDisplayDefaultOff();
             await VerifyInspectionDisplay();
+        }
         if (removalOnly)
         {
             await VerifyOperatorRemoval();
@@ -561,6 +566,7 @@ try
     await VerifyPlacementRecoveryAfterRobotReturn();
     await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     await VerifyAuxClamp();
+    await VerifyInspectionDisplayDefaultOff();
     await VerifyInspectionDisplay();
     Console.WriteLine("PASS integrated MQTT: CIRCLE recipe, operator clamp recovery, two CAM2 stop checks, lost/unknown clamp results");
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
@@ -842,6 +848,24 @@ async Task VerifyPlacementRecoveryAfterRobotReturn()
     });
 }
 
+// H-012 기본값: R1_ENABLE_LCD_DISPLAY가 없으면 연결 직후 CLEAR를 포함해 LCD 요청을 한 번도 보내지 않는다.
+async Task VerifyInspectionDisplayDefaultOff()
+{
+    await SendLot("LOT-LCD-OFF");
+    await WithFreshLine("lcd-default-off", async dir =>
+    {
+        await Fed(1, dir);
+        await Inspect(1, false, sendArrival: false);
+        await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
+        await Arrive(1);
+        await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+        await Checkpoint("lcd-default-off");
+        Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-request\"") == 0,
+            "Without R1_ENABLE_LCD_DISPLAY=true R1 must not send any LCD request, including the connection CLEAR.");
+    });
+    Console.WriteLine("PASS H-012 default: no LCD request after connection, inspection result, and CAM3 arrival");
+}
+
 async Task VerifyInspectionDisplay()
 {
     await SendLot("LOT-LCD");
@@ -879,7 +903,7 @@ async Task VerifyInspectionDisplay()
                 return Send("line/r3/event", new { type = "INSPECT_FAIL", inspectionId = "lcd-failed",
                     sessionId = cursor, passSeq = pass, verdict = "UNKNOWN", reason = "NO_DISC_ID" });
             }
-        }, concurrent: verdict == "NG");
+        }, concurrent: verdict == "NG", lcdDisplay: true);
     }
     Console.WriteLine("PASS H-012: OK, NG, UNKNOWN, duplicate result, matching arrival, and a result after arrival");
 
@@ -2703,7 +2727,7 @@ async Task VerifyUnavailableR2UsbAtStartup()
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
     string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null, bool feedFaultFixture = false,
     string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null,
-    bool expectStartupAlarm = false)
+    bool expectStartupAlarm = false, bool lcdDisplay = false)
 {
     allowFeed = true;
     markingReady = true;
@@ -2755,6 +2779,11 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
         info.Environment.Remove("R1_TEST_AUX_CLAMP");
     else
         info.Environment["R1_TEST_AUX_CLAMP"] = clampFixture;
+    // H-012: 이 R1 자식 프로세스에만 LCD 송신을 켠다. 기본은 변수를 지워 끈 상태로 시험한다.
+    if (lcdDisplay)
+        info.Environment["R1_ENABLE_LCD_DISPLAY"] = "true";
+    else
+        info.Environment.Remove("R1_ENABLE_LCD_DISPLAY");
     if (r2Port is not null)
         info.ArgumentList.Add(r2Port);
     using var trial = Process.Start(info)!;

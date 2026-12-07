@@ -15,8 +15,17 @@ internal sealed partial class IntegratedLine
     private int _lcdSequence;
     private bool _lcdInitialized;
 
+    // H-012: 검사 결과 LCD 송신은 기본 끔. R1_ENABLE_LCD_DISPLAY가 정확히 "true"일 때만 보낸다(시작 때 한 번 읽음).
+    internal const string LcdDisplaySetting = "R1_ENABLE_LCD_DISPLAY";
+    internal static bool LcdDisplayRequested => Environment.GetEnvironmentVariable(LcdDisplaySetting) == "true";
+    private readonly bool _lcdEnabled = LcdDisplayRequested;
+
     private void UpdateInspectionDisplay(CancellationToken token)
     {
+        // 끈 상태에서는 연결 직후 CLEAR도 보내지 않는다.
+        if (!_lcdEnabled)
+            return;
+
         foreach (var pending in _lcdPending.Where(update => update.Result.IsCompleted).ToArray())
         {
             _lcdPending.Remove(pending);
