@@ -619,25 +619,33 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>
     /// 고정부 승인 버튼 = 아래 4개가 모두 참 (#116 Codex 점검 — 결과별 분기·알람 수신 순번 대신 한 규칙):
     /// ① 승인 결과 대기 아님 ② MQTT·R1 연결
-    /// ③ WPF가 가진 최신 알람이 AUX_CLAMP_UNCONFIRMED(ID 있음) + AUX_CLAMP_OPEN_REQUIRED, AUX_CLAMP_RECOVERY_PENDING 아님
+    /// ③ WPF가 가진 최신 알람이 AUX_CLAMP_UNCONFIRMED(ID 있음) + AUX_CLAMP_OPEN_REQUIRED 또는 AUX_CLAMP_PEN_CONFIRM_REQUIRED(R7-26, R1-35),
+    ///   AUX_CLAMP_RECOVERY_PENDING 아님 (AUX_CLAMP_REMOVAL_REQUIRED면 열기 조건이 없어 꺼짐)
     /// ④ 그 alarmId가 DONE으로 끝난 승인의 alarmId 목록에 없음.
     /// 자동 재전송 없음 — 작업자가 다시 누르면 새 확인창·새 cmdId.
     /// </summary>
     private bool CanOpenClamp() => !ClampWaiting && Online && LineControllerOnline && ClampAlarm is { } a
-        && !string.IsNullOrWhiteSpace(a.AlarmId) && Has(a, AuxClampCodes.OpenRequired) && !Has(a, AuxClampCodes.RecoveryPending)
+        && !string.IsNullOrWhiteSpace(a.AlarmId) && (Has(a, AuxClampCodes.OpenRequired) || Has(a, AuxClampCodes.PenConfirmRequired))
+        && !Has(a, AuxClampCodes.RecoveryPending)
         && !_clampDoneAlarmIds.Contains(a.AlarmId);
 
     /// <summary>
     /// 확인창(기본 [아니요]) → CONFIRM_AUX_CLAMP_OPEN 한 번. 운전은 따로 [운전].
     /// 창을 열 때 승인 기준값(연결·알람 수신 순번 <see cref="_clampEpoch"/>, 알람 ID·조건)을 저장하고, 창이 열린 동안
     /// 끊김·재연결·알람 갱신(같은 ID·같은 내용이어도)이 한 번이라도 있었으면 [예]는 무효 (#116 점검 ②).
+    /// R7-26 (R1-35): AUX_CLAMP_PEN_CONFIRM_REQUIRED면 작업자 펜 확인창(세 가지) → penParkConfirmed:"true"를 같이 보냄.
+    /// OPEN_REQUIRED면 지금처럼 alarmId만. 창이 열린 동안 같은 alarmId에서 조건만 바뀌어도(ClampKey) [예]는 버림.
     /// </summary>
     private void ConfirmClampOpen()
     {
         if (!CanOpenClamp() || ClampAlarm is not { } before) return;
         var epoch = _clampEpoch;
         var key = ClampKey(before);
-        if (!_dialog.Confirm(DisplayText.AuxClampConfirmTitle, DisplayText.AuxClampConfirmMessage)) return;
+        var penConfirm = Has(before, AuxClampCodes.PenConfirmRequired);
+        var asked = penConfirm
+            ? _dialog.Confirm(DisplayText.AuxClampPenConfirmTitle, DisplayText.AuxClampPenConfirmMessage)
+            : _dialog.Confirm(DisplayText.AuxClampConfirmTitle, DisplayText.AuxClampConfirmMessage);
+        if (!asked) return;
         if (_clampEpoch != epoch || Kind != RecoveryKind.AuxClamp || !CanOpenClamp() || ClampAlarm is not { } now || ClampKey(now) != key)
         {
             SetClampStatus(DisplayText.AuxClampChangedText, Tone.Warn);
@@ -645,9 +653,14 @@ public sealed partial class MainViewModel : PageViewModel
             return;
         }
         var alarmId = now.AlarmId;
-        var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, new Dictionary<string, string> { ["alarmId"] = alarmId },
+        var args = new Dictionary<string, string> { ["alarmId"] = alarmId };
+        if (penConfirm) args["penParkConfirmed"] = "true";   // R1 ConfirmAuxClampOpen: 작업자 펜 확인 경로에서만 필수
+        // #145 리뷰: 알람 카드 [원판 뺌] 잠금 기준 = 펜 승인을 보낸 기록. 펜 확인 없이 다시 열기 승인 = 자동 경로 → 기록 버림.
+        if (penConfirm) _commands.ClampPenApprovals.RecordPen(alarmId, now.CycleId);
+        else _commands.ClampPenApprovals.RecordAutomatic(alarmId);
+        var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, args,
             beforeSend: s => _clampCmd = s);   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
-        _store.AddNote("명령", $"고정부 열기 승인 보냄 · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
+        _store.AddNote("명령", $"고정부 열기 승인 보냄{(penConfirm ? " (작업자 펜 확인)" : "")} · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
         // 이벤트 기록: 받음 · 결과 미확인 · 늦게 온 완료·거부를 바뀔 때마다 한 줄 (같은 문구는 한 번)
         string? logged = null;
         sent.PropertyChanged += (_, e) =>
