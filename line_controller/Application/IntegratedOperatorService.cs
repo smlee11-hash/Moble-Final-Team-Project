@@ -276,12 +276,16 @@ internal sealed partial class IntegratedLine
     // 확정됐고 DISC_REMOVED 스풀 확정만 기다리는 제거 건.
     private readonly Dictionary<string, SingleWaferCycle> _removalAwaitingStorage = new(StringComparer.Ordinal);
 
-    // 3차 [1]: 방금 검사를 통과한 제거만 → 미완료 목록 저장 확정 → Confirm(Removed) → DISC_REMOVED 스풀 한 번 → 추적 해제·DONE.
-    // 목록 저장이 실패하면 아무것도 바꾸지 않는다(재시도는 처음부터 다시 검사). MES 발행은 확정된 제거만.
+    // R1-43: 장비·센서 검사를 통과한 제거만 미완료 목록 해제와 함께 저장한다.
+    // 첫 저장이 실패하면 상태를 유지하고, 스풀 저장이 실패하면 재시작 후에도 원래 본문을 복원한다.
     private string? CommitOperatorRemoval(SingleWaferCycle wafer, Func<bool> confirm, LineCommand command)
     {
+        if (_pendingOperatorRemoval is not null)
+            return RemovalStorageReason;
+        var removal = CreateWaferMesRecord("DISC_REMOVED", wafer, new { user = command.User, alarmId = _activeAlarm?.AlarmId,
+            detail = "작업자 원판 제거 확인" });
         bool listed = _unfinishedCycles.TryGetValue(wafer.CycleId, out string? lotNo);
-        if (!TrySaveUnfinishedRemoval(wafer.CycleId))
+        if (!TrySaveUnfinishedRemoval(wafer.CycleId, removal))
         {
             log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "line-clearance" });
             return RemovalListReason;
@@ -290,20 +294,12 @@ internal sealed partial class IntegratedLine
         {
             // 방금 검사한 조건이라 실패하지 않아야 한다. 실패하면 목록을 되돌려 기록을 잃지 않게 한다.
             if (listed)
-            {
                 _unfinishedCycles[wafer.CycleId] = lotNo;
-                SaveLineClearance(false);
-            }
+            SaveLineClearance(false, pendingRemoval: null);
             return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
         }
-        if (!wafer.RemovalRecorded)
-        {
-            // MES 재연결 뒤에도 같은 ID·본문으로 다시 발행되도록 로컬 스풀에 한 번 남긴다(쓰기 장애면 메모리에 한 번 보관).
-            RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = _activeAlarm?.AlarmId,
-                detail = "작업자 원판 제거 확인" });
-            wafer.RemovalRecorded = true;
-        }
         _removalAwaitingStorage[wafer.CycleId] = wafer;
+        SaveOperatorRemovalEvent(publishImmediately: true);
         return FinishConfirmedRemoval(wafer, command);
     }
 
@@ -323,18 +319,20 @@ internal sealed partial class IntegratedLine
         return null;
     }
 
-    private bool TrySaveUnfinishedRemoval(string cycleId)
+    private bool TrySaveUnfinishedRemoval(string cycleId, JsonElement? removal = null)
     {
-        if (!_unfinishedCycles.Remove(cycleId, out string? lotNo))
+        bool removed = _unfinishedCycles.Remove(cycleId, out string? lotNo);
+        if (!removed && removal is null)
             return true;
         try
         {
-            SaveLineClearance(false);
+            SaveLineClearance(false, removal ?? _pendingOperatorRemoval);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _unfinishedCycles[cycleId] = lotNo;   // 파일에 남은 목록과 메모리를 맞춘다.
+            if (removed)
+                _unfinishedCycles[cycleId] = lotNo;   // 파일에 남은 목록과 메모리를 맞춘다.
             log.Write("line-clearance-save-failed", new { cycleId, error = error.Message });
             return false;
         }

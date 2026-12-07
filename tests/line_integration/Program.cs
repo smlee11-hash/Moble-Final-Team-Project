@@ -90,7 +90,8 @@ try
 {
     bool lcdOnly = args.Contains("--lcd-only");
     bool clampOnly = args.Contains("--aux-clamp-only");
-    if (clampOnly || lcdOnly)
+    bool removalOnly = args.Contains("--operator-removal-only");
+    if (clampOnly || lcdOnly || removalOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -103,6 +104,12 @@ try
         }
         if (lcdOnly)
             await VerifyInspectionDisplay();
+        if (removalOnly)
+        {
+            await VerifyOperatorRemoval();
+            await VerifyOperatorRemoval(restartAfterWriteFailure: true);
+            await VerifyRobotStoppedRemovalAndLateVerification();
+        }
         passed = true;
         return;
     }
@@ -531,6 +538,7 @@ try
     await VerifyOperatorManual();
     await VerifyBinReportReplay();
     await VerifyOperatorRemoval();
+    await VerifyOperatorRemoval(restartAfterWriteFailure: true);
     await VerifyFeedFaultRecovery();
     await VerifyInterruptedFeedRecovery();
     await VerifyPauseThenAlarmRun();
@@ -1667,10 +1675,19 @@ async Task VerifyBinReportReplay()
     Console.WriteLine("PASS integrated MQTT: operator bin-empty report keeps its original time through delayed MES delivery");
 }
 
-async Task VerifyOperatorRemoval()
+async Task VerifyOperatorRemoval(bool restartAfterWriteFailure = false)
 {
-    await SendLot("LOT-REMOVAL");
-    await WithFreshLine("operator-removal", async dir =>
+    string trial = restartAfterWriteFailure ? "operator-removal-restart" : "operator-removal";
+    string lot = restartAfterWriteFailure ? "LOT-REMOVAL-RESTART" : "LOT-REMOVAL";
+    string storage = StorageFixtureDirectory(trial);
+    string listBlock = Path.Combine(storage, "line-clearance.state.tmp");
+    string spoolBlock = Path.Combine(storage, "pending.tmp");
+    JsonElement savedRemoval = default;
+    int SpoolCount(string eventId) => Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories)
+        .Select(File.ReadAllText).Count(payload => payload.Contains($"\"eventId\":\"{eventId}\"", StringComparison.Ordinal));
+    int Published(string eventId) => seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == eventId);
+    await SendLot(lot);
+    await WithFreshLine(trial, async dir =>
     {
         expectRobotAlarm = true;
         await Fed(1, dir);
@@ -1706,13 +1723,7 @@ async Task VerifyOperatorRemoval()
         await Send("line/r4/event", new { type = "STATION_EMPTY" });
         // 3차 [1]: 목록 저장 실패 뒤 받침이 다시 점유되면 재시도는 최신 관측으로 다시 검사해 거부하고 목록을 지우지 않는다.
         // MES가 끊긴 동안 확정된 제거는 재연결 뒤 같은 cycleId의 DISC_REMOVED가 정확히 1건 발행된다.
-        string storage = StorageFixtureDirectory("operator-removal");
-        string listBlock = Path.Combine(storage, "line-clearance.state.tmp");
-        string spoolBlock = Path.Combine(storage, "pending.tmp");
         string removedId = $"{cycleId}-DISC_REMOVED";
-        int SpoolCount(string eventId) => Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories)
-            .Select(File.ReadAllText).Count(payload => payload.Contains($"\"eventId\":\"{eventId}\"", StringComparison.Ordinal));
-        int Published(string eventId) => seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == eventId);
         bool Listed() => ReadClearance(dir).GetProperty("unfinishedCycles").EnumerateArray().Any(c => c.GetString() == cycleId);
         storageMesWritable = false;
         await Wait("line/mes/cmd", j => Str(j, "cmd") == "STATE?");
@@ -1731,6 +1742,16 @@ async Task VerifyOperatorRemoval()
         Directory.CreateDirectory(spoolBlock);
         await Operate("remove-spool-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
             "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
+        if (restartAfterWriteFailure)
+        {
+            // 스풀 파일 쓰기를 계속 막아 둔 상태로 WithFreshLine이 R1 프로세스를 강제 종료한다.
+            savedRemoval = ReadClearance(dir).GetProperty("pendingOperatorRemoval");
+            Assert(!Listed() && SpoolCount(removedId) == 0 && Published(removedId) == 0 &&
+                Str(savedRemoval, "eventId") == removedId && Str(savedRemoval, "lotNo") == lot &&
+                Str(savedRemoval, "cycleId") == cycleId && Str(savedRemoval, "ts") is not null,
+                "Before the kill the clearance file must carry the original removal beside the updated unfinished list");
+            return;
+        }
         Directory.Delete(spoolBlock);
         await WaitRobotPoll("remove-spool-restored");
         await Operate("remove-right-cycle", "DISC_REMOVED", args: new { cycleId, disc = "7" });
@@ -1751,6 +1772,43 @@ async Task VerifyOperatorRemoval()
         await Checkpoint("remove-finished");
         Assert(R2CommandCount(dir, "MAIN_RUN") == 1, "Paperwork and verified recovery must not restart the conveyor");
     });
+
+    if (!restartAfterWriteFailure)
+        return;
+
+    string replayId = Str(savedRemoval, "eventId")!;
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Directory.Delete(spoolBlock);
+    Directory.CreateDirectory(listBlock);
+    storageMesWritable = true;
+    await SendLot("LOT-AFTER-REMOVAL-RESTART");
+    await WithFreshLine(trial, async dir =>
+    {
+        await WaitRobotPoll("remove-restart-journal-blocked");
+        Assert(SpoolCount(replayId) == 1 && Published(replayId) == 0 &&
+            ReadClearance(dir).GetProperty("pendingOperatorRemoval").GetRawText() == savedRemoval.GetRawText(),
+            "If only the spool copy was written, the original removal must wait before publishing");
+    }, start: false, expectStartupAlarm: true);
+
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Directory.Delete(listBlock);
+    await WithFreshLine(trial, async dir =>
+    {
+        bool IsRemoval(JsonElement body) => Str(body, "eventId") == replayId;
+        var replay = seen.FirstOrDefault(row => row.Topic == "line/mes/event" && IsRemoval(row.Body)).Body;
+        if (replay.ValueKind == JsonValueKind.Undefined)
+            replay = await Wait("line/mes/event", IsRemoval);
+        Assert(replay.GetRawText() == savedRemoval.GetRawText() && SpoolCount(replayId) == 1 &&
+            !ReadClearance(dir).TryGetProperty("pendingOperatorRemoval", out _) &&
+            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 0,
+            "Recovery must reuse the original payload and remove the journal copy before publishing");
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = replayId });
+        await Task.Delay(TimeSpan.FromSeconds(7), token);
+        await Checkpoint("remove-restart-acked");
+        Assert(Published(replayId) == 1 && SpoolCount(replayId) == 0 && R2CommandCount(dir, "MAIN_RUN") == 1,
+            "The same removal must be delivered once without starting the belt");
+    }, start: false);
+    Console.WriteLine("PASS R1-43: operator removal survives forced shutdown and publishes the original MES record once");
 }
 
 async Task Operate(string id, string cmd, string expected = "DONE", object? args = null, string? reason = null)
@@ -2644,7 +2702,8 @@ async Task VerifyUnavailableR2UsbAtStartup()
 
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
     string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null, bool feedFaultFixture = false,
-    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null)
+    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null,
+    bool expectStartupAlarm = false)
 {
     allowFeed = true;
     markingReady = true;
@@ -2663,7 +2722,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     r5AuxOccupied = null;
     r5AuxArrival = null;
     pass = 0;
-    expectRobotAlarm = r2Port is not null || feedFaultFixture || clampFixture is not null;
+    expectRobotAlarm = expectStartupAlarm || r2Port is not null || feedFaultFixture || clampFixture is not null;
     string dir = Path.Combine(logDir, name);
     info.Environment["R1_LOG_DIR"] = dir;
     info.Environment["R1_MES_PENDING_DIR"] = Path.Combine(dir, "mes-pending");

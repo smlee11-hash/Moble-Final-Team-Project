@@ -509,6 +509,12 @@ internal sealed partial class IntegratedLine
 
     private void RecordMes(string type, SingleWaferCycle wafer, object detail, string? eventPart = null)
     {
+        var record = CreateWaferMesRecord(type, wafer, detail, eventPart);
+        StoreMesEvent(record.GetProperty("eventId").GetString()!, record);
+    }
+
+    private JsonElement CreateWaferMesRecord(string type, SingleWaferCycle wafer, object detail, string? eventPart = null)
+    {
         var lot = wafer.Lot ?? throw new InvalidOperationException("MES에 보낼 원판의 투입 로트를 확인할 수 없습니다.");
         string eventId = eventPart is null ? $"{wafer.CycleId}-{type}" : $"{wafer.CycleId}-{type}-{eventPart}";
         using var document = JsonDocument.Parse(JsonSerializer.Serialize(detail, LineMessageJson.Options));
@@ -522,7 +528,7 @@ internal sealed partial class IntegratedLine
         foreach (var field in document.RootElement.EnumerateObject())
             record.TryAdd(field.Name, field.Value.Clone());
         // R6가 처음 발행과 재전송을 같은 저장 건으로 판단하도록 ID와 본문을 그대로 보관한다.
-        StoreMesEvent(eventId, JsonSerializer.SerializeToElement(record, LineMessageJson.Options));
+        return JsonSerializer.SerializeToElement(record, LineMessageJson.Options);
     }
 
     private void RecordAuxEmpty(SingleWaferCycle completed)
