@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, CHECK_ROW, OUTER_ROWS, POINTS, Reference
 from aligned_mark import CIRCLE_DIAMETER_MM
+from alignment_profile import AlignmentProfile
 from engine import BenchPlotter
 from r5.geometry import transform
 from r5.plotter import MotionError
@@ -325,19 +326,28 @@ def run(app, folder):
         window.belt_extension.setChecked(True)
         window.belt_top.setValue(120)
         window.belt_bottom.setValue(680)
+        window.belt_left_padding.setValue(40)
+        window.belt_right_padding.setValue(25)
         window.measure.click()
         wait_for(lambda: not window.busy)
         expanded = window.reference
         assert expanded is not None and expanded.belt_rows == (120, 680), window.status.text()
+        assert expanded.belt_x_padding == (40, 25)
         original = Reference.from_pose(expanded.pose, expanded.binding)
+        y_only = Reference.from_pose(expanded.pose, expanded.binding, expanded.belt_rows)
         assert expanded.pixels[:OUTER_ROWS.start] == original.pixels[:OUTER_ROWS.start]
         corners = np.asarray(expanded.pixels)[OUTER_ROWS]
         np.testing.assert_array_equal(corners[:, 1], [120., 120., 680., 680.])
         old_corners = np.asarray(original.pixels)[OUTER_ROWS]
+        y_only_corners = np.asarray(y_only.pixels)[OUTER_ROWS]
         for a, b in ((0, 3), (1, 2)):
             dx, dy = old_corners[b] - old_corners[a]
-            np.testing.assert_allclose((corners[[a, b], 0] - old_corners[a, 0]) * dy,
+            np.testing.assert_allclose((y_only_corners[[a, b], 0] - old_corners[a, 0]) * dy,
                                        (corners[[a, b], 1] - old_corners[a, 1]) * dx)
+        np.testing.assert_allclose(corners[:, 0] - y_only_corners[:, 0], [-40., 25., 25., -40.])
+        with np.testing.assert_raises_regex(ValueError, '화면을 벗어납니다'):
+            Reference.from_pose(expanded.pose, expanded.binding, expanded.belt_rows,
+                                (expanded.binding['width'], 0))
 
         window.origin = window.height_origin = window.park_origin = (window.plotter.epoch, [0., 0., 0.])
         window.heights = {'up': 0., 'down': -.4}
@@ -357,12 +367,50 @@ def run(app, folder):
         hidden_at = time.monotonic()
         wait_for(lambda: window.camera.snapshot(False)[1] > hidden_at + .15)
         window.belt_top.setValue(365)
+        window.belt_bottom.setValue(750)
+        window.belt_left_padding.setValue(0)
+        window.belt_right_padding.setValue(0)
         window.load_profile_button.click()
         wait_for(lambda: not window.busy)
         assert '불러오기 완료' in window.status.text(), window.status.text()
-        assert window.reference.pixels == expanded.pixels and window.belt_top.value() == 120
+        assert window.reference.pixels == expanded.pixels
+        assert (window.belt_top.value(), window.belt_bottom.value()) == (120, 680)
+        assert (window.belt_left_padding.value(), window.belt_right_padding.value()) == (40, 25)
         assert not window.plotter.commands and CHECK_ROW in window.work
         result['belt_extension_preserves_side_lines_and_restores_without_wafer'] = True
+
+        profile_path = window.profile_path()
+        saved = profile_path.read_text(encoding='utf-8')
+        data = json.loads(saved)
+        assert data['belt_x_padding'] == [40, 25]
+        validation_path = folder / 'padding-validation.json'
+        for invalid, rows in (([-1, 25], data['belt_rows']), ([40.5, 25], data['belt_rows']),
+                              ([40], data['belt_rows']), ([40, 25], None)):
+            validation_path.write_text(json.dumps({**data, 'belt_x_padding': invalid, 'belt_rows': rows}),
+                                       encoding='utf-8')
+            with np.testing.assert_raises_regex(ValueError, '벨트 좌우 여유'):
+                AlignmentProfile.load(validation_path, POINTS)
+        validation_path.unlink()
+
+        # Legacy profiles store only the Y bounds and the corresponding G54 points.
+        del data['belt_x_padding']
+        names = list(POINTS)
+        for index in OUTER_ROWS:
+            x, y = y_only.pixels[index]
+            data['work'][names[index]] = [x / 20., y / 20.]
+        profile_path.write_text(json.dumps(data), encoding='utf-8')
+        window.load_profile_button.click()
+        wait_for(lambda: not window.busy)
+        assert '불러오기 완료' in window.status.text(), window.status.text()
+        assert window.reference.pixels == y_only.pixels and window.reference.belt_x_padding == (0, 0)
+        assert (window.belt_left_padding.value(), window.belt_right_padding.value()) == (0, 0)
+        assert not window.plotter.commands
+        window.save_profile_button.click()
+        wait_for(lambda: not window.busy)
+        assert '설정을 저장했습니다' in window.status.text(), window.status.text()
+        assert 'belt_x_padding' not in json.loads(profile_path.read_text(encoding='utf-8'))
+        profile_path.write_text(saved, encoding='utf-8')
+        result['legacy_belt_profile_restores_zero_padding_without_motion'] = True
         (folder/'self_test.json').write_text(json.dumps(result,indent=2,ensure_ascii=False),encoding='utf-8')
     finally:
         if window.standalone is not None:
