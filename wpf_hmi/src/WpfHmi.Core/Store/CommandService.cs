@@ -119,6 +119,7 @@ public sealed partial class CommandService : ObservableObject
         _ui = ui;
         _options = options.Value;
         DiscRemovals = new DiscRemovals(store);
+        ClampPenApprovals = new ClampPenApprovals(store);
         RunId = AppRun.Id;
         _prefix = $"W{DateTime.Now:yyyyMMdd'T'HHmmss}-{RunId}";
         store.AckReceived += OnAck;
@@ -230,6 +231,9 @@ public sealed partial class CommandService : ObservableObject
 
     /// <summary>원판 뺌 진행·결과 (맵 탭·알람 카드가 같이 씀, W18·W24).</summary>
     public DiscRemovals DiscRemovals { get; }
+
+    /// <summary>R7-26: 고정부 알람에 작업자 펜 승인을 보낸 기록 (운전 화면이 남기고 알람 카드가 [원판 뺌] 잠금에 씀).</summary>
+    public ClampPenApprovals ClampPenApprovals { get; }
 
     /// <summary>R7-24: 마지막으로 거부된 명령과 R1 사유 한 줄 (알람 없는 빨간 칸에 보임). 없으면 null.</summary>
     [ObservableProperty] private string? _lastRejectText;

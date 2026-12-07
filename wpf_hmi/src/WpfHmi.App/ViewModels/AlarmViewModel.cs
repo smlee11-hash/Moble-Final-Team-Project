@@ -151,11 +151,35 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool DiscRemovedDone => HasDiscRemoved && Removals.IsRemoved(RemoveKey);
     public const string DiscRemovedDoneText = WaferViewModel.RemovedText;
 
-    private bool CanDiscRemoved() => CommandsOpen && RemoveEligible && Removals.BlockReason is null;
+    private bool CanDiscRemoved() => CommandsOpen && RemoveEligible && !ClampRemovalLocked && Removals.BlockReason is null;
     private bool RemoveEligible => HasDiscRemoved && !Removals.IsRemoved(RemoveKey) && !Removals.IsBusy(RemoveKey);
 
     /// <summary>W23 (R7-17): [원판 뺌]을 누를 수 없는 이유 한 줄 (R1이 보낸 로봇·벨트·공급기 상태 기준). 막지 않으면 빈 문자열.</summary>
-    public string DiscRemovedBlockedText => RemoveEligible && Removals.BlockReason is { } r ? WaferViewModel.BlockedPrefix + r : "";
+    public string DiscRemovedBlockedText => !RemoveEligible ? ""
+        : ClampRemovalLocked ? WaferViewModel.BlockedPrefix + ClampRemovalLockText
+        : Removals.BlockReason is { } r ? WaferViewModel.BlockedPrefix + r : "";
+
+    // ---------- R7-26 (R1-35) 작업자 펜 확인 경로의 [원판 뺌] 잠금 ----------
+    // R1 IntegratedAuxClamp.ReadClampRecoveryBlock: 자동 펜 확인 불가 → AUX_CLAMP_PEN_CONFIRM_REQUIRED → 작업자 확인으로 열린 뒤
+    // AUX_CLAMP_REMOVAL_REQUIRED. 이 경로는 열기 승인 전(PEN_CONFIRM_REQUIRED가 떠 있음)과, 펜 승인을 보낸 뒤
+    // REMOVAL_REQUIRED를 받기 전(중간에 OPEN_REQUIRED·RECOVERY_PENDING·조건 없음이 와도) [원판 뺌]을 잠근다.
+    // 기준은 "펜 승인을 보낸 기록"(CommandService.ClampPenApprovals) — #145 리뷰: 마지막으로 본 조건은 덮어써져 잠금이 풀렸음.
+    // 자동 펜 확인 경로(OPEN_REQUIRED → 열림 → 조건 없음)는 기존대로 잠그지 않음.
+
+    private ClampPenApprovals PenApprovals => _commands.ClampPenApprovals;
+
+    public const string ClampRemovalLockText = "작업자 펜 확인 경로 — [복구 확인]으로 고정부를 연 뒤 R1이 원판 제거를 요청하면 누를 수 있음";
+
+    private bool IsClampAlarm => Alarm.Code == AuxClampCodes.Unconfirmed;
+    private bool HasReason(string code) => Alarm.ClearBlockReasons?.Any(r => r.Code == code) == true;
+
+    /// <summary>R1이 고정부 열림 뒤 원판 제거를 요청함 (작업자 펜 확인 경로).</summary>
+    private bool ClampRemovalRequired => IsClampAlarm && HasReason(AuxClampCodes.RemovalRequired);
+
+    /// <summary>작업자 펜 확인 경로인데 아직 REMOVAL_REQUIRED를 받지 않음 → [원판 뺌] 잠금.</summary>
+    public bool ClampRemovalLocked => IsClampAlarm && !HasReason(AuxClampCodes.RemovalRequired)
+        && (HasReason(AuxClampCodes.PenConfirmRequired)
+            || PenApprovals.IsPenApproved(Alarm.AlarmId, Alarm.CycleId));
     public bool HasDiscRemovedBlocked => DiscRemovedBlockedText.Length > 0;
 
     /// <summary>맵 탭에서 같은 처리 건을 보내거나 끝났을 때 (AlarmViewModel이 부름).</summary>
@@ -284,12 +308,19 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     {
         if (!CanDiscRemoved()) return;
         var alarm = Alarm;
+        var epoch = _linkEpoch;
+        var clampAlarm = IsClampAlarm;
+        var clampRemoval = ClampRemovalRequired;
         if (DiscRemovals.Args(alarm.CycleId, alarm.Disc) is not { } args) return;
         args = WithAlarmId(args, alarm.AlarmId);
         var who = alarm.Disc is int n ? $"#{n:00} 원판" : "원판";
         if (alarm.CycleId is { Length: > 0 } c) who += $" (처리 {WaferViewModel.Short(c)})";
         if (!_dialog.Confirm("원판 뺌 신호", who + "\n\n" + WaferViewModel.RemoveConfirmText)) return;
         if (StopIfChanged(alarm.AlarmId)) return;   // R7-25: 창이 열린 동안 알람이 바뀌었으면 보내지 않음
+        // R7-26: 고정부 알람은 창을 연 경로와 상관없이 [예] 직전에 알람 ID·cycleId·연결·지금 누를 수 있는지(펜 승인 잠금 포함) 재대조.
+        // 제거 요청(REMOVAL_REQUIRED)에서 연 창이면 그 조건이 그대로인지도 본다.
+        if (clampAlarm && (!SameApproval(alarm, epoch) || !CanDiscRemoved() || clampRemoval && !ClampRemovalRequired))
+        { StaleText = AlarmChangedText; return; }
         var key = RemoveKey;
         Result = _commands.Send(Cmds.DiscRemoved, args);
         Removals.Track(key, Result);   // Changed → AlarmViewModel → NotifyRemoval
@@ -530,6 +561,8 @@ public sealed partial class AlarmViewModel : PageViewModel
         _mes.Changed += QueueReload;
         // 원판 뺌 진행·결과가 바뀜 (이 화면 또는 맵 탭) → 카드 잠금·"제거 확인됨" 다시 계산 (W18·W24)
         _commands.DiscRemovals.Changed += () => _ui.Post(() => { foreach (var c in Cards) c.NotifyRemoval(); });
+        // R7-26: 펜 승인 기록이 바뀜 (운전 화면에서 보냄·연결 변경) → [원판 뺌] 잠금 다시 계산
+        _commands.ClampPenApprovals.Changed += () => _ui.Post(() => { foreach (var c in Cards) c.NotifyRemoval(); });
         SyncCards();
         _clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clock.Tick += (_, _) => Tick(DateTime.Now);
