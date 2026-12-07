@@ -152,6 +152,14 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         return Snapshot() with { CmdId = id, Type = null, Status = "DONE", Belt = "MAIN", PulseOutput = false };
     }
 
+    public Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // 통합 시험의 LCD 완료 응답이다. 실물 LCD와 펌웨어는 사용하지 않는다.
+        return Task.FromResult(Snapshot() with { CmdId = id, Type = null, Status = "DONE" });
+    }
+
     public R2Reply Execute(string id, string command, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

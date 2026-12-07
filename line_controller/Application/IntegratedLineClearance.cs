@@ -10,6 +10,7 @@ internal sealed partial class IntegratedLine
     private readonly Dictionary<string, string?> _unfinishedCycles = new(StringComparer.Ordinal);
     private bool _clearanceSaved;
     private bool _controlledStop;
+    private JsonElement? _pendingOperatorRemoval;
     private RestartRecoveryStatus? _restartRecovery;
     private RestartRecoveryCheck? _lastRestartCheck;
     private bool _operatorConfirmedClear;
@@ -30,7 +31,8 @@ internal sealed partial class IntegratedLine
     private string? _lastClearanceReason;
 
     private sealed record LineClearance(bool ConfirmedEmpty, bool CoverageKnown, string[] UnfinishedCycles,
-        RestartRecoveryCheck? LastRestartCheck = null, Dictionary<string, string?>? LotNosByCycle = null);
+        RestartRecoveryCheck? LastRestartCheck = null, Dictionary<string, string?>? LotNosByCycle = null,
+        JsonElement? PendingOperatorRemoval = null);
     private sealed record RestartRecoveryCheck(string CmdId, string User, DateTimeOffset ConfirmedAt, string[] CycleIds,
         bool MesRemovalsPending = false, Dictionary<string, string?>? LotNosByCycle = null);
 
@@ -50,20 +52,28 @@ internal sealed partial class IntegratedLine
         foreach (string cycleId in cycles)
             _unfinishedCycles.TryAdd(cycleId, clearance.LotNosByCycle?.GetValueOrDefault(cycleId));
         _lastRestartCheck = clearance.LastRestartCheck;
+        _pendingOperatorRemoval = clearance.PendingOperatorRemoval;
+        if (_pendingOperatorRemoval is { } removal && (removal.ValueKind != JsonValueKind.Object ||
+            removal.Str("event") != "DISC_REMOVED" || removal.Str("cycleId") is not { Length: > 0 } removedCycle ||
+            _unfinishedCycles.ContainsKey(removedCycle) || removal.Str("eventId") != $"{removedCycle}-DISC_REMOVED"))
+            throw new InvalidDataException("저장된 작업자 원판 제거 기록을 읽을 수 없습니다.");
         if (_unfinishedCycles.Count != 0)
             _restartRecovery = new(NewId(), _unfinishedCycles.Count);
         log.Write("line-clearance-restored", clearance);
     }
 
-    private void SaveLineClearance(bool confirmedEmpty) => PersistLineClearance(new(confirmedEmpty,
+    private void SaveLineClearance(bool confirmedEmpty) => SaveLineClearance(confirmedEmpty, _pendingOperatorRemoval);
+
+    private void SaveLineClearance(bool confirmedEmpty, JsonElement? pendingRemoval) => PersistLineClearance(new(confirmedEmpty,
         confirmedEmpty || _coverageKnown, _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(),
-        _lastRestartCheck, _unfinishedCycles));
+        _lastRestartCheck, _unfinishedCycles, pendingRemoval));
 
     private void PersistLineClearance(LineClearance record)
     {
         pendingMes.SaveLineState(LineClearanceState, JsonSerializer.SerializeToElement(record, LineMessageJson.Options));
         _clearanceSaved = record.ConfirmedEmpty;
         _coverageKnown = record.CoverageKnown;
+        _pendingOperatorRemoval = record.PendingOperatorRemoval;
     }
 
     private string? ConfirmRestartRecovery(LineCommand command, CancellationToken token, bool retractAttempted = false)
@@ -136,7 +146,7 @@ internal sealed partial class IntegratedLine
         var check = new RestartRecoveryCheck(command.CmdId!, command.User!, DateTimeOffset.UtcNow,
             _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(), MesRemovalsPending: true,
             LotNosByCycle: new Dictionary<string, string?>(_unfinishedCycles, StringComparer.Ordinal));
-        PersistLineClearance(new(true, true, [], check));
+        PersistLineClearance(new(true, true, [], check, PendingOperatorRemoval: _pendingOperatorRemoval));
         _lastRestartCheck = check;
         _unfinishedCycles.Clear();
         _restartRecovery = null;
@@ -199,7 +209,7 @@ internal sealed partial class IntegratedLine
         if (_dockReservation?.GrantedRequestId is not null || _dockPaused)
             return "AGV 도크 작업이 끝났는지 확인하세요.";
         // R1-39: 기존 고정부 열기 승인과 같은 안전 검사(벨트 출력, 알람 이후 R5 펜·R4 대기 재조회, 동작 없음)를 쓴다.
-        var block = ReadClampRecoveryBlock(state);
+        var block = ReadClampRecoveryBlock(alarm: null, state);
         if (block is null)
             return null; // 이미 열림. 원판을 뺀 뒤 [복구 확인]으로 이어간다.
         if (block.Code != ClampOpenRequired)
@@ -231,7 +241,7 @@ internal sealed partial class IntegratedLine
             }
             var saved = check with { MesRemovalsPending = false };
             PersistLineClearance(new(_clearanceSaved, _coverageKnown,
-                _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(), saved, _unfinishedCycles));
+                _unfinishedCycles.Keys.Order(StringComparer.Ordinal).ToArray(), saved, _unfinishedCycles, _pendingOperatorRemoval));
             _lastRestartCheck = saved;
             return true;
         }
@@ -239,6 +249,33 @@ internal sealed partial class IntegratedLine
         {
             _localMesWriteError = "재시작 복구의 원판 제거 기록을 로컬에 저장하지 못했습니다. 저장 공간과 쓰기 권한을 확인하세요.";
             log.Write("restart-removal-storage-failed", error.Message);
+            return false;
+        }
+    }
+
+    private bool SaveOperatorRemovalEvent(bool publishImmediately = false)
+    {
+        if (_pendingOperatorRemoval is not { } removal)
+            return true;
+        string eventId = removal.GetProperty("eventId").GetString()!;
+        bool sendNow = publishImmediately && _mesWritable && Ready("mes") && !pendingMes.HasUnsent && !pendingMes.Contains(eventId);
+        try
+        {
+            // R1-43: R1이 중간에 종료돼도 같은 ID·본문의 스풀 파일을 재사용한다.
+            // 상태 파일에서 보관본을 지운 뒤에만 MES로 발행해 저장 확인 뒤 다시 복원되는 일을 막는다.
+            if (sendNow)
+                pendingMes.Save(eventId, removal, DateTimeOffset.UtcNow.AddSeconds(5));
+            else
+                pendingMes.SaveIfAbsent(eventId, removal);
+            SaveLineClearance(_clearanceSaved, pendingRemoval: null);
+            if (sendNow)
+                Send("line/mes/event", removal);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _localMesWriteError = RemovalStorageReason;
+            log.Write("operator-removal-journal-storage-failed", new { eventId, error = error.Message });
             return false;
         }
     }
@@ -311,11 +348,12 @@ internal sealed partial class IntegratedLine
     }
 
     // R1-41: R5 STATE의 현재 CAM2 점유(auxOccupied·auxArrivalId)를 최신 관측으로 쓴다. 필드가 없으면 그대로 둔다.
-    private void ObserveCam2Occupancy(JsonElement body, long receivedAt)
+    private void ObserveCam2Occupancy(JsonElement body, long receivedAt, bool operational)
     {
         if (!body.TryGetProperty("auxOccupied", out var occupied))
             return; // 필드가 없는 이전 R5: 이벤트 기준을 그대로 쓴다.
-        _cam2OccupancyUnknown = occupied.ValueKind is not (JsonValueKind.True or JsonValueKind.False);
+        // 펜을 작업자가 확인해도, R5 이상 이후의 점유 응답은 비움으로 확정할 수 없다.
+        _cam2OccupancyUnknown = !operational || occupied.ValueKind is not (JsonValueKind.True or JsonValueKind.False);
         if (_cam2OccupancyUnknown)
             return;
         _auxMarkOccupied = occupied.ValueKind == JsonValueKind.True;

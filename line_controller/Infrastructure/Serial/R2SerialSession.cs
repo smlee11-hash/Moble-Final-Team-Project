@@ -63,6 +63,16 @@ internal sealed class R2SerialSession
     public R2Reply SetMainBeltSpeed(string cmdId, int speedMmPerSecond, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, "MAIN_SET_SPEED", Params: new(speedMmPerSecond)), cancellationToken);
 
+    public Task<R2Reply> SetInspectionDisplayAsync(string cmdId, int displaySeq, string state, long? usbSession,
+        CancellationToken cancellationToken)
+    {
+        var request = new R2Request(cmdId, "LCD_DISPLAY", DisplaySeq: displaySeq, State: state);
+        var timeout = TimeSpan.FromMilliseconds(1500);
+        return _dispatcher is { } dispatcher
+            ? ExchangeDispatchedAsync(dispatcher, request, cancellationToken, timeout, usbSession: usbSession)
+            : Task.FromResult(Exchange(request, cancellationToken, timeout));
+    }
+
     public R2Reply ApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
         CancellationToken cancellationToken, TimeSpan? responseTimeout = null) =>
         Exchange(new(NewCommandId(), "APPLY_RECIPE", LotNo: lotNo, RecipeId: recipeId, RecipeVersion: recipeVersion,
@@ -70,11 +80,11 @@ internal sealed class R2SerialSession
             responseTimeout is { } remaining && remaining < _timeout ? remaining : _timeout);
 
     private static Task<R2Reply> ExchangeDispatchedAsync(R2SerialDispatcher dispatcher, R2Request request,
-        CancellationToken cancellationToken, TimeSpan timeout, TimeSpan? ackTimeout = null)
+        CancellationToken cancellationToken, TimeSpan timeout, TimeSpan? ackTimeout = null, long? usbSession = null)
     {
         LogRequest(request);
         return dispatcher.ExchangeAsync(request.CmdId, request.Cmd, JsonSerializer.Serialize(request, JsonOptions),
-            timeout, cancellationToken, ackTimeout);
+            timeout, cancellationToken, ackTimeout, usbSession);
     }
 
     private R2Reply Exchange(R2Request request, CancellationToken cancellationToken, TimeSpan? responseTimeout = null)
@@ -130,7 +140,8 @@ internal sealed class R2SerialSession
         : reply.Status == "DONE";
 
     private sealed record R2Request(string CmdId, string Cmd, string? TargetCmdId = null,
-        string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null, RecipeParameters? Params = null);
+        string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null, RecipeParameters? Params = null,
+        int? DisplaySeq = null, string? State = null);
     private sealed record RecipeParameters([property: JsonPropertyName("belt_speed_mm_s")] double BeltSpeedMmPerSecond);
 }
 
