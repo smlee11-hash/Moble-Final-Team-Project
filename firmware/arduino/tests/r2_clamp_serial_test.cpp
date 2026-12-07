@@ -39,9 +39,9 @@ void expect(const char* field, const char* value) {
 }
 void waitMove() {
   const auto started = clampStartedAt;
-  for (unsigned int i = 0; i < 3200 && clampActive != NO_CLAMP_COMMAND; ++i) tick();
+  for (unsigned int i = 0; i < CLAMP_COMPLETE_MS + 200 && clampActive != NO_CLAMP_COMMAND; ++i) tick();
   require(clampActive == NO_CLAMP_COMMAND, "Clamp failed to finish");
-  require(millis() - started >= CLAMP_COMPLETE_MS, "Clamp reported DONE before 3 seconds");
+  require(millis() - started >= CLAMP_COMPLETE_MS, "Clamp reported DONE before CLAMP_COMPLETE_MS (4.5 s)");
 }
 void ngPass() {
   digitalWrite(NG_EXIT_IR_PIN, LOW); tick(); tick(SENSOR_FILTER_MS);
@@ -72,7 +72,7 @@ int main() {
         doc["activeCmdId"].isNull() && doc["cmdId"] == std::string(MAX_ID_BYTES, 'q'),
         "64-byte clamp/query IDs or active feed/clamp separation changed"); }
   command(openId, "AUX_CLAMP_OPEN"); expect("status", "ACK");
-  require(clampStartedAt == started, "Duplicate restarted the 3-second timer");
+  require(clampStartedAt == started, "Duplicate restarted the 4.5-second timer");
   command(openId, "AUX_CLAMP_CLOSE"); expect("reason", "CMD_ID_CONFLICT");
   command("busy", "AUX_CLAMP_CLOSE"); expect("reason", "CLAMP_BUSY");
   ngPass();
@@ -80,8 +80,8 @@ int main() {
   if (clampState != ClampState::Open)
     std::cerr << "Open ended at " << millis() - started << "ms; angles " << int(clampLeftNow)
               << '/' << int(clampRightNow) << "; state " << int(clampState) << '\n';
-  require(millis() - started >= 3000 && millis() - started < 3120, "Polling delayed clamp timing");
-  require(clampState == ClampState::Open && clampLeftNow == 68 && clampRightNow == 58,
+  require(millis() - started >= CLAMP_COMPLETE_MS && millis() - started < CLAMP_COMPLETE_MS + 120, "Polling delayed clamp timing");
+  require(clampState == ClampState::Open && clampLeftNow == 170 && clampRightNow == 160,
       "Opening angles changed");
   tick(); query(openId); expect("targetStatus", "DONE"); expect("clampBasis", "ESTIMATED");
   require(ngExitCount == 1 && mainPulseOutput(), "Clamp movement lost NG count or main output");
@@ -120,7 +120,7 @@ int main() {
   require(clampState == ClampState::Open, "Cached STOP retry performed another stop");
   query(); expect("clampState", "OPEN");
   command("close-2", "AUX_CLAMP_CLOSE"); waitMove();
-  require(clampLeftNow == 170 && clampRightNow == 160, "Closing angles changed");
+  require(clampLeftNow == 68 && clampRightNow == 58, "Closing angles changed");
   query("close-2"); expect("clampState", "CLOSED"); expect("targetStatus", "DONE");
   command("closed-run", "AUX_RUN"); expect("reason", "CLAMP_NOT_OPEN");
 
@@ -152,7 +152,7 @@ int main() {
   command("concurrent-open", "FEED"); expect("reason", "CMD_ID_CONFLICT");
   command("concurrent-open", "AUX_CLAMP_OPEN"); expect("status", "DONE");
 
-  // A stalled main loop must not claim position reached when 3 seconds expire.
+  // A stalled main loop must not claim position reached when 4.5 seconds expire.
   command("stalled-close", "AUX_CLAMP_CLOSE"); tick(CLAMP_COMPLETE_MS + 1);
   expect("reason", "CLAMP_TIMEOUT"); query("stalled-close");
   expect("clampState", "UNKNOWN"); expect("targetStatus", "ERR");

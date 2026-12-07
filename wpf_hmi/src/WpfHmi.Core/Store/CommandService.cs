@@ -231,6 +231,9 @@ public sealed partial class CommandService : ObservableObject
     /// <summary>원판 뺌 진행·결과 (맵 탭·알람 카드가 같이 씀, W18·W24).</summary>
     public DiscRemovals DiscRemovals { get; }
 
+    /// <summary>R7-24: 마지막으로 거부된 명령과 R1 사유 한 줄 (알람 없는 빨간 칸에 보임). 없으면 null.</summary>
+    [ObservableProperty] private string? _lastRejectText;
+
     /// <summary>가장 최근에 보낸 명령 (화면 결과 줄).</summary>
     [ObservableProperty] private SentCommand? _last;
 
@@ -499,6 +502,7 @@ public sealed partial class CommandService : ObservableObject
                 sent.Status = "거부";
                 sent.Reason = ack.Reason ?? "이유 없음";
                 sent.Failed = true;
+                LastRejectText = $"{sent.Label} 거부: {sent.Reason}";
                 _pending.Remove(ack.CmdId);
                 _log.LogWarning("명령 거부 {CmdId} {Cmd}: {Reason}", sent.CmdId, sent.Cmd, sent.Reason);
                 NoteRestored(sent);

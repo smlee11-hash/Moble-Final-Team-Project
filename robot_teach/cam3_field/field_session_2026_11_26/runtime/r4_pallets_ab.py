@@ -584,6 +584,7 @@ def camera_window(args):
             camera_feed=LatestCameraFrames(camera,heartbeat_relay.frame_received)
             from r1_session import R1Session
             from r4_slot_recovery import PocketEmptyCheck, RecoveryStore
+            from r4_result_history import ResultHistory
             from robot_teach.cam3_field.r1_link import Broker, DiscReader
             reader = DiscReader(args.sticker_config, 40)
             recovery_store = RecoveryStore.for_line(args.config, args.mqtt_host, args.mqtt_port)
@@ -613,7 +614,8 @@ def camera_window(args):
                     print('R1_STATION_CLEARANCE: no unobscured reference; standby-only empty reports.', flush=True)
                 line = R1Session(args, records, ng.data, broker, reader,
                                  recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
-                                 station_clearance=station_clearance, diagnostics=diagnostics, state_mirror=status_mirror)
+                                 station_clearance=station_clearance, diagnostics=diagnostics, state_mirror=status_mirror,
+                                 result_history=ResultHistory.for_line(args.config,args.mqtt_host,args.mqtt_port))
                 print('R1_EARLY_STATION_EMPTY: '+('ON' if line.early_station_empty else 'OFF')+' | O toggles at idle CENTER.', flush=True)
             except (OSError, ValueError):
                 broker.close()

@@ -37,7 +37,10 @@ internal sealed partial class IntegratedLine
                 // 후퇴가 실행됐을 수 있다. 같은 작업에서 다시 움직이지 않고 새 STATE?로 결과를 대조한다.
                 log.Write("r2-pusher-recovery-unconfirmed", error.Message);
             }
-            reason = ReportOperatorRemoval(recovery.Command, token, retractAttempted: true);
+            // R1-17: 재시작 복구에서 승인한 후퇴는 원래 재시작 복구를 이어서 처리한다.
+            reason = recovery.Command.Cmd == "CONFIRM_RESTART_RECOVERY"
+                ? ConfirmRestartRecovery(recovery.Command, token, retractAttempted: true)
+                : ReportOperatorRemoval(recovery.Command, token, retractAttempted: true);
         }
         catch (Exception error) when (error is IOException or TimeoutException or InvalidDataException or InvalidOperationException
             or UnauthorizedAccessException)

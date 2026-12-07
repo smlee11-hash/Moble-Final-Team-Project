@@ -151,6 +151,13 @@ internal sealed partial class IntegratedLine
     {
         if (_pendingPusherRecovery is not null)
             return "이미 밀대 복귀를 확인하고 있습니다.";
+        // R7-25: WPF가 승인한 알람 번호를 보냈으면 지금 알람과 같아야 한다. 바뀌었으면 새 알람에서 다시 승인받는다.
+        if (Argument(command, "alarmId") is { } approvedAlarm && approvedAlarm != _activeAlarm?.AlarmId)
+            return "알람이 바뀌었습니다. 새 알람에서 원판 위치를 다시 확인하세요.";
+        // R1-40: 이미 확정했고 제거 기록 스풀만 기다리는 건은 저장이 회복된 뒤 같은 처리 건으로 마무리한다.
+        // 확정 전 건은 보관하지 않는다. 재시도는 아래 처음 제거와 같은 조건을 최신 관측으로 다시 검사한다.
+        if (Argument(command, "cycleId") is { } heldCycle && _removalAwaitingStorage.TryGetValue(heldCycle, out var held))
+            return FinishConfirmedRemoval(held, command);
         // 버튼 응답에는 이 요청을 막는 첫 조건만 보낸다. 알람 화면은 해제에 남은 조건을 별도로 모두 받는다.
         if (_state is not (RunState.Idle or RunState.Paused or RunState.Alarm))
             return "라인을 정지한 뒤 원판 제거를 확인하세요.";
@@ -199,6 +206,8 @@ internal sealed partial class IntegratedLine
             return "진행 중이던 로봇 이송 건부터 확인하세요.";
         if (CheckRecoveryRemoval(wafer, cycleId == wafer.CycleId, r2State) is { } recoveryReason)
             return recoveryReason;
+        if (_localMesWriteError is not null && !(_activeAlarm is { Code: ClampAlarmCode } && wafer.Reject is not null))
+            return RemovalStorageReason;
         if (_activeAlarm is { Code: ClampAlarmCode } clampAlarm &&
             wafer.Reject is { MarkArrivalId: not null, RobotHandoffComplete: true })
             return RemoveWaferFromClamp(wafer, clampAlarm, r2State, command);
@@ -219,7 +228,9 @@ internal sealed partial class IntegratedLine
             {
                 if (retractAttempted)
                     return "밀대 복귀 결과를 확인할 수 없습니다. 현장을 확인한 뒤 다시 조치해 주세요.";
-                if (cycleId != wafer.CycleId || Argument(command, "allowPusherRetract") != "true")
+                // R1-17: 후퇴를 수반하는 승인은 지금 알람 번호와 처리 건이 모두 있어야 한다.
+                if (cycleId != wafer.CycleId || Argument(command, "allowPusherRetract") != "true" ||
+                    Argument(command, "alarmId") is not { } retractAlarm || retractAlarm != _activeAlarm?.AlarmId)
                     return "밀대 복귀가 미확인입니다. 해당 원판과 밀대 주변을 확인한 뒤 후퇴를 승인하세요.";
                 if (r2State.ExitBlocked != false)
                     return "R2 출구를 비운 뒤 밀대 복귀를 요청하세요.";
@@ -230,28 +241,103 @@ internal sealed partial class IntegratedLine
                 return feedRecoveryReason;
         }
 
+        // R1-40: 여기서는 제거 가능 여부만 확인한다. 상태 변경(Removed)은 두 로컬 저장이 확정된 뒤에 한다.
+        Func<bool> confirm;
         if (wafer.Pickup is { } pick)
         {
             if (_robotState?.GripperEmpty != true)
                 return "R4 그리퍼가 비었는지 확인하세요.";
-            if (!wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true))
+            if (!wafer.CanConfirmRemovalAfterPickupFailure(pick.CmdId))
                 return wafer.FailedPickupSlotObservation switch
                 {
                     null => "R4의 이송 실패가 복구 대상으로 기록됐는지 확인하세요.",
                     SlotObservation.Occupied => $"CAM3에서 목표 칸 {pick.Slot}에 원판을 감지했습니다. 해당 칸을 확인하세요.",
                     _ => $"CAM3에서 목표 칸 {pick.Slot}의 비움을 다시 확인하세요.",
                 };
+            confirm = () => wafer.TryConfirmRemovalAfterPickupFailure(pick.CmdId, true, true, true);
         }
-        else if (!(recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry() :
-            auxRemoval ? wafer.TryCloseAuxRecovery(_robotRecovery?.Wafer != wafer) : wafer.TryConfirmRemovalBeforeTransfer()))
-            return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+        else
+        {
+            bool handoffKnown = _robotRecovery?.Wafer != wafer;
+            if (!(recheckEntry ? wafer.CanConfirmRemovalAtAuxEntry :
+                auxRemoval ? wafer.CanCloseAuxRecovery(handoffKnown) : wafer.CanConfirmRemovalBeforeTransfer))
+                return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+            confirm = recheckEntry ? wafer.TryConfirmRemovalAtAuxEntry :
+                auxRemoval ? () => wafer.TryCloseAuxRecovery(handoffKnown) : wafer.TryConfirmRemovalBeforeTransfer;
+        }
 
+        return CommitOperatorRemoval(wafer, confirm, command);
+    }
+
+    private const string RemovalStorageReason =
+        "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
+    private const string RemovalListReason =
+        "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.";
+    // 확정됐고 DISC_REMOVED 스풀 확정만 기다리는 제거 건.
+    private readonly Dictionary<string, SingleWaferCycle> _removalAwaitingStorage = new(StringComparer.Ordinal);
+
+    // 3차 [1]: 방금 검사를 통과한 제거만 → 미완료 목록 저장 확정 → Confirm(Removed) → DISC_REMOVED 스풀 한 번 → 추적 해제·DONE.
+    // 목록 저장이 실패하면 아무것도 바꾸지 않는다(재시도는 처음부터 다시 검사). MES 발행은 확정된 제거만.
+    private string? CommitOperatorRemoval(SingleWaferCycle wafer, Func<bool> confirm, LineCommand command)
+    {
+        bool listed = _unfinishedCycles.TryGetValue(wafer.CycleId, out string? lotNo);
+        if (!TrySaveUnfinishedRemoval(wafer.CycleId))
+        {
+            log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "line-clearance" });
+            return RemovalListReason;
+        }
+        if (!confirm())
+        {
+            // 방금 검사한 조건이라 실패하지 않아야 한다. 실패하면 목록을 되돌려 기록을 잃지 않게 한다.
+            if (listed)
+            {
+                _unfinishedCycles[wafer.CycleId] = lotNo;
+                SaveLineClearance(false);
+            }
+            return "현재 원판의 이송 단계에서는 [원판 뺌]으로 처리할 수 없습니다.";
+        }
+        if (!wafer.RemovalRecorded)
+        {
+            // MES 재연결 뒤에도 같은 ID·본문으로 다시 발행되도록 로컬 스풀에 한 번 남긴다(쓰기 장애면 메모리에 한 번 보관).
+            RecordMes("DISC_REMOVED", wafer, new { user = command.User, alarmId = _activeAlarm?.AlarmId,
+                detail = "작업자 원판 제거 확인" });
+            wafer.RemovalRecorded = true;
+        }
+        _removalAwaitingStorage[wafer.CycleId] = wafer;
+        return FinishConfirmedRemoval(wafer, command);
+    }
+
+    private string? FinishConfirmedRemoval(SingleWaferCycle wafer, LineCommand command)
+    {
+        if (_localMesWriteError is not null)
+        {
+            log.Write("operator-removal-storage-pending", new { wafer.CycleId, command.CmdId, store = "spool" });
+            return RemovalStorageReason;
+        }
+        _removalAwaitingStorage.Remove(wafer.CycleId);
         RecordWaferCompletion(wafer);
         FinishOperatorRemoval(wafer);
         if (_discHold is { Applied: false } hold && hold.CycleId == wafer.CycleId)
             _discHold = null;
-        RecordOperatorRemoval(wafer.CycleId, command, ObservedDisc(wafer));
+        EmitEvent("DISC_REMOVED", ObservedDisc(wafer), "작업자 원판 제거 확인", user: command.User, cycleId: wafer.CycleId);
         return null;
+    }
+
+    private bool TrySaveUnfinishedRemoval(string cycleId)
+    {
+        if (!_unfinishedCycles.Remove(cycleId, out string? lotNo))
+            return true;
+        try
+        {
+            SaveLineClearance(false);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _unfinishedCycles[cycleId] = lotNo;   // 파일에 남은 목록과 메모리를 맞춘다.
+            log.Write("line-clearance-save-failed", new { cycleId, error = error.Message });
+            return false;
+        }
     }
 
     private void RecordOperatorRemoval(string cycleId, LineCommand command, int? disc, bool collection = false)
@@ -264,13 +350,29 @@ internal sealed partial class IntegratedLine
 
     private string? StoppedDeviceHoldReason(CancellationToken token, bool refreshR2 = true)
     {
-        if (_mainOn || _auxOn || _mainStopRequired || _auxStopRequired)
-            return "주·보조 벨트를 정지하세요.";
-        if (!Ready("r3") || !Ready("r5") || !_plotterParked || !CanRequestRobotPickup)
-            return "CAM1·CAM2 준비, 로봇 대기 자세와 펜 대기 위치를 확인하세요.";
+        // R1-36: 막는 조건 하나만 장비 이름과 함께 돌려준다.
+        if (_mainOn || _mainStopRequired)
+            return "주 벨트를 정지하세요.";
+        if (_auxOn || _auxStopRequired)
+            return "보조 벨트를 정지하세요.";
+        if (!Ready("r3"))
+            return "CAM1 응답 없음 · 검사 장비의 준비 응답을 확인하세요.";
+        if (!Ready("r5"))
+            return "R5 응답 없음 · CAM2·플로터의 준비 응답을 확인하세요.";
+        if (!_plotterParked)
+            return "R5 펜이 대기 위치로 확인되지 않았습니다.";
+        if (!CanRequestRobotPickup)
+            return RobotNotReadyReason();
         var supply = refreshR2 ? ObserveR2(token) : _r2Observed;
-        return supply is { FeederReady: true, MainPulseOutput: false, AuxPulseOutput: false }
-            ? null : "R2 공급 준비와 두 벨트의 정지 출력을 확인할 수 없습니다.";
+        if (supply is null)
+            return "R2 응답 없음 · USB 연결과 전원을 확인하세요.";
+        if (!supply.FeederReady)
+            return supply.Fault is not null ? "R2 공급기 오류를 해제하세요." : "R2 공급기가 대기 상태가 아닙니다.";
+        if (supply.MainPulseOutput != false)
+            return "R2 주 벨트의 정지 출력을 확인하지 못했습니다.";
+        if (supply.AuxPulseOutput != false)
+            return "R2 보조 벨트의 정지 출력을 확인하지 못했습니다.";
+        return null;
     }
 
     private string? ChangeControlMode(LineCommand command, CancellationToken token)

@@ -43,6 +43,9 @@ internal sealed partial class IntegratedLine
             (!hasCycleId || !RecoveryStationEmpty))
             return "제거한 처리 건 번호와 알람 이후 CAM3에서 확인한 받침 비움이 필요합니다.";
 
+        // R1-42: NG 원판은 로봇 복구 여부와 상관없이 보조 벨트 시작 IR이 원판을 보면 제거로 처리하지 않는다.
+        if (wafer.Pickup is null && wafer.Reject is { MarkArrivalId: null } && supply.AuxLoadOccupied == true)
+            return "보조 벨트 투입부의 시작 IR에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.";
         if (_robotRecovery is not { } recovery || recovery.Wafer != wafer)
             return null;
         if (!hasCycleId || !RecoveryRobotParked || !RecoveryStationEmpty || recovery.Status == "RUNNING")

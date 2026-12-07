@@ -19,7 +19,7 @@ internal sealed class R2SerialDispatcher : IDisposable
     public bool? Connected => Volatile.Read(ref _connection).Connected;
 
     public async Task<R2Reply> ExchangeAsync(string id, string command, string json, TimeSpan timeout,
-        CancellationToken token, TimeSpan? ackTimeout = null)
+        CancellationToken token, TimeSpan? ackTimeout = null, long? usbSession = null)
     {
         token.ThrowIfCancellationRequested();
         var request = new Request(id, command, json, ackTimeout.HasValue);
@@ -28,6 +28,8 @@ internal sealed class R2SerialDispatcher : IDisposable
         {
             if (_connection.Connected is not true)
                 throw new R2DisconnectedException(_connection.Issue ?? "R2 USB 연결이 끊겼습니다.");
+            if (usbSession.HasValue && _connection.UsbSession != usbSession)
+                throw new R2DisconnectedException("R2 USB 연결이 바뀌어 이전 표시 명령을 보내지 않았습니다.");
             _requests.Enqueue(request);
         }
         try
@@ -71,10 +73,11 @@ internal sealed class R2SerialDispatcher : IDisposable
                 // 포트를 열 때 UNO가 재부팅할 수 있어 새 요청은 부팅 시간을 지난 뒤 받는다.
                 if (token.WaitHandle.WaitOne(TimeSpan.FromSeconds(2)))
                     break;
+                usbSession++;
                 lock (_connectionGate)
-                    Volatile.Write(ref _connection, new(true, null));
+                    Volatile.Write(ref _connection, new(true, null, usbSession));
 
-                RunConnected(link, waiting, ++usbSession, token);
+                RunConnected(link, waiting, usbSession, token);
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException
                 or TimeoutException)
@@ -153,7 +156,7 @@ internal sealed class R2SerialDispatcher : IDisposable
         _stop.Dispose();
     }
 
-    private sealed record Connection(bool? Connected, string? Issue);
+    private sealed record Connection(bool? Connected, string? Issue, long? UsbSession = null);
 
     private sealed record Request(string Id, string Command, string Json, bool TrackAck)
     {

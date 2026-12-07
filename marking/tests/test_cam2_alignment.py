@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from r5.defects import Inspection
 from r5.geometry import Calibration, DIES, FIDS, targets_for, transform
-from r5.plotter import MotionError, SerialPlotter
+from r5.plotter import Cancelled, MotionError, SerialPlotter
 from r5.preview import detect_preview
 from r5.vision import _distance_to_ink, detect, detect_near_calibration, synthetic_frame, verify_circles, verify_marks
 from r5.workflow import stable_capture, write_image
@@ -530,6 +530,194 @@ class WaferMapContactTests(unittest.TestCase):
         self.assertFalse(reply['ready'] or reply['penClear'])
         self.assertIsNone(link.setup)
         self.assertFalse(self.plotter.commands)
+
+    def failed_mark_after_plotter_stop(self, error, before_finish=None):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        # aligned_mark stops the plotter itself when an error happens while not parked.
+        self.plotter.mark_error_stop = self.plotter.stop()
+        if before_finish:
+            before_finish()
+        failed = Future()
+        failed.set_exception(error)
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        return link
+
+    def test_r5_07_mark_err_after_plotter_stop_recovers_when_reread_at_park(self):
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다. 0.9 mm'))
+        self.assertEqual(link.task[0], 'recover-stopped')
+        # The periodic tick must not disarm while the stopped plotter is re-read.
+        link.tick()
+        self.assertIs(link.setup, self.setup)
+        link.task[2].result(timeout=3.)
+        link.finish()
+        self.assertFalse(self.plotter.cancel.is_set())
+        link.handle({'cmdId': 'recovered', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertTrue(reply['healthy'] and reply['ready'] and reply['penClear'])
+        self.assertIsNone(reply['activeCmdId'])
+        self.assertIs(link.setup, self.setup)
+        self.assertFalse(self.plotter.commands)
+
+    def test_r5_07_mark_err_after_plotter_stop_disarms_when_reread_is_away_from_park(self):
+        self.plotter.xy = [-1., -12.]
+        link = self.failed_mark_after_plotter_stop(MotionError('원형 이동 중 XY 또는 펜 높이를 확인하지 못했습니다.'))
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_mark_err_after_plotter_stop_disarms_when_reread_fails(self):
+        def lose_usb():
+            self.plotter.read_status = Mock(side_effect=MotionError('USB 상태 수신이 종료되었습니다.'))
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), lose_usb)
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r1_41_state_reports_current_cam2_occupancy(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        link.handle({'cmdId': 'start', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertIsNone(reply['auxOccupied'])            # before the first detection: unknown, not empty
+        self.assertIsNone(reply['auxArrivalId'])
+        link.aux_empty_at = time.monotonic()               # empty confirmed for EMPTY_DWELL_S
+        link.handle({'cmdId': 'empty', 'cmd': 'STATE?'})
+        self.assertIs(link.publish.call_args.args[1]['auxOccupied'], False)
+        link.aux_empty_at = time.monotonic() - 5.          # expired view
+        link.handle({'cmdId': 'expired', 'cmd': 'STATE?'})
+        self.assertIsNone(link.publish.call_args.args[1]['auxOccupied'])
+        link.arrival = Arrival('cam2-seen')
+        link.handle({'cmdId': 'seen', 'cmd': 'STATE?'})
+        reply = link.publish.call_args.args[1]
+        self.assertIs(reply['auxOccupied'], True)
+        self.assertEqual('cam2-seen', reply['auxArrivalId'])
+
+    def test_r1_41_detection_error_reports_unknown(self):
+        link = self.r1_link()
+        link.publish = Mock()
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        link.aux_empty_at = time.monotonic()
+        stamp = time.monotonic()
+        link.camera_frame = Mock(return_value=(np.zeros((4, 4, 3), np.uint8), stamp))
+        link.detector = Mock()
+        link.detector.latest.return_value = (stamp, None, None, 'detector failed', None)
+        link.observe()
+        link.handle({'cmdId': 'error', 'cmd': 'STATE?'})
+        self.assertIsNone(link.publish.call_args.args[1]['auxOccupied'])
+
+    def test_r5_07_operator_stop_after_permit_check_keeps_plotter_stopped(self):
+        # Plotter already stopped by the MARK error; the GUI stop disarms R1 and stops again
+        # right when the compare-and-release section is entered.
+        plotter = self.plotter
+
+        class GuiStopOnEnter:
+            def __init__(self, link):
+                self.link = link
+            def __enter__(self):
+                self.link.disarm('즉시 정지 · R1 자동 운전 해제', stop=False)
+                plotter.stop()
+            def __exit__(self, *_):
+                return False
+
+        holder = {}
+        def install():
+            plotter.home_lock = GuiStopOnEnter(holder['link'])
+        link = self.r1_link()
+        holder['link'] = link
+        link.publish = Mock()
+        link.complete = Mock()
+        link.arrival = Arrival('arrived', stop_pose=self.pose, attempts=1)
+        link.last_position, link.last_poll = self.plotter.query(), time.monotonic()
+        plotter.mark_error_stop = plotter.stop()
+        install()
+        failed = Future()
+        failed.set_exception(MotionError('원판이 이동했습니다.'))
+        link.task = ('mark', {'cmdId': 'failed-mark'}, failed)
+        link.finish()
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(plotter.cancel.is_set())
+
+    def test_r5_07_stop_before_mark_error_is_not_recovered(self):
+        # An operator stop came first; the MARK error then found cancel already set and issued no stop.
+        def operator_stop_first():
+            self.plotter.mark_error_stop = None
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), operator_stop_first)
+        self.assertIsNone(link.task)
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_stop_after_mark_error_is_not_recovered(self):
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), self.plotter.stop)
+        self.assertIsNone(link.task)
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_stop_inside_compare_and_release_window_keeps_plotter_stopped(self):
+        plotter = self.plotter
+
+        class StopOnEnter:
+            # Another stop arrives right as the compare-and-release section is entered.
+            def __enter__(self):
+                plotter.stop()
+            def __exit__(self, *_):
+                return False
+
+        def install():
+            plotter.home_lock = StopOnEnter()
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), install)
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(plotter.cancel.is_set())
+
+    def test_r5_07_stop_right_after_release_is_not_lost(self):
+        plotter = self.plotter
+
+        def install():
+            original = plotter.cancel.clear
+            def clear_then_stop():
+                original()
+                plotter.stop()
+            plotter.cancel.clear = clear_then_stop
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), install)
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(plotter.cancel.is_set())
+
+    def test_r5_07_explicit_stop_is_never_cleared_automatically(self):
+        link = self.failed_mark_after_plotter_stop(Cancelled('중지됨'))
+        self.assertIsNone(link.task)
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
+
+    def test_r5_07_stop_requested_during_reread_keeps_plotter_stopped(self):
+        original = self.plotter.read_status
+        calls = []
+
+        def read_then_stop(timeout=2):
+            calls.append(timeout)
+            if len(calls) == 1:
+                self.plotter.stop()
+            return original(timeout)
+
+        def install():
+            self.plotter.read_status = read_then_stop
+        link = self.failed_mark_after_plotter_stop(MotionError('원판이 이동했습니다.'), install)
+        self.assertIsInstance(link.task[2].exception(timeout=3.), MotionError)
+        link.finish()
+        self.assertIsNone(link.setup)
+        self.assertTrue(self.plotter.cancel.is_set())
 
     def test_r1_confirms_stop_in_work_zone_with_a_bright_background(self):
         _, frame = bright_background_frames()

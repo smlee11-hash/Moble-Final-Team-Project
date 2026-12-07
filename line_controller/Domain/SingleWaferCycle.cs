@@ -34,6 +34,8 @@ internal sealed class SingleWaferCycle(
     public RejectWaferCycle? Reject { get; private set; }
     public bool OperatorDischargeRecorded { get; set; }
     public bool ClampRemovalRecorded { get; set; }
+    // R1-40: 일반 제거의 DISC_REMOVED 스풀 기록을 이미 만들었는지(재시도에도 한 번만).
+    public bool RemovalRecorded { get; set; }
     public bool Removed { get; private set; }
     public bool Completed => LoadingCompleted || Removed || Reject?.Completed == true;
 
@@ -231,6 +233,17 @@ internal sealed class SingleWaferCycle(
 
     public SlotObservation? FailedPickupSlotObservation =>
         Pickup is { } pick ? slot.FailedPickupObservation(pick.CmdId) : null;
+
+    // R1-40: 저장을 확정하기 전에 상태를 바꾸지 않고 제거 가능 여부만 본다.
+    public bool CanConfirmRemovalAfterPickupFailure(string cmdId) =>
+        Pickup?.CmdId == cmdId && !Completed && FailedPickupSlotObservation == SlotObservation.Empty;
+
+    public bool CanConfirmRemovalBeforeTransfer => _feedRequested && !Completed && Pickup is null && Reject is null;
+
+    public bool CanConfirmRemovalAtAuxEntry => !Completed && Reject is { AtAuxEntry: true, RobotHandoffComplete: true };
+
+    public bool CanCloseAuxRecovery(bool handoffKnown) =>
+        !Completed && Reject is not null && !(handoffKnown && !Reject.RobotHandoffComplete);
 
     public bool TryConfirmRemovalAfterPickupFailure(string cmdId, bool robotClear, bool gripperEmpty, bool waferRemoved)
     {

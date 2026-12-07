@@ -12,6 +12,8 @@ internal interface IIntegratedR2
         Task.FromResult(Execute(id, command, token));
     Task<R2Reply> ExecuteClampAsync(string id, string command, CancellationToken token) =>
         ExecuteAsync(id, command, token);
+    Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
+        CancellationToken token);
     R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token);
     bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
         CancellationToken token, TimeSpan? responseTimeout = null);

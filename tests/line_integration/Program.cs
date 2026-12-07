@@ -12,7 +12,7 @@ using MQTTnet.Server;
 int port = int.TryParse(Environment.GetEnvironmentVariable("R1_TEST_MQTT_PORT"), out int testPort) ? testPort : 21884;
 const string cursor = "sim-CAM1";
 // 착수 응답 유실, 장비 상태 만료, AGV 복구, CAM2 미도착과 공급 지연의 실제 대기를 포함한 시험 전체 제한이다.
-using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(15));
 var token = stop.Token;
 var serverFactory = new MqttServerFactory();
 using var server = serverFactory.CreateMqttServer(serverFactory.CreateServerOptionsBuilder()
@@ -28,6 +28,7 @@ var seen = new List<(string Topic, JsonElement Body)>();
 int pass = 0;
 bool allowFeed = true;
 bool markingReady = true;
+bool? markingHealthy = null;
 bool penParked = true;
 bool markCommandReported = true;
 bool legacyAuxLoadClear = false;
@@ -45,6 +46,10 @@ string? unconfirmedEventId = null;
 string? conflictEventId = null;
 bool storageMesWritable = true;
 bool reportMesState = true;
+bool r5AuxReported = false;      // R1-41: R5 STATE에 CAM2 점유 필드를 담을지(이전 R5는 필드 없음)
+bool? r5AuxOccupied = null;      // true 보임 · false 비움 확인 · null 모름
+string? r5AuxArrival = null;
+string? lastAuxArrival = null;   // 시험이 마지막으로 보낸 AUX_AT_MARK 도착 ID
 int? mesSpare = null;
 
 client.ApplicationMessageReceivedAsync += evt =>
@@ -83,14 +88,21 @@ bool passed = false;
 
 try
 {
-    if (args.Contains("--aux-clamp-only"))
+    bool lcdOnly = args.Contains("--lcd-only");
+    bool clampOnly = args.Contains("--aux-clamp-only");
+    if (clampOnly || lcdOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
         await process.WaitForExitAsync(token);
         await Wait("line/link", j => LinkIsConnected(j, "R1", false));
-        await VerifyAuxClamp();
-        Console.WriteLine("PASS H-013 / R1-32 and H-016 / R1-35: clamp motion, marking results, UNO reset, and local pen confirmation");
+        if (clampOnly)
+        {
+            await VerifyAuxClamp();
+            Console.WriteLine("PASS H-013 / R1-32 and H-016 / R1-35: clamp motion, marking results, UNO reset, and local pen confirmation");
+        }
+        if (lcdOnly)
+            await VerifyInspectionDisplay();
         passed = true;
         return;
     }
@@ -521,6 +533,14 @@ try
     await VerifyOperatorRemoval();
     await VerifyFeedFaultRecovery();
     await VerifyInterruptedFeedRecovery();
+    await VerifyPauseThenAlarmRun();
+    await VerifyRestartFeedFaultRecovery();
+    await VerifyRestartClampRecovery();
+    await VerifyRestartClampAlarmAfterUsbDrop();
+    await VerifyNgHandoffRestored();
+    await VerifyNgClearedBeforeRemoval();
+    await VerifyNgHandoffTimeoutRemoval();
+    await VerifyRobotStoppedRemovalAndLateVerification();
     await VerifyMesStorageInitialThresholds();
     await VerifyMesStorageCapacity();
     await VerifyMesStorageDelayAndBatch();
@@ -533,6 +553,7 @@ try
     await VerifyPlacementRecoveryAfterRobotReturn();
     await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     await VerifyAuxClamp();
+    await VerifyInspectionDisplay();
     Console.WriteLine("PASS integrated MQTT: CIRCLE recipe, operator clamp recovery, two CAM2 stop checks, lost/unknown clamp results");
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, explicit R5 fault distinct from connection and recipe status, ALARM_ACK while active");
@@ -811,6 +832,62 @@ async Task VerifyPlacementRecoveryAfterRobotReturn()
         Task VerifySlot(string? cmdId, string state) => Send("line/r4/event",
             new { type = "SLOT_VERIFIED", cmdId, slot = "A1", state, angleResult = "UNKNOWN" });
     });
+}
+
+async Task VerifyInspectionDisplay()
+{
+    await SendLot("LOT-LCD");
+    foreach (string verdict in new[] { "OK", "NG", "UNKNOWN", "LATE" })
+    {
+        await WithFreshLine($"lcd-{verdict}", async dir =>
+        {
+            await Fed(1, dir);
+            await WaitLcd(dir, 0, "CLEAR");
+
+            if (verdict == "LATE")
+                await Arrive(1);
+            await Inspection();
+            if (verdict == "LATE")
+            {
+                await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
+                Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-request\"") == 1,
+                    "A result received after the matching arrival must leave the LCD blank.");
+                return;
+            }
+
+            await WaitLcd(dir, 1, verdict);
+            await Inspection();
+            await Checkpoint($"lcd-duplicate-{verdict}");
+            Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-request\"") == 2,
+                "A duplicate inspection must keep the existing display without sending another request.");
+            await Arrive(1);
+            await WaitLcd(dir, 2, "CLEAR");
+
+            Task Inspection()
+            {
+                if (verdict != "UNKNOWN")
+                    return Inspect(1, verdict == "NG", sendArrival: false);
+                pass = 1;
+                return Send("line/r3/event", new { type = "INSPECT_FAIL", inspectionId = "lcd-failed",
+                    sessionId = cursor, passSeq = pass, verdict = "UNKNOWN", reason = "NO_DISC_ID" });
+            }
+        }, concurrent: verdict == "NG");
+    }
+    Console.WriteLine("PASS H-012: OK, NG, UNKNOWN, duplicate result, matching arrival, and a result after arrival");
+
+    async Task WaitLcd(string dir, int sequence, string state)
+    {
+        var clock = Stopwatch.StartNew();
+        while (LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-done\"") < sequence + 1 ||
+            LogOccurrenceCount(dir, $"\"displaySeq\":{sequence},\"state\":\"{state}\"") < 2)
+        {
+            Assert(clock.Elapsed < TimeSpan.FromSeconds(6), $"LCD did not confirm {state} at sequence {sequence}.");
+            if (incoming.Reader.TryRead(out var message))
+                await React(message);
+            else
+                await Task.Delay(20, token);
+        }
+    }
 }
 
 Task VerifyMarkingExceptions() => WithFreshLine("r5-marking", async dir =>
@@ -1627,10 +1704,51 @@ async Task VerifyOperatorRemoval()
         await Operate("remove-wrong-cycle", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle", disc = "7" });
         await Operate("remove-station-unknown", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" });
         await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        // 3차 [1]: 목록 저장 실패 뒤 받침이 다시 점유되면 재시도는 최신 관측으로 다시 검사해 거부하고 목록을 지우지 않는다.
+        // MES가 끊긴 동안 확정된 제거는 재연결 뒤 같은 cycleId의 DISC_REMOVED가 정확히 1건 발행된다.
+        string storage = StorageFixtureDirectory("operator-removal");
+        string listBlock = Path.Combine(storage, "line-clearance.state.tmp");
+        string spoolBlock = Path.Combine(storage, "pending.tmp");
+        string removedId = $"{cycleId}-DISC_REMOVED";
+        int SpoolCount(string eventId) => Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories)
+            .Select(File.ReadAllText).Count(payload => payload.Contains($"\"eventId\":\"{eventId}\"", StringComparison.Ordinal));
+        int Published(string eventId) => seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == eventId);
+        bool Listed() => ReadClearance(dir).GetProperty("unfinishedCycles").EnumerateArray().Any(c => c.GetString() == cycleId);
+        storageMesWritable = false;
+        await Wait("line/mes/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("remove-mes-offline");
+        Directory.CreateDirectory(listBlock);
+        await Operate("remove-list-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
+            "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
+        Assert(Listed() && SpoolCount(removedId) == 0, "A failed list save keeps the wafer listed and records no removal");
+        await Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = "station-reoccupied", discNo = 7 });
+        Directory.Delete(listBlock);
+        await Operate("remove-reoccupied", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
+            "CAM3에서 픽업 받침이 비었는지 다시 확인하세요.");
+        Assert(Listed() && SpoolCount(removedId) == 0 && Published(removedId) == 0,
+            "A retry re-checks the latest observation; a reoccupied station keeps the disk list and records nothing");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        Directory.CreateDirectory(spoolBlock);
+        await Operate("remove-spool-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
+            "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
+        Directory.Delete(spoolBlock);
+        await WaitRobotPoll("remove-spool-restored");
         await Operate("remove-right-cycle", "DISC_REMOVED", args: new { cycleId, disc = "7" });
+        Assert(!Listed() && SpoolCount(removedId) == 1 && SpoolCount($"{cycleId}-DISC_COMPLETED") == 1 && Published(removedId) == 0,
+            "While MES is offline the confirmed removal is spooled exactly once and not yet published");
+        storageMesWritable = true;
+        var published = await Wait("line/mes/event", j => Str(j, "eventId") == removedId);
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = removedId });
+        await Task.Delay(TimeSpan.FromSeconds(7), token);
+        await Checkpoint("remove-mes-replayed");
+        Assert(Published(removedId) == 1 && SpoolCount(removedId) == 0 && Str(published, "cycleId") == cycleId,
+            "After reconnecting, MES receives exactly one DISC_REMOVED for the cycle");
         Assert(seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "DISC_REMOVED" &&
             Str(row.Body, "cycleId") == cycleId), "Removal must publish the exact processing ID");
-        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        if (!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "ALARM_CLEARED" &&
+                Str(row.Body, "alarmId") == alarmId))
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        await Checkpoint("remove-finished");
         Assert(R2CommandCount(dir, "MAIN_RUN") == 1, "Paperwork and verified recovery must not restart the conveyor");
     });
 }
@@ -1702,7 +1820,9 @@ async Task VerifyInterruptedFeedRecovery()
         await WaitRobotPoll("interrupted-r4-recovered");
         await Operate("interrupted-no-consent", "DISC_REMOVED", "ERR", new { cycleId });
         Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0, "R4 recovery and old WPF requests must not retract the pusher");
-        var approval = new { cycleId, allowPusherRetract = "true" };
+        await Operate("interrupted-no-alarm-id", "DISC_REMOVED", "ERR", new { cycleId, allowPusherRetract = "true" });
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0, "A retract approval without the current alarm ID must not move the pusher");
+        var approval = new { cycleId, allowPusherRetract = "true", alarmId };
         var recoveryRequest = new { cmdId = "interrupted-recover", cmd = "DISC_REMOVED",
             ts = DateTimeOffset.UtcNow, user = "test", args = approval };
         await Send("line/cmd", recoveryRequest);
@@ -1739,6 +1859,301 @@ async Task VerifyInterruptedFeedRecovery()
     Console.WriteLine("PASS integrated MQTT: R4 fault during feed, explicit one-shot retract, lost STOP and retract replies, output still on");
 }
 
+// R1-36: [일시정지] 처리 중 알람으로 끝나면 일시정지 대기 표시도 지워져, 알람 해제 뒤 [운전]이 바로 받아들여진다.
+async Task VerifyPauseThenAlarmRun()
+{
+    await SendLot("LOT-PAUSE-ALARM");
+    await WithFreshLine("pause-then-alarm", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Command("pause-before-alarm", "PAUSE");
+        robotHealthy = false;
+        await WaitAck("pause-before-alarm", "ERR");
+        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY");
+        string? alarmId = Str(alarms[0], "alarmId");
+        string? cycleId = Str(alarms[0], "cycleId");
+        await Operate("pause-alarm-ack", "ALARM_ACK", args: new { alarmId });
+        robotHealthy = true;
+        await WaitRobotPoll("pause-alarm-r4-ready");
+        await Operate("pause-alarm-wrong-alarm", "DISC_REMOVED", "ERR",
+            new { cycleId, allowPusherRetract = "true", alarmId = "old-alarm" },
+            "알람이 바뀌었습니다. 새 알람에서 원판 위치를 다시 확인하세요.");
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0, "A request approved on another alarm must not retract the pusher");
+        await Operate("pause-alarm-recover", "DISC_REMOVED", args: new { cycleId, allowPusherRetract = "true", alarmId });
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
+        await WaitRobotPoll("pause-alarm-before-run");
+        await Operate("pause-alarm-run", "RUN");
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 2, "RUN after the alarm must start the belt again");
+    }, interruptedFeedFixture: "return-unknown");
+    Console.WriteLine("PASS integrated MQTT: PAUSE ended by alarm clears the pause hold (R1-36), alarm ID check on removal");
+}
+
+// R1-17: R1 재시작 뒤 UNO가 공급 고장·밀대 복귀 미확인이면 [복구 확인]이 승인된 후퇴와 고장 해제를 거쳐 끝난다.
+async Task VerifyRestartFeedFaultRecovery()
+{
+    const string trial = "restart-feed-fault";
+    await SendLot("LOT-RESTART-FEED");
+    await WithFreshLine(trial, async dir => await Fed(1, dir));
+    await WithFreshLine(trial, async dir =>
+    {
+        await WaitRobotPoll("restart-feed-polled");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
+        var recovery = (await ReadRetained("line/state"))["line/state"].GetProperty("restartRecovery");
+        string recoveryId = Str(recovery, "id")!;
+        int retracts = R2CommandCount(dir, "RECOVER_PUSHER"), clears = R2CommandCount(dir, "CLEAR_FEED_FAULT");
+        await Operate("restart-feed-no-consent", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId },
+            "밀대 복귀가 미확인입니다. 원판 제거와 손이 밀대 구역 밖인지 확인한 뒤 후퇴를 승인하세요.");
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == retracts, "Recovery without approval must never retract the pusher");
+        await Operate("restart-feed-approved", "CONFIRM_RESTART_RECOVERY",
+            args: new { recoveryId, allowPusherRetract = "true" });
+        await Wait("line/state", j => !j.TryGetProperty("restartRecovery", out _));
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == retracts + 1 && R2CommandCount(dir, "CLEAR_FEED_FAULT") == clears + 1 &&
+            LogOccurrenceCount(dir, "\"kind\":\"restart-recovery-confirmed\"") == 1,
+            "One approved retraction, one fault clear, then the original restart recovery completes");
+    }, start: false, interruptedFeedFixture: "boot-return-unknown");
+    Console.WriteLine("PASS integrated MQTT: restart recovery clears the R2 feed fault after an approved retraction (R1-17)");
+}
+
+// R1-39·R1-41·U13: UNO만 리셋(fault 없음·복귀 UNKNOWN)되고 고정부에 원판이 낀 채 R1을 재시작한 경우.
+async Task VerifyRestartClampRecovery()
+{
+    const string trial = "restart-clamp";
+    await SendLot("LOT-RESTART-CLAMP");
+    await WithFreshLine(trial, async dir => await Fed(1, dir));
+    await WithFreshLine(trial, async dir =>
+    {
+        r5AuxReported = true;
+        r5AuxOccupied = true;
+        r5AuxArrival = "cam2-held";   // 재시작 뒤 새 CAM2 관측(R5 STATE)
+        await WaitRobotPoll("restart-clamp-polled");
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("restart-clamp-r5-seen");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        string recoveryId = Str((await ReadRetained("line/state"))["line/state"].GetProperty("restartRecovery"), "id")!;
+        await Operate("restart-clamp-no-consent", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId },
+            "밀대 복귀가 미확인입니다. 원판 제거와 손이 밀대 구역 밖인지 확인한 뒤 후퇴를 승인하세요.");
+        await Operate("restart-clamp-retract", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId, allowPusherRetract = "true" },
+            "CAM2 마킹 구역에 원판이 있고 NG 고정부가 닫혀 있거나 위치 미확인입니다. 고정부 먼저 열기를 승인하세요.");
+        await Operate("restart-clamp-open", "CONFIRM_RESTART_RECOVERY", args: new { recoveryId, openClamp = "true" });
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 1 && R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 &&
+            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 1,
+            "One approved retraction and clamp opening; the unfinished record stays until the line is confirmed");
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = "other-arrival" });
+        await Operate("restart-clamp-still-seen", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId },
+            "CAM2 마킹 구역에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.");
+        r5AuxOccupied = null;          // R5가 "모름"을 보내면 비움 근거가 아니다
+        r5AuxArrival = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("restart-clamp-r5-unknown");
+        await Operate("restart-clamp-unknown", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId },
+            "CAM2 점유를 확인할 수 없습니다. R5 영상 상태를 확인한 뒤 다시 확인하세요.");
+        r5AuxOccupied = false;
+        r5AuxArrival = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("restart-clamp-r5-empty");
+        await Operate("restart-clamp-done", "CONFIRM_RESTART_RECOVERY", args: new { recoveryId });
+        await Wait("line/state", j => !j.TryGetProperty("restartRecovery", out _));
+        Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 1 && R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 &&
+            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 0,
+            "Recovery completes with the same recoveryId after the wafer leaves CAM2, without repeating motion");
+    }, start: false, interruptedFeedFixture: "boot-reset-unknown", clampFixture: "recover");
+    Console.WriteLine("PASS integrated MQTT: UNO reset (UNKNOWN, no fault) and clamp-held wafer restart recovery (U13, R1-39, R1-41)");
+}
+
+// R1-39·U13: 닫힌 고정부로 재시작 → 펜 미대기면 열기 0회 → 같은 R1에서 R2 USB 단절로 실제 ALARM → 복귀 뒤 같은 recoveryId로 완료.
+async Task VerifyRestartClampAlarmAfterUsbDrop()
+{
+    const string trial = "restart-clamp-usb";
+    string usbDrop = Path.Combine(logDir, trial + "-usb-drop");
+    await SendLot("LOT-RESTART-USB");
+    await WithFreshLine(trial, async dir => await Fed(1, dir));
+    info.Environment["R1_TEST_R2_USB_DROP_FILE"] = usbDrop;
+    try
+    {
+        await WithFreshLine(trial, async dir =>
+        {
+            r5AuxReported = true;
+            r5AuxOccupied = true;
+            r5AuxArrival = "cam2-closed-clamp";
+            await WaitRobotPoll("usb-clamp-polled");
+            await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+            await Checkpoint("usb-clamp-r5-seen");
+            await Send("line/r4/event", new { type = "STATION_EMPTY" });
+            string recoveryId = Str((await ReadRetained("line/state"))["line/state"].GetProperty("restartRecovery"), "id")!;
+            await Operate("usb-clamp-closed", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId },
+                "CAM2 마킹 구역에 원판이 있고 NG 고정부가 닫혀 있거나 위치 미확인입니다. 고정부 먼저 열기를 승인하세요.");
+            penParked = false;
+            await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+            await Checkpoint("usb-clamp-pen-up");
+            await Operate("usb-clamp-pen-not-parked", "CONFIRM_RESTART_RECOVERY", "ERR", new { recoveryId, openClamp = "true" });
+            Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == 0, "An unparked pen must not open the clamp");
+            penParked = true;
+
+            File.WriteAllText(usbDrop, "drop");
+            await Wait("line/state", j => Str(j, "run") == "ALARM");
+            File.Delete(usbDrop);
+            await WaitRobotPoll("usb-clamp-after-reconnect");
+            await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+            await Checkpoint("usb-clamp-r5-after-reconnect");
+            await Operate("usb-clamp-open-in-alarm", "CONFIRM_RESTART_RECOVERY", args: new { recoveryId, openClamp = "true" });
+            r5AuxOccupied = false;
+            r5AuxArrival = null;
+            await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+            await Checkpoint("usb-clamp-r5-empty");
+            await Operate("usb-clamp-done-in-alarm", "CONFIRM_RESTART_RECOVERY", args: new { recoveryId });
+            await Wait("line/state", j => !j.TryGetProperty("restartRecovery", out _));
+            Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 && ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 0,
+                "After the USB returns, the same recoveryId opens once and completes even in ALARM");
+            await Checkpoint("usb-clamp-finished");
+        }, start: false, clampFixture: "closed");
+    }
+    finally
+    {
+        info.Environment.Remove("R1_TEST_R2_USB_DROP_FILE");
+        if (File.Exists(usbDrop)) File.Delete(usbDrop);
+    }
+    Console.WriteLine("PASS integrated MQTT: closed clamp restart, pen guard, R2 USB drop ALARM and same recoveryId completion (R1-39, U13)");
+}
+
+// 보완 5: PICK_NG 원 DONE 뒤 RELEASED·CLEAR_AUX가 유실되면 RESULT?와 최신 R2 시작 IR로 인계를 복원한다.
+// R1-42: 로봇 복구 객체가 없어도 시작 IR이 원판을 보면 NG 제거를 거부한다.
+async Task VerifyNgHandoffRestored()
+{
+    await SendLot("LOT-NG-HANDOFF");
+    await WithFreshLine("ng-handoff-restored", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, true);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });   // RELEASED·CLEAR_AUX 유실
+        robotHealthy = false;
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1))[0];
+        await Operate("ng-handoff-ack", "ALARM_ACK", args: new { alarmId = Str(alarm, "alarmId") });
+        robotHealthy = true;
+        await WaitRobotPoll("ng-handoff-robot-back");
+        await Operate("ng-handoff-ir-occupied", "DISC_REMOVED", "ERR", new { cycleId = Str(alarm, "cycleId") },
+            "보조 벨트 투입부의 시작 IR에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.");
+        var query = await Wait("line/r4/cmd", j => Str(j, "cmd") == "RESULT?" && Str(j, "targetCmdId") == pickId);
+        // 첫 응답에 released·clearAux가 빠지면 인계를 확정하지 않고 다시 묻는다.
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = Str(query, "cmdId"), targetCmdId = pickId, targetStatus = "DONE" });
+        await Checkpoint("ng-handoff-partial");
+        Assert(LogOccurrenceCount(dir, "\"kind\":\"r4-handoff-restored\"") == 0, "A RESULT without released/clearAux must not restore the handoff");
+        var requery = await Wait("line/r4/cmd", j => Str(j, "cmd") == "RESULT?" && Str(j, "targetCmdId") == pickId &&
+            Str(j, "cmdId") != Str(query, "cmdId"));
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = Str(requery, "cmdId"), targetCmdId = pickId, targetStatus = "DONE",
+            released = true, clearAux = true });
+        await Checkpoint("ng-handoff-result");
+        Assert(LogOccurrenceCount(dir, "\"kind\":\"r4-handoff-restored\"") == 1,
+            "RESULT? released/clearAux with a fresh occupied start IR and stopped aux belt restores the handoff");
+        await Checkpoint("ng-handoff-finished");
+    }, auxLoadScenario: "occupied-after-main-stop");
+    Console.WriteLine("PASS integrated MQTT: NG handoff restored by RESULT? after DONE, start IR blocks removal without robot recovery (R1-42)");
+}
+
+// 3차 [2]: PICK_NG 원 DONE만 오고 인계가 유실된 채 알람 → 작업자가 시작부 원판을 먼저 치움 → [원판 뺌]으로 확정·알람 해제.
+async Task VerifyNgClearedBeforeRemoval()
+{
+    await SendLot("LOT-NG-CLEARED");
+    await WithFreshLine("ng-cleared-before-removal", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, true);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });   // RELEASED·CLEAR_AUX 유실
+        robotHealthy = false;
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1))[0];
+        string? alarmId = Str(alarm, "alarmId");
+        await Operate("ng-cleared-ack", "ALARM_ACK", args: new { alarmId });
+        robotHealthy = true;
+        await WaitRobotPoll("ng-cleared-robot-back");
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await WaitRobotPoll("ng-cleared-station-empty");
+        await Operate("ng-cleared-remove", "DISC_REMOVED", args: new { cycleId = Str(alarm, "cycleId"), alarmId });
+        if (!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "ALARM_CLEARED" && Str(row.Body, "alarmId") == alarmId))
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+        await Checkpoint("ng-cleared-finished");
+    });
+    Console.WriteLine("PASS integrated MQTT: NG handoff lost, operator cleared the start first, removal confirmed and alarm cleared");
+}
+
+// 4차 ②: PICK_NG 원 DONE 뒤 인계가 끝까지 오지 않고 R4는 정상 → 45 s 시간 초과 알람 → 작업자가 원판을 치우고 [원판 뺌]
+// → 알람이 풀리고 [운전]을 받아야 한다(진단 필요로 남지 않음).
+async Task VerifyNgHandoffTimeoutRemoval()
+{
+    await SendLot("LOT-NG-TIMEOUT");
+    await WithFreshLine("ng-handoff-timeout", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, true);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });   // RELEASED·CLEAR_AUX는 끝까지 오지 않음
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1))[0];
+        Assert(Str(alarm, "code") == "AUX_RECOVERY_REQUIRED",
+            $"A timed-out NG handoff after DONE must be an aux recovery alarm, received {alarm}");
+        string? alarmId = Str(alarm, "alarmId");
+        await Operate("ng-timeout-ack", "ALARM_ACK", args: new { alarmId });
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await WaitRobotPoll("ng-timeout-parked");
+        await Operate("ng-timeout-remove", "DISC_REMOVED", args: new { cycleId = Str(alarm, "cycleId"), alarmId });
+        if (!seen.Any(row => row.Topic == "line/event" && Str(row.Body, "type") == "ALARM_CLEARED" && Str(row.Body, "alarmId") == alarmId))
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+        await WaitRobotPoll("ng-timeout-before-run");
+        await Operate("ng-timeout-run", "RUN");
+        await Checkpoint("ng-timeout-finished");
+    });
+    Console.WriteLine("PASS integrated MQTT: NG handoff timeout after DONE is aux recovery; removal clears the alarm and RUN is accepted");
+}
+
+// R1-42·#139: 로봇이 멈췄지만 이송 결과가 미확정이면 [원판 뺌]을 받는다. 원 DONE 뒤 칸 검증이 없으면 RESULT?로 다시 묻는다.
+async Task VerifyRobotStoppedRemovalAndLateVerification()
+{
+    await SendLot("LOT-ROBOT-STOPPED");
+    await WithFreshLine("robot-stopped-removal", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, false);
+        var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+        robotHealthy = false;
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY"))[0];
+        string? alarmId = Str(alarm, "alarmId");
+        string? cycleId = Str(alarm, "cycleId");
+        await Operate("robot-stopped-ack", "ALARM_ACK", args: new { alarmId });
+        robotHealthy = true;
+        await WaitRobotPoll("robot-stopped-parked");
+        const string stoppedText = "정지 확인 · 이송 결과 미확정";
+        if (Str(seen.Last(row => row.Topic == "line/equip/robot").Body, "sub") != stoppedText)
+            await Wait("line/equip/robot", j => Str(j, "sub") == stoppedText);
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Send("line/r4/event", new { type = "SLOT_STATE", slot = Str(pick, "slot"), state = "EMPTY", palletPresent = true });
+        await WaitRobotPoll("robot-stopped-slot-fresh");
+        await Operate("robot-stopped-remove", "DISC_REMOVED", args: new { cycleId, alarmId });
+        Assert(seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_COMPLETED" &&
+            Str(row.Body, "cycleId") == cycleId) == 1, "A stopped robot with an unknown result allows one manual removal");
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+    });
+    await SendLot("LOT-LATE-VERIFY");
+    await WithFreshLine("late-slot-verification", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        await Inspect(1, false);
+        string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK"), "cmdId");
+        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });   // SLOT_VERIFIED는 유실
+        var query = await Wait("line/r4/cmd", j => Str(j, "cmd") == "RESULT?" && Str(j, "targetCmdId") == pickId);
+        await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "OCCUPIED", palletPresent = true });
+        await Send("line/r4/reply", new { type = "RESULT", cmdId = Str(query, "cmdId"), targetCmdId = pickId, targetStatus = "DONE",
+            slotVerification = new { slot = "A1", state = "OCCUPIED", angleResult = "OK" } });
+        await Wait("line/mes/event", j => Str(j, "lotNo") == "LOT-LATE-VERIFY" && Str(j, "event") == "SLOT_VERIFIED");
+    });
+    Console.WriteLine("PASS integrated MQTT: stopped robot manual removal (R1-42) and RESULT? after DONE without slot verification (#139)");
+}
+
 async Task VerifyLineClearanceRestart()
 {
     const string trial = "line-clearance-restart";
@@ -1764,7 +2179,7 @@ async Task VerifyLineClearanceRestart()
         await Send("line/r4/reply", new { cmdId, status = "DONE" });
         await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
         await WaitRobotPoll("clearance-stopped");
-        await Send(marking, new { type = "AUX_EMPTY" });
+        await Send(marking, new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
         await Checkpoint("clearance-station-missing");
         Assert(!ReadClearance(dir).GetProperty("confirmedEmpty").GetBoolean(), "A missing CAM3 observation must prevent clearance");
         await Send(station, new { type = "STATION_EMPTY" });
@@ -1783,7 +2198,7 @@ async Task VerifyLineClearanceRestart()
         Assert(LogOccurrenceCount(dir, "\"kind\":\"line-clearance\",\"entry\":{\"confirmed\":true") == 1,
             "Restart must not trust saved clearance without current CAM3 and auxiliary evidence");
         await Send(station, new { type = "STATION_EMPTY" });
-        await Send(marking, new { type = "AUX_EMPTY" });
+        await Send(marking, new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
         await Checkpoint("clearance-reconfirmed");
         Assert(LogOccurrenceCount(dir, "\"kind\":\"line-clearance\",\"entry\":{\"confirmed\":true") == 2,
             "Current observations should restore clearance after restart");
@@ -1822,7 +2237,7 @@ async Task VerifyLineClearanceRestart()
     {
         await WaitRobotPoll("clearance-incomplete-restart");
         await Send(station, new { type = "STATION_EMPTY" });
-        await Send(marking, new { type = "AUX_EMPTY" });
+        await Send(marking, new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
         await Command("clearance-incomplete-run", "RUN");
         var error = await WaitAck("clearance-incomplete-run", "ERR");
         Assert(Str(error, "reason")!.Contains("원판의 위치") && R2CommandCount(dir, "MAIN_RUN") == 2 &&
@@ -1853,7 +2268,12 @@ async Task VerifyLineClearanceRestart()
         var auxOccupied = await WaitAck("clearance-aux-still-occupied", "ERR");
         Assert(Str(auxOccupied, "reason") == "CAM2 마킹 구역에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.",
             "After clearing the station, the next recovery response must report the remaining CAM2 occupancy");
-        await Send(marking, new { type = "AUX_EMPTY" });
+        await Send(marking, new { type = "AUX_EMPTY", arrivalId = "other-arrival" });
+        await ConfirmRecovery("clearance-aux-other-empty", recoveryId);
+        Assert(Str(await WaitAck("clearance-aux-other-empty", "ERR"), "reason") ==
+            "CAM2 마킹 구역에서 원판이 감지됩니다. 제거한 뒤 다시 확인하세요.",
+            "R1-41: an AUX_EMPTY for another arrival must not clear the occupied CAM2 zone");
+        await Send(marking, new { type = "AUX_EMPTY", arrivalId = "aux-during-recovery" });
         storageMesWritable = false;
         await Wait("line/mes/cmd", j => Str(j, "cmd") == "STATE?");
         await Checkpoint("clearance-mes-offline-before-confirm");
@@ -1908,6 +2328,9 @@ async Task VerifyLineClearanceRestart()
     }, start: false);
 }
 
+// R1-41: R1은 같은 arrivalId의 AUX_EMPTY만 CAM2 점유 해제로 본다. 실제 R5처럼 직전 도착 ID를 붙인다.
+string? LastAuxArrival() => lastAuxArrival;
+
 static JsonElement ReadClearance(string dir)
 {
     string file = Directory.GetFiles(Path.Combine(dir, "mes-pending"), "line-clearance.state", SearchOption.AllDirectories).Single();
@@ -1940,7 +2363,7 @@ async Task VerifyActiveRecipeStartup()
                 "Restored empty history alone must not apply a recipe or permit a RUN");
 
             await Send("line/r4/event", new { type = "STATION_EMPTY" });
-            await Send("line/r5/event", new { type = "AUX_EMPTY" });
+            await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
             var apply = await Wait("line/r3/cmd", j => Str(j, "cmd") == "APPLY_RECIPE" && Str(j, "lotNo") == lot);
             Assert(apply.GetProperty("params").GetProperty("inspect").GetProperty("open_px").GetInt32() == 5 &&
                 LogOccurrenceCount(dir, "\"kind\":\"active-recipe-apply\"") == 2 &&
@@ -2164,7 +2587,7 @@ async Task VerifyLongFeedKeepsStateCurrent()
         {
             await Wait("line/state", j => Str(j, "lot") == lot);
             await Send("line/r4/event", new { type = "STATION_EMPTY" });
-            await Send("line/r5/event", new { type = "AUX_EMPTY" });
+            await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
             await Wait("line/state", j => Str(j, "lot") == lot && !j.GetProperty("runHold").GetBoolean());
             await Command("slow-feed-run", "RUN");
             await WaitAck("slow-feed-run", "DONE");
@@ -2227,6 +2650,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     markingReady = true;
     penParked = true;
     markCommandReported = true;
+    markingHealthy = null;
     legacyAuxLoadClear = false;
     busyMarkId = null;
     cam1Busy = false;
@@ -2235,6 +2659,9 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     robotHealthy = true;
     robotReady = true;
     robotBusyId = null;
+    r5AuxReported = false;
+    r5AuxOccupied = null;
+    r5AuxArrival = null;
     pass = 0;
     expectRobotAlarm = r2Port is not null || feedFaultFixture || clampFixture is not null;
     string dir = Path.Combine(logDir, name);
@@ -2466,12 +2893,20 @@ async Task React((string Topic, JsonElement Body) msg)
         }
         if (topic == "line/r5/cmd")
         {
-            var state = JsonSerializer.SerializeToNode(new { cmdId, healthy = markingReady, ready = markingReady && busyMarkId is null,
-                activeCmdId = busyMarkId, penClear = penParked && busyMarkId is null, loadPositionClear = legacyAuxLoadClear,
-                lotNo = recoveryMarkingLot, recipeId = 1, recipeVersion = 1 })!.AsObject();
+            var r5Reply = new JsonObject
+            {
+                ["cmdId"] = cmdId, ["healthy"] = markingHealthy ?? markingReady, ["ready"] = markingReady && busyMarkId is null,
+                ["activeCmdId"] = busyMarkId, ["penClear"] = penParked && busyMarkId is null, ["loadPositionClear"] = legacyAuxLoadClear,
+                ["lotNo"] = recoveryMarkingLot, ["recipeId"] = 1, ["recipeVersion"] = 1,
+            };
             if (!markCommandReported)
-                state.Remove("activeCmdId");
-            await Send("line/r5/reply", state);
+                r5Reply.Remove("activeCmdId");
+            if (r5AuxReported)
+            {
+                r5Reply["auxOccupied"] = r5AuxOccupied;
+                r5Reply["auxArrivalId"] = r5AuxArrival;
+            }
+            await Send("line/r5/reply", r5Reply);
         }
         if (topic == "line/mes/cmd" && reportMesState)
             await Send("mes/line/reply", new
@@ -2653,7 +3088,7 @@ async Task VerifyLotCam1Clearance()
             Assert(Str(await WaitAck(blockId, "ERR"), "reason") == occupiedReason,
                 $"{camera} occupancy must also reject a direct START_LOT request");
 
-            await Send(topic, new { type = empty });
+            await Send(topic, new { type = empty, arrivalId = empty == "AUX_EMPTY" ? LastAuxArrival() : null });
             await Wait("line/state", IsStartAllowed);
             var pending = await RequestWhileCam1Silent(awaitingId);
             await Send(topic, observation);
@@ -2663,7 +3098,7 @@ async Task VerifyLotCam1Clearance()
             Assert(Str(await WaitAck(awaitingId, "ERR"), "reason") == occupiedReason && !RecipesSent(),
                 $"{camera} occupancy reported while CAM1 is being checked must prevent recipe application");
             cam1Responds = true;
-            await Send(topic, new { type = empty });
+            await Send(topic, new { type = empty, arrivalId = empty == "AUX_EMPTY" ? LastAuxArrival() : null });
             await Wait("line/state", IsStartAllowed);
         }
         var fresh = await RequestWhileCam1Silent("lot-cam1-fresh-check");
@@ -3074,7 +3509,7 @@ async Task VerifyFirstActivationRequestNotDelivered()
         int sent = seen.Count;
         await WaitAck(id, "ERR");
         await Send("line/r4/event", new { type = "STATION_EMPTY" });
-        await Send("line/r5/event", new { type = "AUX_EMPTY" });
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
         recoveryInspectionLot = target;
         recoveryMarkingLot = previous;
         await WaitRobotPoll("activation-drop-wrong-device-recipe");
@@ -3090,7 +3525,7 @@ async Task VerifyFirstActivationRequestNotDelivered()
         await SendReservation(previous, target);
         await Wait("line/state", j => Str(j, "nextLot") == target);
         await Send("line/r4/event", new { type = "STATION_EMPTY" });
-        await Send("line/r5/event", new { type = "AUX_EMPTY" });
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
         var replay = await Wait("line/mes/lot/activate", j => Str(j, "cmdId") == id);
         Assert(replay.GetRawText() == original.GetRawText(), "A dropped request must be replayed with the same ID and payload");
         await SendLotActivated(id, target);
@@ -3135,7 +3570,7 @@ async Task VerifyFirstLotClearanceRecovery()
             await WaitAck(id, "ERR");
             await WaitRobotPoll("first-lot-device-status");
             await Send(station, new { type = "STATION_EMPTY" });
-            await Send("line/r5/event", new { type = "AUX_EMPTY" });
+            await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = LastAuxArrival() });
             var recovery = await Wait("line/state", j => j.TryGetProperty("restartRecovery", out _));
             var request = recovery.GetProperty("restartRecovery");
             string recoveryId = Str(request, "id")!;
@@ -3394,6 +3829,34 @@ async Task VerifyAuxClamp()
         Assert(LogOccurrenceCount(dir, r2Reapply) == 0,
             "R2 recipe must not be applied while the clamp wafer is still tracked");
         await Operate("clamp-wrong-cycle", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle" });
+        // R1-41: CAM2가 아직 원판을 보고 있으면 기록 전에 거부하고, 제거 기록도 만들지 않는다.
+        await Operate("clamp-remove-still-seen", "DISC_REMOVED", "ERR", removal,
+            "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.");
+        Assert(!seen.Skip(resumePoint).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_REMOVED"),
+            "A wafer still seen by CAM2 must not be recorded as removed");
+        string? clampArrival = Str(seen.Last(row => row.Topic == "line/r5/event" && Str(row.Body, "type") == "AUX_AT_MARK").Body, "arrivalId");
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = "another-arrival" });
+        await Operate("clamp-remove-other-empty", "DISC_REMOVED", "ERR", removal,
+            "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.");
+        // R5가 다시 켜져 새 도착 ID로 계속 점유를 보고하면 고정부 제거를 거부한다(1장 운전).
+        r5AuxReported = true;
+        r5AuxOccupied = true;
+        r5AuxArrival = "cam2-after-r5-restart";
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("clamp-r5-restarted");
+        await Operate("clamp-remove-r5-restarted", "DISC_REMOVED", "ERR", removal,
+            "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.");
+        r5AuxOccupied = false;
+        r5AuxArrival = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("clamp-r5-empty");
+        await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = clampArrival });
+        // R1-40: 고정부 제거도 미완료 목록 저장이 실패하면 ERR, 같은 처리 건 재시도로 끝내며 기록은 한 번.
+        string clampListBlock = Path.Combine(Directory.GetDirectories(Path.Combine(dir, "mes-pending")).Single(), "line-clearance.state.tmp");
+        Directory.CreateDirectory(clampListBlock);
+        await Operate("clamp-remove-list-failed", "DISC_REMOVED", "ERR", removal,
+            "미완료 원판 목록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
+        Directory.Delete(clampListBlock);
         await Operate("clamp-remove", "DISC_REMOVED", args: removal);
         bool IsRemoval(JsonElement j) => Str(j, "event") == "DISC_REMOVED" && Str(j, "cycleId") == cycleId;
         var saved = seen.Skip(resumePoint).FirstOrDefault(row => row.Topic == "line/mes/event" && IsRemoval(row.Body)).Body;
@@ -3460,6 +3923,27 @@ async Task VerifyAuxClamp()
         await Operate("operator-pen-reconfirm", "CONFIRM_AUX_CLAMP_OPEN",
             args: new { alarmId = Str(renewed, "alarmId"), penParkConfirmed = "true" });
 
+        // 현장 펜 확인은 고정부 승인에만 사용한다. 원판 제거 전 CAM2 비움 확인은 별도로 필요하다.
+        r5AuxReported = true;
+        r5AuxOccupied = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-cam2-unknown");
+        await Operate("operator-pen-remove-unknown", "DISC_REMOVED", "ERR", new { cycleId },
+            "CAM2 점유를 확인할 수 없습니다. R5 영상 상태를 확인한 뒤 다시 확인하세요.");
+        // CAM2가 응답 가능한 상태로 돌아와도 펜은 자동 대기 확인되지 않은 상황을 사용한다.
+        markingHealthy = true;
+        r5AuxOccupied = true;
+        r5AuxArrival = lastAuxArrival;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-cam2-occupied");
+        await Operate("operator-pen-remove-occupied", "DISC_REMOVED", "ERR", new { cycleId },
+            "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.");
+        Assert(!seen.Skip(since).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_REMOVED"),
+            "Manual pen confirmation must not bypass the CAM2 removal check");
+        r5AuxOccupied = false;
+        r5AuxArrival = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-cam2-empty");
         await Operate("operator-pen-remove", "DISC_REMOVED", args: new { cycleId });
         await Operate("operator-pen-remove", "DISC_REMOVED", args: new { cycleId });
         await Operate("operator-pen-run-unready", "RUN", "ERR");
@@ -3605,6 +4089,8 @@ static object ReservationRecipe(decimal beltSpeed = 35) => new
 async Task Send(string topic, object payload, bool retain = false)
 {
     var message = JsonSerializer.SerializeToNode(payload);
+    if (topic == "line/r5/event" && message is JsonObject sentEvent && sentEvent["type"]?.GetValue<string>() == "AUX_AT_MARK")
+        lastAuxArrival = sentEvent["arrivalId"]?.GetValue<string>();
     if (topic == "mes/line/cmd" && message is JsonObject request &&
         request["cmd"]?.GetValue<string>() == "HOLD_DISC" && !request.ContainsKey("r1ConnectionId"))
     {

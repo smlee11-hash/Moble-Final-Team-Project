@@ -113,6 +113,9 @@ void handleClamp(const char* id, ClampCommand command) {
       replyClampError(id, CLAMP_TEXT("CMD_ID_CONFLICT")); return;
     }
   }
+  if (findRecoverPusher(id) != NO_RECOVER_PUSHER) {
+    replyClampError(id, CLAMP_TEXT("CMD_ID_CONFLICT")); return;
+  }
   byte slot = nextClampRecord;
   if (slot == clampActive) slot = (slot + 1) % CLAMP_CACHE_SIZE;
   nextClampRecord = (slot + 1) % CLAMP_CACHE_SIZE;

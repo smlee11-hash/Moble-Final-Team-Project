@@ -37,6 +37,27 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool IsGrouped => Count > 1;
     public string LevelText => DisplayText.Of(Alarm.Level);
 
+    /// <summary>
+    /// R7-25: 지금 R1이 보낸 활성 알람 목록 (AlarmViewModel이 넣어 줌). 송신 직전에 이 카드의 알람 번호가 아직 있는지 대조한다.
+    /// null이면 대조하지 않음(시험용).
+    /// </summary>
+    public Func<IEnumerable<ActiveAlarm>>? CurrentAlarms { get; init; }
+
+    /// <summary>R7-25: 그 알람 번호가 지금도 활성인가.</summary>
+    private bool StillActive(string alarmId) =>
+        CurrentAlarms is null || CurrentAlarms().Any(x => x.AlarmId == alarmId);
+
+    /// <summary>R7-25·R7-21: 송신하지 않고 멈춘 이유 한 줄 (알람이 바뀜 등). 비면 숨김.</summary>
+    [ObservableProperty] private string _staleText = "";
+    public const string AlarmChangedText = "알람이 바뀌었습니다 — 보내지 않음. 새 알람 카드에서 다시 확인하세요";
+
+    private bool StopIfChanged(string alarmId)
+    {
+        if (StillActive(alarmId)) return false;
+        StaleText = AlarmChangedText;
+        return true;
+    }
+
     /// <summary>Line:R1StateV2일 때만 line/alarm의 acknowledged를 보여 줌 (A단계).</summary>
     public bool ShowAcknowledged { get; init; }
 
@@ -75,6 +96,9 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         FixSignalCommand.NotifyCanExecuteChanged();
         DiscRemovedCommand.NotifyCanExecuteChanged();
         FieldFixDoneCommand.NotifyCanExecuteChanged();
+        _linkEpoch++;                                // R7-21·R7-25: 열려 있는 확인창은 무효
+        if (!CommandsOpen) _retractSentKey = null;   // R7-21: 연결이 바뀌면 후퇴는 다시 승인
+        PusherRetractCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>[확인됨] — 작업자가 확인했지만 원인이 남아 R1이 목록에 둔 알람 (R1-04). 묶음이면 모두 확인됐을 때.</summary>
@@ -202,6 +226,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         if (!CanAck()) return;
         foreach (var a in ToAck().ToList())
         {
+            if (StopIfChanged(a.AlarmId)) continue;   // R7-25: 송신 직전 현재 알람 번호 대조
             var sent = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = a.AlarmId },
                 IsGrouped ? $"경고 {Count}건 확인" : null);
             if (showResult) Result = sent;
@@ -260,9 +285,11 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         if (!CanDiscRemoved()) return;
         var alarm = Alarm;
         if (DiscRemovals.Args(alarm.CycleId, alarm.Disc) is not { } args) return;
+        args = WithAlarmId(args, alarm.AlarmId);
         var who = alarm.Disc is int n ? $"#{n:00} 원판" : "원판";
         if (alarm.CycleId is { Length: > 0 } c) who += $" (처리 {WaferViewModel.Short(c)})";
         if (!_dialog.Confirm("원판 뺌 신호", who + "\n\n" + WaferViewModel.RemoveConfirmText)) return;
+        if (StopIfChanged(alarm.AlarmId)) return;   // R7-25: 창이 열린 동안 알람이 바뀌었으면 보내지 않음
         var key = RemoveKey;
         Result = _commands.Send(Cmds.DiscRemoved, args);
         Removals.Track(key, Result);   // Changed → AlarmViewModel → NotifyRemoval
@@ -314,13 +341,16 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     private void FieldFixDone()
     {
         if (!CanFieldFixDone()) return;
-        if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
+        // R7-25: 확인창을 열기 전에 승인 대상(알람·처리 건·연결)을 고정하고 송신 직전마다 대조한다.
         var alarm = Alarm;
-        var removeArgs = DiscRemovals.Args(alarm.CycleId, alarm.Disc);
+        var epoch = _linkEpoch;
+        if (!_dialog.Confirm("현장 조치 완료", "원인을 고치고 원판을 치웠습니까?")) return;
+        if (!SameApproval(alarm, epoch)) { StaleText = AlarmChangedText; return; }
+        var removeArgs = DiscRemovals.Args(alarm.CycleId, alarm.Disc) is { } found ? WithAlarmId(found, alarm.AlarmId) : null;
         var removeKey = RemoveKey;
         SetFieldFixBusy(true);
         // 확인됨이거나 alarmId가 비면 ALARM_ACK 없이 원판 제거만 (빈 번호로 확인을 보내지 않음, #87 점검)
-        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm.AlarmId, removeArgs, removeKey); return; }
+        if (AckDone || string.IsNullOrWhiteSpace(alarm.AlarmId)) { SendRemoval(alarm, epoch, removeArgs, removeKey); return; }
 
         var ack = _commands.Send(Cmds.AlarmAck, new Dictionary<string, string> { ["alarmId"] = alarm.AlarmId });
         Result = ack;
@@ -331,13 +361,19 @@ public sealed partial class AlarmCardViewModel : ObservableObject
             if (handled || e.PropertyName != nameof(SentCommand.IsFinal) || !ack.IsFinal) return;
             handled = true;
             // #106 Codex 점검: 확인의 DONE(재연결 조회 답 포함)이 카드가 잠긴 동안 오면 원판 제거를 보내지 않음 — 풀린 뒤 다시 누르면 제거만 보냄
-            if (ack.Done && CommandsOpen) SendRemoval(alarm.AlarmId, removeArgs, removeKey);
+            if (ack.Done && CommandsOpen) SendRemoval(alarm, epoch, removeArgs, removeKey);
             else SetFieldFixBusy(false);
         };
     }
 
-    private void SendRemoval(string alarmId, Dictionary<string, string>? removeArgs, string removeKey)
+    /// <summary>R7-25: 처음 승인한 알람이 지금도 활성이고, 이 카드의 알람·처리 건과 연결이 그대로인가.</summary>
+    private bool SameApproval(ActiveAlarm approved, long epoch) =>
+        _linkEpoch == epoch && StillActive(approved.AlarmId) &&
+        Alarm.AlarmId == approved.AlarmId && Alarm.CycleId == approved.CycleId;
+
+    private void SendRemoval(ActiveAlarm approved, long epoch, Dictionary<string, string>? removeArgs, string removeKey)
     {
+        var alarmId = approved.AlarmId;
         if (removeArgs is null) { SetFieldFixBusy(false); return; }   // cycleId·원판 번호 모두 없음 → 알람 확인까지만
         if (Removals.IsRemoved(removeKey))
         {
@@ -347,6 +383,8 @@ public sealed partial class AlarmCardViewModel : ObservableObject
             return;
         }
         if (!CommandsOpen) { SetFieldFixBusy(false); return; }        // 잠긴 동안은 어떤 경로로도 보내지 않음
+        // R7-25: ALARM_ACK 뒤 [원판 뺌]을 보낼 때도 처음 승인한 알람·처리 건이 그대로인지 다시 본다
+        if (!SameApproval(approved, epoch)) { StaleText = AlarmChangedText; SetFieldFixBusy(false); return; }
         var remove = _commands.Send(Cmds.DiscRemoved, removeArgs, "현장 조치 완료 · 원판 제거");
         Result = remove;
         Removals.Track(removeKey, remove);   // 맵 탭도 같은 처리 건이면 잠금 (W18)
@@ -360,6 +398,64 @@ public sealed partial class AlarmCardViewModel : ObservableObject
             if (!released && remove.IsFinal) { released = true; changed = true; }
             if (changed) SetFieldFixBusy(false);
         };
+    }
+
+    /// <summary>R7-25: R1이 대조할 수 있게 원판 뺌에 승인한 알람 번호를 같이 보냄 (빈 번호는 보내지 않음).</summary>
+    private static Dictionary<string, string> WithAlarmId(Dictionary<string, string> args, string alarmId)
+    {
+        var copy = new Dictionary<string, string>(args);
+        if (!string.IsNullOrWhiteSpace(alarmId)) copy["alarmId"] = alarmId;
+        return copy;
+    }
+
+    // ---------- R7-21 밀대 후퇴 승인 (R1 clearBlockReasons R2_PUSHER_RETRACT_REQUIRED) ----------
+    public const string PusherRetractCode = "R2_PUSHER_RETRACT_REQUIRED";
+    public const string PusherRetractConfirmText =
+        "밀대를 한 번 후퇴시킵니다. 아래 셋을 모두 확인했습니까?\n\n" +
+        "□ 해당 원판을 치웠다\n□ 손이 밀대 구역 밖에 있다\n□ 승인 직후 밀대가 움직인다는 것을 안다";
+
+    /// <summary>연결(알람 수신·R1 연결)이 바뀔 때마다 +1. 확인창 전후·송신 직전에 대조한다.</summary>
+    private long _linkEpoch;
+
+    /// <summary>이번 연결에서 후퇴 승인을 보낸 알람|처리 건. 알람·처리 건이 바뀌거나 연결이 끊기면 다시 승인받는다.</summary>
+    private string? _retractSentKey;
+    private SentCommand? _retractCmd;
+
+    private string RetractKey => Alarm.AlarmId + "|" + Alarm.CycleId;
+
+    /// <summary>[밀대 후퇴 승인] 보임 = 최신 알람 한 건에 처리 건이 있고 R1이 후퇴 승인을 남은 조건으로 보냄.</summary>
+    public bool HasPusherRetract => !IsGrouped && !string.IsNullOrWhiteSpace(Alarm.CycleId) && !string.IsNullOrWhiteSpace(Alarm.AlarmId)
+                                    && Alarm.ClearBlockReasons?.Any(r => r.Code == PusherRetractCode) == true;
+
+    private bool CanPusherRetract() => CommandsOpen && HasPusherRetract && _retractSentKey != RetractKey;
+
+    /// <summary>확인창(3항목) → DISC_REMOVED { cycleId, alarmId, allowPusherRetract:"true" } 한 번.</summary>
+    [RelayCommand(CanExecute = nameof(CanPusherRetract))]
+    private void PusherRetract()
+    {
+        if (!CanPusherRetract()) return;
+        var alarm = Alarm;
+        var key = RetractKey;
+        var epoch = _linkEpoch;
+        if (!_dialog.Confirm("밀대 후퇴 승인", PusherRetractConfirmText)) return;
+        if (StopIfChanged(alarm.AlarmId) || RetractKey != key || _linkEpoch != epoch || !CanPusherRetract())
+        { StaleText = AlarmChangedText; return; }
+        _retractSentKey = key;
+        var sent = _commands.Send(Cmds.DiscRemoved, new Dictionary<string, string>
+        {
+            ["cycleId"] = alarm.CycleId!, ["alarmId"] = alarm.AlarmId, ["allowPusherRetract"] = "true",
+        }, "밀대 후퇴 승인 · 원판 제거");
+        _retractCmd = sent;
+        Result = sent;
+        Removals.Track(RemoveKey, sent);
+        // 거부·응답 없음이면 다시 누를 수 있게 (새 확인창·새 번호). 완료·처리 중이면 그대로 잠금.
+        sent.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not (nameof(SentCommand.Failed) or nameof(SentCommand.Unconfirmed))) return;
+            if (ReferenceEquals(_retractCmd, sent) && (sent.Failed || sent.Unconfirmed) && _retractSentKey == key) _retractSentKey = null;
+            PusherRetractCommand.NotifyCanExecuteChanged();
+        };
+        PusherRetractCommand.NotifyCanExecuteChanged();
     }
 
     private void SetFieldFixBusy(bool busy)
@@ -380,6 +476,7 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         AckCommand.NotifyCanExecuteChanged();
         FieldFixDoneCommand.NotifyCanExecuteChanged();
         DiscRemovedCommand.NotifyCanExecuteChanged();
+        PusherRetractCommand.NotifyCanExecuteChanged();
     }
 }
 
@@ -478,6 +575,7 @@ public sealed partial class AlarmViewModel : PageViewModel
             {
                 card = new AlarmCardViewModel(g, _commands, _dialog)
                 {
+                    CurrentAlarms = () => _store.ActiveAlarms,
                     ShowAcknowledged = _showAcknowledged, AckedIds = _ackedIds, AckedAt = _ackedAt, FieldFixCompletedIds = _fieldFixCompletedIds,
                     Feeder = _store.Equip.TryGetValue("feeder", out var feeder) ? feeder : null,
                 };

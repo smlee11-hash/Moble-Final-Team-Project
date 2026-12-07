@@ -59,7 +59,7 @@ public class FieldFixDoneTests
 
         var remove = rig.Source.Sent.Last();
         Assert.Equal(Cmds.DiscRemoved, remove.Cmd);
-        Assert.Equal(new Dictionary<string, string> { ["cycleId"] = "cy-77" }, remove.Args);
+        Assert.Equal(new Dictionary<string, string> { ["cycleId"] = "cy-77", ["alarmId"] = "al-1" }, remove.Args);   // R7-25
         rig.Source.Push(new AckMessage(new CommandAck(remove.CmdId, AckStatus.Done)));
         Assert.Equal("현장 조치 완료 · 원판 제거 · 완료", card.Result!.Text);
         Assert.DoesNotContain(rig.Source.Sent, c => c.Cmd == Cmds.Run);  // 운전 시작은 따로
