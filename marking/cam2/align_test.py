@@ -139,7 +139,9 @@ class AlignmentWindow(QMainWindow):
         self.prepared_map = None
         self.planned_rings = ()
         self.r1 = R1Link(settings_path.parent, self.log_r1, self.show_r1_state,
-                         self.set_position, self.progress.emit)
+                         self.set_position, self.progress.emit, get_plotter=lambda: self.plotter,
+                         simulated=True)
+        self.stop_locked = False
         self.setWindowTitle('CAM2 · 다이 중심과 플로터 좌표 맞춤 시험')
         self.resize(1090, 750)
         self.build()
@@ -165,6 +167,7 @@ class AlignmentWindow(QMainWindow):
         connection = QHBoxLayout()
         self.mode = QComboBox()
         self.mode.addItems(['가상 시험', '실제 장치'])
+        self.mode.currentIndexChanged.connect(lambda: self.r1.set_stop_mode(self.simulated))
         self.mode.currentIndexChanged.connect(self.refresh)
         self.mode.currentIndexChanged.connect(self.set_mqtt_host)
         connection.addWidget(self.mode)
@@ -711,12 +714,26 @@ class AlignmentWindow(QMainWindow):
     def update_r1(self):
         previous = self.r1.armed, self.r1.online, self.r1.task is not None
         self.r1.tick()
-        if previous != (self.r1.armed, self.r1.online, self.r1.task is not None):
+        locked = self.r1.software_stop.locked.is_set()
+        changed = locked != self.stop_locked
+        self.stop_locked = locked
+        if changed and locked:
+            self.invalidate_wafer_map()
+            for checkbox in (self.clear, self.z_clear, self.mark_clear, self.standalone_clear, self.r1_clear):
+                checkbox.setChecked(False)
+            if self.standalone is not None:
+                self.standalone.stop_requested.set()
+            self.status.setText('소프트웨어 운전 정지 · 펜과 플로터 이동 잠금')
+        elif changed:
+            self.status.setText('소프트웨어 정지 잠금 해제 · 장치 상태를 확인하고 별도로 작업을 시작하세요.')
+        if changed or previous != (self.r1.armed, self.r1.online, self.r1.task is not None):
             self.refresh()
 
     def refresh(self):
         idle = not self.busy and not self.r1.armed
-        ready = self.plotter is not None and not self.plotter.cancel.is_set() and not self.plotter.fault
+        locked = self.r1.software_stop.locked.is_set()
+        ready = (self.plotter is not None and not locked and not self.plotter.cancel.is_set()
+                 and not self.plotter.fault)
         pending = self.pending_pair is not None
         self.mode.setEnabled(idle and self.camera is None and self.plotter is None and self.r1.client is None)
         self.camera_number.setEnabled(idle and self.camera is None and not self.simulated)
@@ -780,7 +797,7 @@ class AlignmentWindow(QMainWindow):
         self.r1_clear.setEnabled(idle and not self.simulated)
         self.r1_button.setText('R1 자동 운전 끄기' if self.r1.setup else 'R1 자동 운전 켜기')
         self.r1_button.setEnabled(not self.busy and (self.r1.setup is not None or
-                                  (not self.r1.armed and self.r1.online)))
+                                  (not locked and not self.r1.armed and self.r1.online)))
         self.virtual_wafer.setVisible(self.simulated)
         self.virtual_wafer.setEnabled(self.camera is not None and not self.busy and
                                      (not self.r1.task or self.r1.task[0] == 'poll'))
@@ -868,7 +885,10 @@ class AlignmentWindow(QMainWindow):
 
         def connect():
             plotter = BenchPlotter() if simulated else G54Plotter(port, 115200)
+            plotter.motion_locked = self.r1.software_stop.locked
             try:
+                if plotter.motion_locked.is_set():
+                    return plotter, plotter.read_status()
                 with ready_session(plotter) as (status, _):
                     return plotter, status
             except Exception:
@@ -877,7 +897,11 @@ class AlignmentWindow(QMainWindow):
 
         def done(result):
             self.plotter, status = result
-            self.set_position(status)
+            if status.get('xy'):
+                self.set_position(status)
+            if self.r1.software_stop.locked.is_set():
+                self.status.setText('플로터 연결됨 · 소프트웨어 정지 잠금 중')
+                return
             if not simulated:
                 self.port.setText(port)
                 try:

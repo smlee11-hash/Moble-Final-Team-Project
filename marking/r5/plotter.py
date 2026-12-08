@@ -77,6 +77,7 @@ def parse_status(line, previous_wco=None):
 
 class SerialPlotter:
     simulated=False
+    motion_locked=None
     Y_TRAVEL='$/axes/y/max_travel_mm'
     Y_SEEK_SCALER='$/axes/y/homing/seek_scaler'
     Y_SINGLE_AXIS='$/axes/y/homing/allow_single_axis'
@@ -174,6 +175,8 @@ class SerialPlotter:
                 raise MotionError(self.link_error or str(error)) from error
 
     def check(self):
+        if self.motion_locked is not None and self.motion_locked.is_set():
+            raise Cancelled('소프트웨어 운전 정지 잠금 중입니다.')
         if self.link_error:raise MotionError(self.link_error)
         if self.cancel.is_set():raise Cancelled('중지됨. 펜/축 상태를 확인한 뒤 재연결하세요.')
         if self.fault:raise MotionError(self.fault)
@@ -215,6 +218,8 @@ class SerialPlotter:
 
     def _check_trial(self):
         self._check_link()
+        if self.motion_locked is not None and self.motion_locked.is_set():
+            raise Cancelled('소프트웨어 운전 정지 잠금 중입니다.')
         if self.cancel.is_set():raise Cancelled('중지됨. 장치 상태를 확인한 뒤 재연결하세요.')
 
     def _query_status(self,timeout,check):
@@ -509,10 +514,13 @@ class SerialPlotter:
 
 class FakePlotter:
     simulated=True
+    motion_locked=None
     def __init__(self,log=lambda _:None):
         self.log=log;self.cancel=threading.Event();self.epoch=uuid.uuid4().hex;self.xy=[0.,0.];self.wco=[0.,0.,0.];self.commands=[];self.fault=''
         self.link_error=''
     def check(self):
+        if self.motion_locked is not None and self.motion_locked.is_set():
+            raise Cancelled('소프트웨어 운전 정지 잠금 중입니다.')
         if self.cancel.is_set():raise Cancelled('가상 장치 중지됨')
     def ready(self):self.check();return self.query()
     def query(self,timeout=2):self.check();return self.read_status(timeout)

@@ -118,7 +118,7 @@ class Cam2AlignmentTests(unittest.TestCase):
         link.publish = Mock(return_value=True)
         link.camera_frame = Mock(side_effect=lambda: (frame, time.monotonic()))
         calibration = Calibration.fit(WORK_ZONE_PIXELS, [(-13, 13), (13, 13), (13, -13), (-13, -13)], {}, [])
-        link.arm(SimpleNamespace(calibration=calibration))
+        link.arm(SimpleNamespace(calibration=calibration, plotter=BenchPlotter()))
         outside = np.full_like(frame, 90)
         outside[80:176, 100:220] = small_wafer_frame()[470:566, 850:970]
         self.assertIsNone(detect_near_calibration(outside, calibration))
