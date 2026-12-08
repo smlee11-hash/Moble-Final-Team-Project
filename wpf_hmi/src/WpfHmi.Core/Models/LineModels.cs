@@ -184,4 +184,11 @@ public static class AuxClampCodes
     public const string OpenRequired = "AUX_CLAMP_OPEN_REQUIRED";
     /// <summary>clearBlockReasons code — R1이 열기 결과 확인 중 → 승인 잠금.</summary>
     public const string RecoveryPending = "AUX_CLAMP_RECOVERY_PENDING";
+    /// <summary>
+    /// clearBlockReasons code — R1-35: 자동 펜 확인 불가(R5 미준비 등) → 작업자 펜 확인 뒤 열기 승인.
+    /// [복구 확인] 켬, CONFIRM_AUX_CLAMP_OPEN에 penParkConfirmed:"true" 필수. 열기 승인 전·진행 중 [원판 뺌] 잠금.
+    /// </summary>
+    public const string PenConfirmRequired = "AUX_CLAMP_PEN_CONFIRM_REQUIRED";
+    /// <summary>clearBlockReasons code — R1-35: 작업자 펜 확인으로 열림 확인 → 원판을 꺼낸 뒤 [원판 뺌]. [복구 확인] 끔.</summary>
+    public const string RemovalRequired = "AUX_CLAMP_REMOVAL_REQUIRED";
 }

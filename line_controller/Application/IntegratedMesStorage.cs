@@ -52,6 +52,7 @@ internal sealed partial class IntegratedLine
             _mesCapacityHold = flags.CapacityHold;
         }
         ObserveStorageVolume();
+        SaveOperatorRemovalEvent();
         UpdateMesStorageFlags(DateTimeOffset.UtcNow);
     }
 
@@ -158,12 +159,14 @@ internal sealed partial class IntegratedLine
                 break;
             }
         }
-        if (_mesWriteRecovery.Count == 0 && !_mesWriteOverflow && SaveRestartRemovalEvents())
+        if (_mesWriteRecovery.Count == 0 && !_mesWriteOverflow && SaveOperatorRemovalEvent() && SaveRestartRemovalEvents())
             _localMesWriteError = null;
 
+        string? heldRemoval = _pendingOperatorRemoval?.Str("eventId");
         if (_mesWritable && Ready("mes"))
             foreach (var body in pendingMes.ReadDue(now, MesReplayBatch))
-                Send("line/mes/event", body);
+                if (heldRemoval is null || body.Str("eventId") != heldRemoval)
+                    Send("line/mes/event", body);
         UpdateMesStorageFlags(now);
         SaveMesStorageFlags();
     }

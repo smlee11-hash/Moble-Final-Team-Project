@@ -200,6 +200,13 @@ public static class DisplayText
     /// <summary>요청.md "확인창" 문구 그대로.</summary>
     public const string AuxClampConfirmMessage =
         "[예]를 누르면 고정부 막대가 움직입니다. 막대 주변에 손이나 공구가 없고 원판이 걸려 있지 않은지 확인했습니까?";
+    /// <summary>R7-26 (R1-35): 작업자 펜 확인 경로 확인창. 세 가지(플로터 정지·펜 대기 / 손·물건 없음 / 막대가 바로 움직임).</summary>
+    public const string AuxClampPenConfirmTitle = "펜 대기 확인 · 고정부 열기";
+    public const string AuxClampPenConfirmMessage =
+        "자동으로 펜 위치를 확인할 수 없어 작업자 확인이 필요합니다. 아래를 모두 현장에서 확인했습니까?\n\n" +
+        "□ 플로터가 멈췄고 펜이 올라가 대기 위치에 있다\n" +
+        "□ 고정부 막대 주변에 손·물건이 없다\n" +
+        "□ [예]를 누르면 고정부 막대가 바로 움직입니다";
     public const string AuxClampSentText = "고정부 열기 요청 보냄 · 접수 대기";
     public const string AuxClampCheckingText = "고정부 열기 확인 중";
     public const string AuxClampQueryingText = "고정부 열기 결과 조회 중";

@@ -23,7 +23,7 @@ from PySide6.QtCore import Qt, QStandardPaths, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -61,9 +61,10 @@ class Reference:
     binding: dict
     pixels: list
     belt_rows: tuple[int, int] | None = None
+    belt_x_padding: tuple[int, int] = (0, 0)
 
     @classmethod
-    def from_pose(cls, pose, binding, belt_rows=None):
+    def from_pose(cls, pose, binding, belt_rows=None, belt_x_padding=(0, 0)):
         pixels = transform(pose, list(POINTS.values()))
         if belt_rows is not None:
             height, width = binding['height'], binding['width']
@@ -82,11 +83,18 @@ class Reference:
 
             top_left, top_right = side_at_y(tl, bl, top), side_at_y(tr, br, top)
             bottom_left, bottom_right = side_at_y(tl, bl, bottom), side_at_y(tr, br, bottom)
+            if not (top_left < top_right and bottom_left < bottom_right):
+                raise ValueError('보정점의 좌우 순서가 올바르지 않습니다. 원판 방향을 확인하세요.')
+            pad_left, pad_right = belt_x_padding
+            top_left -= pad_left
+            bottom_left -= pad_left
+            top_right += pad_right
+            bottom_right += pad_right
             if not (0 <= top_left < top_right < width and 0 <= bottom_left < bottom_right < width):
                 raise ValueError('확장한 보정점이 화면을 벗어납니다. 원판 방향과 벨트 경계를 확인하세요.')
             pixels[OUTER_ROWS] = [(top_left, top), (top_right, top),
                                   (bottom_right, bottom), (bottom_left, bottom)]
-        return cls(pose, binding, pixels.tolist(), belt_rows)
+        return cls(pose, binding, pixels.tolist(), belt_rows, belt_x_padding)
 
 
 def calibration_rows(reference, work):
@@ -239,19 +247,26 @@ class AlignmentWindow(QMainWindow):
         self.measure = QPushButton('다이 중심 4개 측정')
         self.measure.clicked.connect(self.capture_centres)
         right.addWidget(self.measure)
-        self.belt_extension = QCheckBox('P1~P4를 벨트 위·아래로 확장')
-        self.belt_extension.setToolTip('위·아래 Y는 다음에 다이 중심 4개 측정을 누를 때 적용됩니다.')
+        self.belt_extension = QCheckBox('P1~P4를 벨트 범위로 확장')
+        self.belt_extension.setToolTip('위·아래 Y와 좌우 여유는 다음에 다이 중심 4개 측정을 누를 때 적용됩니다.')
         right.addWidget(self.belt_extension)
         self.belt_inputs = QWidget()
-        belt_fields = QHBoxLayout(self.belt_inputs)
+        belt_fields = QGridLayout(self.belt_inputs)
         belt_fields.setContentsMargins(0, 0, 0, 0)
         self.belt_top, self.belt_bottom = QSpinBox(), QSpinBox()
-        for box, label, value in zip((self.belt_top, self.belt_bottom), ('위 Y (px)', '아래 Y (px)'),
-                                     DEFAULT_BELT_ROWS):
+        self.belt_left_padding, self.belt_right_padding = QSpinBox(), QSpinBox()
+        fields = (
+            (self.belt_top, '위 Y (px)', DEFAULT_BELT_ROWS[0]),
+            (self.belt_bottom, '아래 Y (px)', DEFAULT_BELT_ROWS[1]),
+            (self.belt_left_padding, '왼쪽 여유 (px)', 0),
+            (self.belt_right_padding, '오른쪽 여유 (px)', 0),
+        )
+        for index, (box, label, value) in enumerate(fields):
+            row, column = divmod(index, 2)
             box.setRange(0, 9999)
             box.setValue(value)
-            belt_fields.addWidget(QLabel(label))
-            belt_fields.addWidget(box)
+            belt_fields.addWidget(QLabel(label), row, 2 * column)
+            belt_fields.addWidget(box, row, 2 * column + 1)
         self.belt_inputs.setVisible(False)
         self.belt_extension.toggled.connect(self.belt_inputs.setVisible)
         self.mode.currentIndexChanged.connect(lambda index: self.belt_extension.setChecked(index == 1))
@@ -619,7 +634,7 @@ class AlignmentWindow(QMainWindow):
             self.reference.binding, self.profile_camera_settings(), '' if self.simulated else self.port.text(),
             self.reference.pose.tolist(), {names[row]: list(point) for row, point in self.work.items()},
             list(setup.origin[1]), setup.up, setup.down, list(setup.park), self.feed.value(),
-            self.reference.belt_rows,
+            self.reference.belt_rows, self.reference.belt_x_padding,
         )
 
         def save():
@@ -648,7 +663,7 @@ class AlignmentWindow(QMainWindow):
             if profile.camera != camera.binding():
                 raise MotionError('저장한 카메라와 현재 영상 설정이 다릅니다. 영상 연결을 확인하세요.')
             pose = np.asarray(profile.pose)
-            reference = Reference.from_pose(pose, profile.camera, profile.belt_rows)
+            reference = Reference.from_pose(pose, profile.camera, profile.belt_rows, profile.belt_x_padding)
             work = {index: profile.work[name] for index, name in enumerate(POINTS) if name in profile.work}
             calibration = self.calibration_for(reference, work, profile.wco)
             if not calibration.usable(profile.camera, profile.wco):
@@ -671,10 +686,12 @@ class AlignmentWindow(QMainWindow):
         def done(result):
             profile, self.reference, self.work, status, origin = result
             self.origin = self.height_origin = self.park_origin = origin
+            self.belt_extension.setChecked(profile.belt_rows is not None)
             if profile.belt_rows is not None:
-                self.belt_extension.setChecked(True)
                 self.belt_top.setValue(profile.belt_rows[0])
                 self.belt_bottom.setValue(profile.belt_rows[1])
+            self.belt_left_padding.setValue(profile.belt_x_padding[0])
+            self.belt_right_padding.setValue(profile.belt_x_padding[1])
             self.heights = {'up': profile.up, 'down': profile.down}
             self.park = profile.park
             for key, height in self.heights.items():
@@ -996,10 +1013,11 @@ class AlignmentWindow(QMainWindow):
             return
         camera = self.camera
         belt_rows = (self.belt_top.value(), self.belt_bottom.value()) if self.belt_extension.isChecked() else None
+        belt_x_padding = (self.belt_left_padding.value(), self.belt_right_padding.value()) if belt_rows else (0, 0)
 
         def capture():
             _, _, detection = stable_capture(camera, timeout=5)
-            return Reference.from_pose(detection.pose, camera.binding(), belt_rows)
+            return Reference.from_pose(detection.pose, camera.binding(), belt_rows, belt_x_padding)
 
         def done(reference):
             self.reference = reference

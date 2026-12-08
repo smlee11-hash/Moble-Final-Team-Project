@@ -28,6 +28,9 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
     public Task<R2Reply> ExecuteClampAsync(string id, string command, CancellationToken token) =>
         session.ExecuteAsync(id, command, token, TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(1500));
 
+    public Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
+        CancellationToken token) => session.SetInspectionDisplayAsync(id, displaySeq, state, usbSession, token);
+
     public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {
         try

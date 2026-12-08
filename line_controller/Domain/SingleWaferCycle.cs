@@ -34,8 +34,6 @@ internal sealed class SingleWaferCycle(
     public RejectWaferCycle? Reject { get; private set; }
     public bool OperatorDischargeRecorded { get; set; }
     public bool ClampRemovalRecorded { get; set; }
-    // R1-40: 일반 제거의 DISC_REMOVED 스풀 기록을 이미 만들었는지(재시도에도 한 번만).
-    public bool RemovalRecorded { get; set; }
     public bool Removed { get; private set; }
     public bool Completed => LoadingCompleted || Removed || Reject?.Completed == true;
 

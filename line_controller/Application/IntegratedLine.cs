@@ -156,7 +156,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             UpdateLineClearance();
             CheckIdleClamp(token);
             RenewClampAlarmAfterLoss();
+            CheckClampPenApproval();
             TryClearOperatorAlarm(token);
+            UpdateInspectionDisplay(token);
         }
         catch (JsonException error)
         {

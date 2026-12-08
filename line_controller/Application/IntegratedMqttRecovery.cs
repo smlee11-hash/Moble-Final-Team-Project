@@ -19,6 +19,7 @@ internal sealed partial class IntegratedLine
     public void HandleMqttDisconnect()
     {
         _r1ConnectionId = null;
+        InvalidateClampPenApproval();
         if (_discHold is { Applied: false } pendingHold)
             _interruptedRecheckId = pendingHold.CmdId;
         if (_activeAlarm is not null || _state == RunState.EStop)
@@ -42,7 +43,7 @@ internal sealed partial class IntegratedLine
         _robotState = null;
         _stationEmptyAt = _auxEmptyAt = _cam1ClearancePoll = _r5ClearancePoll = 0;
         _r2Observed = null;
-        _r5RecoveryParked = _plotterParked = _penClear = false;
+        _r5ReportedNoActiveMark = _r5RecoveryParked = _plotterParked = _penClear = false;
         _agvIdle = _mesWritable = false;
         _mesAvailableSpare = null;
         _drainCompleted = false;

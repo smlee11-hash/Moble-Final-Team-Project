@@ -28,7 +28,9 @@ var seen = new List<(string Topic, JsonElement Body)>();
 int pass = 0;
 bool allowFeed = true;
 bool markingReady = true;
+bool? markingHealthy = null;
 bool penParked = true;
+bool markCommandReported = true;
 bool legacyAuxLoadClear = false;
 string? busyMarkId = null;
 bool cam1Busy = false;
@@ -79,6 +81,8 @@ info.Environment["R1_LOG_DIR"] = logDir;
 info.Environment["R1_MES_PENDING_DIR"] = pendingDir;
 info.Environment.Remove("R1_MQTT_USERNAME");
 info.Environment.Remove("R1_MQTT_PASSWORD");
+// H-012: LCD 송신은 기본 끔. 켜는 시험만 그 시험의 R1 자식 프로세스 환경에 넣는다(이 시험 프로세스 환경은 바꾸지 않음).
+info.Environment.Remove("R1_ENABLE_LCD_DISPLAY");
 using var process = Process.Start(info)!;
 var stdout = process.StandardOutput.ReadToEndAsync();
 var stderr = process.StandardError.ReadToEndAsync();
@@ -86,14 +90,31 @@ bool passed = false;
 
 try
 {
-    if (args.Contains("--aux-clamp-only"))
+    bool lcdOnly = args.Contains("--lcd-only");
+    bool clampOnly = args.Contains("--aux-clamp-only");
+    bool removalOnly = args.Contains("--operator-removal-only");
+    if (clampOnly || lcdOnly || removalOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
         await process.WaitForExitAsync(token);
         await Wait("line/link", j => LinkIsConnected(j, "R1", false));
-        await VerifyAuxClamp();
-        Console.WriteLine("PASS H-013 / R1-32: CIRCLE, UNKNOWN mark results, clamp motion and three UNO-reset recovery scenarios");
+        if (clampOnly)
+        {
+            await VerifyAuxClamp();
+            Console.WriteLine("PASS H-013 / R1-32 and H-016 / R1-35: clamp motion, marking results, UNO reset, and local pen confirmation");
+        }
+        if (lcdOnly)
+        {
+            await VerifyInspectionDisplayDefaultOff();
+            await VerifyInspectionDisplay();
+        }
+        if (removalOnly)
+        {
+            await VerifyOperatorRemoval();
+            await VerifyOperatorRemoval(restartAfterWriteFailure: true);
+            await VerifyRobotStoppedRemovalAndLateVerification();
+        }
         passed = true;
         return;
     }
@@ -522,6 +543,7 @@ try
     await VerifyOperatorManual();
     await VerifyBinReportReplay();
     await VerifyOperatorRemoval();
+    await VerifyOperatorRemoval(restartAfterWriteFailure: true);
     await VerifyFeedFaultRecovery();
     await VerifyInterruptedFeedRecovery();
     await VerifyPauseThenAlarmRun();
@@ -544,6 +566,8 @@ try
     await VerifyPlacementRecoveryAfterRobotReturn();
     await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     await VerifyAuxClamp();
+    await VerifyInspectionDisplayDefaultOff();
+    await VerifyInspectionDisplay();
     Console.WriteLine("PASS integrated MQTT: CIRCLE recipe, operator clamp recovery, two CAM2 stop checks, lost/unknown clamp results");
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, explicit R5 fault distinct from connection and recipe status, ALARM_ACK while active");
@@ -822,6 +846,80 @@ async Task VerifyPlacementRecoveryAfterRobotReturn()
         Task VerifySlot(string? cmdId, string state) => Send("line/r4/event",
             new { type = "SLOT_VERIFIED", cmdId, slot = "A1", state, angleResult = "UNKNOWN" });
     });
+}
+
+// H-012 기본값: R1_ENABLE_LCD_DISPLAY가 없으면 연결 직후 CLEAR를 포함해 LCD 요청을 한 번도 보내지 않는다.
+async Task VerifyInspectionDisplayDefaultOff()
+{
+    await SendLot("LOT-LCD-OFF");
+    await WithFreshLine("lcd-default-off", async dir =>
+    {
+        await Fed(1, dir);
+        await Inspect(1, false, sendArrival: false);
+        await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
+        await Arrive(1);
+        await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+        await Checkpoint("lcd-default-off");
+        Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-request\"") == 0,
+            "Without R1_ENABLE_LCD_DISPLAY=true R1 must not send any LCD request, including the connection CLEAR.");
+    });
+    Console.WriteLine("PASS H-012 default: no LCD request after connection, inspection result, and CAM3 arrival");
+}
+
+async Task VerifyInspectionDisplay()
+{
+    await SendLot("LOT-LCD");
+    foreach (string verdict in new[] { "OK", "NG", "UNKNOWN", "LATE" })
+    {
+        await WithFreshLine($"lcd-{verdict}", async dir =>
+        {
+            await Fed(1, dir);
+            await WaitLcd(dir, 0, "CLEAR");
+
+            if (verdict == "LATE")
+                await Arrive(1);
+            await Inspection();
+            if (verdict == "LATE")
+            {
+                await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
+                Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-request\"") == 1,
+                    "A result received after the matching arrival must leave the LCD blank.");
+                return;
+            }
+
+            await WaitLcd(dir, 1, verdict);
+            await Inspection();
+            await Checkpoint($"lcd-duplicate-{verdict}");
+            Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-request\"") == 2,
+                "A duplicate inspection must keep the existing display without sending another request.");
+            await Arrive(1);
+            await WaitLcd(dir, 2, "CLEAR");
+
+            Task Inspection()
+            {
+                if (verdict != "UNKNOWN")
+                    return Inspect(1, verdict == "NG", sendArrival: false);
+                pass = 1;
+                return Send("line/r3/event", new { type = "INSPECT_FAIL", inspectionId = "lcd-failed",
+                    sessionId = cursor, passSeq = pass, verdict = "UNKNOWN", reason = "NO_DISC_ID" });
+            }
+        }, concurrent: verdict == "NG", lcdDisplay: true);
+    }
+    Console.WriteLine("PASS H-012: OK, NG, UNKNOWN, duplicate result, matching arrival, and a result after arrival");
+
+    async Task WaitLcd(string dir, int sequence, string state)
+    {
+        var clock = Stopwatch.StartNew();
+        while (LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-done\"") < sequence + 1 ||
+            LogOccurrenceCount(dir, $"\"displaySeq\":{sequence},\"state\":\"{state}\"") < 2)
+        {
+            Assert(clock.Elapsed < TimeSpan.FromSeconds(6), $"LCD did not confirm {state} at sequence {sequence}.");
+            if (incoming.Reader.TryRead(out var message))
+                await React(message);
+            else
+                await Task.Delay(20, token);
+        }
+    }
 }
 
 Task VerifyMarkingExceptions() => WithFreshLine("r5-marking", async dir =>
@@ -1601,10 +1699,19 @@ async Task VerifyBinReportReplay()
     Console.WriteLine("PASS integrated MQTT: operator bin-empty report keeps its original time through delayed MES delivery");
 }
 
-async Task VerifyOperatorRemoval()
+async Task VerifyOperatorRemoval(bool restartAfterWriteFailure = false)
 {
-    await SendLot("LOT-REMOVAL");
-    await WithFreshLine("operator-removal", async dir =>
+    string trial = restartAfterWriteFailure ? "operator-removal-restart" : "operator-removal";
+    string lot = restartAfterWriteFailure ? "LOT-REMOVAL-RESTART" : "LOT-REMOVAL";
+    string storage = StorageFixtureDirectory(trial);
+    string listBlock = Path.Combine(storage, "line-clearance.state.tmp");
+    string spoolBlock = Path.Combine(storage, "pending.tmp");
+    JsonElement savedRemoval = default;
+    int SpoolCount(string eventId) => Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories)
+        .Select(File.ReadAllText).Count(payload => payload.Contains($"\"eventId\":\"{eventId}\"", StringComparison.Ordinal));
+    int Published(string eventId) => seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == eventId);
+    await SendLot(lot);
+    await WithFreshLine(trial, async dir =>
     {
         expectRobotAlarm = true;
         await Fed(1, dir);
@@ -1640,13 +1747,7 @@ async Task VerifyOperatorRemoval()
         await Send("line/r4/event", new { type = "STATION_EMPTY" });
         // 3차 [1]: 목록 저장 실패 뒤 받침이 다시 점유되면 재시도는 최신 관측으로 다시 검사해 거부하고 목록을 지우지 않는다.
         // MES가 끊긴 동안 확정된 제거는 재연결 뒤 같은 cycleId의 DISC_REMOVED가 정확히 1건 발행된다.
-        string storage = StorageFixtureDirectory("operator-removal");
-        string listBlock = Path.Combine(storage, "line-clearance.state.tmp");
-        string spoolBlock = Path.Combine(storage, "pending.tmp");
         string removedId = $"{cycleId}-DISC_REMOVED";
-        int SpoolCount(string eventId) => Directory.EnumerateFiles(storage, "*.json", SearchOption.AllDirectories)
-            .Select(File.ReadAllText).Count(payload => payload.Contains($"\"eventId\":\"{eventId}\"", StringComparison.Ordinal));
-        int Published(string eventId) => seen.Count(row => row.Topic == "line/mes/event" && Str(row.Body, "eventId") == eventId);
         bool Listed() => ReadClearance(dir).GetProperty("unfinishedCycles").EnumerateArray().Any(c => c.GetString() == cycleId);
         storageMesWritable = false;
         await Wait("line/mes/cmd", j => Str(j, "cmd") == "STATE?");
@@ -1665,6 +1766,16 @@ async Task VerifyOperatorRemoval()
         Directory.CreateDirectory(spoolBlock);
         await Operate("remove-spool-failed", "DISC_REMOVED", "ERR", new { cycleId, disc = "7" },
             "원판 제거 기록을 R1 로컬 파일에 저장하지 못했습니다. 저장 공간·쓰기 권한을 확인한 뒤 같은 원판으로 다시 확인하세요.");
+        if (restartAfterWriteFailure)
+        {
+            // 스풀 파일 쓰기를 계속 막아 둔 상태로 WithFreshLine이 R1 프로세스를 강제 종료한다.
+            savedRemoval = ReadClearance(dir).GetProperty("pendingOperatorRemoval");
+            Assert(!Listed() && SpoolCount(removedId) == 0 && Published(removedId) == 0 &&
+                Str(savedRemoval, "eventId") == removedId && Str(savedRemoval, "lotNo") == lot &&
+                Str(savedRemoval, "cycleId") == cycleId && Str(savedRemoval, "ts") is not null,
+                "Before the kill the clearance file must carry the original removal beside the updated unfinished list");
+            return;
+        }
         Directory.Delete(spoolBlock);
         await WaitRobotPoll("remove-spool-restored");
         await Operate("remove-right-cycle", "DISC_REMOVED", args: new { cycleId, disc = "7" });
@@ -1685,6 +1796,43 @@ async Task VerifyOperatorRemoval()
         await Checkpoint("remove-finished");
         Assert(R2CommandCount(dir, "MAIN_RUN") == 1, "Paperwork and verified recovery must not restart the conveyor");
     });
+
+    if (!restartAfterWriteFailure)
+        return;
+
+    string replayId = Str(savedRemoval, "eventId")!;
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Directory.Delete(spoolBlock);
+    Directory.CreateDirectory(listBlock);
+    storageMesWritable = true;
+    await SendLot("LOT-AFTER-REMOVAL-RESTART");
+    await WithFreshLine(trial, async dir =>
+    {
+        await WaitRobotPoll("remove-restart-journal-blocked");
+        Assert(SpoolCount(replayId) == 1 && Published(replayId) == 0 &&
+            ReadClearance(dir).GetProperty("pendingOperatorRemoval").GetRawText() == savedRemoval.GetRawText(),
+            "If only the spool copy was written, the original removal must wait before publishing");
+    }, start: false, expectStartupAlarm: true);
+
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Directory.Delete(listBlock);
+    await WithFreshLine(trial, async dir =>
+    {
+        bool IsRemoval(JsonElement body) => Str(body, "eventId") == replayId;
+        var replay = seen.FirstOrDefault(row => row.Topic == "line/mes/event" && IsRemoval(row.Body)).Body;
+        if (replay.ValueKind == JsonValueKind.Undefined)
+            replay = await Wait("line/mes/event", IsRemoval);
+        Assert(replay.GetRawText() == savedRemoval.GetRawText() && SpoolCount(replayId) == 1 &&
+            !ReadClearance(dir).TryGetProperty("pendingOperatorRemoval", out _) &&
+            ReadClearance(dir).GetProperty("unfinishedCycles").GetArrayLength() == 0,
+            "Recovery must reuse the original payload and remove the journal copy before publishing");
+        await Send("mes/line/event/result", new { type = "EVENT_SAVED", eventId = replayId });
+        await Task.Delay(TimeSpan.FromSeconds(7), token);
+        await Checkpoint("remove-restart-acked");
+        Assert(Published(replayId) == 1 && SpoolCount(replayId) == 0 && R2CommandCount(dir, "MAIN_RUN") == 1,
+            "The same removal must be delivered once without starting the belt");
+    }, start: false);
+    Console.WriteLine("PASS R1-43: operator removal survives forced shutdown and publishes the original MES record once");
 }
 
 async Task Operate(string id, string cmd, string expected = "DONE", object? args = null, string? reason = null)
@@ -2578,11 +2726,14 @@ async Task VerifyUnavailableR2UsbAtStartup()
 
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
     string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null, bool feedFaultFixture = false,
-    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null)
+    string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null,
+    bool expectStartupAlarm = false, bool lcdDisplay = false)
 {
     allowFeed = true;
     markingReady = true;
     penParked = true;
+    markCommandReported = true;
+    markingHealthy = null;
     legacyAuxLoadClear = false;
     busyMarkId = null;
     cam1Busy = false;
@@ -2595,7 +2746,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     r5AuxOccupied = null;
     r5AuxArrival = null;
     pass = 0;
-    expectRobotAlarm = r2Port is not null || feedFaultFixture || clampFixture is not null;
+    expectRobotAlarm = expectStartupAlarm || r2Port is not null || feedFaultFixture || clampFixture is not null;
     string dir = Path.Combine(logDir, name);
     info.Environment["R1_LOG_DIR"] = dir;
     info.Environment["R1_MES_PENDING_DIR"] = Path.Combine(dir, "mes-pending");
@@ -2628,6 +2779,11 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
         info.Environment.Remove("R1_TEST_AUX_CLAMP");
     else
         info.Environment["R1_TEST_AUX_CLAMP"] = clampFixture;
+    // H-012: 이 R1 자식 프로세스에만 LCD 송신을 켠다. 기본은 변수를 지워 끈 상태로 시험한다.
+    if (lcdDisplay)
+        info.Environment["R1_ENABLE_LCD_DISPLAY"] = "true";
+    else
+        info.Environment.Remove("R1_ENABLE_LCD_DISPLAY");
     if (r2Port is not null)
         info.ArgumentList.Add(r2Port);
     using var trial = Process.Start(info)!;
@@ -2827,10 +2983,12 @@ async Task React((string Topic, JsonElement Body) msg)
         {
             var r5Reply = new JsonObject
             {
-                ["cmdId"] = cmdId, ["healthy"] = markingReady, ["ready"] = markingReady && busyMarkId is null,
+                ["cmdId"] = cmdId, ["healthy"] = markingHealthy ?? markingReady, ["ready"] = markingReady && busyMarkId is null,
                 ["activeCmdId"] = busyMarkId, ["penClear"] = penParked && busyMarkId is null, ["loadPositionClear"] = legacyAuxLoadClear,
                 ["lotNo"] = recoveryMarkingLot, ["recipeId"] = 1, ["recipeVersion"] = 1,
             };
+            if (!markCommandReported)
+                r5Reply.Remove("activeCmdId");
             if (r5AuxReported)
             {
                 r5Reply["auxOccupied"] = r5AuxOccupied;
@@ -3563,7 +3721,7 @@ async Task VerifyAuxClamp()
 {
     const string alarmCode = "AUX_CLAMP_UNCONFIRMED";
     foreach (string fixture in new[] { "mark-unknown", "recover", "close-ack-lost", "close-lost", "close-unconfirmed", "open-unconfirmed",
-        "reset-close", "reset-open", "reset-after-approval" })
+        "reset-close", "reset-open", "reset-after-approval", "operator-pen-confirm" })
     {
         string lot = $"LOT-CLAMP-{fixture}";
         var recipe = new { id = 1, name = "CIRCLE-TEST", version = 1, belt_speed_mm_s = 25,
@@ -3665,6 +3823,11 @@ async Task VerifyAuxClamp()
                 "The first stop result cannot authorize marking after closing");
             await StopConfirmed(after);
             string? markId = Str(await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK"), "cmdId");
+            if (fixture == "operator-pen-confirm")
+            {
+                await VerifyOperatorPenConfirmation(dir, lot, markId!);
+                return;
+            }
             await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
             int openCount = fixture == "recover" ? 1 : 0;
             if (markUnknown)
@@ -3802,6 +3965,85 @@ async Task VerifyAuxClamp()
             "Only one operator removal and one R2 reapply should occur, with no discharge or automatic restart");
         await Operate("clamp-run-after-restore", "RUN");
         await Fed(2, dir);
+    }
+
+    async Task VerifyOperatorPenConfirmation(string dir, string lot, string markId)
+    {
+        const string penRequired = "AUX_CLAMP_PEN_CONFIRM_REQUIRED";
+        const string removalRequired = "AUX_CLAMP_REMOVAL_REQUIRED";
+        markingReady = penParked = false;
+        busyMarkId = markId;
+        expectRobotAlarm = true;
+        int since = seen.Count;
+        await Send("line/r5/reply", new { cmdId = markId, status = "ERR", reason = "test mark failure", penClear = false });
+        var alarm = (await Wait("line/alarm", j => HasClampCondition(j, "PEN_NOT_PARKED")))[0];
+        string? alarmId = Str(alarm, "alarmId");
+        string? cycleId = Str(alarm, "cycleId");
+        Assert(cycleId is not null, "The manual confirmation must identify the marking wafer");
+        var approval = new { alarmId, penParkConfirmed = "true" };
+        await Operate("operator-pen-mark-active", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+
+        markCommandReported = false;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-missing-active-id");
+        await Operate("operator-pen-id-missing", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+        markCommandReported = true;
+        busyMarkId = null;
+        await Wait("line/alarm", j => HasClampCondition(j, penRequired));
+        await Operate("operator-pen-legacy", "CONFIRM_AUX_CLAMP_OPEN", "ERR", new { alarmId });
+        await Operate("operator-pen-before-open", "DISC_REMOVED", "ERR", new { cycleId });
+        Assert(R2CommandCount(dir, "AUX_CLAMP_OPEN") == 0, "Missing confirmation or an active mark must hold the clamp");
+
+        await Operate("operator-pen-open", "CONFIRM_AUX_CLAMP_OPEN", args: approval);
+        if (!seen.Skip(since).Any(row => row.Topic == "line/alarm" && HasClampCondition(row.Body, removalRequired)))
+            await Wait("line/alarm", j => HasClampCondition(j, removalRequired));
+        await Operate("operator-pen-open", "CONFIRM_AUX_CLAMP_OPEN", args: approval);
+        await Operate("operator-pen-repeat", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+        await Operate("operator-pen-wrong-cycle", "DISC_REMOVED", "ERR", new { cycleId = "other-cycle" });
+
+        // 열기 뒤 새 마킹 동작이 보고되면 이 원판의 작업자 확인도 다시 받아야 한다.
+        busyMarkId = "new-mark";
+        var renewed = (await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "alarmId") != alarmId))[0];
+        await Operate("operator-pen-stale-removal", "DISC_REMOVED", "ERR", new { cycleId });
+        await Operate("operator-pen-stale-alarm", "CONFIRM_AUX_CLAMP_OPEN", "ERR", approval);
+        busyMarkId = null;
+        await Wait("line/alarm", j => HasClampCondition(j, penRequired));
+        await Operate("operator-pen-reconfirm", "CONFIRM_AUX_CLAMP_OPEN",
+            args: new { alarmId = Str(renewed, "alarmId"), penParkConfirmed = "true" });
+
+        // 현장 펜 확인은 고정부 승인에만 사용한다. 원판 제거 전 CAM2 비움 확인은 별도로 필요하다.
+        r5AuxReported = true;
+        r5AuxOccupied = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-cam2-unknown");
+        await Operate("operator-pen-remove-unknown", "DISC_REMOVED", "ERR", new { cycleId },
+            "CAM2 점유를 확인할 수 없습니다. R5 영상 상태를 확인한 뒤 다시 확인하세요.");
+        // CAM2가 응답 가능한 상태로 돌아와도 펜은 자동 대기 확인되지 않은 상황을 사용한다.
+        markingHealthy = true;
+        r5AuxOccupied = true;
+        r5AuxArrival = lastAuxArrival;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-cam2-occupied");
+        await Operate("operator-pen-remove-occupied", "DISC_REMOVED", "ERR", new { cycleId },
+            "CAM2 마킹 구역에 원판 있음 · 원판을 제거한 뒤 다시 확인하세요.");
+        Assert(!seen.Skip(since).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_REMOVED"),
+            "Manual pen confirmation must not bypass the CAM2 removal check");
+        r5AuxOccupied = false;
+        r5AuxArrival = null;
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("operator-pen-cam2-empty");
+        await Operate("operator-pen-remove", "DISC_REMOVED", args: new { cycleId });
+        await Operate("operator-pen-remove", "DISC_REMOVED", args: new { cycleId });
+        await Operate("operator-pen-run-unready", "RUN", "ERR");
+        bool IsRemoval(JsonElement j) => Str(j, "event") == "DISC_REMOVED" && Str(j, "cycleId") == cycleId;
+        if (!seen.Skip(since).Any(row => row.Topic == "line/mes/event" && IsRemoval(row.Body)))
+            await Wait("line/mes/event", IsRemoval);
+        Assert(seen.Skip(since).Count(row => row.Topic == "line/mes/event" && IsRemoval(row.Body) &&
+                Str(row.Body, "lotNo") == lot && Str(row.Body, "eventId") == $"{cycleId}-DISC_REMOVED") == 1 &&
+            !seen.Skip(since).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "AUX_DISCHARGED") &&
+            R2CommandCount(dir, "AUX_CLAMP_OPEN") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            R2CommandCount(dir, "AUX_RUN") == 1,
+            "The original cycle must be removed once, with no reopen, discharge or restart");
     }
 
     static bool HasClampCondition(JsonElement alarms, string code) =>

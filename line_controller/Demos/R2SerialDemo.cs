@@ -26,7 +26,8 @@ internal static class R2SerialDemo
             VerifyInterleavedFeedStateAndStopAsync().GetAwaiter().GetResult();
             VerifyDispatcherReconnectAsync().GetAwaiter().GetResult();
             VerifyClampSerialAsync().GetAwaiter().GetResult();
-            Console.WriteLine("R2 시리얼 모의 시험 17건 통과");
+            VerifyLcdSerialAsync().GetAwaiter().GetResult();
+            Console.WriteLine("R2 시리얼 모의 시험 18건 통과");
             return 0;
         }
         catch (Exception error)
@@ -34,6 +35,44 @@ internal static class R2SerialDemo
             Console.Error.WriteLine($"R2 시리얼 모의 시험 실패 · {error.Message}");
             return 1;
         }
+    }
+
+    private static async Task VerifyLcdSerialAsync()
+    {
+        var link = new ScriptedLink(FeedScenario.Normal);
+        using var dispatcher = new R2SerialDispatcher(() => link);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (dispatcher.Connected is not true)
+            await Task.Delay(10, deadline.Token);
+        var session = new R2SerialSession(dispatcher, TimeSpan.FromSeconds(2));
+        long? usbSession = session.Query(null, deadline.Token).UsbSession;
+        var confirmed = await session.SetInspectionDisplayAsync("lcd-update", 1, "NG", usbSession, deadline.Token);
+        WaferCycleDemo.Check(confirmed is { CmdId: "lcd-update", Status: "DONE" }, "LCD는 같은 명령의 DONE을 확인해야 합니다.");
+        try
+        {
+            await session.SetInspectionDisplayAsync("lcd-old-usb", 2, "OK", usbSession - 1, deadline.Token);
+            throw new InvalidOperationException("이전 USB 연결의 표시를 전송했습니다.");
+        }
+        catch (R2DisconnectedException)
+        {
+            // 이전 연결의 번호로 보낸 표시는 포트에 쓰기 전에 거절한다.
+        }
+        var pending = session.SetInspectionDisplayAsync("lcd-ack-only", 2, "NG", usbSession, deadline.Token);
+        session.Execute("lcd-main-stop", "MAIN_STOP", deadline.Token).RequireBelt("MAIN", false);
+        var cleared = await session.SetInspectionDisplayAsync("lcd-arrived", 3, "CLEAR", usbSession, deadline.Token);
+        WaferCycleDemo.Check(!pending.IsCompleted && cleared is { CmdId: "lcd-arrived", Status: "DONE" },
+            "이전 LCD 완료 대기 중에도 벨트 정지와 새 화면 비움 명령이 완료돼야 합니다.");
+        try
+        {
+            await pending;
+            throw new InvalidOperationException("ACK만으로 LCD 완료를 처리했습니다.");
+        }
+        catch (TimeoutException)
+        {
+            // DONE이 오지 않으면 표시가 미확인이다.
+        }
+        WaferCycleDemo.Check(link.Commands.SequenceEqual(["STATE?", "LCD_DISPLAY", "LCD_DISPLAY", "MAIN_STOP", "LCD_DISPLAY"]),
+            "이전 LCD 명령 재전송 없이 주 벨트를 정지하고 새 화면을 비워야 합니다.");
     }
 
     private static void VerifyRecipe(FeedScenario scenario, bool expected)
@@ -325,6 +364,15 @@ internal static class R2SerialDemo
                         Reply(new { cmdId = id, status = "ERR", reason = "BELT_RUNNING" });
                     else
                         Reply(new { cmdId = id, status = "DONE", belt = "MAIN", pulseOutput = false, belt_speed_mm_s = 25 });
+                    break;
+                case "LCD_DISPLAY":
+                    WaferCycleDemo.Check(root.EnumerateObject().Count() == 4 &&
+                        root.GetProperty("displaySeq").GetInt32() == (id == "lcd-update" ? 1 : id == "lcd-ack-only" ? 2 : 3) &&
+                        root.GetProperty("state").GetString() == (id == "lcd-arrived" ? "CLEAR" : "NG"),
+                        "LCD 요청은 명령 ID·이름·순번·상태만 담아야 합니다.");
+                    Reply(new { cmdId = id, status = "ACK" });
+                    if (id != "lcd-ack-only")
+                        Reply(new { cmdId = id, status = "DONE" });
                     break;
                 case "MAIN_RUN":
                 case "MAIN_STOP":
