@@ -58,14 +58,14 @@ internal sealed partial class IntegratedLine
         bool unhealthy = _robotState is { Healthy: false };
         bool expired = _linkObservations.TryGetValue("r4", out var observation) &&
             DateTimeOffset.UtcNow - observation.SeenAt >= DeviceReplyLifetime;
-        if (_camEmptySlots.Count == 0 || (!unhealthy && !expired))
+        if (_camSlots.Count == 0 || (!unhealthy && !expired))
             return;
 
         log.Write("r4-slots-invalidated", new
         {
-            reason = unhealthy ? "UNHEALTHY" : "REPLY_EXPIRED", count = _camEmptySlots.Count,
+            reason = unhealthy ? "UNHEALTHY" : "REPLY_EXPIRED", count = _camSlots.Count,
         });
-        _camEmptySlots.Clear();
+        _camSlots.Clear();
     }
 
     private void SetRobotCommand(string? id)

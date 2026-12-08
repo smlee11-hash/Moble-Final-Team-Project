@@ -99,7 +99,7 @@ internal sealed partial class IntegratedLine
         _r2ClearanceSample = requestedAt;
         _linkObservations["r2"] = (DateTimeOffset.UtcNow, (int)elapsed.ElapsedMilliseconds);
         ObserveNgExit(reply);
-        _recipeObservations["r2"] = new(requestedAt, reply.RecipeStatusReported && reply.Fault is null,
+        _recipeObservations["r2"] = new(requestedAt, RecipeReportIssue(reply.Fault is null, reply.RecipeStatusReported),
             reply.LotNo, reply.RecipeId, reply.RecipeVersion);
         return _r2Observed = reply;
     }
@@ -153,7 +153,8 @@ internal sealed partial class IntegratedLine
         var snapshot = CurrentPallets();
         if (_publishedPallets is { } previous && snapshot.Spare == previous.Spare &&
             snapshot.Pallets.Zip(previous.Pallets).All(pair =>
-                pair.First.State == pair.Second.State && pair.First.Slots.SequenceEqual(pair.Second.Slots)))
+                pair.First.State == pair.Second.State && pair.First.Slots.SequenceEqual(pair.Second.Slots) &&
+                (pair.First.SlotStates ?? []).SequenceEqual(pair.Second.SlotStates ?? [])))
             return;
 
         _publishedPallets = snapshot;
@@ -170,7 +171,13 @@ internal sealed partial class IntegratedLine
             .OrderBy(slot => slot.SlotId, StringComparer.Ordinal).ToArray();
         var state = _blockedDocks.Contains(dock) ? LineDockPalletState.Swapping
             : slots.All(slot => slot.State == LoadingSlotState.Occupied) ? LineDockPalletState.Full : LineDockPalletState.Loading;
-        return new(dock, slots.Select(slot => slot.DiscNo).ToArray(), state);
+        var observations = slots.Select(slot => CamSlotState(slot.SlotId) switch
+        {
+            SlotObservation.Empty => LinePalletSlotState.Empty,
+            SlotObservation.Occupied => LinePalletSlotState.Occupied,
+            _ => LinePalletSlotState.Unknown,
+        }).ToArray();
+        return new(dock, slots.Select(slot => slot.DiscNo).ToArray(), state, observations);
     }
 
     private DiscPosition[] CurrentDiscPositions()
@@ -251,7 +258,7 @@ internal sealed partial class IntegratedLine
         SetEquipment("pallets", robotFault is not null ? RobotEquipment(robotFault, false, "", "관측 대기")
             : _blockedDocks.Count > 0 ? new(EquipmentState.Run, "교체 처리 중")
             : _lastLoadAngle == SlotAngle.Ng ? new(EquipmentState.Warn, "▲ 방향 이상")
-            : new(EquipmentState.Idle, _camEmptySlots.Keys.Any(IsCamSlotEmpty) ? "빈 칸 확인" : "빈 칸 미확인"));
+            : new(EquipmentState.Idle, _camSlots.Keys.Any(IsCamSlotEmpty) ? "빈 칸 확인" : "빈 칸 미확인"));
         SetEquipment("cam2", DeviceStatus("r5", false, "", "관측 대기"));
         SetEquipment("marking", DeviceStatus("r5", marking, "마킹 작업 중", "마킹 대기"));
         SetEquipment("plotter", DeviceStatus("r5", marking || manualPlotter, manualPlotter ? "플로터 수동 점검 중" : "마킹 작업 중",

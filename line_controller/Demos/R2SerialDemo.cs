@@ -30,7 +30,8 @@ internal static class R2SerialDemo
             VerifyClampSerialAsync().GetAwaiter().GetResult();
             VerifyLcdSerialAsync().GetAwaiter().GetResult();
             VerifySoftwareStopAsync().GetAwaiter().GetResult();
-            Console.WriteLine("R2 시리얼 모의 시험 19건 통과");
+            VerifySoftwareStopAsync(trackSupply: true).GetAwaiter().GetResult();
+            Console.WriteLine("R2 시리얼 모의 시험 20건 통과");
             return 0;
         }
         catch (Exception error)
@@ -40,7 +41,7 @@ internal static class R2SerialDemo
         }
     }
 
-    private static async Task VerifySoftwareStopAsync()
+    private static async Task VerifySoftwareStopAsync(bool trackSupply = false)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
@@ -52,18 +53,61 @@ internal static class R2SerialDemo
         string testPath = Path.Combine(Path.GetTempPath(), $"r1-software-stop-test-{Guid.NewGuid():N}");
         var settings = new RunSettings("localhost", 1883, false, true, true);
         using var storage = new MesPendingStore(testPath, settings);
-        var line = new IntegratedLine(r2, new LineJournal(testPath), "모의 USB", storage, Stopwatch.StartNew());
+        var line = new IntegratedLine(r2, new LineJournal(testPath), "모의 USB", storage, Stopwatch.StartNew(),
+            verifyActiveRecipes: !trackSupply);
         line.InitializeSoftwareStop();
         line.OpenMqttConnection("mqtt-a");
         var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         line.SoftwareStopSignaled += () => signal.TrySetResult();
 
+        LineOutput[] Command(string id, string cmd, object? args = null) => Receive(LineTopics.Command,
+            new { cmdId = id, ts = DateTimeOffset.UtcNow, user = "모의 작업자", cmd, args });
+        LineOutput[] Receive(string topic, object body) => line.Receive(topic,
+            JsonSerializer.SerializeToUtf8Bytes(body, LineMessageJson.Options), Stopwatch.GetTimestamp(), token).ToArray();
+        void RequireReply(IEnumerable<LineOutput> output, string id, AckStatus status) =>
+            WaferCycleDemo.Check(output.Any(item => item.Body is CommandAck ack && ack.CmdId == id && ack.Status == status),
+                $"작업자 요청 {id}에 {status} 응답이 필요합니다.");
+        void ReportDevicesReady()
+        {
+            foreach (var output in line.Tick(token))
+            {
+                var body = JsonSerializer.SerializeToElement(output.Body, LineMessageJson.Options);
+                if (body.ValueKind != JsonValueKind.Object || body.Str("cmd") != "STATE?")
+                    continue;
+                string? cmdId = body.Str("cmdId");
+                if (output.Topic == "line/r3/cmd")
+                    Receive("line/r3/reply", new { cmdId, ready = true, healthy = true, zoneEmpty = true, sessionId = "cam1", lastPassSeq = 0 });
+                else if (output.Topic == "line/r4/cmd")
+                    Receive("line/r4/reply", JsonSerializer.SerializeToElement(new
+                    {
+                        type = "STATE", cmdId, ready = true, healthy = true, busy = false,
+                        atStandby = true, gripperEmpty = true, activeCmdId = (string?)null,
+                    }));
+                else if (output.Topic == "line/r5/cmd")
+                    Receive("line/r5/reply", new { cmdId, ready = true, healthy = true, penClear = true });
+            }
+        }
+
         // 모의 UNO는 FEED의 ACK 뒤 cmdId 없는 눌림 이벤트를 보내고 FEED의 최종 응답은 보류한다.
-        Task<R2Reply> feed = r2.ExecuteAsync("active-feed", "FEED", token);
+        Task<R2Reply>? feed = null;
+        string? cycleId = null;
+        if (trackSupply)
+        {
+            Receive("mes/lot", new { lot_no = "LOT-STOP", status = "RUN", recipe = new { name = "STD", version = 1 } });
+            ReportDevicesReady();
+            Receive("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "EMPTY", palletPresent = true });
+            Command("run-before-stop", "RUN");
+            RequireReply(line.Tick(token), "run-before-stop", AckStatus.Done);
+            line.Tick(token);
+            cycleId = storage.ReadLineState("line-clearance")?.GetProperty("unfinishedCycles")[0].GetString();
+            WaferCycleDemo.Check(!string.IsNullOrEmpty(cycleId), "R1이 FEED 전에 만든 처리 건이 로컬 기록에 있어야 합니다.");
+        }
+        else
+            feed = r2.ExecuteAsync("active-feed", "FEED", token);
         await signal.Task.WaitAsync(token);
         var stop = line.CurrentSoftwareStop!;
         var requests = IntegratedLine.SoftwareStopRequests(stop, "mqtt-a");
-        WaferCycleDemo.Check(!feed.IsCompleted && requests.Select(output => output.Topic)
+        WaferCycleDemo.Check(feed?.IsCompleted != true && requests.Select(output => output.Topic)
             .SequenceEqual(["line/r4/cmd", "line/r5/cmd"]), "공급 최종 응답 없이 R4와 R5만 우선 정지해야 합니다.");
         var stopped = line.Tick(token);
         WaferCycleDemo.Check(stopped.Any(item => item.Body is LineStateInfo { Run: RunState.EStop }) &&
@@ -75,14 +119,6 @@ internal static class R2SerialDemo
             throw new InvalidOperationException("정지 잠금 중 벨트가 가동됐습니다.");
         }
         catch (InvalidOperationException error) when (error.Message.Contains("STOP_LOCKED", StringComparison.Ordinal)) { }
-
-        LineOutput[] Command(string id, string cmd, object? args = null) => Receive(LineTopics.Command,
-            new { cmdId = id, ts = DateTimeOffset.UtcNow, user = "모의 작업자", cmd, args });
-        LineOutput[] Receive(string topic, object body) => line.Receive(topic,
-            JsonSerializer.SerializeToUtf8Bytes(body, LineMessageJson.Options), Stopwatch.GetTimestamp(), token).ToArray();
-        void RequireReply(IEnumerable<LineOutput> output, string id, AckStatus status) =>
-            WaferCycleDemo.Check(output.Any(item => item.Body is CommandAck ack && ack.CmdId == id && ack.Status == status),
-                $"작업자 요청 {id}에 {status} 응답이 필요합니다.");
 
         RequireReply(Command("run-locked", "RUN"), "run-locked", AckStatus.Err);
         RequireReply(Command("confirm-pressed", "CONFIRM_SOFTWARE_STOP", new { alarmId = stop.Id }), "confirm-pressed", AckStatus.Ack);
@@ -98,22 +134,25 @@ internal static class R2SerialDemo
         RequireReply(line.Tick(token), "confirm-before-done", AckStatus.Err);
 
         // 재시작 뒤에도 잠금을 읽고, 이전 MQTT 연결의 정지 응답은 새 연결의 근거로 쓰지 않는다.
-        line = new IntegratedLine(r2, new LineJournal(testPath), "모의 USB", storage, Stopwatch.StartNew());
-        line.InitializeSoftwareStop();
-        line.OpenMqttConnection("mqtt-b");
-        var restarted = line.Tick(token);
-        var oldStop = JsonSerializer.SerializeToElement(requests[0].Body, LineMessageJson.Options);
-        Receive("line/r4/reply", new { cmdId = oldStop.Str("cmdId"), stopId = stop.Id, status = "DONE", stopped = true, stopLocked = true });
-        Command("confirm-old-replies", "CONFIRM_SOFTWARE_STOP", new { alarmId = stop.Id });
-        RequireReply(line.Tick(token), "confirm-old-replies", AckStatus.Err);
-
-        requests = IntegratedLine.SoftwareStopRequests(line.CurrentSoftwareStop!, "mqtt-b");
+        IReadOnlyList<LineOutput> stopPoll = stopped;
+        if (!trackSupply)
+        {
+            line = new IntegratedLine(r2, new LineJournal(testPath), "모의 USB", storage, Stopwatch.StartNew());
+            line.InitializeSoftwareStop();
+            line.OpenMqttConnection("mqtt-b");
+            stopPoll = line.Tick(token);
+            var oldStop = JsonSerializer.SerializeToElement(requests[0].Body, LineMessageJson.Options);
+            Receive("line/r4/reply", new { cmdId = oldStop.Str("cmdId"), stopId = stop.Id, status = "DONE", stopped = true, stopLocked = true });
+            Command("confirm-old-replies", "CONFIRM_SOFTWARE_STOP", new { alarmId = stop.Id });
+            RequireReply(line.Tick(token), "confirm-old-replies", AckStatus.Err);
+            requests = IntegratedLine.SoftwareStopRequests(line.CurrentSoftwareStop!, "mqtt-b");
+        }
         for (int i = 0; i < requests.Length; i++)
         {
             string device = i == 0 ? "r4" : "r5";
             string id = JsonSerializer.SerializeToElement(requests[i].Body, LineMessageJson.Options).Str("cmdId")!;
             Receive($"line/{device}/reply", new { cmdId = id, stopId = stop.Id, status = "DONE", stopped = true, stopLocked = true });
-            string? stateId = restarted.Where(item => item.Topic == $"line/{device}/cmd").Select(item =>
+            string? stateId = stopPoll.Where(item => item.Topic == $"line/{device}/cmd").Select(item =>
                 JsonSerializer.SerializeToElement(item.Body, LineMessageJson.Options)).First(body => body.Str("cmd") == "STATE?").Str("cmdId");
             Receive($"line/{device}/reply", new
             {
@@ -139,16 +178,43 @@ internal static class R2SerialDemo
             await Task.Delay(10, token);
         }
         RequireReply(final, "confirm-released", AckStatus.Done);
-        WaferCycleDemo.Check(final.Any(item => item.Body is LineStateInfo { Run: RunState.Idle }) &&
+        var recoveredRun = trackSupply ? RunState.Alarm : RunState.Idle;
+        WaferCycleDemo.Check(final.Any(item => item.Body is LineStateInfo state && state.Run == recoveredRun) &&
             storage.ReadLineState("software-stop") is null &&
-            !link.Commands.Contains("MAIN_RUN") && link.Commands.Count(cmd => cmd == "SOFTWARE_STOP_RESET") == 1,
+            link.Commands.Count(cmd => cmd == "MAIN_RUN") == (trackSupply ? 1 : 0) &&
+            link.Commands.Count(cmd => cmd == "SOFTWARE_STOP_RESET") == 1,
             "잠금 해제는 한 번만 실행하고 별도의 운전 요청 없이 벨트를 시작하지 않아야 합니다.");
         RequireReply(line.Receive(LineTopics.Command, JsonSerializer.SerializeToUtf8Bytes(new
         {
             cmdId = "run-queued-before-reset", ts = DateTimeOffset.UtcNow, user = "모의 작업자", cmd = "RUN",
         }), queuedRunAt, token), "run-queued-before-reset", AckStatus.Err);
-        try { await feed; } catch (InvalidOperationException) { }
-        Console.WriteLine("H-018 · 공급 응답 대기 중 버튼 알림, 장치 정지 확인, 재시작 잠금 유지, 별도 운전 시작 검증");
+        if (feed is not null)
+        {
+            try { await feed; } catch (InvalidOperationException) { }
+            Console.WriteLine("H-018 · 공급 응답 대기 중 버튼 알림, 장치 정지 확인, 재시작 잠금 유지, 별도 운전 시작 검증");
+            return;
+        }
+
+        var alarm = line.ActiveAlarms.Single();
+        WaferCycleDemo.Check(alarm.Code == "SOFTWARE_STOP_RECOVERY" && alarm.CycleId == cycleId && alarm.Disc is null,
+            "원판 번호를 읽기 전 멈춘 공급의 기존 cycleId가 복구 알람에 있어야 합니다.");
+        ReportDevicesReady();
+        Command("remove-without-retract-approval", "DISC_REMOVED", new { cycleId, alarmId = alarm.AlarmId });
+        RequireReply(line.Tick(token), "remove-without-retract-approval", AckStatus.Err);
+        WaferCycleDemo.Check(!link.Commands.Contains("RECOVER_PUSHER"), "작업자의 승인 없이 밀대를 후퇴시키면 안 됩니다.");
+
+        Command("remove-interrupted-supply", "DISC_REMOVED", new { cycleId, alarmId = alarm.AlarmId, allowPusherRetract = "true" });
+        var removed = line.Tick(token);
+        while (!removed.Any(item => item.Body is CommandAck { CmdId: "remove-interrupted-supply", Status: AckStatus.Done or AckStatus.Err }))
+        {
+            await Task.Delay(10, token);
+            removed = line.Tick(token);
+        }
+        RequireReply(removed, "remove-interrupted-supply", AckStatus.Done);
+        WaferCycleDemo.Check(storage.ReadLineState("line-clearance")?.GetProperty("unfinishedCycles").GetArrayLength() == 0 &&
+            link.Commands.Count(cmd => cmd == "RECOVER_PUSHER") == 1 && link.Commands.Count(cmd => cmd == "MAIN_RUN") == 1,
+            "같은 공급 건만 정리하고 밀대는 한 번 후퇴하며 주 벨트를 다시 시작하지 않아야 합니다.");
+        Console.WriteLine("H-018 · 공급 중단 cycleId로 원판 제거와 승인된 밀대 후퇴 검증");
     }
 
     private static async Task VerifyLcdSerialAsync()
@@ -217,8 +283,8 @@ internal static class R2SerialDemo
                 { CmdId: "manual-speed", Status: "DONE", Belt: "MAIN", PulseOutput: false, BeltSpeedMmPerSecond: 25 },
                 "수동 속도와 벨트 정지가 R2의 같은 명령 완료에 보고돼야 합니다.");
         }
-        catch (InvalidOperationException error) when (scenario == FeedScenario.ManualSpeedError &&
-            error.Message.Contains("BELT_RUNNING", StringComparison.Ordinal))
+        catch (R2CommandRejectedException error) when (scenario == FeedScenario.ManualSpeedError &&
+            error.Reason == "BELT_RUNNING")
         {
             // R2가 가동 중 변경을 거절하면 시리얼 호출이 실패로 돌아온다.
         }
@@ -418,6 +484,8 @@ internal static class R2SerialDemo
         private string? _clampResultId;
         private volatile bool _stopPressed;
         private bool _stopLocked;
+        private bool _softwareStopMainOn;
+        private bool _softwareStopFeedInterrupted;
         public string? FeedId { get; private set; }
         public List<string> Commands { get; } = [];
         public void ReleaseStopButton() => _stopPressed = false;
@@ -441,7 +509,8 @@ internal static class R2SerialDemo
                     Reply(new
                     {
                         cmdId = id, type = "STATE", exitBlocked = false, pusherOutput = false,
-                        returnState = "ESTIMATED", mainPulseOutput = FeedId is not null && scenario != FeedScenario.SoftwareStop,
+                        returnState = _softwareStopFeedInterrupted ? "UNKNOWN" : "ESTIMATED",
+                        mainPulseOutput = scenario == FeedScenario.SoftwareStop ? _softwareStopMainOn : FeedId is not null,
                         auxPulseOutput = false,
                         activeCmdId = scenario == FeedScenario.ConcurrentStop ? FeedId : null,
                         fault = (string?)null, targetCmdId = target,
@@ -495,6 +564,8 @@ internal static class R2SerialDemo
                     break;
                 case "MAIN_RUN":
                 case "MAIN_STOP":
+                    if (scenario == FeedScenario.SoftwareStop)
+                        _softwareStopMainOn = cmd == "MAIN_RUN";
                     Reply(new { cmdId = id, status = "ACK" });
                     if (cmd == "MAIN_RUN" && scenario == FeedScenario.BeltStartReplyLost)
                         break;
@@ -513,9 +584,15 @@ internal static class R2SerialDemo
                         Reply(new { cmdId = id, status = "ERR", reason = "EXIT_STUCK" });
                     if (scenario == FeedScenario.SoftwareStop)
                     {
+                        _softwareStopFeedInterrupted = _softwareStopMainOn;
+                        _softwareStopMainOn = false;
                         _stopPressed = _stopLocked = true;
                         Reply(new { type = "STOP_BUTTON", stopPressed = true, stopLocked = true, stopToken = "uno-1" });
                     }
+                    break;
+                case "RECOVER_PUSHER" when scenario == FeedScenario.SoftwareStop && _softwareStopFeedInterrupted && !_stopLocked:
+                    _softwareStopFeedInterrupted = false;
+                    Reply(new { cmdId = id, status = "DONE" });
                     break;
                 case "SOFTWARE_STOP_RESET" when scenario == FeedScenario.SoftwareStop:
                     WaferCycleDemo.Check(root.Str("stopToken") == "uno-1" && !_stopPressed && _stopLocked,

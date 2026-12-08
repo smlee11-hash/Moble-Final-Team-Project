@@ -2,6 +2,12 @@ namespace LineController;
 
 internal sealed class R2DisconnectedException(string message) : IOException(message);
 
+internal sealed class R2CommandRejectedException(string command, string id, string? reason)
+    : InvalidOperationException($"R2 {command} 실패 · {reason ?? "사유 미보고"} · {id}")
+{
+    public string? Reason { get; } = reason;
+}
+
 internal interface IIntegratedR2
 {
     bool? TransportConnected => null;

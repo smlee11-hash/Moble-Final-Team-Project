@@ -452,14 +452,30 @@ internal sealed partial class IntegratedLine
             return "수동 속도를 변경하려면 주 벨트를 정지하고 공급 동작을 끝내세요.";
 
         // R2가 속도를 적용한 뒤 응답이 유실되거나 R1이 종료될 수 있어, 전송 전에 복원 필요 상태를 기록한다.
-        if (!_manualBeltSpeedNeedsRestore)
+        bool restoreAlreadyPending = _manualBeltSpeedNeedsRestore;
+        if (!restoreAlreadyPending)
         {
             pendingMes.SaveLineState(ManualBeltSpeedState, JsonSerializer.SerializeToElement(true));
             _manualBeltSpeedNeedsRestore = true;
         }
         string id = command.CmdId!;
         log.Write("r2-request", new { id, command = "MAIN_SET_SPEED", beltSpeed = speed });
-        var reply = r2.SetMainBeltSpeed(id, speed, token);
+        R2Reply reply;
+        try
+        {
+            reply = r2.SetMainBeltSpeed(id, speed, token);
+        }
+        catch (R2CommandRejectedException error) when (error.Reason == "UNSUPPORTED_COMMAND")
+        {
+            // R2가 이 명령을 실행하지 않았다고 답했다. 이전 수동 변경의 복원 기록은 보존한다.
+            log.Write("r2-manual-speed-rejected", new { id, error.Reason });
+            if (!restoreAlreadyPending)
+            {
+                pendingMes.ClearLineState(ManualBeltSpeedState);
+                _manualBeltSpeedNeedsRestore = false;
+            }
+            return "현재 R2 펌웨어는 주 벨트 수동 속도 변경을 지원하지 않습니다.";
+        }
         log.Write("r2-reply", reply);
         if (reply is not { Status: "DONE", Belt: "MAIN", PulseOutput: false } || reply.BeltSpeedMmPerSecond != speed)
             return "R2의 주 벨트 정지와 요청한 속도 적용값을 확인하지 못했습니다.";

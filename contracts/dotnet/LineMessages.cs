@@ -56,8 +56,10 @@ public enum DiscResult { Ok, Ng, Unknown }
 
 // R1의 A/B 팔레트 칸과 MES가 확인한 교체용 빈 팔레트 수다. 재고 미확인 시 Spare는 생략한다.
 public sealed record LinePallets(IReadOnlyList<LineDockPallet> Pallets, int? Spare = null);
-public sealed record LineDockPallet(string Dock, IReadOnlyList<int?> Slots, LineDockPalletState State);
+public sealed record LineDockPallet(string Dock, IReadOnlyList<int?> Slots, LineDockPalletState State,
+    IReadOnlyList<LinePalletSlotState>? SlotStates = null);
 public enum LineDockPalletState { Loading, Full, Swapping }
+public enum LinePalletSlotState { Empty, Occupied, Unknown }
 
 // 설비 키는 MQTT 토픽의 마지막 부분에서 읽고, 본문은 화면 상태와 짧은 설명을 담는다.
 public sealed record EquipmentStatus(EquipmentState State, string Sub);

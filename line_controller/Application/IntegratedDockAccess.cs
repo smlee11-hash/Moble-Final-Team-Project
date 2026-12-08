@@ -135,7 +135,7 @@ internal sealed partial class IntegratedLine
         _swapJobs[reservation.Dock] = reservation.JobId;
         _swapStarted[reservation.Dock] = DateTimeOffset.UtcNow;
         foreach (string slot in _slots.Keys.Where(name => name.StartsWith(reservation.Dock, StringComparison.Ordinal)))
-            _camEmptySlots.Remove(slot);
+            _camSlots.Remove(slot);
         Send("line/mes/cmd", new { cmd = command, jobId = reservation.JobId, dock = reservation.Dock });
     }
 

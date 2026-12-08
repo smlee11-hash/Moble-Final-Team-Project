@@ -155,7 +155,7 @@ internal sealed partial class IntegratedLine
         _robotState = null;
         _penClear = _plotterParked = _r5RecoveryParked = false;
         _stationEmptyAt = _auxEmptyAt = 0;
-        _camEmptySlots.Clear();
+        _camSlots.Clear();
         _readyUntil.Clear();
         _operationalUntil.Clear();
         _polls.Clear();
@@ -410,7 +410,9 @@ internal sealed partial class IntegratedLine
         _alarmRaisedAt = Stopwatch.GetTimestamp();
         bool recoveryNeeded = HasActiveWafer || _unfinishedCycles.Count != 0 || _clampMustRecover ||
             _discHold is not null || _r2Observed?.FeederReady != true || _alarmBeforeSoftwareStop is not null;
-        var recoveryWafer = ActiveWafers.FirstOrDefault(wafer => wafer.Reject?.MarkArrivalId is not null);
+        // 검사 전 공급이 멈춰도 R1에 처리 건이 있다. WPF는 이 번호로 제거와 밀대 후퇴 승인을 보낸다.
+        var recoveryWafer = ActiveWafers.FirstOrDefault(wafer => wafer.Reject?.MarkArrivalId is not null)
+            ?? (IsInterruptedFeed(Wafer) ? Wafer : null);
         _activeAlarm = _alarmBeforeSoftwareStop ?? (recoveryNeeded ? new(NewId(),
             _clampMustRecover ? ClampAlarmCode : SoftwareStopRecoveryAlarm, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
             "정지 뒤 현장 조치 필요", "중단된 원판과 장비의 대기 상태를 확인하세요.",

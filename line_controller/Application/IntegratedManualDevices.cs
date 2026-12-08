@@ -65,7 +65,7 @@ internal sealed partial class IntegratedLine
         {
             _robotState = null;
             _robotCommandChangedAt = sentAt;
-            _camEmptySlots.Clear();
+            _camSlots.Clear();
         }
         else
         {

@@ -42,7 +42,7 @@ internal sealed partial class IntegratedLine
         _readyUntil.Clear();
         _operationalUntil.Clear();
         _linkObservations.Clear();
-        _camEmptySlots.Clear();
+        _camSlots.Clear();
         _publishedEquipment.Clear();
         _robotState = null;
         _stationEmptyAt = _auxEmptyAt = _cam1ClearancePoll = _r5ClearancePoll = 0;

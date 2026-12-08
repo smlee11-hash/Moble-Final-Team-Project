@@ -6,13 +6,13 @@ namespace LineController;
 
 internal sealed partial class IntegratedLine
 {
-    private enum AppliedRecipeState { Unconfirmed, Unapplied, Mismatch, Matched }
+    private enum AppliedRecipeState { NoResponse, NotReady, MissingFields, Unapplied, Mismatch, Matched }
     private static readonly string[] RecipeDevices = ["r2", "r3", "r5"];
     private readonly Dictionary<string, RecipeObservation> _recipeObservations = new(StringComparer.Ordinal);
     private ActiveRecipeRepair? _activeRecipeRepair;
     private bool _activeRecipeMesObserved;
 
-    private sealed record RecipeObservation(long RequestedAt, bool Reported, string? LotNo, int? RecipeId, int? Version);
+    private sealed record RecipeObservation(long RequestedAt, AppliedRecipeState? ReportIssue, string? LotNo, int? RecipeId, int? Version);
     private sealed record RecipeApplyRequest(string? CmdId, long SentAt);
 
     private sealed class ActiveRecipeRepair(MesLot lot)
@@ -35,11 +35,16 @@ internal sealed partial class IntegratedLine
     {
         if (device is not ("r3" or "r5"))
             return;
-        bool reported = operational && body.Str("status") != "ERR" &&
+        bool hasRecipeFields =
             (body.TryGetProperty("lotNo", out var lot) && lot.ValueKind is JsonValueKind.String or JsonValueKind.Null) &&
             IsRecipeNumberOrNull(body, "recipeId") && IsRecipeNumberOrNull(body, "recipeVersion");
-        _recipeObservations[device] = new(requestedAt, reported, body.Str("lotNo"), body.Int("recipeId"), body.Int("recipeVersion"));
+        // 정상 작업 중 ready:false는 장애가 아니다. 기존 운영 상태 판단을 그대로 사용해 응답의 사유만 구분한다.
+        var issue = RecipeReportIssue(operational && body.Str("status") != "ERR", hasRecipeFields);
+        _recipeObservations[device] = new(requestedAt, issue, body.Str("lotNo"), body.Int("recipeId"), body.Int("recipeVersion"));
     }
+
+    private static AppliedRecipeState? RecipeReportIssue(bool operational, bool hasRecipeFields) =>
+        !operational ? AppliedRecipeState.NotReady : !hasRecipeFields ? AppliedRecipeState.MissingFields : null;
 
     private static bool IsRecipeNumberOrNull(JsonElement body, string name) =>
         body.TryGetProperty(name, out var value) &&
@@ -47,15 +52,17 @@ internal sealed partial class IntegratedLine
 
     private AppliedRecipeState ActiveRecipeState(string device, MesLot lot)
     {
-        if (!_recipeObservations.TryGetValue(device, out var sample) || !sample.Reported ||
+        if (!_recipeObservations.TryGetValue(device, out var sample) ||
             Stopwatch.GetElapsedTime(sample.RequestedAt) >= DeviceReplyLifetime ||
             (_activeRecipeRepair is { } repair && SameLotRecipe(repair.Lot, lot) &&
                 repair.Requests.TryGetValue(device, out var request) && sample.RequestedAt < request.SentAt))
-            return AppliedRecipeState.Unconfirmed;
+            return AppliedRecipeState.NoResponse;
+        if (sample.ReportIssue is { } issue)
+            return issue;
         if (sample is { LotNo: null, RecipeId: null, Version: null })
             return AppliedRecipeState.Unapplied;
         if (string.IsNullOrWhiteSpace(sample.LotNo) || sample.RecipeId is null or <= 0 || sample.Version is null or <= 0)
-            return AppliedRecipeState.Unconfirmed;
+            return AppliedRecipeState.MissingFields;
         bool matchingSpeed = device != "r2" || _activeAlarm is not { Code: ClampAlarmCode } alarm ||
             _approvedClampAlarmId != alarm.AlarmId || _r2Observed?.BeltSpeedMmPerSecond == ReadDeviceRecipe(lot)?.BeltSpeed;
         return matchingSpeed && MatchesActivationRecipe(lot, sample.LotNo, sample.RecipeId, sample.Version)
@@ -72,14 +79,16 @@ internal sealed partial class IntegratedLine
             .Where(item => item.State != AppliedRecipeState.Matched).ToArray();
         if (problems.Length == 0)
             return null;
-        if (_activeRecipeRepair is { Failure: { } failure } repair && SameLotRecipe(repair.Lot, lot))
-            return failure;
         string details = string.Join(" · ", problems.Select(problem => $"{problem.Device.ToUpperInvariant()} {problem.State switch
         {
             AppliedRecipeState.Mismatch => "불일치",
             AppliedRecipeState.Unapplied => "미적용",
-            _ => "미확인",
+            AppliedRecipeState.NotReady => "미확인(장비 미준비)",
+            AppliedRecipeState.MissingFields => "미확인(레시피 값 누락 또는 형식 오류)",
+            _ => "미확인(최신 상태 응답 없음)",
         }}"));
+        if (_activeRecipeRepair is { Failure: { } failure } repair && SameLotRecipe(repair.Lot, lot))
+            return $"{failure} · {details}";
         string reason = $"활성 로트 {lot.Number} 레시피 확인 중 · {details}";
         if (_state is RunState.Idle or RunState.Paused &&
             problems.Any(problem => problem.State is AppliedRecipeState.Mismatch or AppliedRecipeState.Unapplied) &&

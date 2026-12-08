@@ -74,9 +74,19 @@ internal sealed partial class IntegratedLine
         {
             if (body.Str("slot") is { } slot && _slots.ContainsKey(slot))
             {
-                _camEmptySlots.Remove(slot);
-                if (!_blockedDocks.Contains(slot[..1]) && body.IsTrue("palletPresent") && body.Str("state") == "EMPTY")
-                    _camEmptySlots[slot] = DateTimeOffset.UtcNow.AddSeconds(7);
+                _camSlots.Remove(slot);
+                if (!_blockedDocks.Contains(slot[..1]) && body.IsTrue("palletPresent"))
+                {
+                    // CAM3의 같은 칸 관측을 화면에 쓰고, 신선한 EMPTY만 실제 적재 후보로 사용한다.
+                    var state = body.Str("state") switch
+                    {
+                        "EMPTY" => SlotObservation.Empty,
+                        "OCCUPIED" => SlotObservation.Occupied,
+                        _ => SlotObservation.Unknown,
+                    };
+                    if (state != SlotObservation.Unknown)
+                        _camSlots[slot] = (state, DateTimeOffset.UtcNow + DeviceReplyLifetime);
+                }
                 if (_nextSlotDuringTransfer?.SlotId == slot &&
                     (body.Str("state") == "OCCUPIED" || body.TryGetProperty("palletPresent", out var present) &&
                         present.ValueKind == JsonValueKind.False))

@@ -147,8 +147,8 @@ internal sealed class R2SerialSession
         Console.WriteLine($"[R1 → R2] {request.Cmd} · {request.CmdId}" +
             (request.TargetCmdId is null ? "" : $" · 조회 대상 {request.TargetCmdId}"));
 
-    internal static InvalidOperationException CommandError(string command, string id, string? reason) =>
-        new($"R2 {command} 실패 · {reason ?? "사유 미보고"} · {id}");
+    internal static R2CommandRejectedException CommandError(string command, string id, string? reason) =>
+        new(command, id, reason);
 
     internal static bool IsFinalReply(string command, R2Reply reply) => command switch
     {
