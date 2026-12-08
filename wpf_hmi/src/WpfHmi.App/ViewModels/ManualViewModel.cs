@@ -20,11 +20,11 @@ public sealed partial class ManualViewModel : PageViewModel
     private readonly CommandService _commands;
     private readonly IDialogService _dialog;
 
-    /// <summary>카드 이름: feeder(공급·주 벨트) · gate(게이트·보조 벨트) · robot · plotter · camera · agv.</summary>
+    /// <summary>카드 이름: feeder(공급·주 벨트) · clamp(고정부·보조 벨트, 12-07 팀장 결정) · robot · plotter · camera · agv.</summary>
     private static readonly Dictionary<string, string> CardOf = new()
     {
         ["feeder"] = "feeder", ["mainbelt"] = "feeder",
-        ["gate"] = "gate", ["auxbelt"] = "gate",
+        ["auxbelt"] = "clamp",
         ["robot"] = "robot", ["plotter"] = "plotter", ["cam1"] = "camera", ["agv"] = "agv",
     };
 
@@ -39,6 +39,7 @@ public sealed partial class ManualViewModel : PageViewModel
         SelectedPose = Poses.FirstOrDefault();
         foreach (var card in CardOf.Values.Distinct()) Logs[card] = [];
         _store.PropertyChanged += OnStoreChanged;
+        _store.AlarmsChanged += OnAlarmsChanged;
         if (_store.Equip.TryGetValue("mainbelt", out var belt))
             belt.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(EquipItem.Received)) BeltToggleCommand.NotifyCanExecuteChanged(); };
         UpdateMode();
@@ -55,9 +56,75 @@ public sealed partial class ManualViewModel : PageViewModel
     [ObservableProperty] private Tone _modeTone = Tone.Neutral;
     [ObservableProperty] private SentCommand? _modeResult;
 
+    /// <summary>보내지 않은 이유 등 안내 한 줄 (비면 숨김).</summary>
+    [ObservableProperty] private string _noticeText = "";
+
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(LineStore.State)) UpdateMode();
+        if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline))
+        {
+            _linkEpoch++;      // #154 점검: 이전 연결의 고정부 결과·열려 있는 닫기 확인창은 무효
+            SetClamp(null);    // 끊김·재연결 → 미확인
+        }
+    }
+
+    private void OnAlarmsChanged()
+    {
+        if (_store.ActiveAlarms.Any(a => a.Code is AuxClampCodes.Unconfirmed or SoftwareStopCodes.Alarm)) SetClamp(null);
+        UpdateMode();
+    }
+
+    // ---------- H-018 소프트웨어 운전 정지 중 수동 구동 잠금 ----------
+    /// <summary>line/state ESTOP 또는 SOFTWARE_STOP 알람이 남아 있음 → 장치 버튼 잠금.</summary>
+    public bool SoftwareStopped => Run == RunState.EStop || SoftwareStop.Find(_store.ActiveAlarms) is not null;
+
+    /// <summary>잠금 사유 한 줄 (아니면 빈 문자열).</summary>
+    public string ManualLockText => SoftwareStopped ? SoftwareStop.ManualLockText : "";
+
+    /// <summary>장치 버튼을 눌러도 됨 = 수동 모드 + 소프트웨어 정지 아님 (최종 허가는 R1 ACK).</summary>
+    private bool DevicesOpen => IsManual && !SoftwareStopped;
+
+    // ---------- 고정부 위치 (R1 #147 DONE.result.clampState) ----------
+    // R1은 고정부 상태를 line/equip로 보내지 않음 → WPF가 아는 것은 이번 연결에서 받은 수동 고정부 완료 결과뿐.
+    // 고정부 알람·소프트웨어 정지·끊김·고정부 명령을 새로 보냄·거부·미확인 → 다시 미확인. 상시 상태 필드는 미정 / 담당 R1 확인.
+    private string? _clampState;
+
+    /// <summary>MQTT·R1 연결이 바뀔 때마다 +1. 고정부 결과는 보낸 때와 같은 연결일 때만 위치로 씀, 닫기 확인창 [예] 직전 대조.</summary>
+    private long _linkEpoch;
+
+    public string ClampText => $"고정부: {DisplayText.ClampStateText(_clampState)}";
+    private bool ClampKnown => _clampState is "OPEN" or "CLOSED";
+
+    private void SetClamp(string? state)
+    {
+        if (_clampState == state) return;
+        _clampState = state;
+        OnPropertyChanged(nameof(ClampText));
+    }
+
+    public const string ClampUnknownTitle = "고정부 닫기";
+    public const string ClampUnknownMessage = "고정부 위치 미확인 — 막대 주변 확인 후 닫기\n\n막대 주변에 손·원판·물건이 없는 것을 확인했습니까?";
+    public const string ClampCloseChangedText = "상태가 바뀌어 [고정부 닫기]를 보내지 않음 — 연결·수동 모드·정지 상태를 확인하고 다시 누르세요";
+
+    /// <summary>[고정부 닫기] 확인창 문구. 위치를 알아도 생략하지 않음 (#154 점검) — 아는 위치는 참고로만 적음.</summary>
+    private string ClampCloseMessage => ClampKnown
+        ? $"막대 주변 확인 후 닫기 (화면 표시: 고정부 {DisplayText.ClampStateText(_clampState)} — 이번 연결의 수동 완료 결과)\n\n막대 주변에 손·원판·물건이 없는 것을 확인했습니까?"
+        : ClampUnknownMessage;
+
+    /// <summary>
+    /// [고정부 닫기]: 매번 확인창(기본 [아니요]). [예] 직전에 연결 순번·수동 모드·소프트웨어 정지를 다시 대조하고 바뀌었으면 보내지 않고 안내.
+    /// </summary>
+    private void CloseClamp()
+    {
+        var epoch = _linkEpoch;
+        if (!_dialog.Confirm(ClampUnknownTitle, ClampCloseMessage)) return;
+        if (_linkEpoch != epoch || !DevicesOpen)
+        {
+            NoticeText = ClampCloseChangedText;
+            return;
+        }
+        Send("auxbelt", "clampClose", null);
     }
 
     private void UpdateMode()
@@ -69,7 +136,7 @@ public sealed partial class ManualViewModel : PageViewModel
         }
         else if (Run == RunState.EStop)
         {
-            ModeText = "■ 비상정지 중 — 모든 장치가 멈춰 있습니다. 라인 옆 비상정지 버튼을 해제한 뒤 알람 화면에서 확인하세요.";
+            ModeText = $"■ {DisplayText.SoftwareStopText} 중 — 하드웨어 비상정지 아님. 정지 버튼을 해제하고 운전 화면 [복구 확인]으로 해제하세요.";
             ModeTone = Tone.Alarm;
         }
         else if (Run == RunState.Alarm)
@@ -94,6 +161,8 @@ public sealed partial class ManualViewModel : PageViewModel
         }
         OnPropertyChanged(nameof(IsManual));
         OnPropertyChanged(nameof(IsAuto));
+        OnPropertyChanged(nameof(SoftwareStopped));
+        OnPropertyChanged(nameof(ManualLockText));
         SetManualCommand.NotifyCanExecuteChanged();
         SetAutoCommand.NotifyCanExecuteChanged();
         DoCommand.NotifyCanExecuteChanged();
@@ -121,22 +190,35 @@ public sealed partial class ManualViewModel : PageViewModel
     /// <summary>카드별 최근 명령 (최대 3개, 최근이 위).</summary>
     public Dictionary<string, ObservableCollection<SentCommand>> Logs { get; } = [];
 
-    private bool CanDo(string? _) => IsManual;
+    private bool CanDo(string? _) => DevicesOpen;
 
-    /// <summary>버튼 CommandParameter = "device:action" (예: "gate:open").</summary>
+    /// <summary>
+    /// 버튼 CommandParameter = "device:action" 또는 목표값이 있는 "device:action:value" (예: "robot:gripper:OPEN", "plotter:pen:UP").
+    /// 고정부 위치를 모를 때 [고정부 닫기]는 확인창(기본 [아니요]). [고정부 열기]는 그대로 (UNKNOWN 해소 경로, R1 방향).
+    /// </summary>
     [RelayCommand(CanExecute = nameof(CanDo))]
     private void Do(string? deviceAction)
     {
-        if (deviceAction?.Split(':') is not [var device, var action]) return;
-        Send(device, action, null);
+        if (!DevicesOpen) return;
+        var (device, action, value) = deviceAction?.Split(':') switch
+        {
+            [var d, var a] => (d, a, (string?)null),
+            [var d, var a, var v] => (d, a, v),
+            _ => ("", "", null),
+        };
+        if (device.Length == 0) return;
+        if (device == "auxbelt" && action == "clampClose") { CloseClamp(); return; }
+        Send(device, action, value);
     }
 
     public void Send(string device, string action, string? value)
     {
         var args = new Dictionary<string, string> { ["device"] = device, ["action"] = action };
         if (value is not null) args["value"] = value;
-        var label = ManualActions.Label(device, action) + (value is null ? "" : $" ({value})");
+        var label = ManualActions.Label(device, action) + (value is null ? "" : $" ({ManualActions.ValueLabel(device, action, value)})");
+        NoticeText = "";
         var sent = _commands.Send(Cmds.Manual, args, label);
+        if (device == "auxbelt" && action is "clampOpen" or "clampClose") TrackClamp(sent);
         if (!CardOf.TryGetValue(device, out var card)) return;
         var log = Logs[card];
         log.Insert(0, sent);
@@ -144,10 +226,30 @@ public sealed partial class ManualViewModel : PageViewModel
     }
 
     /// <summary>
+    /// 고정부 명령: 보내는 순간 미확인 → 같은 연결에서 온 DONE.result.clampState로 확정. 다른 고정부 명령이 뒤에 나가면 앞 결과는 버림.
+    /// #154 점검: 재연결 뒤 결과 조회로 온 이전 연결의 DONE은 명령 이력(카드 기록)에만 남고 현재 위치로 쓰지 않음.
+    /// </summary>
+    private SentCommand? _clampCmd;
+
+    private void TrackClamp(SentCommand sent)
+    {
+        _clampCmd = sent;
+        var epoch = _linkEpoch;
+        SetClamp(null);
+        sent.PropertyChanged += (_, e) =>
+        {
+            if (!ReferenceEquals(_clampCmd, sent) || _linkEpoch != epoch
+                || e.PropertyName is not (nameof(SentCommand.Done) or nameof(SentCommand.Result))) return;
+            if (sent.Done && sent.Result?.TryGetValue("clampState", out var s) == true) SetClamp(s);
+        };
+        if (sent.Done && sent.Result?.TryGetValue("clampState", out var now) == true) SetClamp(now);
+    }
+
+    /// <summary>
     /// 주 벨트 운전/정지 한 버튼: 지금 돌면 정지, 서 있으면 운전.
     /// R7-05: mainbelt 상태를 못 받았으면(R1 끊김·처음) 켤지 끌지 정할 수 없으므로 막는다.
     /// </summary>
-    private bool CanBeltToggle() => IsManual && _store.Equip.TryGetValue("mainbelt", out var b) && b.Received;
+    private bool CanBeltToggle() => DevicesOpen && _store.Equip.TryGetValue("mainbelt", out var b) && b.Received;
 
     [RelayCommand(CanExecute = nameof(CanBeltToggle))]
     private void BeltToggle()
@@ -178,7 +280,7 @@ public sealed partial class ManualViewModel : PageViewModel
 
     private int? SpeedValue => ParseSpeed(BeltSpeedInput, SpeedMin, SpeedMax);
 
-    private bool CanApplySpeed() => IsManual && SpeedValue is not null;
+    private bool CanApplySpeed() => DevicesOpen && SpeedValue is not null;
 
     [RelayCommand(CanExecute = nameof(CanApplySpeed))]
     private void ApplySpeed()
@@ -192,11 +294,11 @@ public sealed partial class ManualViewModel : PageViewModel
     [NotifyCanExecuteChangedFor(nameof(MovePoseCommand))]
     private string? _selectedPose;
 
-    private bool CanMovePose() => IsManual && !string.IsNullOrEmpty(SelectedPose);
+    private bool CanMovePose() => DevicesOpen && !string.IsNullOrEmpty(SelectedPose);
 
     [RelayCommand(CanExecute = nameof(CanMovePose))]
     private void MovePose() => Send("robot", "movePose", SelectedPose);
 
-    public string PoseTodo => "자세 목록은 dev/robot_teach 예시(가상). 실물 티칭 후 로봇 서비스가 보내게 — TODO(R4)";
+    public string PoseTodo => "R1 #147: R4가 실물 경로를 확인한 자세 ID만 표시. 지금 목록은 설정값(dev/robot_teach 예시) — 확인된 ID 목록은 미정 / 담당 R4 확인";
     public string CameraTodo => "영상 전달 방식 합의 전 — TODO(R3·R4·R5)";
 }

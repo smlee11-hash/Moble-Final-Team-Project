@@ -58,7 +58,14 @@ public sealed partial class SentCommand(string cmdId, string cmd, string label) 
     public bool IsFinal => Done || Failed || Unconfirmed;
 
     public Tone Tone => Failed || Unconfirmed ? Tone.Warn : Done ? Tone.Ok : Tone.Neutral;
-    public string Text => Reason is null ? $"{Label} · {Status}" : $"{Label} · {Status}: {Reason}";
+    public string Text => Reason is null ? $"{Label} · {Status}{ResultSuffix}" : $"{Label} · {Status}: {Reason}";
+
+    /// <summary>R1 #147 DONE.result (수동 점검의 clampState·pointVerified 등). 없으면 null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Text))]
+    private IReadOnlyDictionary<string, string?>? _result;
+
+    private string ResultSuffix => DisplayText.CommandResultText(Result) is { Length: > 0 } t ? $" · {t}" : "";
 
     // ---- 결과 조회 (7-5): 한 명령에 시간 초과 1번, 재연결 1번까지 ----
     internal DateTime SentAt { get; } = DateTime.Now;
@@ -81,9 +88,9 @@ public sealed partial class CommandService : ObservableObject
 
     /// <summary>
     /// 접수(ACK) 대기 시간이 지나면 "응답 없음" 대신 바로 결과를 조회하는 명령 — 장비를 움직이는 승인이라
-    /// 잠금을 풀어 두 번 보내게 하지 않는다 (H-016-R7-1 고정부 열기).
+    /// 잠금을 풀어 두 번 보내게 하지 않는다 (H-016-R7-1 고정부 열기, H-018-R7-1 소프트웨어 정지 해제).
     /// </summary>
-    public static readonly IReadOnlySet<string> QueryOnAckTimeout = new HashSet<string> { Cmds.ConfirmAuxClampOpen };
+    public static readonly IReadOnlySet<string> QueryOnAckTimeout = new HashSet<string> { Cmds.ConfirmAuxClampOpen, Cmds.ConfirmSoftwareStop };
 
     private readonly ILineSource _source;
     private readonly LineStore _store;
@@ -431,7 +438,7 @@ public sealed partial class CommandService : ObservableObject
         switch (r.Status)
         {
             case AckStatus.Done or AckStatus.Err:
-                OnAck(new CommandAck(r.CmdId, r.Status.Value, r.Reason));
+                OnAck(new CommandAck(r.CmdId, r.Status.Value, r.Reason, r.Result));
                 return;
             case AckStatus.Ack:
                 sent.Acked = true;
@@ -493,6 +500,7 @@ public sealed partial class CommandService : ObservableObject
                 sent.Unconfirmed = false;
                 sent.Failed = false;
                 sent.Reason = null;
+                sent.Result = ack.Result;
                 sent.Status = "완료";
                 sent.Done = true;
                 _pending.Remove(ack.CmdId);

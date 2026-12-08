@@ -189,7 +189,10 @@ public sealed partial class AlarmCardViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowResult));
         OnPropertyChanged(nameof(DiscRemovedBlockedText));
         OnPropertyChanged(nameof(HasDiscRemovedBlocked));
+        OnPropertyChanged(nameof(PusherRetractBlockedText));
+        OnPropertyChanged(nameof(HasPusherRetractBlocked));
         DiscRemovedCommand.NotifyCanExecuteChanged();
+        PusherRetractCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>이 카드에서 마지막으로 보낸 명령 (거부 이유 표시).</summary>
@@ -458,7 +461,19 @@ public sealed partial class AlarmCardViewModel : ObservableObject
     public bool HasPusherRetract => !IsGrouped && !string.IsNullOrWhiteSpace(Alarm.CycleId) && !string.IsNullOrWhiteSpace(Alarm.AlarmId)
                                     && Alarm.ClearBlockReasons?.Any(r => r.Code == PusherRetractCode) == true;
 
-    private bool CanPusherRetract() => CommandsOpen && HasPusherRetract && _retractSentKey != RetractKey;
+    private bool CanPusherRetract() => CommandsOpen && HasPusherRetract && _retractSentKey != RetractKey && !RetractTargetRemoved;
+
+    /// <summary>
+    /// R7-27 (12-07 V14): 후퇴 승인 대상 cycleId의 원판을 이미 [원판 뺌]으로 제거함(DONE) → R1이 "한 건으로 확인할 수 없습니다"로 거부하므로
+    /// 보내지 않고 잠금 + 사유. R1 #147은 공급 고장 처리 건을 별도 필드로 싣지 않고 알람의 cycleId를 대상(정지 뒤 복구 알람은 공급 원판 cycleId)으로 씀.
+    /// </summary>
+    private bool RetractTargetRemoved => HasPusherRetract && Removals.IsRemoved(RemoveKey);
+
+    public const string RetractRemovedText = "이 처리 건의 원판은 이미 제거됨 — 밀대 후퇴 대상이 아님. R1이 공급 고장 처리 건으로 알람을 다시 보내면 승인 (R7-27)";
+
+    /// <summary>[밀대 후퇴 승인]을 누를 수 없는 이유 한 줄. 막지 않으면 빈 문자열.</summary>
+    public string PusherRetractBlockedText => RetractTargetRemoved ? WaferViewModel.BlockedPrefix + RetractRemovedText : "";
+    public bool HasPusherRetractBlocked => PusherRetractBlockedText.Length > 0;
 
     /// <summary>확인창(3항목) → DISC_REMOVED { cycleId, alarmId, allowPusherRetract:"true" } 한 번.</summary>
     [RelayCommand(CanExecute = nameof(CanPusherRetract))]

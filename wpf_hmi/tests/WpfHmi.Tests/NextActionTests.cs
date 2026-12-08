@@ -136,6 +136,6 @@ public class NextActionTests
     {
         var s = new LineStateInfo(RunState.Idle, ControlMode.Manual, "R", 1, "L-1", 0);
         Assert.StartsWith("수동 모드", NextAction.Of(true, true, s, [], true, false, false, "", false).Text);
-        Assert.StartsWith("비상정지 해제", NextAction.Of(true, true, s with { Run = RunState.EStop }, [], true, false, false, "", false).Text);
+        Assert.StartsWith("소프트웨어 운전 정지", NextAction.Of(true, true, s with { Run = RunState.EStop }, [], true, false, false, "", false).Text);
     }
 }

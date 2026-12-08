@@ -27,7 +27,7 @@ public static class NextAction
         if (!online) return ("MQTT 연결 확인 · 다시 붙으면 자동으로 이어짐", Tone.Warn);
         if (r1Online != true) return ("라인 컨트롤러(R1) 연결 확인 · R1 프로그램이 켜져 있는지", Tone.Warn);
         if (state is null) return ("라인 상태 받는 중", Tone.Neutral);
-        if (state.Run == RunState.EStop) return ("비상정지 해제 · 라인 주변 안전 확인 뒤 리셋", Tone.Alarm);
+        if (state.Run == RunState.EStop) return ($"{DisplayText.SoftwareStopText} · 정지 버튼 해제·현장 확인 뒤 [복구 확인]", Tone.Alarm);
         if (recovery) return ("[복구 확인] · 재시작 전 미완료 원판을 현장에서 확인하고 치운 뒤", Tone.Warn);
         // #87 점검: R1이 운전을 보류 중이면(레시피 확인 중·장비 불일치·CAM3 비움 신호 등) "운전 가능"보다 먼저 사유
         if (runHold == true) return (DisplayText.RunHoldText(runHoldReason), Tone.Warn);

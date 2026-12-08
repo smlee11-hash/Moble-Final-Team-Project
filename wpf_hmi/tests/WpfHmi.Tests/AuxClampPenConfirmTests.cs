@@ -267,7 +267,7 @@ public class AuxClampPenConfirmTests
     }
 
     [Fact]
-    public void C_펜_승인_뒤_펜_확인_없이_열기_승인을_다시_보내면_자동_경로로_풀린다()
+    public void C_펜_승인이_거부된_뒤_자동_경로로_다시_승인해_완료되면_풀린다()
     {
         var rig = Open();
         rig.Json("line/alarm", Pen());
@@ -275,7 +275,7 @@ public class AuxClampPenConfirmTests
         var pen = Assert.Single(ClampCmds(rig));
         rig.Source.Push(new AckMessage(new CommandAck(pen.CmdId, AckStatus.Err, "R2의 고정부 상태를 확인하지 못했습니다.")));
         rig.Json("line/alarm", OpenReq());
-        Assert.False(Card(rig).DiscRemovedCommand.CanExecute(null));     // 아직 펜 승인 기록이 남음
+        Assert.True(Card(rig).DiscRemovedCommand.CanExecute(null));      // R7-31: 펜 승인은 ERR로 확정 → 펜 기록으로 잠그지 않음 (자동 경로 규칙)
         rig.Main.ConfirmRecoveryCommand.Execute(null);
         var auto = ClampCmds(rig).Last();
         Assert.Equal(new Dictionary<string, string> { ["alarmId"] = "A-1" }, auto.Args);
