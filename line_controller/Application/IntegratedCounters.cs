@@ -8,6 +8,9 @@ internal sealed partial class IntegratedLine
     public const string CountersTopic = "line/counters";
     private const string CounterRunState = "run-counters";
     private CounterCheckpoint? _restoredCounterRun;
+    private CounterCheckpoint? _counterCheckpointToSave;
+    private bool _counterCheckpointDirty;
+    private DateTimeOffset _counterCheckpointRetryAt;
     private string? _counterRunId;
     private RunCounters _counters = new(0, 0, 0, 0);
     private RunCounters? _publishedCounters;
@@ -22,6 +25,19 @@ internal sealed partial class IntegratedLine
     public RunCounters InitialCountersForPublish() => _publishedCounters = _counters;
 
     public void RestoreCounterCheckpoint()
+    {
+        try
+        {
+            ReadCounterCheckpoint();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            // 회차 표시용 기록을 읽지 못해도 장비 복구와 운전 허가는 각자의 복구 기록으로 확인한다.
+            ReportCounterStorage("counter-checkpoint-restore-unavailable", error.Message);
+        }
+    }
+
+    private void ReadCounterCheckpoint()
     {
         if (pendingMes.ReadLineState(CounterRunState) is not { } saved)
             return;
@@ -76,37 +92,77 @@ internal sealed partial class IntegratedLine
             return;
 
         string runId = NewId();
-        var counts = new RunCounters(0, 0, 0, 0);
-        if (_appliedLot is { } lot)
-            SaveCounterCheckpoint(runId, new WaferLot(lot.Number, lot.RecipeVersion, lot.Recipe.Int("id")), counts, [], []);
         _runId = _counterRunId = runId;
         _countedInputs.Clear();
         _countedInspections.Clear();
-        _counters = counts;
+        _counters = new(0, 0, 0, 0);
+        if (_appliedLot is { } lot)
+            QueueCounterCheckpoint(runId, new WaferLot(lot.Number, lot.RecipeVersion, lot.Recipe.Int("id")));
     }
 
     private void CloseCounterRun()
     {
-        pendingMes.ClearLineState(CounterRunState);
         _restoredCounterRun = null;
+        // 비우기를 마친 회차는 다음 저장 때 삭제한다. 그 전에 새 회차가 생기면 최신 회차가 삭제 요청을 대체한다.
+        _counterCheckpointToSave = null;
+        _counterCheckpointDirty = true;
     }
 
-    private void SaveCounterCheckpoint(string runId, WaferLot lot, RunCounters counts,
-        IEnumerable<string> inputs, IEnumerable<string> inspections) =>
-        pendingMes.SaveLineState(CounterRunState, JsonSerializer.SerializeToElement(new CounterCheckpoint(
-            runId, lot.Number, lot.RecipeId, lot.RecipeVersion, counts,
-            inputs.ToArray(), inspections.ToArray()), LineMessageJson.Options));
+    private void QueueCounterCheckpoint(string runId, WaferLot lot)
+    {
+        _counterCheckpointToSave = new(runId, lot.Number, lot.RecipeId, lot.RecipeVersion, _counters,
+            _countedInputs.ToArray(), _countedInspections.ToArray());
+        _counterCheckpointDirty = true;
+    }
+
+    private void FlushCounterCheckpoint()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!_counterCheckpointDirty || now < _counterCheckpointRetryAt)
+            return;
+
+        try
+        {
+            if (_counterCheckpointToSave is { } checkpoint)
+                pendingMes.SaveLineState(CounterRunState, JsonSerializer.SerializeToElement(checkpoint, LineMessageJson.Options));
+            else
+                pendingMes.ClearLineState(CounterRunState);
+            _counterCheckpointDirty = false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (_counterCheckpointRetryAt == default)
+                ReportCounterStorage("counter-checkpoint-save-deferred", error.Message);
+            _counterCheckpointRetryAt = now.AddSeconds(2);
+            return;
+        }
+
+        if (_counterCheckpointRetryAt != default)
+        {
+            _counterCheckpointRetryAt = default;
+            ReportCounterStorage("counter-checkpoint-save-recovered", "최신 회차 수량 기록의 저장 또는 정리가 완료됐습니다.");
+        }
+    }
+
+    private void ReportCounterStorage(string kind, string detail)
+    {
+        // 수량 저장 경고를 쓰는 로그까지 잠겨 있어도 장비 운전에 영향을 주지 않는다.
+        try { log.Write(kind, detail); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"{kind} · {detail} · {error.Message}");
+        }
+    }
 
     private void CountInput(SingleWaferCycle wafer)
     {
         // R2의 출구 IR 통과를 한 번 확인한 투입 건만 센다.
         if (_counterRunId is not { } runId || _countedInputs.Contains(wafer.CycleId))
             return;
-        var counts = _counters with { Input = _counters.Input + 1 };
-        if (wafer.Lot is { } lot)
-            SaveCounterCheckpoint(runId, lot, counts, _countedInputs.Append(wafer.CycleId), _countedInspections);
         _countedInputs.Add(wafer.CycleId);
-        _counters = counts;
+        _counters = _counters with { Input = _counters.Input + 1 };
+        if (wafer.Lot is { } lot)
+            QueueCounterCheckpoint(runId, lot);
     }
 
     private void CountInspection(SingleWaferCycle wafer, InspectionVerdict verdict)
@@ -115,16 +171,15 @@ internal sealed partial class IntegratedLine
         if (_counterRunId is not { } runId || !_countedInputs.Contains(wafer.CycleId) || _countedInspections.Contains(wafer.CycleId))
             return;
 
-        var counts = verdict switch
+        _counters = verdict switch
         {
             InspectionVerdict.Ok => _counters with { Ok = _counters.Ok + 1 },
             InspectionVerdict.Ng => _counters with { Ng = _counters.Ng + 1 },
             _ => _counters with { Unknown = _counters.Unknown + 1 },
         };
-        if (wafer.Lot is { } lot)
-            SaveCounterCheckpoint(runId, lot, counts, _countedInputs, _countedInspections.Append(wafer.CycleId));
         _countedInspections.Add(wafer.CycleId);
-        _counters = counts;
+        if (wafer.Lot is { } lot)
+            QueueCounterCheckpoint(runId, lot);
     }
 
     private void PublishCounters()

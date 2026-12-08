@@ -32,11 +32,13 @@ internal static class R2SerialDemo
             VerifySoftwareStopAsync().GetAwaiter().GetResult();
             VerifySoftwareStopAsync(trackSupply: true).GetAwaiter().GetResult();
             VerifySoftwareStopAsync(trackSupply: true, twoWafers: true).GetAwaiter().GetResult();
+            VerifySoftwareStopAsync(trackSupply: true, twoWafers: true, mqttLossBeforeButton: true).GetAwaiter().GetResult();
+            VerifySoftwareStopAsync(trackSupply: true, twoWafers: true, mqttLossBeforeButton: true, withClamp: true).GetAwaiter().GetResult();
             VerifySoftwareStopAsync(resetInterruption: "button").GetAwaiter().GetResult();
             VerifySoftwareStopAsync(resetInterruption: "device-state").GetAwaiter().GetResult();
             VerifyRestoredSoftwareStopAsync(unoAlreadyUnlocked: false).GetAwaiter().GetResult();
             VerifyRestoredSoftwareStopAsync(unoAlreadyUnlocked: true).GetAwaiter().GetResult();
-            Console.WriteLine("R2 시리얼 모의 시험 25건 통과");
+            Console.WriteLine("R2 시리얼 모의 시험 27건 통과");
             return 0;
         }
         catch (Exception error)
@@ -47,11 +49,12 @@ internal static class R2SerialDemo
     }
 
     private static async Task VerifySoftwareStopAsync(bool trackSupply = false, bool twoWafers = false,
-        string? resetInterruption = null)
+        string? resetInterruption = null, bool mqttLossBeforeButton = false, bool withClamp = false)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
-        var link = new ScriptedLink(FeedScenario.SoftwareStop, stopOnFeed: twoWafers ? 2 : 1);
+        var link = new ScriptedLink(FeedScenario.SoftwareStop, stopOnFeed: twoWafers ? 2 : 1,
+            deferStopButton: mqttLossBeforeButton, withClamp: withClamp);
         using var dispatcher = new R2SerialDispatcher(() => link);
         while (dispatcher.Connected is not true)
             await Task.Delay(10, token);
@@ -135,11 +138,35 @@ internal static class R2SerialDemo
                     .Select(item => JsonSerializer.SerializeToElement(item.Body, LineMessageJson.Options))
                     .Single(body => body.ValueKind == JsonValueKind.Object && body.Str("cmd") == "CHECK_DISC_STOP");
                 Receive("line/r5/event", new { type = "AUX_DISC_STOPPED", cmdId = check.Str("cmdId"), arrivalId = "front-mark", stopped = true });
+                if (withClamp)
+                {
+                    // 닫힌 고정부의 두 번째 CAM2 정지 확인까지 마쳐야 앞 원판이 마킹 단계에 들어간다.
+                    string? recheckId;
+                    do
+                    {
+                        await Task.Delay(10, token);
+                        recheckId = line.Tick(token).Where(item => item.Topic == "line/r5/cmd")
+                            .Select(item => JsonSerializer.SerializeToElement(item.Body, LineMessageJson.Options))
+                            .Where(body => body.Str("cmd") == "CHECK_DISC_STOP").Select(body => body.Str("cmdId")).FirstOrDefault();
+                    }
+                    while (recheckId is null);
+                    Receive("line/r5/event", new { type = "AUX_DISC_STOPPED", cmdId = recheckId, arrivalId = "front-mark", stopped = true });
+                }
                 Receive("line/r4/event", new { type = "STATION_EMPTY" });
-                while (!signal.Task.IsCompleted)
+                while (!signal.Task.IsCompleted && (!mqttLossBeforeButton || !link.InterruptedFeedStarted.IsCompleted))
                 {
                     ReportDevicesReady(sequence: 1);
                     await Task.Delay(10, token);
+                }
+                if (mqttLossBeforeButton)
+                {
+                    line.HandleMqttDisconnect();
+                    var beforeStop = line.ActiveAlarms.Single();
+                    WaferCycleDemo.Check(beforeStop.CycleId is null &&
+                        beforeStop.Code == (withClamp ? "AUX_CLAMP_UNCONFIRMED" : "COMM_LOST"),
+                        "원판 두 장이 남은 MQTT 연결 단절에는 처리 건이 없는 통신 또는 고정부 알람이 먼저 발생해야 합니다.");
+                    line.OpenMqttConnection("mqtt-a-reconnected");
+                    link.PressDeferredStopButton();
                 }
                 cycleId = storage.ReadLineState("line-clearance")?.GetProperty("unfinishedCycles").EnumerateArray()
                     .Select(value => value.GetString()).Single(id => id != markingCycleId);
@@ -149,7 +176,7 @@ internal static class R2SerialDemo
             feed = r2.ExecuteAsync("active-feed", "FEED", token);
         await signal.Task.WaitAsync(token);
         var stop = line.CurrentSoftwareStop!;
-        var requests = IntegratedLine.SoftwareStopRequests(stop, "mqtt-a");
+        var requests = IntegratedLine.SoftwareStopRequests(stop, mqttLossBeforeButton ? "mqtt-a-reconnected" : "mqtt-a");
         WaferCycleDemo.Check(feed?.IsCompleted != true && requests.Select(output => output.Topic)
             .SequenceEqual(["line/r4/cmd", "line/r5/cmd"]), "공급 최종 응답 없이 R4와 R5만 우선 정지해야 합니다.");
         var stopped = line.Tick(token);
@@ -298,11 +325,28 @@ internal static class R2SerialDemo
         {
             WaferCycleDemo.Check(alarm.CycleId == markingCycleId && alarm.Disc == 4,
                 "정지 잠금을 풀면 먼저 마킹 위치의 원판을 안내해야 합니다.");
+            if (mqttLossBeforeButton)
+                WaferCycleDemo.Check(alarm.Detail.Contains("MQTT 연결이 끊겼습니다", StringComparison.Ordinal),
+                    "마킹 원판의 복구 알람에 이전 통신 알람 사유를 남겨야 합니다.");
             ReportDevicesReady(sequence: 1);
             WaferCycleDemo.Check(line.ActiveAlarms.Single().ClearBlockReasons?.All(reason =>
                 reason.Code != "R2_PUSHER_RETRACT_REQUIRED") == true, "앞 원판의 알람에 뒤 원판의 후퇴 버튼을 붙이면 안 됩니다.");
             Command("remove-rear-too-early", "DISC_REMOVED", new { cycleId, alarmId = alarm.AlarmId, allowPusherRetract = "true" });
             RequireReply(line.Tick(token), "remove-rear-too-early", AckStatus.Err);
+            if (withClamp)
+            {
+                WaferCycleDemo.Check(alarm.Code == "AUX_CLAMP_UNCONFIRMED", "마킹 위치 원판은 기존 고정부 복구 절차를 따라야 합니다.");
+                Command("open-front-clamp", "CONFIRM_AUX_CLAMP_OPEN", new { alarmId = alarm.AlarmId });
+                IReadOnlyList<LineOutput> clampReply;
+                do
+                {
+                    await Task.Delay(10, token);
+                    clampReply = line.Tick(token);
+                }
+                while (!clampReply.Any(item => item.Body is CommandAck
+                    { CmdId: "open-front-clamp", Status: AckStatus.Done or AckStatus.Err }));
+                RequireReply(clampReply, "open-front-clamp", AckStatus.Done);
+            }
             Command("remove-marking-first", "DISC_REMOVED", new { cycleId = markingCycleId, alarmId = alarm.AlarmId, disc = "4" });
             RequireReply(line.Tick(token), "remove-marking-first", AckStatus.Done);
             var frontAlarmId = alarm.AlarmId;
@@ -313,7 +357,8 @@ internal static class R2SerialDemo
             WaferCycleDemo.Check(line.ActiveAlarms.Single().ClearBlockReasons?.Any(reason =>
                 reason.Code == "R2_PUSHER_RETRACT_REQUIRED") == true, "뒤 원판 알람에서만 밀대 후퇴 승인을 표시해야 합니다.");
         }
-        WaferCycleDemo.Check(alarm.Code == "SOFTWARE_STOP_RECOVERY" && alarm.CycleId == cycleId && alarm.Disc is null,
+        WaferCycleDemo.Check(alarm.Code == (withClamp ? "AUX_CLAMP_UNCONFIRMED" : "SOFTWARE_STOP_RECOVERY") &&
+            alarm.CycleId == cycleId && alarm.Disc is null,
             "원판 번호를 읽기 전 멈춘 공급의 기존 cycleId가 복구 알람에 있어야 합니다.");
         ReportDevicesReady();
         Command("remove-without-retract-approval", "DISC_REMOVED", new { cycleId, alarmId = alarm.AlarmId });
@@ -331,7 +376,9 @@ internal static class R2SerialDemo
         WaferCycleDemo.Check(storage.ReadLineState("line-clearance")?.GetProperty("unfinishedCycles").GetArrayLength() == 0 &&
             link.Commands.Count(cmd => cmd == "RECOVER_PUSHER") == 1 && link.Commands.Count(cmd => cmd == "MAIN_RUN") == 1,
             "같은 공급 건만 정리하고 밀대는 한 번 후퇴하며 주 벨트를 다시 시작하지 않아야 합니다.");
-        Console.WriteLine("H-018 · 공급 중단 cycleId로 원판 제거와 승인된 밀대 후퇴 검증");
+        Console.WriteLine(withClamp ? "H-018 · 고정부가 닫힌 경우 열기 승인 뒤 앞 원판 제거와 밀대 후퇴 검증"
+            : mqttLossBeforeButton ? "H-018 · MQTT 끊김과 버튼 정지가 겹쳐도 앞 원판 제거 뒤 뒤 원판 밀대 후퇴 승인 검증"
+            : "H-018 · 공급 중단 cycleId로 원판 제거와 승인된 밀대 후퇴 검증");
     }
 
     private static async Task VerifyRestoredSoftwareStopAsync(bool unoAlreadyUnlocked)
@@ -645,11 +692,12 @@ internal static class R2SerialDemo
         RecipeMismatch, RecipeAckOnly, NgExitStatus, ManualSpeedError, ConcurrentStop, ClampStatus, SoftwareStop,
     }
 
-    private sealed class ScriptedLink(FeedScenario scenario, int stopOnFeed = 1) : IR2SerialLink
+    private sealed class ScriptedLink(FeedScenario scenario, int stopOnFeed = 1, bool deferStopButton = false,
+        bool withClamp = false) : IR2SerialLink
     {
         private readonly Queue<byte> _bytes = new();
         private bool _disconnected;
-        private string? _clampPosition = scenario == FeedScenario.ClampStatus ? "UNKNOWN" : null;
+        private string? _clampPosition = scenario == FeedScenario.ClampStatus ? "UNKNOWN" : withClamp ? "OPEN" : null;
         private string? _clampResultId;
         private volatile bool _stopPressed;
         private bool _stopLocked;
@@ -657,6 +705,10 @@ internal static class R2SerialDemo
         private bool _softwareStopAuxOn;
         private int _softwareStopFeedCount;
         private bool _softwareStopFeedInterrupted;
+        private readonly TaskCompletionSource _interruptedFeedStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _deferredStopButton;
+        public Task InterruptedFeedStarted => _interruptedFeedStarted.Task;
+        public void PressDeferredStopButton() => Interlocked.Exchange(ref _deferredStopButton, 1);
         public string? FeedId { get; private set; }
         public List<string> Commands { get; } = [];
         private volatile string _stopToken = "uno-1";
@@ -706,7 +758,7 @@ internal static class R2SerialDemo
                 case "AUX_CLAMP_CLOSE":
                     _clampPosition = cmd == "AUX_CLAMP_OPEN" ? "OPEN" : "CLOSED";
                     _clampResultId = id;
-                    if (cmd == "AUX_CLAMP_OPEN")
+                    if (cmd == "AUX_CLAMP_OPEN" || withClamp)
                     {
                         Reply(new { cmdId = id, status = "ACK" });
                         Reply(new { cmdId = id, status = "DONE", clampState = _clampPosition, clampBasis = "ESTIMATED" });
@@ -785,10 +837,9 @@ internal static class R2SerialDemo
                             break;
                         }
                         _softwareStopFeedInterrupted = _softwareStopMainOn;
-                        _softwareStopAuxOn = false;
-                        _softwareStopMainOn = false;
-                        _stopPressed = _stopLocked = true;
-                        Reply(new { type = "STOP_BUTTON", stopPressed = true, stopLocked = true, stopToken = "uno-1" });
+                        _interruptedFeedStarted.TrySetResult();
+                        if (!deferStopButton)
+                            PressStopButton();
                     }
                     break;
                 case "RECOVER_PUSHER" when scenario == FeedScenario.SoftwareStop && _softwareStopFeedInterrupted && !_stopLocked:
@@ -817,8 +868,19 @@ internal static class R2SerialDemo
             }
         }
 
+        private void PressStopButton()
+        {
+            _softwareStopAuxOn = false;
+            _softwareStopMainOn = false;
+            _stopPressed = _stopLocked = true;
+            Reply(new { type = "STOP_BUTTON", stopPressed = true, stopLocked = true, stopToken = "uno-1" });
+        }
+
         public int Read(byte[] buffer)
         {
+            if (Interlocked.Exchange(ref _deferredStopButton, 0) == 1)
+                PressStopButton();
+
             if (_bytes.Count == 0 && scenario == FeedScenario.Reconnect && FeedId is not null)
             {
                 _disconnected = true;

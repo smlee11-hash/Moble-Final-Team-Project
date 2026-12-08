@@ -767,6 +767,15 @@ async Task VerifyCounterRunRestore()
     string? runId = null;
     await WithFreshLine(trial, async dir =>
     {
+        string pending = Path.GetDirectoryName(Directory.EnumerateFiles(Path.Combine(dir, "mes-pending"),
+            "writer.lock", SearchOption.AllDirectories).Single())!;
+        string checkpoint = Path.Combine(pending, "run-counters.state");
+        // 수량 파일만 실패하도록 막는다. 원판 이력과 장비 시험용 파일은 기존 경로를 사용한다.
+        string barrier = checkpoint + ".tmp";
+        Directory.CreateDirectory(barrier);
+        await Operate("counter-run-while-storage-blocked", "RUN");
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 1 && !File.Exists(checkpoint),
+            "An unavailable counter file does not fail RUN or issue a second MAIN_RUN");
         await Fed(1, dir);
         await Command("counter-run-pause", "PAUSE");
         await WaitAck("counter-run-pause", "ACK");
@@ -783,9 +792,17 @@ async Task VerifyCounterRunRestore()
             complete = await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" &&
                 Str(j, "lotNo") == "LOT-COUNTER-RECOVERY" && j.GetProperty("discNo").GetInt32() == 1);
         runId = Str(complete, "runId");
-        Assert(runId is not null && HasCounters((await ReadRetained("line/counters"))["line/counters"], 1, 1, 0, 0),
-            "Paused run keeps its persisted lot, cycle and counts");
-    });
+        Assert(runId is not null && HasCounters((await ReadRetained("line/counters"))["line/counters"], 1, 1, 0, 0) &&
+            !File.Exists(checkpoint), "Counters still advance and publish while only their checkpoint is unavailable");
+        Directory.Delete(barrier);
+        using var retry = CancellationTokenSource.CreateLinkedTokenSource(token);
+        retry.CancelAfter(TimeSpan.FromSeconds(6));
+        while (!File.Exists(checkpoint))
+            await Task.Delay(20, retry.Token);
+        using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(checkpoint, retry.Token));
+        Assert(Str(saved.RootElement, "runId") == runId && HasCounters(saved.RootElement.GetProperty("counters"), 1, 1, 0, 0),
+            "Without a restart the retry saves the latest count, not the failed zero-count write");
+    }, start: false);
     await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     await WithFreshLine(trial, async dir =>
     {

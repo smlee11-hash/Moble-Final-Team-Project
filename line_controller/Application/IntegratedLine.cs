@@ -191,6 +191,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         PublishCounters();
         PublishPallets();
         PublishEquipment();
+        FlushCounterCheckpoint();
         return _output.ToArray();
     }
 

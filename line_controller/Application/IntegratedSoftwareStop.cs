@@ -469,11 +469,27 @@ internal sealed partial class IntegratedLine
         var markingWafer = ActiveWafers.FirstOrDefault(wafer => wafer.Reject?.MarkArrivalId is not null);
         var interruptedFeed = IsInterruptedFeed(Wafer) ? Wafer : null;
         var recoveryWafer = markingWafer ?? interruptedFeed;
-        _activeAlarm = _alarmBeforeSoftwareStop ?? (recoveryNeeded ? new(NewId(),
-            _clampMustRecover ? ClampAlarmCode : SoftwareStopRecoveryAlarm, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
-            "정지 뒤 현장 조치 필요", "중단된 원판과 장비의 대기 상태를 확인하세요.",
-            Disc: recoveryWafer is null ? null : ObservedDisc(recoveryWafer), CycleId: recoveryWafer?.CycleId,
-            Location: OperatorWaferLocation(recoveryWafer)) : null);
+        var priorAlarm = _alarmBeforeSoftwareStop;
+        if (recoveryWafer is not null && priorAlarm is { Code: "COMM_LOST" or ClampAlarmCode, CycleId: null })
+        {
+            // 통신이 끊길 때 고정부가 닫혀 있으면 고정부 알람이 남는다. 두 경우 모두 먼저 정리할 원판을 지정한다.
+            string detail = $"중단된 원판과 장비의 대기 상태를 확인하세요. 이전 알람({priorAlarm.Code}) · {priorAlarm.Detail}";
+            string alarmId = NewId();
+            bool clampRecovery = _clampMustRecover || priorAlarm?.Code == ClampAlarmCode;
+            _activeAlarm = new(alarmId, clampRecovery ? ClampAlarmCode : SoftwareStopRecoveryAlarm, AlarmLevel.Alarm,
+                DateTimeOffset.UtcNow, "정지 뒤 현장 조치 필요", detail, Disc: ObservedDisc(recoveryWafer),
+                CycleId: recoveryWafer.CycleId, Location: OperatorWaferLocation(recoveryWafer));
+            EmitEvent("ALARM", ObservedDisc(recoveryWafer), detail, level: AlarmLevel.Alarm, alarmId: alarmId,
+                cycleId: recoveryWafer.CycleId);
+        }
+        else
+        {
+            _activeAlarm = priorAlarm ?? (recoveryNeeded ? new(NewId(),
+                _clampMustRecover ? ClampAlarmCode : SoftwareStopRecoveryAlarm, AlarmLevel.Alarm, DateTimeOffset.UtcNow,
+                "정지 뒤 현장 조치 필요", "중단된 원판과 장비의 대기 상태를 확인하세요.",
+                Disc: recoveryWafer is null ? null : ObservedDisc(recoveryWafer), CycleId: recoveryWafer?.CycleId,
+                Location: OperatorWaferLocation(recoveryWafer)) : null);
+        }
         _alarmBeforeSoftwareStop = null;
         _softwareStopFeedRecoveryCycle = markingWafer is not null && _activeAlarm?.CycleId == markingWafer.CycleId
             ? interruptedFeed?.CycleId : null;
