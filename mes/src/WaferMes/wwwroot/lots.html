@@ -41,16 +41,20 @@
     <div class="form-row mt" id="next"></div>
   </div>
   <div class="panel"><h3>레시피 새 버전 <span class="right muted">같은 이름이면 버전 +1, 이전 버전은 그대로</span></h3>
-    <div class="form-row"><input id="rn" placeholder="이름 (예: STD)" style="width:110px"><input id="rs" type="number" placeholder="벨트 mm/s" style="width:100px">
+    <div class="form-row"><input id="rn" onchange="loadRecipeParams()" placeholder="이름 (예: STD)" style="width:110px"><input id="rs" type="number" placeholder="벨트 mm/s" style="width:100px">
       <input id="rc" type="number" placeholder="이상 사이클 s" style="width:120px"><input id="rnote" placeholder="메모" style="flex:1"><button class="btn" onclick="newRecipe()">저장</button></div>
+    <div class="form-row mt"><label for="rparams">레시피 params (JSON)</label>
+      <textarea id="rparams" rows="5" style="flex:1" placeholder="비워 두면 이전 버전 설정을 복사합니다"></textarea></div>
   </div>
 </div>
 <div class="panel mt" id="unassigned-panel" style="display:none"><h3>귀속 확인 필요 <span class="right muted">이벤트의 로트 번호가 MES에 없거나 서로 다름 → 확인한 로트에 붙이면 집계에 들어감</span></h3><table id="unassigned"></table></div>
 <div class="panel mt"><h3>로트 목록 <span class="right muted">마감 수량: 투입(라인 투입 수) · 검사 · 양품</span></h3><table id="lots"></table></div>
 <div class="panel mt"><h3>레시피</h3><table id="recipes"></table></div>
 <script>
+let recipes = [];
 async function draw() {
   const [lots, recs, un, h] = await Promise.all([api("/api/lots"), api("/api/recipes"), api("/api/discs/unassigned"), api("/api/health")]);
+  recipes = recs;
   const st = { PENDING: ["w", "적용 대기"], RUN: ["OK", "진행 중"], DONE: ["s", "종료"], CANCELED: ["s", "예약 취소"] };
   const pend = lots.find((l) => l.status === "PENDING");
   $("#next").innerHTML = pend
@@ -85,8 +89,31 @@ async function activateNext() {
   const r = await post("/api/lots/pending/activate", { by: "web" }); toast(r.ok ? `${r.lot_no} 적용` : r.msg); draw(); refreshTop(); }
 async function assign(id) { const lot = $("#as-" + id).value; const r = await post(`/api/discs/pass/${id}/lot`, { lotNo: lot, by: "web" }); toast(r.msg || (r.ok ? "붙임" : "실패")); draw(); }
 async function endLot() { if (!confirm("현재 로트를 종료할까요?")) return; const r = await post("/api/lots/current/end"); toast(r.ok ? `${r.lot_no} 종료` : r.msg); draw(); refreshTop(); }
-async function newRecipe() { const r = await post("/api/recipes", { name: $("#rn").value, beltSpeedMmS: +$("#rs").value || 50, idealCycleS: +$("#rc").value || 12, note: $("#rnote").value });   // 서버는 camelCase로 받음
-  toast(r.ok ? `저장: v${r.version}` : r.msg); draw(); }
+function loadRecipeParams() {
+  const name = $("#rn").value.trim();
+  const previous = recipes.find((recipe) => recipe.name === name);
+  $("#rparams").value = previous ? JSON.stringify(previous.params ?? {}, null, 2) : "";
+}
+async function newRecipe() {
+  let params;
+  try {
+    const raw = $("#rparams").value.trim();
+    if (raw) {
+      params = JSON.parse(raw);
+      if (!params || typeof params !== "object" || Array.isArray(params))
+        throw new Error("params must be a JSON object");
+    }
+  } catch {
+    toast("params에 JSON 객체를 입력하세요.");
+    return;
+  }
+  const r = await post("/api/recipes", {
+    name: $("#rn").value.trim(), beltSpeedMmS: +$("#rs").value || 50,
+    idealCycleS: +$("#rc").value || 12, note: $("#rnote").value, params
+  });
+  toast(r.ok ? `저장: v${r.version}` : r.msg);
+  if (r.ok) await draw();
+}
 draw();
 </script>
 </main>

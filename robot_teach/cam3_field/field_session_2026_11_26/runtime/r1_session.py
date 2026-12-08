@@ -9,6 +9,7 @@ import r4_auto_cycle_pallet as core
 from r4_ng_conveyor import validate_route
 from r4_slot_recovery import PendingSlot
 from r4_result_history import ResultHistory, valid_id
+from r4_pallet_warning import PalletWarnings
 from robot_teach.cam3_field.r1_link import EVENT, REPLY, MAX_STATUS_AGE, REPORT_INTERVAL, Station
 
 
@@ -53,6 +54,10 @@ class R1Session:
         self.diagnostics = diagnostics
         self.state_mirror = state_mirror
         self.pending_pick = None
+        self.pallet_warnings = PalletWarnings()
+        self.stop_control = None
+        self.manual = None
+        self.manual_requests = {}
         self.last_capture = -math.inf
         self.station = Station(broker.publish)
         self.station_clearance = station_clearance
@@ -81,9 +86,70 @@ class R1Session:
         if self.diagnostics is not None:
             self.diagnostics.record(event, **fields)
 
+    def enable_remote_controls(self, path=None):
+        from r4_remote_stop import RemoteStop
+        self.stop_control=RemoteStop(lambda body:self.broker.publish(REPLY,body),lambda:self.link,path)
+        self.broker.control_provider=self.stop_control.submit
+        if self.link is not None:self.stop_control.attach(self.link)
+
+    def motion_locked(self):
+        return self.stop_control is not None and self.stop_control.locked.is_set()
+
+    def interrupt_for_stop(self):
+        self.standby=False
+        self.maintenance=False
+        reason='Software stop interrupted operation; held wafer/location requires operator confirmation.'
+        if self.pending_pick is not None:self.reject_pending(reason+' No pickup motion was sent.')
+        if self.manual is not None:
+            self.reply(self.manual['cmdId'],'ERR',reason=reason)
+            self.manual=None
+        if self.job is not None:
+            job=self.job
+            if self.recovery_store is not None and job.slot is not None:
+                try:
+                    pending=PendingSlot(job.cmd_id,job.slot)
+                    self.recovery_store.save(pending)
+                    self.set_recovery(pending)
+                except OSError as error:self.trace('STOP_RECOVERY_SAVE_FAILED',detail=str(error))
+            self.reply(job.cmd_id,'ERR',reason=reason)
+            self.job=None
+
+    def manual_command(self, body, now):
+        cmd_id=body['cmdId']
+        if cmd_id in self.manual_requests and self.manual_requests[cmd_id]!=body:
+            self.broker.publish(REPLY,dict(cmdId=cmd_id,status='ERR',reason='Manual command ID payload changed.'))
+            return
+        if cmd_id in self.replies:
+            self.broker.publish(REPLY,self.replies[cmd_id])
+            return
+        try:
+            if cmd_id in self.results.records:raise ValueError('Previous command recorded; no automatic replay.')
+            if (self.motion_locked() or self.manual is not None or self.job is not None
+                    or self.pending_pick is not None or self.maintenance or self.recovery is not None
+                    or not self.snapshot(now)['healthy']):
+                raise ValueError('Manual motion requires healthy idle robot, resolved recovery and unlocked stop.')
+            args=body.get('args',{})
+            if not isinstance(args,dict):raise ValueError('Manual args must be an object.')
+            allowed={'CENTER','PICK_ABOVE','NG_ABOVE'}|{dock+slot+'_ABOVE' for dock in self.records for slot in core.SLOTS}
+            if body['cmd']=='ROBOT_MOVE_POSE' and args.get('poseId') not in allowed:
+                raise ValueError('Unverified pose; only CENTER and taught ABOVE routes are allowed.')
+            if body['cmd']=='GRIPPER_SET' and args.get('target') not in ('OPEN','CLOSED'):
+                raise ValueError('Gripper target must be OPEN or CLOSED.')
+            self.begin_result(cmd_id)
+        except (ValueError,OSError) as error:
+            self.reply(cmd_id,'ERR',reason=str(error))
+            return
+        self.manual_requests[cmd_id]=dict(body)
+        self.manual=dict(cmdId=cmd_id,deadline=now+19)
+        self.standby=False;self.status_pending=False
+        if self.stop_control is not None:self.stop_control.note_motion()
+        self.reply(cmd_id,'ACK')
+        try:self.link.send(dict(action='manual',cmdId=cmd_id,command=body['cmd'],args=args))
+        except (OSError,ValueError,RuntimeError) as error:self.fail(str(error))
+
     def set_early_station_empty(self, enabled, now):
         """Local O key: change report timing only at confirmed idle CENTER."""
-        if (self.job is not None or self.pending_pick is not None or self.maintenance or self.recovery is not None
+        if (self.manual is not None or self.job is not None or self.pending_pick is not None or self.maintenance or self.recovery is not None
                 or not self.snapshot(now)['atStandby']):
             raise ValueError('O: wait for confirmed CENTER and empty gripper; no active transfer/recovery.')
         if enabled and (self.station_clearance is None
@@ -110,10 +176,13 @@ class R1Session:
             line_routes={"B": {"profile": b.field.data, "checks": b.checks},
                          "NG": self.ng_data["poses"]},
         )
+        if self.stop_control is not None:self.stop_control.attach(self.link)
         self.message = "R1: checking Pi, CENTER and open gripper."
 
     def request_center(self):
         """Local C command; never reports a pallet/NG transfer as completed."""
+        if self.motion_locked():raise ValueError('Software stop locked; CENTER motion rejected.')
+        if self.manual is not None:raise ValueError('Manual command is active.')
         if self.job is not None or self.pending_pick is not None or self.maintenance:
             raise ValueError('Wait for active transfer to stop before CENTER')
         if self.faulted and self.link is not None:
@@ -129,11 +198,13 @@ class R1Session:
         self.faulted,self.standby=False,False
         self.maintenance=True
         self.status_pending=False
+        if self.stop_control is not None:self.stop_control.note_motion()
         self.link.send({'action':'center'})
         self.message='Returning via ABOVE to CENTER, then opening gripper.'
 
     def resume(self):
         """Re-arm transport without replaying R1 requests or losing replies."""
+        if self.manual is not None:raise ValueError('Manual command is active.')
         if self.job is not None or self.pending_pick is not None or self.maintenance:
             raise ValueError('Wait for active transfer to stop before RESUME')
         if self.link is not None:self.link.close()
@@ -153,6 +224,7 @@ class R1Session:
         self.arm()
 
     def needs_vision(self):
+        if self.manual is not None:return False
         if self.maintenance:return False
         if self.job is None:return True
         if self.job.cycle is not None:
@@ -162,10 +234,11 @@ class R1Session:
     def close(self):
         try:
             if self.link is not None:
-                if self.job is not None or self.pending_pick is not None:
+                if self.manual is not None or self.job is not None or self.pending_pick is not None:
                     self.fail("R4 camera session closed before completion.")
                 self.link.close()
         finally:
+            if self.stop_control is not None:self.stop_control.close()
             self.broker.close()
 
     def snapshot(self, now):
@@ -174,11 +247,13 @@ class R1Session:
                    and now - self.last_status <= MAX_STATUS_AGE
                    and not (self.status_pending and now-self.last_query > MAX_STATUS_AGE
                             and (self.job is None or self.job.stage == 'VERIFY_SLOT')))
-        busy = self.pending_pick is not None or (self.job is not None and self.job.stage != 'VERIFY_SLOT')
-        at_standby = healthy and self.standby and self.job is None and self.pending_pick is None
+        busy = self.manual is not None or self.pending_pick is not None or (self.job is not None and self.job.stage != 'VERIFY_SLOT')
+        at_standby = healthy and self.standby and self.job is None and self.pending_pick is None and self.manual is None and not self.motion_locked()
         state = {'healthy':healthy, 'ready':at_standby, 'atStandby':at_standby,
                  'busy':busy, 'gripperEmpty':at_standby,
-                 'activeCmdId':self.pending_pick.body['cmdId'] if self.pending_pick else (self.job.cmd_id if busy else None)}
+                 'activeCmdId':self.manual['cmdId'] if self.manual else (self.pending_pick.body['cmdId'] if self.pending_pick else (self.job.cmd_id if busy else None))}
+        if self.stop_control is not None:state.update(self.stop_control.snapshot())
+        if self.motion_locked() or self.manual is not None:state['gripperEmpty']=None
         if self.faulted:state['reason']=self.message
         elif not healthy:
             if self.link is None:state['reason']='Pi link is not initialized.'
@@ -290,6 +365,9 @@ class R1Session:
         self.trace("SESSION_FAULT", reason=reason, jobId=self.job.cmd_id if self.job else None,
                    brokerConnected=self.broker.connected, brokerGeneration=self.broker.generation)
         self.message = "R1 HOLD: " + reason
+        if self.manual is not None:
+            self.reply(self.manual['cmdId'],'ERR',reason=reason)
+            self.manual=None
         print(self.message, flush=True)
         if self.link is not None:
             try:self.link.stop()
@@ -366,6 +444,18 @@ class R1Session:
             state = self.snapshot(now)
             self.trace('STATE_REPLY', cmdId=cmd_id, **state)
             self.broker.publish(REPLY, {"type": "STATE", "cmdId": cmd_id, **state})
+            return
+        if command in ('SOFTWARE_STOP','SOFTWARE_STOP_RESET') and self.stop_control is not None:
+            self.stop_control.submit(body)
+            return
+        if command in ('ROBOT_HOME','GRIPPER_SET','ROBOT_MOVE_POSE'):
+            self.manual_command(body,now)
+            return
+        if self.motion_locked():
+            self.broker.publish(REPLY,dict(cmdId=cmd_id,status='ERR',reason='Software stop locked; no motion sent.'))
+            return
+        if self.manual is not None:
+            self.broker.publish(REPLY,dict(cmdId=cmd_id,status='ERR',reason='Manual command active; no motion sent.'))
             return
         if self.pending_pick is not None:
             if cmd_id==self.pending_pick.body['cmdId']:
@@ -464,6 +554,7 @@ class R1Session:
             # request by the line controller, which owns the reservation.
             self.set_recovery(None)
         self.job, self.standby = job, False
+        if self.stop_control is not None:self.stop_control.note_motion()
         if self.station_clearance is not None:self.station_clearance.reset()
         self.station.last_empty = -math.inf
         if not _preflight:self.reply(cmd_id, "ACK")
@@ -472,6 +563,40 @@ class R1Session:
 
     def handle_event(self, event, now):
         kind = event["event"]
+        if kind in ('STOPPED','STOP_REJECTED','STOP_RESET_DONE'):
+            self.last_status=now
+            self.standby=False
+            self.interrupt_for_stop()
+            self.message='Software stop: '+kind+'; no automatic recovery or gripper opening.'
+            return
+        if kind=='MANUAL_DONE':
+            if self.manual is None or event.get('cmdId')!=self.manual['cmdId']:
+                if event.get('cmdId') in self.manual_requests:
+                    self.trace('LATE_MANUAL_DONE_IGNORED',cmdId=event.get('cmdId'))
+                    return
+                self.fail('Unexpected manual completion')
+                return
+            request=self.manual_requests[self.manual['cmdId']]
+            result=event.get('result')
+            valid=isinstance(result,dict)
+            if request['cmd']=='GRIPPER_SET':
+                target=request['args']['target']
+                expected=self.records['A'].field.jaw_references[0 if target=='CLOSED' else 1]
+                valid=(valid and result.get('gripperState')==target and result.get('graspConfirmed') is None
+                       and type(result.get('gripperValue')) is int and abs(result['gripperValue']-expected)<=5)
+            else:
+                target='CENTER' if request['cmd']=='ROBOT_HOME' else request['args']['poseId']
+                valid=valid and result.get('poseId')==target
+            if not valid:
+                self.fail('Manual completion does not match the requested target.')
+                return
+            self.reply(self.manual['cmdId'],'DONE',result=event['result'])
+            for record in self.records.values():
+                record.vision.history.clear()
+                record.notch_history.clear()
+            self.manual=None;self.standby=False;self.last_status=now
+            self.last_query=-math.inf;self.status_pending=False
+            return
         if kind == "FAULT":
             self.fail(event["detail"])
         elif kind == 'CENTER_RECOVERED':
@@ -492,6 +617,11 @@ class R1Session:
                     self.standby = event.get("atStandby") is True
                     self.message = ("R1 ready: waiting for a wafer and R1 request."
                                     if self.standby else "R1: verify CENTER and open empty gripper.")
+                    errors=event.get('jointErrorDeg')
+                    if not self.standby and isinstance(errors,list) and len(errors)==6:
+                        self.trace('CENTER_DIAGNOSTIC',jointErrorDeg=errors,servoEnabled=event.get('servoEnabled'))
+                        if abs(errors[3])>self.records['A'].field.pose_deg:
+                            self.message=f'R1: J4 differs from CENTER by {errors[3]:+.2f}deg; inspect/support and recover manually.'
         elif self.job:
             job = self.job
             if kind in ("AT_PICK_ABOVE", "AT_HOLD", "AT_CENTER"):
@@ -604,6 +734,14 @@ class R1Session:
 
     def tick(self, frame, now, captured=None):
         try:
+            if self.motion_locked():self.interrupt_for_stop()
+            if self.manual is not None and now>=self.manual['deadline']:
+                self.fail('Manual operation timed out; no automatic replay.')
+            previous_warnings=set(self.pallet_warnings.active)
+            self.pallet_warnings.observe(self.records, now, captured,
+                                        enabled=frame is not None and self.needs_vision() and not self.motion_locked())
+            if previous_warnings!=self.pallet_warnings.active:
+                self.trace('PALLET_TRACKING_WARNING',missing=sorted(self.pallet_warnings.active),seconds=5)
             if not self.broker.connected or self.broker.generation != self.generation:
                 if self.link is not None and not self.maintenance:
                     self.fail("MQTT connection changed. Inspect equipment before restarting R1.")
@@ -617,14 +755,14 @@ class R1Session:
                         event = self.link.inbox.get_nowait()
                     except queue.Empty:
                         break
-                    if event["event"] in ("AT_PICK_ABOVE", "AT_HOLD", "AT_CENTER"):
+                    if event["event"] in ("AT_PICK_ABOVE", "AT_HOLD", "AT_CENTER", "MANUAL_DONE"):
                         fresh = False
                     if event["event"] != "READY":
                         self.handle_event(event, now)
                     if self.faulted:
                         break
             # The frame was captured before receiving the waypoint; discard it.
-            if fresh:
+            if fresh and self.manual is None and not self.motion_locked():
                 self.observe_station(frame, now, captured)
                 self.observe_recovery(frame, now, captured)
                 self.advance(now)
@@ -635,10 +773,10 @@ class R1Session:
                     break
                 if self.broker.connected and generation == self.broker.generation:
                     self.command(body, now)
-            if fresh and self.job and self.job.cycle and self.job.cycle.state == "WAIT":
+            if fresh and not self.motion_locked() and self.job and self.job.cycle and self.job.cycle.state == "WAIT":
                 self.advance(now)
             self.advance_pending(now)
-            at_rest = self.job is None or self.job.stage == "VERIFY_SLOT"
+            at_rest = self.manual is None and (self.job is None or self.job.stage == "VERIFY_SLOT")
             if self.link is not None and at_rest and not self.faulted and not self.maintenance:
                 if self.status_pending and now - self.last_query >= 12:
                     self.fail("Pi status reply timed out.")

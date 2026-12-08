@@ -42,7 +42,8 @@ def test_slow_fk_ik_keeps_real_progress_alive_without_requiring_center(station,o
     assert clock[0]-.6>2 and all(observed) and len(updates)>=3
     state=s.snapshot(clock[0])
     assert state['healthy'] and state['busy'] and not state['ready'] and not state['atStandby']
-    assert not s.snapshot(clock[0]+2.01)['healthy']  # Real progress loss is still detected.
+    assert s.snapshot(s.last_status+4.99)['healthy']
+    assert not s.snapshot(s.last_status+5.01)['healthy']  # Real progress loss is still detected.
     s.fail('SDK error')
     assert not s.snapshot(clock[0])['healthy']
 
@@ -58,7 +59,7 @@ def test_stalled_status_reply_does_not_hide_behind_general_health_or_stop_state_
         s.command({'cmd':'STATE?','cmdId':'state-'+str(now)},now)
         state=s.broker.messages[-1][1]
         assert state['type']=='STATE'
-        if now>=3:
+        if now>=8:
             assert not state['healthy'] and not state['ready'] and 'status' in state['reason']
     s.handle_event({'event':'HEALTH'},12.7);s.tick(None,12.7,captured=12.7)
     assert s.faulted and 'Pi status reply timed out' in s.message

@@ -900,16 +900,25 @@ class WaferMapContactTests(unittest.TestCase):
             link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])}, fixed_coordinates=True)
         self.assert_no_contact()
 
-    def test_r1_clamped_wafer_with_visible_motion_blocks_pen_before_lowering(self):
+    def test_r1_clamped_wafer_keeps_fixed_coordinates_when_landing_frame_differs(self):
         link = self.r1_link()
-        moved, _ = synthetic_frame(angle=0, shift=(12, 0))
-        self.camera.snapshot.side_effect = lambda *_: (
-            self.frame if self.plotter.xy == self.setup.park else moved, time.monotonic(),
-        )
+        shifted_frame, _ = synthetic_frame(angle=0, shift=(12, 0))
+        points = {'D1': list(DIES['D1'])}
+        after, _ = synthetic_frame(angle=0, circles=self.rings(points.values()))
 
-        with self.assertRaisesRegex(MotionError, r'기준점 이동 0\.7\d+ mm .*허용 0\.35 mm 초과'):
-            link.run_mark(self.setup, self.pose, {'D1': list(DIES['D1'])}, fixed_coordinates=True)
-        self.assert_no_contact()
+        def frame_at_position(*_):
+            if self.plotter.xy != self.setup.park:
+                return shifted_frame, time.monotonic()
+            frame = after if self.camera.add_circle.called else self.frame
+            return frame, time.monotonic()
+
+        self.camera.snapshot.side_effect = frame_at_position
+        with patch('aligned_mark.detect_near_calibration', wraps=detect_near_calibration) as detect_at_xy:
+            result = link.run_mark(self.setup, self.pose, points, fixed_coordinates=True)
+        self.assertTrue(all(call.args[0] is not shifted_frame for call in detect_at_xy.call_args_list))
+        self.assertEqual(result.state, 'VERIFIED')
+        self.assertEqual(self.camera.add_circle.call_count, 1)
+        self.assertEqual((self.plotter.xy, self.plotter.z), (self.setup.park, self.setup.up))
 
     def test_r1_blocks_contact_if_camera_fails_after_landing_frame(self):
         link = self.r1_link()

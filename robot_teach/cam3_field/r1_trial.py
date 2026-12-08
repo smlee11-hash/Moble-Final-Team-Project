@@ -37,6 +37,8 @@ def parser():
                         default=ROOT / "inspection/config/inspection.example.yaml")
     result.add_argument("--camera", type=int,
                         help="defaults to the camera index stored in the selected references")
+    result.add_argument('--station-clearance', type=Path,
+                        help='PC-local empty-tray reference matching this USB camera index')
     result.add_argument("--backend", choices=("DSHOW", "MSMF", "ANY"), default="DSHOW")
     result.add_argument("--brightness", type=int, default=85)
     result.add_argument("--mqtt-host")
@@ -111,6 +113,10 @@ def field_session_checks(args):
     from r4_slot_recovery import PocketEmptyCheck
 
     folder, frame_size, records = load_records(args)
+    if args.station_clearance is not None:
+        from r4_station_clearance import StationClearance
+        StationClearance.load(args.station_clearance,records['A'].vision,frame_size,args.camera,args.backend)
+        print('R1_STATION_CLEARANCE_REFERENCE:',args.station_clearance.resolve())
     print('R1_CONFIG:', args.config.resolve())
     for name,record in records.items():
         print('R1_TEACHING:', name, record.profile_path.resolve())
@@ -190,6 +196,8 @@ def main(argv=None):
             raise ValueError("--early-station-empty requires --field-session.")
         if args.field_config and not args.field_session:
             raise ValueError("--field-config requires --field-session.")
+        if args.station_clearance and not args.field_session:
+            raise ValueError('--station-clearance requires --field-session.')
         if args.field_session:
             window, field, saved_brightness = field_session_checks(args)
             print("FILE_CHECK_OK: final A/B profiles, camera references and NG teaching.")
