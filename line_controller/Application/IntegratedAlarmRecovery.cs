@@ -10,7 +10,7 @@ internal sealed partial class IntegratedLine
             "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE" or
             "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "RECHECK_STOP_UNCONFIRMED" or
             StationArrivalUnconfirmed or Cam1ResultUnconfirmed or AuxRecoveryRequired or AuxDischargeUnconfirmed or
-            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm or ClampAlarmCode;
+            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm or ClampAlarmCode or SoftwareStopRecoveryAlarm;
 
     private AlarmClearBlockReason[] ReadAlarmClearBlockReasons(ActiveAlarm alarm)
     {

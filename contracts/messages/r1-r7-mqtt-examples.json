@@ -388,5 +388,25 @@
       ],
       "spare": 2
     }
+  },
+  "linePalletsWithSlotStates": {
+    "topic": "line/pallets",
+    "payload": {
+      "pallets": [
+        {
+          "dock": "A",
+          "slots": [7, null, null, null],
+          "state": "LOADING",
+          "slotStates": ["OCCUPIED", "OCCUPIED", "EMPTY", "UNKNOWN"]
+        },
+        {
+          "dock": "B",
+          "slots": [1, 2, 3, 4],
+          "state": "SWAPPING",
+          "slotStates": ["UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"]
+        }
+      ],
+      "spare": 2
+    }
   }
 }

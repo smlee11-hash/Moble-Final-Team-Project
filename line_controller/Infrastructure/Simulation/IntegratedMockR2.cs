@@ -2,7 +2,7 @@ namespace LineController;
 
 internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? auxLoadScenario = null,
     string? ngExitFixture = null, bool feedFaultFixture = false, bool slowFeedFixture = false,
-    string? interruptedFeedFixture = null, string? clampFixture = null) : IIntegratedR2
+    string? interruptedFeedFixture = null, string? clampFixture = null, bool manualSpeedUnsupported = false) : IIntegratedR2
 {
     private bool _main;
     private bool _aux;
@@ -146,6 +146,8 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     public R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (manualSpeedUnsupported)
+            throw new R2CommandRejectedException("MAIN_SET_SPEED", id, "UNSUPPORTED_COMMAND");
         if (!ready || _main)
             throw new InvalidOperationException("모의 R2에서 주 벨트 정지와 공급 준비를 확인하지 못했습니다.");
         _beltSpeed = speedMmPerSecond;
@@ -216,6 +218,13 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
 
     public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {
+        if (command is "PUSHER_EXTEND" or "PUSHER_RETRACT" && ready && !_main && !_aux && _feedFault is null)
+        {
+            // 수동 밀대 모의는 전진 뒤 공급을 금지하고 별도의 복귀에서만 대기를 복원한다.
+            _returnUnknown = command == "PUSHER_EXTEND";
+            return Snapshot() with { CmdId = id, Type = null, Status = "DONE",
+                PusherPosition = _returnUnknown ? "EXTENDED" : "RETRACTED", PositionBasis = "ESTIMATED" };
+        }
         if (command == "FEED" && interruptedFeedFixture is not null && !_feedFaultTested)
         {
             // R4 오류 때 R2가 전진·복귀 도중 공급을 끊는 상황을 모의한다.
