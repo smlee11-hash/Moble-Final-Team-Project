@@ -117,8 +117,9 @@ public class ManualInspectionTests
     }
 
     [Fact]
-    public void 열기_완료_결과로_위치를_알면_닫기는_확인창이_없다()
+    public void 열기_완료로_위치를_알아도_닫기는_매번_확인창을_띄운다()
     {
+        // #154 Codex 점검: 위치 추정으로 확인창을 생략하지 않음
         var rig = Manual(answer: false);
         rig.Json("line/alarm", "[]");
         rig.Manual.DoCommand.Execute("auxbelt:clampOpen");
@@ -126,8 +127,57 @@ public class ManualInspectionTests
         rig.Json("line/cmd/ack", Done(open.CmdId, """{"clampState":"OPEN","clampBasis":"ESTIMATED"}"""));
         Assert.Contains("OPEN", rig.Manual.ClampText);
         rig.Manual.DoCommand.Execute("auxbelt:clampClose");
-        Assert.Equal(0, rig.Dialog.Asked);
-        Assert.Equal("clampClose", Last(rig).Args!["action"]);
+        Assert.Equal(1, rig.Dialog.Asked);
+        Assert.Contains("막대 주변", rig.Dialog.LastMessage);
+        Assert.Equal("clampOpen", Last(rig).Args!["action"]);   // [아니요] → 안 보냄
+    }
+
+    // ---------- #154 Codex 점검 재현 ----------
+
+    [Fact]
+    public void 재현A_재연결_뒤_이전_연결의_열기_DONE은_현재_위치로_쓰지_않는다()
+    {
+        var rig = Manual(answer: false);
+        rig.Json("line/alarm", "[]");
+        rig.Manual.DoCommand.Execute("auxbelt:clampOpen");
+        var open = Last(rig);
+        rig.Source.R1Link(false);
+        rig.Source.R1Link();
+        rig.Json("line/cmd/result", "{\"cmdId\":\"" + open.CmdId + "\",\"found\":true,\"status\":\"DONE\",\"result\":{\"clampState\":\"OPEN\",\"clampBasis\":\"ESTIMATED\"}}");
+        Assert.Contains("OPEN", Assert.Single(rig.Manual.Logs["clamp"]).Text);   // 명령 이력에는 반영
+        Assert.Contains("미확인", rig.Manual.ClampText);
+        rig.Manual.DoCommand.Execute("auxbelt:clampClose");
+        Assert.Equal(1, rig.Dialog.Asked);
+        Assert.DoesNotContain(rig.Source.Sent, c => c.Args?["action"] == "clampClose");
+    }
+
+    [Fact]
+    public void 재현B_닫기_확인창이_열린_동안_R1이_끊겼다_붙으면_보내지_않고_안내한다()
+    {
+        var rig = Manual(answer: true);
+        rig.Dialog.During = () => { rig.Source.R1Link(false); rig.Source.R1Link(); };
+        rig.Manual.DoCommand.Execute("auxbelt:clampClose");
+        Assert.Empty(rig.Source.Sent);
+        Assert.Contains("보내지 않음", rig.Manual.NoticeText);
+    }
+
+    [Fact]
+    public void 닫기_확인창이_열린_동안_자동_모드로_바뀌면_보내지_않는다()
+    {
+        var rig = Manual(answer: true);
+        rig.Dialog.During = () => rig.State(RunState.Paused, ControlMode.Auto);
+        rig.Manual.DoCommand.Execute("auxbelt:clampClose");
+        Assert.Empty(rig.Source.Sent);
+        Assert.Contains("보내지 않음", rig.Manual.NoticeText);
+    }
+
+    [Fact]
+    public void 닫기_확인창이_열린_동안_소프트웨어_정지가_걸리면_보내지_않는다()
+    {
+        var rig = Manual(answer: true);
+        rig.Dialog.During = () => rig.State(RunState.EStop, ControlMode.Manual);
+        rig.Manual.DoCommand.Execute("auxbelt:clampClose");
+        Assert.Empty(rig.Source.Sent);
     }
 
     [Fact]

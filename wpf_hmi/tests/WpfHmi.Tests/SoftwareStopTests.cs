@@ -196,6 +196,88 @@ public class SoftwareStopTests
         Assert.True(rig.Main.StartRunCommand.CanExecute(null));
     }
 
+    // ---------- #154 Codex 점검 재현: 결과 조회 중 두 번째 해제 승인 ----------
+
+    private sealed class NoSyncContext : IDisposable
+    {
+        private readonly SynchronizationContext? _saved = SynchronizationContext.Current;
+        public NoSyncContext() => SynchronizationContext.SetSynchronizationContext(null);
+        public void Dispose() => SynchronizationContext.SetSynchronizationContext(_saved);
+    }
+
+    /// <summary>가상 시각 0에 보내고 ACK까지 받음. 완료 대기 12 s(앱 설정값)·조회 대기 3 s는 clock.Advance로 넘김.</summary>
+    private static (Rig Rig, LineCommand Cmd, StartLotTests.VirtualDelay Clock) SentAndAcked(Func<string, CommandResult?>? answer)
+    {
+        var clock = new StartLotTests.VirtualDelay();
+        var rig = new Rig(commandOptions: new WpfHmi.Core.Options.LineOptions
+        {
+            AckTimeoutSec = 3, Operator = "테스트",
+            DoneTimeoutSec = new() { ["Default"] = 60, [Cmds.ConfirmSoftwareStop] = 12 },
+        }, delay: t => clock.Delay(t));
+        rig.Json("line/state", EStopState);
+        rig.Json("line/alarm", Stop());
+        rig.Source.Answer = answer;
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        var cmd = Assert.Single(Confirms(rig));
+        rig.Source.Push(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Ack)));
+        return (rig, cmd, clock);
+    }
+
+    [Fact]
+    public void 재현_완료_대기_뒤_결과_조회_중에는_복구_확인이_잠긴다()
+    {
+        using var _ = new NoSyncContext();
+        var (rig, cmd, clock) = SentAndAcked(null);   // 조회 답 없음 (아직)
+        clock.Advance(12);
+        Assert.Equal([cmd.CmdId], rig.Source.Queried);
+        Assert.False(rig.Main.ConfirmRecoveryCommand.CanExecute(null));
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        Assert.Single(Confirms(rig));
+    }
+
+    [Fact]
+    public void 재현_조회_답이_ACK면_같은_알람에_두_번째_요청을_보내지_않는다()
+    {
+        using var _ = new NoSyncContext();
+        var (rig, cmd, clock) = SentAndAcked(id => new CommandResult(id, true, AckStatus.Ack));
+        clock.Advance(12);
+        Assert.False(rig.Main.ConfirmRecoveryCommand.CanExecute(null));
+        rig.Main.ConfirmRecoveryCommand.Execute(null);
+        clock.Advance(30);
+        Assert.False(rig.Main.ConfirmRecoveryCommand.CanExecute(null));
+        Assert.Single(Confirms(rig));
+        Assert.Equal(cmd.CmdId, Confirms(rig).Single().CmdId);
+    }
+
+    [Fact]
+    public void 조회_답이_기록_없음이면_최신_알람으로_다시_판정한다()
+    {
+        using var _ = new NoSyncContext();
+        var (rig, _, clock) = SentAndAcked(id => new CommandResult(id, false));
+        clock.Advance(12);
+        Assert.True(rig.Main.ConfirmRecoveryCommand.CanExecute(null));
+        Assert.Contains("결과 미확인", rig.Main.ClampStatusText);
+    }
+
+    [Fact]
+    public void 조회_응답이_없으면_최신_알람으로_다시_판정한다()
+    {
+        using var _ = new NoSyncContext();
+        var (rig, _, clock) = SentAndAcked(null);
+        clock.Advance(12 + 3);
+        Assert.True(rig.Main.ConfirmRecoveryCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void 조회_답이_ERR면_최신_알람으로_다시_판정한다()
+    {
+        using var _ = new NoSyncContext();
+        var (rig, _, clock) = SentAndAcked(id => new CommandResult(id, true, AckStatus.Err, "R4 로봇의 실제 정지와 잠금 응답을 확인하세요."));
+        clock.Advance(12);
+        Assert.True(rig.Main.ConfirmRecoveryCommand.CanExecute(null));
+        Assert.Contains("R4 로봇의 실제 정지와 잠금 응답을 확인하세요.", rig.Main.ClampStatusText);
+    }
+
     // ---------- 정지 중 공급 원판 복구 알람 (R1 SOFTWARE_STOP_RECOVERY + cycleId) ----------
 
     private const string RecoveryCycle = "F00DF00DF00DF00DF00DF00DF00DF00D-3";

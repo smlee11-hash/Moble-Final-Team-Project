@@ -56,10 +56,17 @@ public sealed partial class ManualViewModel : PageViewModel
     [ObservableProperty] private Tone _modeTone = Tone.Neutral;
     [ObservableProperty] private SentCommand? _modeResult;
 
+    /// <summary>보내지 않은 이유 등 안내 한 줄 (비면 숨김).</summary>
+    [ObservableProperty] private string _noticeText = "";
+
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(LineStore.State)) UpdateMode();
-        if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline)) SetClamp(null);   // 끊김·재연결 → 미확인
+        if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline))
+        {
+            _linkEpoch++;      // #154 점검: 이전 연결의 고정부 결과·열려 있는 닫기 확인창은 무효
+            SetClamp(null);    // 끊김·재연결 → 미확인
+        }
     }
 
     private void OnAlarmsChanged()
@@ -83,6 +90,9 @@ public sealed partial class ManualViewModel : PageViewModel
     // 고정부 알람·소프트웨어 정지·끊김·고정부 명령을 새로 보냄·거부·미확인 → 다시 미확인. 상시 상태 필드는 미정 / 담당 R1 확인.
     private string? _clampState;
 
+    /// <summary>MQTT·R1 연결이 바뀔 때마다 +1. 고정부 결과는 보낸 때와 같은 연결일 때만 위치로 씀, 닫기 확인창 [예] 직전 대조.</summary>
+    private long _linkEpoch;
+
     public string ClampText => $"고정부: {DisplayText.ClampStateText(_clampState)}";
     private bool ClampKnown => _clampState is "OPEN" or "CLOSED";
 
@@ -95,6 +105,27 @@ public sealed partial class ManualViewModel : PageViewModel
 
     public const string ClampUnknownTitle = "고정부 닫기";
     public const string ClampUnknownMessage = "고정부 위치 미확인 — 막대 주변 확인 후 닫기\n\n막대 주변에 손·원판·물건이 없는 것을 확인했습니까?";
+    public const string ClampCloseChangedText = "상태가 바뀌어 [고정부 닫기]를 보내지 않음 — 연결·수동 모드·정지 상태를 확인하고 다시 누르세요";
+
+    /// <summary>[고정부 닫기] 확인창 문구. 위치를 알아도 생략하지 않음 (#154 점검) — 아는 위치는 참고로만 적음.</summary>
+    private string ClampCloseMessage => ClampKnown
+        ? $"막대 주변 확인 후 닫기 (화면 표시: 고정부 {DisplayText.ClampStateText(_clampState)} — 이번 연결의 수동 완료 결과)\n\n막대 주변에 손·원판·물건이 없는 것을 확인했습니까?"
+        : ClampUnknownMessage;
+
+    /// <summary>
+    /// [고정부 닫기]: 매번 확인창(기본 [아니요]). [예] 직전에 연결 순번·수동 모드·소프트웨어 정지를 다시 대조하고 바뀌었으면 보내지 않고 안내.
+    /// </summary>
+    private void CloseClamp()
+    {
+        var epoch = _linkEpoch;
+        if (!_dialog.Confirm(ClampUnknownTitle, ClampCloseMessage)) return;
+        if (_linkEpoch != epoch || !DevicesOpen)
+        {
+            NoticeText = ClampCloseChangedText;
+            return;
+        }
+        Send("auxbelt", "clampClose", null);
+    }
 
     private void UpdateMode()
     {
@@ -176,8 +207,7 @@ public sealed partial class ManualViewModel : PageViewModel
             _ => ("", "", null),
         };
         if (device.Length == 0) return;
-        if (device == "auxbelt" && action == "clampClose" && !ClampKnown && !_dialog.Confirm(ClampUnknownTitle, ClampUnknownMessage))
-            return;
+        if (device == "auxbelt" && action == "clampClose") { CloseClamp(); return; }
         Send(device, action, value);
     }
 
@@ -186,6 +216,7 @@ public sealed partial class ManualViewModel : PageViewModel
         var args = new Dictionary<string, string> { ["device"] = device, ["action"] = action };
         if (value is not null) args["value"] = value;
         var label = ManualActions.Label(device, action) + (value is null ? "" : $" ({ManualActions.ValueLabel(device, action, value)})");
+        NoticeText = "";
         var sent = _commands.Send(Cmds.Manual, args, label);
         if (device == "auxbelt" && action is "clampOpen" or "clampClose") TrackClamp(sent);
         if (!CardOf.TryGetValue(device, out var card)) return;
@@ -194,16 +225,21 @@ public sealed partial class ManualViewModel : PageViewModel
         while (log.Count > 3) log.RemoveAt(log.Count - 1);
     }
 
-    /// <summary>고정부 명령: 보내는 순간 미확인 → DONE.result.clampState로 확정. 다른 고정부 명령이 뒤에 나가면 앞 결과는 버림.</summary>
+    /// <summary>
+    /// 고정부 명령: 보내는 순간 미확인 → 같은 연결에서 온 DONE.result.clampState로 확정. 다른 고정부 명령이 뒤에 나가면 앞 결과는 버림.
+    /// #154 점검: 재연결 뒤 결과 조회로 온 이전 연결의 DONE은 명령 이력(카드 기록)에만 남고 현재 위치로 쓰지 않음.
+    /// </summary>
     private SentCommand? _clampCmd;
 
     private void TrackClamp(SentCommand sent)
     {
         _clampCmd = sent;
+        var epoch = _linkEpoch;
         SetClamp(null);
         sent.PropertyChanged += (_, e) =>
         {
-            if (!ReferenceEquals(_clampCmd, sent) || e.PropertyName is not (nameof(SentCommand.Done) or nameof(SentCommand.Result))) return;
+            if (!ReferenceEquals(_clampCmd, sent) || _linkEpoch != epoch
+                || e.PropertyName is not (nameof(SentCommand.Done) or nameof(SentCommand.Result))) return;
             if (sent.Done && sent.Result?.TryGetValue("clampState", out var s) == true) SetClamp(s);
         };
         if (sent.Done && sent.Result?.TryGetValue("clampState", out var now) == true) SetClamp(now);

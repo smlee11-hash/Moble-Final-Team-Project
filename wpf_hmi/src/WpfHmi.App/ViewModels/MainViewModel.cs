@@ -638,10 +638,16 @@ public sealed partial class MainViewModel : PageViewModel
     private SentCommand? _stopCmd;
 
     /// <summary>
+    /// #154 점검: 해제 승인 결과 대기 (보냄·받음·완료 대기 뒤 결과 조회 중·조회 답 ACK=처리 중). 고정부 열기 승인(R7-31)과 같은 규칙 —
+    /// DONE · ERR(거부) · 결과 미확인(found:false·조회 무응답)일 때만 끝으로 보고 최신 알람으로 다시 판정.
+    /// </summary>
+    private bool StopWaiting => _stopCmd is { } c && !ClampSettled(c);
+
+    /// <summary>
     /// [복구 확인] = 정지 해제 승인 켬: MQTT·R1 연결 + 이번 연결의 SOFTWARE_STOP 알람(ID 있음) + 해제 확인 중(STOP_RESET_PENDING) 아님 +
     /// 내가 보낸 해제 결과 대기 아님. 장치별 미확인·버튼 눌림이어도 보냄 — 최종 판단은 R1 (거부 사유 그대로 표시).
     /// </summary>
-    private bool CanConfirmSoftwareStop() => Online && LineControllerOnline && _stopCmd is not { IsFinal: false }
+    private bool CanConfirmSoftwareStop() => Online && LineControllerOnline && !StopWaiting
         && SoftwareStopAlarm is { AlarmId: { Length: > 0 } } a && !SoftwareStop.Has(a, SoftwareStopCodes.ResetPending);
 
     /// <summary>확인창(기본 [아니요]) → CONFIRM_SOFTWARE_STOP { alarmId } 한 번. 창이 열린 동안 알람·연결이 바뀌면 보내지 않음. 자동 재시도 없음.</summary>

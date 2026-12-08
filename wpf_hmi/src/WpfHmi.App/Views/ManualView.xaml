@@ -59,6 +59,10 @@
                     <TextBlock Text="{Binding ManualLockText}" Style="{StaticResource T.Base}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"
                                Foreground="{StaticResource B.Ng}"
                                Visibility="{Binding ManualLockText, Converter={StaticResource NotEmptyToVis}}" />
+                    <!-- #154 점검: 확인창이 열린 동안 상태가 바뀌어 보내지 않은 이유 -->
+                    <TextBlock Text="{Binding NoticeText}" Style="{StaticResource T.Base}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource B.WarnText}"
+                               Visibility="{Binding NoticeText, Converter={StaticResource NotEmptyToVis}}" />
                     <TextBlock Style="{StaticResource T.Base}" FontSize="13" Margin="0,4,0,0"
                                Visibility="{Binding ModeResult, Converter={StaticResource NotEmptyToVis}}"
                                Foreground="{Binding ModeResult.Tone, Converter={StaticResource FgBrush}}">
