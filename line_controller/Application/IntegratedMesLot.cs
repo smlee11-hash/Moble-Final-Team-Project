@@ -58,6 +58,7 @@ internal sealed partial class IntegratedLine
             }
         }
         _receivedMesLot = true;
+        ObserveCounterLot();
 
         if (!UpdateLotStartFromMes() && (activeLotApplied || nextLotChanged))
             PublishState();

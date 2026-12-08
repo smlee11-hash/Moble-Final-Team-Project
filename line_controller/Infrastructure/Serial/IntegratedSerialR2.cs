@@ -38,8 +38,12 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
     public Task<R2Reply> ResetSoftwareStopAsync(string id, string stopToken, long? usbSession, CancellationToken token) =>
         session.ResetSoftwareStopAsync(id, stopToken, usbSession, token);
 
-    public Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
-        CancellationToken token) => session.SetInspectionDisplayAsync(id, displaySeq, state, usbSession, token);
+    public Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token) =>
+        session.QueryInspectionDisplaySessionAsync(usbSession, token);
+
+    public Task<R2Reply> SetInspectionDisplayAsync(string id, string lcdSessionId, int displaySeq, string state,
+        long? usbSession, CancellationToken token) =>
+        session.SetInspectionDisplayAsync(id, lcdSessionId, displaySeq, state, usbSession, token);
 
     public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {

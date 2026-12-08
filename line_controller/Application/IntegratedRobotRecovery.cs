@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Moble.LineContracts;
 
 namespace LineController;
 
@@ -37,7 +38,7 @@ internal sealed partial class IntegratedLine
         Send("line/r4/cmd", new { cmd = "RESULT?", cmdId = wait.QueryId, targetCmdId = wait.CmdId });
     }
 
-    private bool ReportSlotVerifyResult(JsonElement body)
+    private bool ReportSlotVerifyResult(JsonElement body, CancellationToken token)
     {
         if (_slotVerifyWait is not { QueryId: { } queryId } wait || body.Str("cmdId") != queryId ||
             body.Str("targetCmdId") != wait.CmdId)
@@ -54,7 +55,7 @@ internal sealed partial class IntegratedLine
             {
                 "OK" => SlotAngle.Ok, "NG" => SlotAngle.Ng, _ => SlotAngle.Unknown,
             };
-            wait.Wafer.ReportLoadingVerification(wait.CmdId, pick.Slot, state, angle);
+            ApplyPlacementVerification(wait.Wafer, wait.CmdId, pick.Slot, state, angle, token);
         }
         else if (wait.Wafer.Reject is { RobotHandoffComplete: false } reject && body.IsTrue("released") && body.IsTrue("clearAux"))
         {
@@ -69,6 +70,25 @@ internal sealed partial class IntegratedLine
                 log.Write("r4-handoff-unconfirmed", new { wait.CmdId, aux = _r2Observed?.AuxLoadOccupied });
         }
         return true;
+    }
+
+    private void ApplyPlacementVerification(SingleWaferCycle wafer, string cmdId, string slot,
+        SlotObservation state, SlotAngle angle, CancellationToken token)
+    {
+        if (wafer.Pickup is not { } pick || pick.CmdId != cmdId || pick.Slot != slot || wafer.LoadingCompleted)
+            return;
+        wafer.ReportLoadingVerification(cmdId, slot, state, angle);
+        if (state == SlotObservation.Occupied || _state is not (RunState.Running or RunState.Draining))
+            return;
+
+        // R1-23: 확인 실패는 즉시 알리되 예약은 보존한다. 이후 CAM3의 새 SLOT_STATE로 칸을 다시 확인한다.
+        _robotRecovery = new(wafer, cmdId) { Status = _slotVerifyWait?.CmdId == cmdId ? "DONE" : null };
+        _slotVerifyWait = null;
+        string target = ObservedDisc(wafer) is int disc ? $"{disc:00}번 원판의 목표 칸 {slot}" : $"목표 칸 {slot}";
+        string detail = state == SlotObservation.Empty
+            ? $"CAM3가 {target}을 빈 칸으로 확인했습니다. 픽업 받침과 그리퍼에서 원판 위치를 확인하세요."
+            : $"{target}의 적재를 확인할 수 없습니다. CAM3 가림을 해소하고 해당 칸을 다시 확인하세요.";
+        Alarm(detail, token, "R4_PICK_FAILED", affectedWafer: wafer);
     }
 
     private sealed class RobotRecovery(SingleWaferCycle wafer, string targetId)
@@ -127,9 +147,9 @@ internal sealed partial class IntegratedLine
         Send("line/r4/cmd", new { cmd = "RESULT?", cmdId = recovery.QueryId, targetCmdId = recovery.TargetId });
     }
 
-    private void ReportRobotRecovery(JsonElement body, long receivedAt)
+    private void ReportRobotRecovery(JsonElement body, long receivedAt, CancellationToken token)
     {
-        if (ReportSlotVerifyResult(body))
+        if (ReportSlotVerifyResult(body, token))
             return;
         if (_robotRecovery is not { QueryId: not null } recovery || body.Str("cmdId") != recovery.QueryId ||
             body.Str("targetCmdId") != recovery.TargetId || receivedAt < recovery.QueriedAt ||
@@ -180,7 +200,8 @@ internal sealed partial class IntegratedLine
 
     private void ObserveRecoverySlot(string slot, JsonElement body, long receivedAt)
     {
-        if (_robotRecovery is not { } recovery || recovery.Wafer.Pickup?.Slot != slot || receivedAt < _alarmRaisedAt)
+        if (_robotRecovery is not { } recovery || recovery.Wafer.Pickup?.Slot != slot || receivedAt < _alarmRaisedAt ||
+            receivedAt < recovery.SlotObservedAt)
             return;
         recovery.SlotObservedAt = receivedAt;
         recovery.Slot = body.IsTrue("palletPresent") ? body.Str("state") switch

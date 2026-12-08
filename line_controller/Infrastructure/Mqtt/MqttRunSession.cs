@@ -58,7 +58,7 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             {
                 await foreach (bool _ in stopWake.Reader.ReadAllAsync(disconnected.Token))
                 {
-                    if (line?.CurrentSoftwareStop is not { } stop || stop.Id == publishedStop)
+                    if (line?.SoftwareStopForPublish is not { } stop || stop.Id == publishedStop)
                         continue;
                     // 별도 발행 경로에서 로봇과 플로터에 정지를 보낸다. 일반 USB 응답 또는 화면 발행이 끝날 때까지 기다리지 않는다.
                     await Task.WhenAll(IntegratedLine.SoftwareStopRequests(stop, connectionId).Select(entry =>

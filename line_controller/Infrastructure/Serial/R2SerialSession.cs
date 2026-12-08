@@ -10,6 +10,7 @@ internal sealed class R2SerialSession
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+    private static readonly TimeSpan LcdTimeout = TimeSpan.FromMilliseconds(1500);
     private readonly IR2SerialLink? _link;
     private readonly R2SerialDispatcher? _dispatcher;
     private readonly TimeSpan _timeout;
@@ -71,15 +72,18 @@ internal sealed class R2SerialSession
     public R2Reply SetMainBeltSpeed(string cmdId, int speedMmPerSecond, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, "MAIN_SET_SPEED", Params: new(speedMmPerSecond)), cancellationToken);
 
-    public Task<R2Reply> SetInspectionDisplayAsync(string cmdId, int displaySeq, string state, long? usbSession,
-        CancellationToken cancellationToken)
-    {
-        var request = new R2Request(cmdId, "LCD_DISPLAY", DisplaySeq: displaySeq, State: state);
-        var timeout = TimeSpan.FromMilliseconds(1500);
-        return _dispatcher is { } dispatcher
-            ? ExchangeDispatchedAsync(dispatcher, request, cancellationToken, timeout, usbSession: usbSession)
-            : Task.FromResult(Exchange(request, cancellationToken, timeout));
-    }
+    public Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token) =>
+        ExchangeInspectionDisplayAsync(new(NewCommandId(), "LCD_SESSION?"), usbSession, token);
+
+    public Task<R2Reply> SetInspectionDisplayAsync(string cmdId, string lcdSessionId, int displaySeq, string state,
+        long? usbSession, CancellationToken token) =>
+        ExchangeInspectionDisplayAsync(new(cmdId, "LCD_DISPLAY", DisplaySeq: displaySeq, State: state,
+            LcdSessionId: lcdSessionId), usbSession, token);
+
+    private Task<R2Reply> ExchangeInspectionDisplayAsync(R2Request request, long? usbSession, CancellationToken token) =>
+        _dispatcher is { } dispatcher
+            ? ExchangeDispatchedAsync(dispatcher, request, token, LcdTimeout, usbSession: usbSession)
+            : Task.FromResult(Exchange(request, token, LcdTimeout));
 
     public Task<R2Reply> ResetSoftwareStopAsync(string cmdId, string stopToken, long? usbSession, CancellationToken token) =>
         _dispatcher is { } dispatcher
@@ -155,13 +159,14 @@ internal sealed class R2SerialSession
         "STATE?" => reply.Type == "STATE" && reply.ExitBlocked.HasValue && reply.PusherOutput.HasValue &&
             reply.MainPulseOutput.HasValue && reply.AuxPulseOutput.HasValue &&
             reply.ReturnState is "CONFIRMED" or "ESTIMATED" or "UNKNOWN",
+        "LCD_SESSION?" => reply.Type == "LCD_SESSION",
         "SOFTWARE_STOP_STATE?" => reply.Type == "STOP_STATE" && reply.StopPressed.HasValue && reply.StopLocked.HasValue,
         _ => reply.Status == "DONE",
     };
 
     private sealed record R2Request(string CmdId, string Cmd, string? TargetCmdId = null,
         string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null, RecipeParameters? Params = null,
-        int? DisplaySeq = null, string? State = null, string? StopToken = null);
+        int? DisplaySeq = null, string? State = null, string? StopToken = null, string? LcdSessionId = null);
     private sealed record RecipeParameters([property: JsonPropertyName("belt_speed_mm_s")] double BeltSpeedMmPerSecond);
 }
 

@@ -4,6 +4,9 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     string? ngExitFixture = null, bool feedFaultFixture = false, bool slowFeedFixture = false,
     string? interruptedFeedFixture = null, string? clampFixture = null, bool manualSpeedUnsupported = false) : IIntegratedR2
 {
+    private const string MockLcdSessionId = "lcd-mock-1";
+    private readonly bool _dropInitialLcdReply = Environment.GetEnvironmentVariable("R1_TEST_LCD_INITIAL_REPLY_LOST") == "1";
+    private string? _lcdInitializationId;
     private bool _main;
     private bool _aux;
     private (string LotNo, int RecipeId, int Version)? _recipe;
@@ -154,11 +157,26 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         return Snapshot() with { CmdId = id, Type = null, Status = "DONE", Belt = "MAIN", PulseOutput = false };
     }
 
-    public Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
-        CancellationToken token)
+    public Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        // 통합 시험의 LCD 완료 응답이다. 실물 LCD와 펌웨어는 사용하지 않는다.
+        return Task.FromResult(Snapshot() with { Type = "LCD_SESSION", LcdSessionId = MockLcdSessionId });
+    }
+
+    public Task<R2Reply> SetInspectionDisplayAsync(string id, string lcdSessionId, int displaySeq, string state,
+        long? usbSession, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // 모의 R2도 발급한 세션과 초기화 번호를 대조한다. 시험에서는 첫 초기화 DONE만 유실시킬 수 있다.
+        if (lcdSessionId != MockLcdSessionId ||
+            (displaySeq == 0 ? state != "CLEAR" || _lcdInitializationId is { } prior && prior != id : _lcdInitializationId is null))
+            return Task.FromException<R2Reply>(new R2CommandRejectedException("LCD_DISPLAY", id, "LCD_SESSION_UNCONFIRMED"));
+        if (displaySeq == 0 && _lcdInitializationId is null)
+        {
+            _lcdInitializationId = id;
+            if (_dropInitialLcdReply)
+                return Task.FromException<R2Reply>(new TimeoutException("모의 R2 LCD 초기화 응답 유실"));
+        }
         return Task.FromResult(Snapshot() with { CmdId = id, Type = null, Status = "DONE" });
     }
 

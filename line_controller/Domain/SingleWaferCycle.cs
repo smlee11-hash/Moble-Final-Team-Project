@@ -11,7 +11,7 @@ internal sealed record WaferInspection(
     string? MarkFrame = null, IReadOnlyList<MarkTarget>? MarkTargets = null);
 internal sealed record WaferArrival(string Id, int? DiscNo);
 internal sealed record PickupRequest(string CmdId, string ArrivalId, string Slot, double TargetAngleDeg);
-internal sealed record WaferLot(string Number, int RecipeVersion);
+internal sealed record WaferLot(string Number, int RecipeVersion, int? RecipeId = null);
 
 internal sealed class SingleWaferCycle(
     string cycleId, string inspectionSessionId, int lastPassSeq, LoadingSlot slot,
@@ -30,6 +30,8 @@ internal sealed class SingleWaferCycle(
     public PickupRequest? Pickup { get; private set; }
     public bool RobotTransferObserved { get; private set; }
     public bool IdentityAmbiguous => _ambiguousIdentity;
+    public bool HasConflictingDiscNumbers =>
+        Inspection?.DiscNo is int inspected && Arrival?.DiscNo is int arrived && inspected != arrived;
     public bool LoadingCompleted { get; private set; }
     public RejectWaferCycle? Reject { get; private set; }
     public bool OperatorDischargeRecorded { get; set; }
