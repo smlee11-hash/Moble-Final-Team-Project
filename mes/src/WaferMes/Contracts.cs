@@ -172,7 +172,7 @@ public static class Names
     public static readonly Dictionary<string, string> DefectAlias = new(StringComparer.OrdinalIgnoreCase)
     {
         ["끊김"] = "OPEN", ["OPEN"] = "OPEN", ["브리지"] = "BRIDGE", ["BRIDGE"] = "BRIDGE",
-        ["패드누락"] = "PAD_MISSING", ["PAD_MISSING"] = "PAD_MISSING", ["기타"] = "OTHER", ["OTHER"] = "OTHER",
+        ["패드누락"] = "PAD_MISSING", ["PAD_MISSING"] = "PAD_MISSING", ["MISSING_PAD"] = "PAD_MISSING", ["기타"] = "OTHER", ["OTHER"] = "OTHER",
     };
 
     public static readonly Dictionary<string, string> DefectKo = new()

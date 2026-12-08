@@ -516,7 +516,7 @@ public sealed partial class MesService
         """, d);
 
     /// <summary>원판이 바뀌면: 이벤트에 원판 연결 + WPF용 유지 메시지 + 화면 알림</summary>
-    private void Touch(Tx t, Disc d, string label)
+    private void Touch(Tx t, Disc d, string label, bool publishRetained = true)
     {
         GuardSeparation(t, d, ref label);
         if (_curP != null && LotNoOf(_curP) is { } ln) CheckLot(t, d, ln);
@@ -525,7 +525,7 @@ public sealed partial class MesService
             t.Exec("UPDATE events SET disc_id=@d, lot_id=COALESCE(lot_id,@l) WHERE id=@e AND disc_id IS NULL",
                 new { d = d.Id, l = d.LotId, e = _curEventId });
         Dirty("kpi");
-        Publish(Topics.MesDisc(d.DiscNo), DiscSummary(t, d), retain: true);
+        if (publishRetained) Publish(Topics.MesDisc(d.DiscNo), DiscSummary(t, d), retain: true);
         Notify("disc", ("disc", d.DiscNo), ("id", d.Id), ("state", d.State), ("result", d.Result), ("text", label));
     }
 
@@ -726,7 +726,10 @@ public sealed partial class MesService
                     else
                         t.Exec("UPDATE marks SET inside=@inside, result=@result, err_mm=COALESCE(@err,err_mm), verified_at=@now WHERE id=@id", new { inside, result, err, now, id });
                     text = $"마킹 확인 {die} {MarkKo(result)}";
-                    Touch(t, d, text);
+                    // Keep the old cycle's mark history without replacing the latest display for this number.
+                    var newerCycle = d.DiscNo.HasValue && t.Scalar<long>(
+                        "SELECT EXISTS(SELECT 1 FROM discs WHERE disc_no=@DiscNo AND id>@Id)", d) != 0;
+                    Touch(t, d, text, publishRetained: !newerCycle);
                 }
                 break;
             }

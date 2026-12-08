@@ -1787,6 +1787,35 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Legacy_missing_pad_is_stored_and_counted_as_pad_missing()
+    {
+        var lot = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "inspect-pad", cycleId = "c-pad", lotNo = lot, discNo = 5, result = "NG", dies = NgDies("D1", "MISSING_PAD") });
+
+        using (var t = T())
+            Assert.Equal("PAD_MISSING", t.Scalar<string>("SELECT defect_type FROM die_results WHERE die='D1'"));
+
+        var kpi = JsonNode.Parse(Json.Ser(_mes.Kpi(LotIdOf(lot))))!;
+        Assert.Equal("PAD_MISSING", kpi["pareto"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Late_mark_keeps_history_without_overwriting_newer_retained_disc()
+    {
+        var lot = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "old-inspect", cycleId = "c-old", lotNo = lot, discNo = 5, result = "OK", dies = OkDies() });
+        await V2(new { @event = "INSPECTED", eventId = "new-inspect", cycleId = "c-new", lotNo = lot, discNo = 5, result = "OK", dies = OkDies() });
+        _out.Sent.Clear();
+
+        await V2(new { @event = "MARK_RESULT", eventId = "old-mark", cycleId = "c-old", lotNo = lot, discNo = 5, die = "D2", result = "OUTSIDE" });
+
+        Assert.DoesNotContain(_out.Sent, msg => msg.Topic == "mes/disc/5" && msg.Retain);
+        using var t = T();
+        Assert.Equal("OUTSIDE", t.Scalar<string>(
+            "SELECT m.result FROM marks m JOIN discs d ON d.id=m.disc_id WHERE d.cycle_id='c-old' AND m.die='D2'"));
+    }
+
+    [Fact]
     public async Task PreTest_1_1_late_results_of_old_cycle_do_not_change_current_disc_with_same_number()
     {
         var lotA = await ReserveAndActivate("w-1", "r1-1");
