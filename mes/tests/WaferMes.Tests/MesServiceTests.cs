@@ -1117,9 +1117,9 @@ public sealed class MesServiceTests : IDisposable
         await R1Ev("inspect", new { @event = "INSPECTED", eventId = "e1", runId = "run-007", discNo = 7, result = "NG", dies = NgDies("D2", "OPEN") });
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e2", runId = "run-007", discNo = 7, die = "D1", result = "MISSING" });
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e3", runId = "run-007", discNo = 7, die = "D2", result = "OUTSIDE" });
-        Assert.Equal(2, _mes.MarkOutStreak);
+        Assert.Equal(0, _mes.MarkOutStreak);
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e4", runId = "run-007", discNo = 7, die = "D3", result = "UNKNOWN" });
-        Assert.Equal(2, _mes.MarkOutStreak);                                                   // 확인 불가는 연속 불량 수를 바꾸지 않음
+        Assert.Equal(0, _mes.MarkOutStreak);
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e5", runId = "run-007", discNo = 7, die = "D4", result = "WHAT" });   // 모르는 값
         using (var t = T())
         {
@@ -1130,6 +1130,15 @@ public sealed class MesServiceTests : IDisposable
             Assert.Equal("UNKNOWN", m["D4"].Result);
         }
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e6", runId = "run-007", discNo = 7, die = "D2", result = "OK" });
+        Assert.Equal(0, _mes.MarkOutStreak);
+        Task Complete(string cycle, string eid, string outcome) =>
+            _mes.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "DISC_COMPLETED", eventId = eid, cycleId = cycle, outcome }));
+        await Complete("cycle-7", "completed-1", "FAILED");
+        await Complete("cycle-7", "reissued-1", "FAILED");
+        await Complete("cycle-8", "completed-2", "UNVERIFIED");
+        Assert.Equal(1, _mes.MarkOutStreak);
+        await Complete("cycle-9", "completed-3", "OK");
+        await Complete("cycle-7", "late-1", "FAILED");
         Assert.Equal(0, _mes.MarkOutStreak);
     }
 

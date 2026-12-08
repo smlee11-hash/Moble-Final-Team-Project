@@ -50,7 +50,14 @@ public sealed partial class MesService
     /// <summary>배차 프로그램 상태 (agv/dispatch/state)</summary>
     public JsonObject DispatchState { get; private set; } = [];
     public int BinCount { get; private set; }
-    public int MarkOutStreak { get; private set; }
+    public int MarkOutStreak
+    {
+        get
+        {
+            using var t = Db.Begin();
+            return CountMarkOutStreak(t);
+        }
+    }
 
     public MesService(MesOptions o, Db db, IMqttOut mqttOut, LiveHub live, Func<DateTime>? now = null)
     {
@@ -699,6 +706,10 @@ public sealed partial class MesService
                 break;
             }
 
+            case "DISC_COMPLETED":
+                Dirty("kpi");
+                break;
+
             case "MARK_RESULT":   // R1: CAM2가 다이 하나의 마킹 점을 확인한 결과
             {
                 var d = DiscOf(t, p);
@@ -714,7 +725,6 @@ public sealed partial class MesService
                             new { d = d.Id, die, x = p.Dbl("x_mm"), y = p.Dbl("y_mm"), inside, result, err, now });
                     else
                         t.Exec("UPDATE marks SET inside=@inside, result=@result, err_mm=COALESCE(@err,err_mm), verified_at=@now WHERE id=@id", new { inside, result, err, now, id });
-                    if (result != "UNKNOWN") MarkOutStreak = result == "OK" ? 0 : MarkOutStreak + 1;   // 확인 불가는 연속 불량 수를 바꾸지 않음
                     text = $"마킹 확인 {die} {MarkKo(result)}";
                     Touch(t, d, text);
                 }
@@ -993,7 +1003,6 @@ public sealed partial class MesService
 
     private void MarkVerified(Tx t, Disc d, JsonObject p, DateTime now)
     {
-        var anyOut = false;
         foreach (var n in p.Arr("dies"))
         {
             if (n is not JsonObject item) continue;
@@ -1006,9 +1015,7 @@ public sealed partial class MesService
                     new { d = d.Id, die, inside, err, now });
             else
                 t.Exec("UPDATE marks SET inside=@inside, err_mm=@err, verified_at=@now WHERE id=@id", new { inside, err, now, id });
-            anyOut |= !inside;
         }
-        MarkOutStreak = anyOut ? MarkOutStreak + 1 : 0;
     }
 
     // ───────────────────────── 팔레트 ─────────────────────────
@@ -1749,13 +1756,31 @@ public sealed partial class MesService
             d.RunId, d.SlotAngleOk, d.BinEstimated, d.CycleId, d.RecipeVersion, d.LotCheck);
     }
 
+    private static int CountMarkOutStreak(Tx t) => t.Scalar<int>("""
+        WITH completed AS (
+            SELECT id, TRIM(COALESCE(json_extract(payload,'$.cycleId'), json_extract(payload,'$.cycle_id'))) AS cycle,
+                   UPPER(json_extract(payload,'$.outcome')) AS outcome
+            FROM events
+            WHERE name='DISC_COMPLETED' AND topic='line/mes/event' AND json_valid(payload)
+        ), effective AS (
+            SELECT MIN(id) AS id
+            FROM completed WHERE cycle<>'' AND outcome IN ('FAILED','OK')
+            GROUP BY cycle
+        )
+        SELECT COUNT(*)
+        FROM effective JOIN completed USING (id)
+        WHERE outcome='FAILED' AND id > COALESCE((
+            SELECT MAX(id) FROM effective JOIN completed USING (id) WHERE outcome='OK'
+        ), 0)
+        """);
+
     public Dictionary<string, object?> Kpi(long? lotId = null)
     {
         using var t = Db.Begin();
         var k = KpiCalc.Compute(t, O, lotId, Now);
         k["bin_count"] = BinCount;
         k["bin_max"] = O.Line.BinMax;
-        k["mark_out_streak"] = MarkOutStreak;
+        k["mark_out_streak"] = CountMarkOutStreak(t);
         k["spc_streak"] = _spc.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
         return k;
     }

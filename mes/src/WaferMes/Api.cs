@@ -100,7 +100,9 @@ public static class Api
             using var t = db.BeginWrite();
             var v = (t.Scalar<int?>("SELECT MAX(version) FROM recipes WHERE name=@name", new { name }) ?? 0) + 1;
             var id = t.Insert("INSERT INTO recipes(name,version,belt_speed_mm_s,ideal_cycle_s,params,note,created_at) VALUES(@name,@v,@b,@c,@p,@note,@now)",
-                new { name, v, b = b!.BeltSpeedMmS ?? 50, c = b.IdealCycleS ?? 12, p = b.Params?.ToJsonString() ?? "{}", note = b.Note, now = DateTime.Now });
+                new { name, v, b = b!.BeltSpeedMmS ?? 50, c = b.IdealCycleS ?? 12, p = b.Params?.ToJsonString()
+                    ?? t.Scalar<string>("SELECT params FROM recipes WHERE name=@name ORDER BY version DESC LIMIT 1", new { name })
+                    ?? "{}", note = b.Note, now = DateTime.Now });
             t.Commit();
             return Results.Json(new { ok = true, id, version = v }, Json.Opts);
         });
