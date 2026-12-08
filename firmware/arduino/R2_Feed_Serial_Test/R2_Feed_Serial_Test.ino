@@ -2,7 +2,15 @@
 #include <avr/interrupt.h>
 #include <ArduinoJson.h>
 #include <string.h>
+#include <stdio.h>
 #include "R2UsbRequest.h"
+constexpr byte STOP_BUTTON_PIN = 16;  // A2, measured NC contact to GND.
+volatile bool stopTrip = false;
+bool softwareStopLocked = true, stopReady = false;
+bool motionStopRequested() {
+  return softwareStopLocked || stopTrip || (stopReady && digitalRead(STOP_BUTTON_PIN) == HIGH);
+}
+void checkSoftwareStop();
 #include "R2ClampTimer2.h"
 #if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
 #include <avr/eeprom.h>
@@ -46,7 +54,7 @@ constexpr unsigned long EXIT_WAIT_MS = 2000;
 constexpr size_t INPUT_LINE_BYTES = 256;
 // Conservative bound including LF, with four 64-byte safe-ASCII IDs, a
 // 48-byte lot needing six-byte escapes, and maximum numeric/status fields.
-constexpr size_t MAX_STATE_WIRE_BYTES = 1010;
+constexpr size_t MAX_STATE_WIRE_BYTES = 1019;
 static_assert(MAX_STATE_WIRE_BYTES <= 1024, "R1 reply framer limit exceeded");
 char inputLine[INPUT_LINE_BYTES];
 size_t inputLength = 0;
@@ -81,14 +89,9 @@ bool feedResultPending = false;
 R2Text feedError = nullptr;
 R2Text feedFault = nullptr;
 
-struct ClearFeedFaultResult {
-  char id[MAX_ID_BYTES + 1];
-  R2Text error;
-};
-
 constexpr byte CLEAR_FEED_FAULT_CACHE_SIZE = 4;
 // Keep the most recent results. A retry does not refresh the insertion order.
-ClearFeedFaultResult clearFeedFaultResults[CLEAR_FEED_FAULT_CACHE_SIZE] = {};
+#include "R2Receipts.h"
 byte nextClearFeedFaultResult = 0;
 
 // R2-13 RECOVER_PUSHER: one operator-approved retraction without FEED.
@@ -145,6 +148,7 @@ void startMain() {
   if (mainPulseOutput()) return;
 
   noInterrupts();
+  if (motionStopRequested()) { interrupts(); return; }
   TCNT1 = 0;
   TIFR1 = _BV(OCF1A);
   TIMSK1 |= _BV(OCIE1A);
@@ -178,12 +182,15 @@ bool auxPulseOutput() {
 }
 
 void startAux() {
+  noInterrupts();
+  if (motionStopRequested()) { interrupts(); return; }
   digitalWrite(AUX_IB_PIN, LOW);
 #ifdef __AVR__
   analogWrite(AUX_IA_PIN, AUX_PWM);
 #else
   digitalWrite(AUX_IA_PIN, AUX_PWM > 0 ? HIGH : LOW);
 #endif
+  interrupts();
 }
 
 void stopAux() {
@@ -249,6 +256,7 @@ struct SerialReplyWriter {
     // Service motion for every byte, including writers/backends that release
     // a TX slot while availableForWrite() is checked.
     do {
+      checkSoftwareStop();
       checkSensors();
       checkFeed();
       checkRecoverPusher();
@@ -295,7 +303,10 @@ bool pusherOutput() {
 
 void drivePusher(bool extend) {
   stopPusher();
+  noInterrupts();
+  if (motionStopRequested()) { interrupts(); return; }
   digitalWrite(extend ? ACT_IN2_PIN : ACT_IN1_PIN, HIGH);
+  interrupts();
 }
 
 void replyFeedResult() {
@@ -423,18 +434,21 @@ void replyClearFeedFault(const char* id, R2Text error) {
 }
 
 void handleClearFeedFault(const char* id) {
-  for (const auto& prior : clearFeedFaultResults) {
-    if (strcmp(id, prior.id) == 0) {
-      replyClearFeedFault(id, prior.error);
-      return;
-    }
+  const byte prior = findClearFeedFault(id);
+  if (prior != 255) { replyClearFeedFault(id, clearFeedFaultErrors[prior]); return; }
+  const byte slot = nextClearFeedFaultResult;
+  R2Text error = checkClearFeedFault();
+  clearFeedFaultValid &= ~_BV(slot);
+  if (!storeReceiptId(CLEAR_RECEIPT_ADDRESS + slot * (MAX_ID_BYTES + 1), id)) {
+    replyError(id, R2_TEXT("MARKER_WRITE_FAILED")); return;
   }
-  auto& result = clearFeedFaultResults[nextClearFeedFaultResult];
+  checkSoftwareStop();
+  if (motionStopRequested()) { replyError(id, R2_TEXT("STOP_LOCKED")); return; }
   nextClearFeedFaultResult = (nextClearFeedFaultResult + 1) % CLEAR_FEED_FAULT_CACHE_SIZE;
-  strcpy(result.id, id);
-  result.error = checkClearFeedFault();
-  if (!result.error) feedFault = nullptr;
-  replyClearFeedFault(id, result.error);
+  clearFeedFaultErrors[slot] = error ? error : checkClearFeedFault();
+  clearFeedFaultValid |= _BV(slot);
+  if (!clearFeedFaultErrors[slot]) feedFault = nullptr;
+  replyClearFeedFault(id, clearFeedFaultErrors[slot]);
 }
 
 byte findRecoverPusher(const char* id) {
@@ -501,9 +515,7 @@ void handleRecoverPusher(const char* id) {
   // A different ID while retracting is refused without replacing the active record.
   if (recoveringPusher()) { replyError(id, R2_TEXT("RECOVER_ACTIVE")); return; }
   if (strcmp(id, feedId) == 0) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
-  for (const auto& priorClear : clearFeedFaultResults) {
-    if (strcmp(id, priorClear.id) == 0) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
-  }
+  if (findClearFeedFault(id) != 255) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
   replyAck(id);
   // Return already estimated and the pusher output off: nothing to retract.
   // This also makes an unknown retransmission harmless after the last run finished.
@@ -536,6 +548,14 @@ void handleRecoverPusher(const char* id) {
 }
 
 #include "R2Clamp.h"
+#include "R2SoftwareStop.h"
+#include "R2Lcd.h"
+
+void serviceReceiptWait() {
+  // EEPROM updates may take milliseconds per byte. Keep the existing motion
+  // deadlines/sensor sampling alive instead of blocking them for an entire ID.
+  checkSoftwareStop(); checkSensors(); checkFeed(); checkRecoverPusher(); checkClamp();
+}
 
 void handleBelt(const char* id, bool mainBelt, bool run) {
   if (run && recoveringPusher()) {
@@ -592,8 +612,8 @@ uint16_t speedToCompare(float speed) {
 
 void handleRecipe(const R2UsbRequest& request) {
   replyAck(request.id);
-  strcpy(appliedLot, request.lot);
-  appliedRecipeId = request.recipeId;
+  strcpy(appliedLot, request.text);
+  appliedRecipeId = request.number;
   appliedRecipeVersion = request.recipeVersion;
   appliedSpeed = request.speed;
   OCR1A = speedToCompare(request.speed);
@@ -623,12 +643,30 @@ void parseRequest(R2UsbRequest& parsed) {
   }
   const JsonString id = request["cmdId"].as<JsonString>();
   const JsonString command = request["cmd"].as<JsonString>();
-  if (!validCommandId(id) || !validText(command, 16)) {
+  if (!validCommandId(id) || !validText(command, 20)) {
     parsed.id = validCommandId(id) ? id.c_str() : nullptr;
     parsed.error = R2_TEXT("INVALID_REQUEST"); return;
   }
   parsed.id = id.c_str();
   parsed.command = command.c_str();
+  if (COMMAND_EQUALS(parsed.command, "LCD_DISPLAY")) {
+    const JsonVariantConst sequence = request["displaySeq"];
+    const JsonString state = request["state"].as<JsonString>();
+    if (request.size() != 4 || !sequence.is<long>() || sequence.as<long>() < 0 ||
+        !validText(state, 7)) { parsed.error = R2_TEXT("INVALID_REQUEST"); return; }
+    parsed.number = sequence.as<long>();
+    parsed.text = state.c_str();
+    if (lcdStateFromText(parsed.text) == LcdState::Invalid)
+      parsed.error = R2_TEXT("INVALID_REQUEST");
+    return;
+  }
+  if (COMMAND_EQUALS(parsed.command, "SOFTWARE_STOP_RESET")) {
+    const JsonString token = request["stopToken"].as<JsonString>();
+    if (request.size() != 3 || !validText(token, 48))
+      parsed.error = R2_TEXT("INVALID_REQUEST");
+    else parsed.text = token.c_str();
+    return;
+  }
   if (COMMAND_EQUALS(parsed.command, "STATE?")) {
     const JsonString target = request["targetCmdId"].as<JsonString>();
     if (request.containsKey("targetCmdId") && !validCommandId(target))
@@ -652,11 +690,13 @@ void parseRequest(R2UsbRequest& parsed) {
         speedMmS != static_cast<byte>(speedMmS)) {
       parsed.error = R2_TEXT("SPEED_OUT_OF_RANGE"); return;
     }
-    parsed.lot = lot.c_str(); parsed.recipeId = recipeId.as<long>();
+    parsed.text = lot.c_str(); parsed.number = recipeId.as<long>();
     parsed.recipeVersion = version.as<long>(); parsed.speed = static_cast<byte>(speedMmS);
     return;
   }
   const bool supported = COMMAND_EQUALS(parsed.command, "MAIN_RUN") ||
+      COMMAND_EQUALS(parsed.command, "SOFTWARE_STOP") ||
+      COMMAND_EQUALS(parsed.command, "SOFTWARE_STOP_STATE?") ||
       COMMAND_EQUALS(parsed.command, "MAIN_STOP") || COMMAND_EQUALS(parsed.command, "AUX_RUN") ||
       COMMAND_EQUALS(parsed.command, "AUX_STOP") || COMMAND_EQUALS(parsed.command, "FEED") ||
       COMMAND_EQUALS(parsed.command, "CLEAR_FEED_FAULT") ||
@@ -687,6 +727,7 @@ void replyState(const char* id, const char* target) {
   reply.field(CLAMP_TEXT("auxLoadOccupied"), flags[3]);
   reply.field(CLAMP_TEXT("ngExitCount"), count);
   reply.field(CLAMP_TEXT("ngExitBlocked"), flags[4]);
+  reply.field(CLAMP_TEXT("stop"), static_cast<unsigned long>(softwareStopCode()));
   reply.field(CLAMP_TEXT("pusherOutput"), flags[5]);
   reply.text(CLAMP_TEXT("returnState"), flags[6] ? CLAMP_TEXT("ESTIMATED") : CLAMP_TEXT("UNKNOWN"));
   reply.field(CLAMP_TEXT("activeCmdId"), flags[7] ? static_cast<const char*>(feedId) :
@@ -730,7 +771,21 @@ void handleRequest() {
   parseRequest(request);
   if (request.error) { replyError(request.id, request.error); return; }
   const char* command = request.command;
-  if (COMMAND_EQUALS(command, "STATE?")) { replyState(request.id, request.target); return; }
+  checkSoftwareStop();
+  if (!COMMAND_EQUALS(command, "LCD_DISPLAY") &&
+      ((lcdRequestId[0] && !strcmp(request.id, lcdRequestId)) ||
+       (lcdInitSeen && receiptIdEquals(LCD_INIT_RECEIPT_ADDRESS, request.id)))) {
+    replyError(request.id, R2_TEXT("CMD_ID_CONFLICT")); return;
+  }
+  if (COMMAND_EQUALS(command, "SOFTWARE_STOP_STATE?")) { replySoftwareStop(request.id, true); return; }
+  if (COMMAND_EQUALS(command, "SOFTWARE_STOP")) { handleSoftwareStop(request.id); return; }
+  if (COMMAND_EQUALS(command, "SOFTWARE_STOP_RESET")) { handleSoftwareStopReset(request.id, request.text); return; }
+  if (COMMAND_EQUALS(command, "LCD_DISPLAY")) { handleLcd(request.id, request.number, request.text); return; }
+  if (COMMAND_EQUALS(command, "STATE?")) { noteLcdQuery(); replyState(request.id, request.target); return; }
+  if (motionStopRequested() && !COMMAND_EQUALS(command, "MAIN_STOP") &&
+      !COMMAND_EQUALS(command, "AUX_STOP") && !COMMAND_EQUALS(command, "AUX_CLAMP_STOP")) {
+    replyError(request.id, R2_TEXT("STOP_LOCKED")); return;
+  }
   if (COMMAND_EQUALS(command, "AUX_CLAMP_OPEN")) { handleClamp(request.id, ClampCommand::Open); return; }
   if (COMMAND_EQUALS(command, "AUX_CLAMP_CLOSE")) { handleClamp(request.id, ClampCommand::Close); return; }
   if (COMMAND_EQUALS(command, "AUX_CLAMP_STOP")) { handleClamp(request.id, ClampCommand::Stop); return; }
@@ -779,10 +834,15 @@ void setup() {
   // Pusher position is estimated at boot unless a retraction was cut by a reset.
   returnEstimated = readRecoverMarker() == RECOVER_MARKER_CLEAR;
   Serial.begin(115200);
+  clearFeedFaultValid = 0; nextClearFeedFaultResult = 0;
   beginClamp();
+  beginSoftwareStop();
+  beginLcd();
 }
 
 void loop() {
+  checkSoftwareStop();
+  serviceSoftwareStop();
   checkSensors();
   checkFeed();
   checkRecoverPusher();
@@ -799,8 +859,13 @@ void loop() {
   for (byte i = 0; i < CLAMP_CACHE_SIZE; ++i) {
     if (clampRecords[i].pending) replyClampResult(i);
   }
-  if (Serial.available() == 0) return;
+  if (Serial.available() == 0) { serviceLcd(); return; }
 
+  // Drain a bounded batch instead of re-running every motion task per byte.
+  // Otherwise max-length requests can overflow the 63-byte UNO RX ring at
+  // 115200 baud after the extra button checks were added.
+  for (byte received = 0; received < 16 && Serial.available(); ++received) {
+  checkSoftwareStop();
   const char value = Serial.read();
   if (value == '\n') {
     if (discardLine) {
@@ -817,5 +882,6 @@ void loop() {
     } else {
       discardLine = true;
     }
+  }
   }
 }

@@ -40,7 +40,7 @@ std::string lastWire() {
 
 int main(int argc, char** argv) {
   digitalWrite(EXIT_IR_PIN, HIGH); digitalWrite(AUX_LOAD_IR_PIN, HIGH); digitalWrite(NG_EXIT_IR_PIN, HIGH);
-  setup(); Serial.enableAsyncTransmit();
+  setup(); hostConfirmBootStop(); Serial.enableAsyncTransmit();
   require(!clampServoStarted && clampState == ClampState::Unknown, "Startup must remain UNKNOWN without pulses");
   send(request("boot", "AUX_RUN")); error("CLAMP_NOT_OPEN");
 
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
       require(wire.size() <= MAX_STATE_WIRE_BYTES && wire.size() <= 1024,
           "STATE exceeded the R1 1024-byte framer limit");
       StaticJsonDocument<4096> doc; last(doc);
-      require(doc.size() == 22 && doc["cmdId"] == queryId && doc["activeCmdId"] == target &&
+      require(doc.size() == 23 && doc["stop"] == 0 && doc["cmdId"] == queryId && doc["activeCmdId"] == target &&
           doc["clampActiveCmdId"] == std::string(MAX_ID_BYTES, 'c') &&
           doc["targetCmdId"] == target && doc["recipeId"] == 2147483647L &&
           doc["ngExitCount"] == 4294967295UL, "Maximum reply lost fields or values");

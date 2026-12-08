@@ -73,6 +73,7 @@ void replyClampResult(byte slot) {
   reply.end();
 }
 void checkClamp() {
+  if (motionStopRequested()) return;
   if (clampActive == NO_CLAMP_COMMAND) return;
   auto& entry = clampRecords[clampActive];
   const bool open = entry.command == ClampCommand::Open;
@@ -108,11 +109,7 @@ void handleClamp(const char* id, ClampCommand command) {
   if (strcmp(id, feedId) == 0) {
     replyClampError(id, CLAMP_TEXT("CMD_ID_CONFLICT")); return;
   }
-  for (const auto& priorClear : clearFeedFaultResults) {
-    if (strcmp(id, priorClear.id) == 0) {
-      replyClampError(id, CLAMP_TEXT("CMD_ID_CONFLICT")); return;
-    }
-  }
+  if (findClearFeedFault(id) != 255) { replyClampError(id, CLAMP_TEXT("CMD_ID_CONFLICT")); return; }
   if (findRecoverPusher(id) != NO_RECOVER_PUSHER) {
     replyClampError(id, CLAMP_TEXT("CMD_ID_CONFLICT")); return;
   }

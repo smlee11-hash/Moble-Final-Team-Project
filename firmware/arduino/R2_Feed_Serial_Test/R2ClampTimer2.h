@@ -30,7 +30,12 @@ static inline void scheduleServoChunk() {
     chunk = (chunk < 320) ? chunk - 64 : 256;
   }
   servoTicksRemaining -= chunk;
-  OCR2A = uint8_t(OCR2A + chunk);
+  const uint8_t prior = OCR2A;
+  const uint8_t now = TCNT2;
+  // UART/Timer0 service can delay this ISR past a short final chunk. A compare
+  // already in the past would extend the pulse by a full 128 us wrap.
+  OCR2A = chunk < 256 && uint8_t(now - prior) >= chunk - 8
+      ? uint8_t(now + 8) : uint8_t(prior + chunk);
 }
 
 static inline void scheduleServoTicks(uint16_t ticks) {
@@ -74,6 +79,7 @@ void writeServoAngles(int leftAngle, int rightAngle) {
       uint16_t(map(rightAngle, 0, 180, 544, 2400)) * 2;
 
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    if (motionStopRequested()) return;
     servoLeftTicks = leftTicks;
     servoRightTicks = rightTicks;
   }
@@ -104,7 +110,10 @@ void beginServoTimer2() {
 #ifdef R2_CLAMP_HOST_TEST
 int hostServoLeft = -1, hostServoRight = -1;
 int hostFirstServoLeft = -1, hostFirstServoRight = -1;
-void writeServoAngles(int left, int right) { hostServoLeft = left; hostServoRight = right; }
+void writeServoAngles(int left, int right) {
+  if (motionStopRequested()) return;
+  hostServoLeft = left; hostServoRight = right;
+}
 void beginServoTimer2() { hostFirstServoLeft = hostServoLeft; hostFirstServoRight = hostServoRight; }
 #else
 void writeServoAngles(int, int) {}

@@ -37,6 +37,7 @@ jobs:
           arduino-cli core update-index
           arduino-cli core install arduino:avr@1.8.8
           arduino-cli lib install ArduinoJson@6.21.5
+          arduino-cli lib install hd44780@1.3.2
           for sketch in R2_Main_Actuator_Test R2_Main_Only_Test R2_Actuator_Time_Test R2_Feed_Serial_Test; do
             arduino-cli compile --fqbn arduino:avr:uno "firmware/arduino/$sketch"
           done
@@ -64,7 +65,7 @@ jobs:
       - name: 고정부·NG·응답 크기 시험(firmware/arduino/tests)
         run: |
           test_dir=tests/merge_readiness/arduino
-          for t in r2_clamp_serial_test r2_ng_serial_test r2_reply_limits_test; do
+          for t in r2_clamp_serial_test r2_ng_serial_test r2_reply_limits_test r2_stop_lcd_test; do
             g++ -std=c++17 -Wall -Wextra -DR2_CLAMP_HOST_TEST -I "$test_dir"               -isystem "$ARDUINO_DIRECTORIES_USER/libraries/ArduinoJson/src"               "firmware/arduino/tests/$t.cpp" -o "$RUNNER_TEMP/$t"
             "$RUNNER_TEMP/$t"
           done
