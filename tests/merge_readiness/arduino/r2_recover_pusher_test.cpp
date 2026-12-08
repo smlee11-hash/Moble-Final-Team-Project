@@ -109,7 +109,7 @@ void interruptFeed(const std::string& id) {
 
 int main() {
   digitalWrite(EXIT_IR_PIN, HIGH);
-  setup();
+  setup(); hostConfirmBootStop();
   Serial.enableAsyncTransmit();
 
   send(R"({"cmdId":"recipe","cmd":"APPLY_RECIPE","lotNo":"test-lot","recipeId":4,"recipeVersion":2,"params":{"belt_speed_mm_s":25}})");
@@ -213,7 +213,7 @@ int main() {
   // A reset after the interrupted retraction must still report UNKNOWN.
   require(recoverMarkerSet(), "Interrupted retraction must keep the reset marker.");
   returnEstimated = true;
-  setup();
+  setup(); hostConfirmBootStop();
   state(doc);
   expectText(doc, "returnState", "UNKNOWN");
   command("clear-blocked", "CLEAR_FEED_FAULT");
@@ -234,7 +234,7 @@ int main() {
   command("rec-ok", "RECOVER_PUSHER");
   advance(PUSHER_RETRACT_MS);
   expectDone("rec-ok");
-  setup();
+  setup(); hostConfirmBootStop();
   state(doc);
   expectText(doc, "returnState", "ESTIMATED");
 
@@ -267,7 +267,7 @@ int main() {
   advance(PUSHER_RETRACT_MS);
   expectDone("rec-final");
   hostRecoverMarker = 0x12;
-  setup();
+  setup(); hostConfirmBootStop();
   state(doc);
   expectText(doc, "returnState", "UNKNOWN");
 

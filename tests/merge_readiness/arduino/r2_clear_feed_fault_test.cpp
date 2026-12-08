@@ -93,7 +93,7 @@ void expectState(std::string_view feed, const char* fault) {
 
 int main() {
   digitalWrite(EXIT_IR_PIN, HIGH);
-  setup();
+  setup(); hostConfirmBootStop();
   Serial.enableAsyncTransmit();
   expectResult(send(R"({"cmdId":"recipe","cmd":"APPLY_RECIPE","lotNo":"test-lot","recipeId":4,"recipeVersion":2,"params":{"belt_speed_mm_s":25}})"), "recipe");
   failFeed("failed-feed-1");

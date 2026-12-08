@@ -74,7 +74,7 @@ int main() {
   digitalWrite(AUX_LOAD_IR_PIN, AUX_LOAD_DETECTED_LEVEL == HIGH ? LOW : HIGH);
   // Occupied at boot: releasing this object must not count as a fresh passage.
   digitalWrite(NG_EXIT_IR_PIN, NG_EXIT_DETECTED_LEVEL);
-  setup();
+  setup(); hostConfirmBootStop();
   Serial.enableAsyncTransmit();
   state(false, true, 0, false);
   setSensor(NG_EXIT_IR_PIN, false, NG_EXIT_DETECTED_LEVEL);
@@ -164,7 +164,7 @@ int main() {
   send(std::string("{\"cmdId\":\"") + std::string(MAX_ID_BYTES, 'q') +
        "\",\"cmd\":\"STATE?\",\"targetCmdId\":\"" + feed + "\"}");
   readLastReply(reply);
-  require(reply.size() == 22 && reply["activeCmdId"] == feed && reply["targetCmdId"] == feed &&
+  require(reply.size() == 23 && reply["stop"] == 0 && reply["activeCmdId"] == feed && reply["targetCmdId"] == feed &&
           reply["targetStatus"] == "RUNNING" && reply["exitPassed"] == true &&
           reply["ngExitCount"] == 2 && reply["belt_speed_mm_s"] == 32,
           "Full STATE must retain recipe, 64-byte IDs, feed and NG fields");
