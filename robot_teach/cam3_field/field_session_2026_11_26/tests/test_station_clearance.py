@@ -102,10 +102,10 @@ def test_lost_health_fault_and_rearm_cannot_reuse_clearance(station):
     command(session,.5,{'cmdId':'ng','cmd':'PICK_NG','arrivalId':arrival})
     event(session,1.,'AT_PICK_ABOVE')
     view.values=[True]
-    session.tick(None,4.)  # Pi health is stale.
+    session.tick(None,6.1)  # Last real Pi feedback exceeds the official 5 s limit.
     assert not empties(session) and not view.samples
     session.fail('test stop')
-    session.tick(None,4.1)
+    session.tick(None,6.2)
     assert not empties(session) and session.link.stopped
 
 

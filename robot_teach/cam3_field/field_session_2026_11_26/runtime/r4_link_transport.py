@@ -50,7 +50,7 @@ class CommandWriter:
 
     def send(self, body):
         self.send_raw(json.dumps(body)+'\n', heartbeat=body.get('action') == 'heartbeat',
-                      stop=body.get('action') == 'stop')
+                      stop=body.get('action') in ('stop','software_stop'))
 
     def run(self):
         while not self.done.is_set():
