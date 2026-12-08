@@ -138,6 +138,16 @@ class SoftwareStopTest(unittest.TestCase):
         self.assertTrue(self.service.finish_recovery(self.service.sequence))
         self.assertFalse(self.service.needs_recovery)
 
+    def test_recovery_accepts_grouped_xy_homing_report(self):
+        serial = self.attach_held_controller()
+        serial.home_axes = ('Z', 'XY')
+
+        status = self.plotter.recover_interrupted_job()
+
+        self.assertEqual(status['state'], 'Idle')
+        self.assertEqual(self.plotter.homed_axes, {'X', 'Y', 'Z'})
+        self.assertEqual(self.plotter.y_homed_count, 1)
+
     def test_recovery_rejects_active_limit_and_incomplete_home(self):
         serial = self.attach_held_controller()
         serial.pin_state = '|Pn:X'

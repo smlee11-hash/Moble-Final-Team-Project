@@ -141,9 +141,11 @@ class SerialPlotter:
                 if line=='ok' or line.startswith('error:'):self.answers.put(line)
                 elif line.startswith('ALARM:'):self.fault=line;self.answers.put(line)
                 elif line.startswith('[GC:'):self.modal=set(line[4:-1].split())
-                elif re.fullmatch(r'\[MSG:Homed:[XYZ]\]',line):
-                    self.homed_axes.add(line[-2])
-                    if line[-2]=='Y':self.y_homed_count+=1
+                elif match := re.fullmatch(r'\[MSG:Homed:([XYZABC]+)\]', line):
+                    axes = match.group(1)
+                    self.homed_axes.update(axes)
+                    if 'Y' in axes:
+                        self.y_homed_count += 1
                 elif re.match(r'^\$(?:\d+|/report_inches|/axes/z/[\w/]+|/axes/[xy]/motor0/(?:hard_limits|limit_(?:all|neg|pos)_pin))=',line) or line.startswith(
                         (self.Y_TRAVEL+'=',self.Y_SEEK_SCALER+'=',self.Y_SINGLE_AXIS+'=')):
                     key,value=line.split('=',1)
