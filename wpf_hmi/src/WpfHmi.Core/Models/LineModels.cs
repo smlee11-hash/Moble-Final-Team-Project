@@ -87,7 +87,14 @@ public sealed record LineCounters(
     double? OeePct = null, double? AvailPct = null, double? PerfPct = null, double? QualPct = null);
 
 /// <summary>팔레트 하나. Slots의 null = R1이 확인한 적재 번호 없음. State = LOADING / FULL / SWAPPING.</summary>
-public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string State);
+/// <summary>
+/// line/pallets 도크 하나. SlotStates = H-020-R7-1 CAM3 칸 점유(선택, slots와 같은 순서·길이). null이면 기존 slots 번호 기준.
+/// 길이가 다르거나 모르는 값이 오면 LineMapper가 그 도크 전체를 Unknown으로 바꿔 넣는다.
+/// </summary>
+public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string State, IReadOnlyList<SlotState>? SlotStates = null);
+
+/// <summary>H-020-R7-1 칸 점유 (R1 slotStates: EMPTY·OCCUPIED·UNKNOWN).</summary>
+public enum SlotState { Empty, Occupied, Unknown }
 
 /// <summary>
 /// line/pallets. Spare = 교체용 빈 팔레트 수 (R6 계산, R1 전달) — 생략(null)이면 미확인, 0은 0개.
@@ -128,10 +135,12 @@ public sealed record LinkStatus(string Device, string Owner, string Address, boo
 public sealed record LineCommand(string CmdId, DateTimeOffset Ts, string User, string Cmd, IReadOnlyDictionary<string, string>? Args = null);
 
 /// <summary>line/cmd/ack.</summary>
-public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null);
+/// <param name="Result">DONE.result (R1 #147 수동 점검: clampState·clampBasis·pointVerified 등). 맨 위 값만 문자열로 (null 값은 null).</param>
+public sealed record CommandAck(string CmdId, AckStatus Status, string? Reason = null, IReadOnlyDictionary<string, string?>? Result = null);
 
 /// <summary>line/cmd/result — 놓친 결과 조회의 답 (7-5). Found=false면 R1에 그 번호 기록이 없음 (전달 안 됐거나 R1 재시작).</summary>
-public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status = null, string? Reason = null);
+public sealed record CommandResult(string CmdId, bool Found, AckStatus? Status = null, string? Reason = null,
+    IReadOnlyDictionary<string, string?>? Result = null);
 
 // ---------- 받은 메시지 한 덩어리 (토픽 하나 = 종류 하나) ----------
 public abstract record LineMessage;
@@ -173,6 +182,12 @@ public static class Cmds
     /// R1이 R2에 열기를 한 번 요청하고 DONE = 열기 완료 + 최신 OPEN 확인. 운전 시작은 따로 RUN. 자동 재전송 없음.
     /// </summary>
     public const string ConfirmAuxClampOpen = "CONFIRM_AUX_CLAMP_OPEN";
+
+    /// <summary>
+    /// H-018 소프트웨어 운전 정지 해제 승인 (R1 #147 회신 H-018-R1-1 · R7 회신 H-018-R7-1). args.alarmId = line/alarm SOFTWARE_STOP 알람 ID.
+    /// 한 번만 보내고 자동 재시도 없음. DONE 뒤 운전은 따로 [운전].
+    /// </summary>
+    public const string ConfirmSoftwareStop = "CONFIRM_SOFTWARE_STOP";
 }
 
 /// <summary>NG 고정부 알람·남은 조건 코드 (R1 #114 line_controller/Application/IntegratedAuxClamp.cs).</summary>

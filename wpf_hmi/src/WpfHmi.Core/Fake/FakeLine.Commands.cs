@@ -81,6 +81,7 @@ public sealed partial class FakeLine
         }
         if (cmd.Cmd == Cmds.StartLot) return HandleStartLot(cmd);   // ACK·완료 시점이 따로 (FakeLine.Lot.cs)
         _out.Add(new AckMessage(new CommandAck(cmd.CmdId, AckStatus.Ack)));
+        _manualResult = null;
         var reason = Execute(cmd);
         if (reason is null && cmd.Cmd == Cmds.Pause)
         {
@@ -90,7 +91,7 @@ public sealed partial class FakeLine
             return Flush();
         }
         var final = reason is null
-            ? new CommandAck(cmd.CmdId, AckStatus.Done)
+            ? new CommandAck(cmd.CmdId, AckStatus.Done, Result: _manualResult)
             : new CommandAck(cmd.CmdId, AckStatus.Err, reason);
         _done[cmd.CmdId] = final;
         _pendingAcks.Add((_t + 0.3, final));     // 끝남/실패는 조금 뒤에

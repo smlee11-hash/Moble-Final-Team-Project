@@ -69,7 +69,7 @@ public static class LineMapper
             C.LineTopics.Alarms => new AlarmsMessage(ToAlarms(payload)),
             "line/discs" => new DiscsMessage(ReadV02<List<DiscPosition>>(payload)),
             "line/counters" => new CountersMessage(ReadV02<LineCounters>(payload)),
-            "line/pallets" => new PalletsMessage(ReadV02<PalletsInfo>(payload)),
+            "line/pallets" => new PalletsMessage(ToPallets(ReadV02<PalletsV02>(payload))),
             C.LineTopics.Links => new LinksMessage(Read<C.LineLinkStatus[]>(payload).Select(ToLink).ToList()),
             _ => null,
         };
@@ -94,14 +94,64 @@ public static class LineMapper
         => new(Enum<RunState>(s.Run), Enum<ControlMode>(s.Mode), s.Recipe ?? "-", s.RecipeVersion,
             LineStateInfo.LotOrNull(s.Lot), s.UptimeSec, LineStateInfo.LotOrNull(s.NextLot));
 
-    private static CommandAck ToAck(C.CommandAck a) => new(a.CmdId, Enum<AckStatus>(a.Status), a.Reason);
+    private static CommandAck ToAck(C.CommandAck a) => new(a.CmdId, Enum<AckStatus>(a.Status), a.Reason, ToResultValues(a.Result));
+
+    /// <summary>
+    /// R1 #147 DONE.result (객체) → 맨 위 값만 문자열로. 문자열은 그대로, 숫자·true/false는 JSON 글자, null은 null,
+    /// 객체·배열은 원문 JSON. 객체가 아니면 null (result 없음).
+    /// </summary>
+    public static IReadOnlyDictionary<string, string?>? ToResultValues(JsonElement? result)
+    {
+        if (result is not { ValueKind: JsonValueKind.Object } o) return null;
+        var d = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var p in o.EnumerateObject())
+            d[p.Name] = p.Value.ValueKind switch
+            {
+                JsonValueKind.String => p.Value.GetString(),
+                JsonValueKind.Null or JsonValueKind.Undefined => null,
+                _ => p.Value.GetRawText(),
+            };
+        return d;
+    }
+
+    /// <summary>
+    /// line/pallets (v0.2 + H-020-R7-1 slotStates). slotStates가 없거나 null이면 null(기존 번호 기준).
+    /// 배열이 아니거나 slots와 길이가 다르거나 EMPTY·OCCUPIED·UNKNOWN이 아닌 값이 있으면 그 도크 전체 Unknown.
+    /// </summary>
+    private static PalletsInfo ToPallets(PalletsV02 p)
+        => new(p.Pallets?.Select(x => new PalletInfo(x.Dock ?? "-", x.Slots ?? [], x.State ?? "", ToSlotStates(x.SlotStates, (x.Slots ?? []).Count)))
+            .ToList() ?? [], p.Spare, p.Bin, p.BinMax);
+
+    private static IReadOnlyList<SlotState>? ToSlotStates(JsonElement? raw, int length)
+    {
+        if (raw is not { } e || e.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
+        var all = Enumerable.Repeat(SlotState.Unknown, length).ToList();
+        if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() != length) return all;
+        var list = new List<SlotState>(length);
+        foreach (var v in e.EnumerateArray())
+        {
+            SlotState? s = v.ValueKind == JsonValueKind.String ? v.GetString() switch
+            {
+                "EMPTY" => SlotState.Empty,
+                "OCCUPIED" => SlotState.Occupied,
+                "UNKNOWN" => SlotState.Unknown,
+                _ => null,
+            } : null;
+            if (s is null) return all;
+            list.Add(s.Value);
+        }
+        return list;
+    }
+
+    private sealed record PalletsV02(List<PalletV02>? Pallets, int? Spare, int? Bin, int? BinMax);
+    private sealed record PalletV02(string? Dock, List<int?>? Slots, string? State, JsonElement? SlotStates);
 
     private static LinkStatus ToLink(C.LineLinkStatus l)
         => new(l.Device ?? "-", l.Owner ?? "-", l.Address ?? "-", l.Connected, l.LatencyMs, l.LastSeen is { } t ? Local(t) : null);
 
     private static CommandResult ToResult(C.CommandResult r)
         => new(r.CmdId ?? throw new JsonException("cmdId 없음"), r.Found,
-            r.Found && r.Status is { } s ? Enum<AckStatus>(s) : null, r.Reason);
+            r.Found && r.Status is { } s ? Enum<AckStatus>(s) : null, r.Reason, ToResultValues(r.Result));
 
     /// <summary>
     /// line/alarm 한 건. 전용 문구가 정해진 R1 코드(AlarmCatalog.ReplacementFor, 예: AUX_MARK_ARRIVAL_TIMEOUT·R5_UNHEALTHY)는

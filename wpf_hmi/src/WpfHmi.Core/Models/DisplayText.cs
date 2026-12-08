@@ -11,9 +11,44 @@ public static class DisplayText
         RunState.Draining => DrainingText,
         RunState.Idle => "정지 가능",
         RunState.Alarm => "■ 알람",
-        RunState.EStop => "■ 비상정지",
+        RunState.EStop => "■ " + SoftwareStopText,
         _ => s.ToString(),
     };
+
+    /// <summary>H-018-R7-1: line/state.run ESTOP = 버튼 소프트웨어 운전 정지 (하드웨어 비상정지 아님).</summary>
+    public const string SoftwareStopText = "소프트웨어 운전 정지";
+
+    /// <summary>
+    /// R1 #147 DONE.result 한 줄 (수동 점검). clampState(+clampBasis) · pointVerified(true 확인 / false 실패 / null 판정 불가) ·
+    /// poseId · AGV 교환(dock·fullRemoved·emptyPlaced·newPallet). 그 밖의 키는 "키=값". 없으면 빈 문자열.
+    /// </summary>
+    public static string CommandResultText(IReadOnlyDictionary<string, string?>? r)
+    {
+        if (r is null || r.Count == 0) return "";
+        var parts = new List<string>();
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        string? Take(string k) { used.Add(k); return r.TryGetValue(k, out var v) ? v : null; }
+        if (r.ContainsKey("clampState"))
+        {
+            var basis = Take("clampBasis") switch { "ESTIMATED" => " (추정)", "CONFIRMED" => " (확인)", null => "", var b => $" ({b})" };
+            parts.Add($"고정부 {ClampStateText(Take("clampState"))}{basis}");
+        }
+        if (r.ContainsKey("pointVerified"))
+            parts.Add(Take("pointVerified") switch { "true" => "점 확인됨", "false" => "점 확인 실패", _ => "점 판정 불가" });
+        if (r.ContainsKey("poseId")) parts.Add($"자세 {Take("poseId")}");
+        if (r.ContainsKey("fullRemoved") || r.ContainsKey("emptyPlaced"))
+        {
+            Take("jobId");
+            var dock = Take("dock") is { } d ? $"도크 {d} " : "";
+            parts.Add($"{dock}반출 {(Take("fullRemoved") == "true" ? "확인" : "미확인")} · 빈 팔레트 {(Take("emptyPlaced") == "true" ? "배치" : "미확인")}");
+            if (Take("newPallet") is { } np) parts.Add($"새 팔레트 {np}");
+        }
+        parts.AddRange(r.Where(p => !used.Contains(p.Key)).Select(p => $"{p.Key}={p.Value ?? "null"}"));
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>고정부 상태 (R2 clampState). OPEN·CLOSED 말고는 미확인.</summary>
+    public static string ClampStateText(string? s) => s switch { "OPEN" => "열림 OPEN", "CLOSED" => "닫힘 CLOSED", _ => "위치 미확인" };
 
     /// <summary>위쪽 띠 운전 상태. 내가 보낸 일시정지가 진행 중인 DRAINING은 일시정지로 (R1 11-17 ②).</summary>
     public const string PausingText = "일시정지 중 · 현재 원판 처리 후 정지";

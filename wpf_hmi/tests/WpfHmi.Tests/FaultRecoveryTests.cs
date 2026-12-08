@@ -322,7 +322,7 @@ public class EStopShellTests
         var shell = rig.Shell();
         rig.Source.Push(new AlarmsMessage([Rig.Alarm("w1", AlarmLevel.Warn, "받침 지연", 1)]));
         rig.State(RunState.EStop);
-        Assert.Equal("■ 비상정지", shell.AlarmSummaryLevel);
+        Assert.Equal("■ 소프트웨어 운전 정지", shell.AlarmSummaryLevel);   // H-018-R7-1: ESTOP = 소프트웨어 운전 정지
         Assert.Equal(Tone.Alarm, shell.AlarmSummaryTone);
         rig.State(RunState.Alarm);
         Assert.Equal("▲ 경고 1", shell.AlarmSummaryLevel);   // 해제되면 원래 요약으로

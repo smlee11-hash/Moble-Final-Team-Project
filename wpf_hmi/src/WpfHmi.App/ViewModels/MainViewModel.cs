@@ -44,6 +44,7 @@ public sealed partial class MainViewModel : PageViewModel
         _store.PropertyChanged += OnStoreChanged;
         _store.AlarmsChanged += UpdateNextAction;
         _store.AlarmsChanged += OnAlarmsForRecovery;   // 고정부 알람·남은 조건·승인 잠금 (H-016-R7-1)
+        _store.AlarmsChanged += () => { NotifySoftwareStop(); NotifyRunButtons(); StartLotCommand.NotifyCanExecuteChanged(); };   // H-018
         _commands.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(CommandService.Last)) OnPropertyChanged(nameof(LastCommand));
@@ -156,7 +157,31 @@ public sealed partial class MainViewModel : PageViewModel
     private bool LineControllerOnline => _store.LineControllerOnline == true;
 
     private bool CanRun() => Online && LineControllerOnline && !RunCmdPending && !Pausing && !Manual && !StartLotLocked && !RunHeld
-                             && Run is RunState.Paused or RunState.Draining or RunState.Idle;
+                             && !SoftwareStopped && Run is RunState.Paused or RunState.Draining or RunState.Idle;
+
+    // ---------- H-018 버튼 소프트웨어 운전 정지 (R1 #147 · H-018-R7-1) ----------
+    /// <summary>line/state ESTOP이거나 SOFTWARE_STOP 알람이 남아 있음 → [운전]·[착수] 잠금 (R1이 IDLE을 먼저 보내도 알람이 남으면 잠금).</summary>
+    public bool SoftwareStopped => Run == RunState.EStop || SoftwareStopAlarmAny is not null;
+
+    /// <summary>받은 목록의 정지 알람 (잠금 판단용 — 연결이 끊겨 예전 목록이어도 잠그는 쪽).</summary>
+    private ActiveAlarm? SoftwareStopAlarmAny => SoftwareStop.Find(_store.ActiveAlarms);
+
+    /// <summary>이번 연결에서 받은 최신 line/alarm의 정지 알람 ([복구 확인] 송신용).</summary>
+    private ActiveAlarm? SoftwareStopAlarm => _store.AlarmsKnown ? SoftwareStopAlarmAny : null;
+
+    public bool ShowSoftwareStop => SoftwareStopped;
+    public string SoftwareStopHeader => SoftwareStop.Header;
+
+    /// <summary>① 버튼 눌림 ② 정지 잠금 ③ 장치별 정지 미확인. 정지가 아니면 빈 문자열.</summary>
+    public string SoftwareStopStage => SoftwareStopAlarmAny is { } a ? SoftwareStop.Stage(a)
+        : Run == RunState.EStop ? "정지 알람 대기 — R1의 SOFTWARE_STOP 알람을 아직 받지 못했습니다" : "";
+
+    private void NotifySoftwareStop()
+    {
+        OnPropertyChanged(nameof(SoftwareStopped));
+        OnPropertyChanged(nameof(ShowSoftwareStop));
+        OnPropertyChanged(nameof(SoftwareStopStage));
+    }
 
     /// <summary>
     /// #87 점검: R1이 line/state runHold:true를 보냄 (Line:R1StateV2 + R1 ● + 새 상태 받음일 때만) → [운전] 잠금.
@@ -165,7 +190,8 @@ public sealed partial class MainViewModel : PageViewModel
     private bool RunHeld => _r1StateV2 && _store.R1ExtrasKnown && _store.R1Extras.RunHold == true;
 
     /// <summary>[운전]이 운전 보류로 잠긴 이유 (버튼 아래 한 줄, 없으면 숨김).</summary>
-    public string RunBlockedText => RunHeld ? $"[운전] 잠금 · {DisplayText.RunHoldText(_store.R1Extras.RunHoldReason)}" : "";
+    public string RunBlockedText => SoftwareStopped ? SoftwareStop.RunLockText
+        : RunHeld ? $"[운전] 잠금 · {DisplayText.RunHoldText(_store.R1Extras.RunHoldReason)}" : "";
     private bool CanPause() => Online && !Pausing && Run is RunState.Running or RunState.Draining;
     private bool CanDrain() => Online && !RunCmdPending && !Pausing && Run == RunState.Running;
 
@@ -216,7 +242,7 @@ public sealed partial class MainViewModel : PageViewModel
     // ---------- 로트 착수 (11-19) ----------
     private readonly StartLotService? _startLot;
 
-    private bool CanStartLot() => _startLot?.CanStart == true;
+    private bool CanStartLot() => _startLot?.CanStart == true && !SoftwareStopped;
     private bool CanRecheckStartLot() => _startLot?.CanRecheck == true;
 
     /// <summary>[착수 · L-002] — 대기 로트가 없으면 [착수].</summary>
@@ -265,7 +291,7 @@ public sealed partial class MainViewModel : PageViewModel
     {
         switch (e.PropertyName)
         {
-            case nameof(LineStore.State): UpdateState(); break;
+            case nameof(LineStore.State): UpdateState(); NotifySoftwareStop(); NotifyRunButtons(); break;
             case nameof(LineStore.LineControllerOnline):
                 UpdateBelt();
                 StartRunCommand.NotifyCanExecuteChanged();   // R1 끊김·미확인·다시 붙음 → 바로 다시 판정
@@ -280,12 +306,13 @@ public sealed partial class MainViewModel : PageViewModel
             case nameof(LineStore.Counters): UpdateCounters(); break;
             case nameof(LineStore.Discs): UpdateDiscs(); break;
             case nameof(LineStore.Pallets): UpdatePallets(); break;
-            case nameof(LineStore.PalletsKnown): UpdateSpare(); break;
+            case nameof(LineStore.PalletsKnown): UpdatePallets(); UpdateSpare(); break;   // H-020: 끊기면 칸 점유 미확인
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
         if (e.PropertyName is nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline) or nameof(LineStore.AlarmsKnown))
         {
+            NotifySoftwareStop();
             _clampEpoch++;   // 끊김·재연결 → 열려 있는 고정부 확인창 무효 (#116 점검 ②)
             _linkEpoch++;    // R7-21·R7-22: 열려 있는 복구 확인창도 무효 → 재승인
         }
@@ -419,25 +446,65 @@ public sealed partial class MainViewModel : PageViewModel
 
     /// <summary>
     /// 팔레트·수거함 (R1 line/pallets). slots의 null = 확인된 번호 없음, state LOADING 적재 중 / FULL 가득 / SWAPPING 교환 중.
+    /// H-020-R7-1: slotStates가 있으면 칸마다 번호 · 번호 없는 점유 · 비움 · 미확인(?)으로, 없으면(null) 예전 번호 기준.
+    /// R1·MQTT가 끊겨 line/pallets를 다시 받기 전(PalletsKnown false)에는 slotStates가 있던 도크의 칸 점유를 미확인으로.
     /// spare = 교체용 빈 팔레트 (생략 = 미확인, 0 = 0개). bin·binMax 생략 = 미확인.
     /// </summary>
     private void UpdatePallets()
     {
         var p = _store.Pallets;
         if (p is null) return;
+        var known = _store.PalletsKnown;
         var cells = new List<SlotCell>();
         foreach (var (pallet, i) in p.Pallets.Select((x, i) => (x, i)))
         {
             var top = i == 0 ? DiagramLayout.SlotAY : DiagramLayout.SlotBY;
+            var states = SlotStatesOf(pallet, known);
             for (var s = 0; s < pallet.Slots.Count; s++)
-                cells.Add(new SlotCell(pallet.Slots[s] is int n ? $"{n:00}" : "", pallet.Slots[s] is not null,
-                    DiagramLayout.SlotX + s * DiagramLayout.SlotPitch, top));
+            {
+                var x = DiagramLayout.SlotX + s * DiagramLayout.SlotPitch;
+                var no = pallet.Slots[s];
+                cells.Add(states is null
+                    ? new SlotCell(no is int n ? $"{n:00}" : "", no is not null, x, top)
+                    : states[s] switch
+                    {
+                        SlotState.Occupied => new SlotCell(no is int m ? $"{m:00}" : "", true, x, top,
+                            TipText: no is int k ? $"#{k:00} 적재 (CAM3 점유)" : "번호 없는 점유 (CAM3 점유 · R1 적재 기록 없음)"),
+                        SlotState.Empty => new SlotCell("", false, x, top, TipText: "비움 (CAM3)"),
+                        _ => new SlotCell("?", false, x, top, Unknown: true,
+                            TipText: "미확인 (CAM3 관측 만료·교환 중·R1 연결 확인 전)"),
+                    });
+            }
         }
         Slots = cells;
-        if (p.Pallets.Count > 0) PalletAText = PalletText(p.Pallets[0]);
-        if (p.Pallets.Count > 1) PalletBText = PalletText(p.Pallets[1]);
+        if (p.Pallets.Count > 0) PalletAText = PalletText(p.Pallets[0], known);
+        if (p.Pallets.Count > 1) PalletBText = PalletText(p.Pallets[1], known);
         BinText = p.Bin is int bin && p.BinMax is int max ? $"{bin} / {max}" : DisplayText.UnknownText;
         UpdateSpare();
+    }
+
+    /// <summary>화면에 쓸 칸 점유. slotStates 없음 = null(예전 번호 기준). 연결 확인 전이면 모두 미확인.</summary>
+    private static IReadOnlyList<SlotState>? SlotStatesOf(PalletInfo x, bool known)
+        => x.SlotStates is not { } s ? null : known ? s : Enumerable.Repeat(SlotState.Unknown, x.Slots.Count).ToList();
+
+    /// <summary>
+    /// 팔레트 한 줄. 교환 중(SWAPPING)이 우선. slotStates가 있으면 OCCUPIED 수/칸 수 + "N칸 미확인" + "번호 없는 점유 N칸",
+    /// 모든 칸이 미확인이면 "적재 미확인". 없으면 예전처럼 번호가 있는 칸 수.
+    /// </summary>
+    public static string PalletText(PalletInfo x, bool known = true)
+    {
+        if (x.State == "SWAPPING") return $"팔레트 {x.Dock} · 교환 중";
+        var suffix = x.State switch { "FULL" => " 가득", "LOADING" => " · 적재 중", _ => "" };
+        if (SlotStatesOf(x, known) is not { } states)
+            return $"팔레트 {x.Dock} {x.Slots.Count(s => s is not null)}/{x.Slots.Count}{suffix}";
+        var unknown = states.Count(s => s == SlotState.Unknown);
+        if (states.Count > 0 && unknown == states.Count) return $"팔레트 {x.Dock} 적재 미확인 · {unknown}칸 미확인";
+        var occupied = states.Count(s => s == SlotState.Occupied);
+        var noNumber = states.Select((s, i) => s == SlotState.Occupied && x.Slots[i] is null).Count(b => b);
+        var text = $"팔레트 {x.Dock} {occupied}/{states.Count}";
+        if (unknown > 0) text += $" · {unknown}칸 미확인";
+        if (noNumber > 0) text += $" · 번호 없는 점유 {noNumber}칸";
+        return text + suffix;
     }
 
     /// <summary>
@@ -447,18 +514,6 @@ public sealed partial class MainViewModel : PageViewModel
         => SpareText = _store.PalletsKnown && _store.Pallets?.Spare is int spare
             ? $"교체용 빈 팔레트 {spare}개"
             : $"교체용 빈 팔레트 {DisplayText.UnknownText}";
-
-    public static string PalletText(PalletInfo x)
-    {
-        var count = $"팔레트 {x.Dock} {x.Slots.Count(s => s is not null)}/{x.Slots.Count}";
-        return x.State switch
-        {
-            "SWAPPING" => $"팔레트 {x.Dock} · 교환 중",
-            "FULL" => $"{count} 가득",
-            "LOADING" => $"{count} · 적재 중",
-            _ => count,
-        };
-    }
 
     /// <summary>교체용 빈 팔레트 (line/pallets.spare, R6 계산). 아직 못 받았으면 미확인.</summary>
     [ObservableProperty] private string _spareText = $"교체용 빈 팔레트 {DisplayText.UnknownText}";
@@ -476,9 +531,11 @@ public sealed partial class MainViewModel : PageViewModel
     /// 재시작 복구(line/state restartRecovery)가 있으면 그것 먼저 (R1은 재시작 복구 중에는 고정부 열기를 보류함),
     /// 없고 고정부 알람(AUX_CLAMP_UNCONFIRMED)이 있으면 고정부 열기 승인 (H-016-R7-1).
     /// </summary>
-    private enum RecoveryKind { None, Restart, AuxClamp }
+    /// H-018-R7-1: 소프트웨어 정지 알람(SOFTWARE_STOP)이 있으면 그것이 맨 먼저 — 정지 잠금 중에는 R1이 다른 복구를 진행하지 않음.
+    private enum RecoveryKind { None, SoftwareStop, Restart, AuxClamp }
 
-    private RecoveryKind Kind => Recovery is not null ? RecoveryKind.Restart
+    private RecoveryKind Kind => SoftwareStopAlarm is not null ? RecoveryKind.SoftwareStop
+        : Recovery is not null ? RecoveryKind.Restart
         : ClampAlarm is not null ? RecoveryKind.AuxClamp : RecoveryKind.None;
 
     /// <summary>[복구 확인] 버튼 보임 = 재시작 복구가 있거나 고정부 알람이 있음 (고정부는 열기 조건이 맞을 때만 켜짐).</summary>
@@ -486,6 +543,7 @@ public sealed partial class MainViewModel : PageViewModel
 
     private bool CanConfirmRecovery() => Kind switch
     {
+        RecoveryKind.SoftwareStop => CanConfirmSoftwareStop(),
         RecoveryKind.Restart => Online && _recoveryCmd is not { IsFinal: false },
         RecoveryKind.AuxClamp => CanOpenClamp(),
         _ => false,
@@ -496,6 +554,7 @@ public sealed partial class MainViewModel : PageViewModel
     {
         switch (Kind)
         {
+            case RecoveryKind.SoftwareStop: ConfirmSoftwareStop(); break;
             case RecoveryKind.Restart: ConfirmRestart(); break;
             case RecoveryKind.AuxClamp: ConfirmClampOpen(); break;
         }
@@ -573,6 +632,58 @@ public sealed partial class MainViewModel : PageViewModel
             }
         };
         ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+    }
+
+    // ---------- H-018 정지 해제 승인 (CONFIRM_SOFTWARE_STOP, R1 #147 IntegratedSoftwareStop.ConfirmSoftwareStop) ----------
+    private SentCommand? _stopCmd;
+
+    /// <summary>
+    /// [복구 확인] = 정지 해제 승인 켬: MQTT·R1 연결 + 이번 연결의 SOFTWARE_STOP 알람(ID 있음) + 해제 확인 중(STOP_RESET_PENDING) 아님 +
+    /// 내가 보낸 해제 결과 대기 아님. 장치별 미확인·버튼 눌림이어도 보냄 — 최종 판단은 R1 (거부 사유 그대로 표시).
+    /// </summary>
+    private bool CanConfirmSoftwareStop() => Online && LineControllerOnline && _stopCmd is not { IsFinal: false }
+        && SoftwareStopAlarm is { AlarmId: { Length: > 0 } } a && !SoftwareStop.Has(a, SoftwareStopCodes.ResetPending);
+
+    /// <summary>확인창(기본 [아니요]) → CONFIRM_SOFTWARE_STOP { alarmId } 한 번. 창이 열린 동안 알람·연결이 바뀌면 보내지 않음. 자동 재시도 없음.</summary>
+    private void ConfirmSoftwareStop()
+    {
+        if (!CanConfirmSoftwareStop() || SoftwareStopAlarm is not { } before) return;
+        var epoch = _linkEpoch;
+        if (!_dialog.Confirm(SoftwareStop.ConfirmTitle, SoftwareStop.ConfirmMessage)) return;
+        if (_linkEpoch != epoch || Kind != RecoveryKind.SoftwareStop || !CanConfirmSoftwareStop() || SoftwareStopAlarm?.AlarmId != before.AlarmId)
+        {
+            SetClampStatus(RestartChangedText, Tone.Warn);
+            _store.AddNote("명령", $"{RestartChangedText} (정지 알람 {before.AlarmId})", Tone.Warn);
+            return;
+        }
+        var sent = _commands.Send(Cmds.ConfirmSoftwareStop, new Dictionary<string, string> { ["alarmId"] = before.AlarmId },
+            SoftwareStop.ConfirmTitle, beforeSend: s => _stopCmd = s);
+        _store.AddNote("명령", $"정지 해제 승인 보냄 · {sent.CmdId} · 알람 {before.AlarmId}", Tone.Neutral);
+        string? logged = null;
+        sent.PropertyChanged += (_, _) =>
+        {
+            if (!ReferenceEquals(_stopCmd, sent)) return;
+            UpdateStopStatus();
+            if ((sent.IsFinal || sent.Acked) && sent.Text != logged && sent.Status != "결과 확인 중")
+            {
+                logged = sent.Text;
+                _store.AddNote("명령", $"{sent.Text} ({sent.CmdId})", sent.Tone);
+            }
+            ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+        };
+        UpdateStopStatus();
+        ConfirmRecoveryCommand.NotifyCanExecuteChanged();
+    }
+
+    private void UpdateStopStatus()
+    {
+        if (_stopCmd is not { } s) return;
+        if (s.Done) SetClampStatus("정지 해제 완료 — 운전은 [운전]을 따로 누르세요", Tone.Ok);
+        else if (s.Failed) SetClampStatus($"정지 해제 거부: {s.Reason}", Tone.Warn);
+        else if (s.Status == "결과 미확인") SetClampStatus($"정지 해제 결과 미확인: {s.Reason}", Tone.Warn);
+        else if (s.Acked) SetClampStatus("받음 · R1이 장치 잠금 해제를 확인하는 중", Tone.Neutral);
+        else if (s.Status == "결과 확인 중") SetClampStatus("정지 해제 결과 조회 중", Tone.Neutral);
+        else SetClampStatus("정지 해제 승인 보냄 · R1 응답 대기", Tone.Neutral);
     }
 
     private void UpdateRecovery()
@@ -655,11 +766,15 @@ public sealed partial class MainViewModel : PageViewModel
         var alarmId = now.AlarmId;
         var args = new Dictionary<string, string> { ["alarmId"] = alarmId };
         if (penConfirm) args["penParkConfirmed"] = "true";   // R1 ConfirmAuxClampOpen: 작업자 펜 확인 경로에서만 필수
-        // #145 리뷰: 알람 카드 [원판 뺌] 잠금 기준 = 펜 승인을 보낸 기록. 펜 확인 없이 다시 열기 승인 = 자동 경로 → 기록 버림.
-        if (penConfirm) _commands.ClampPenApprovals.RecordPen(alarmId, now.CycleId);
-        else _commands.ClampPenApprovals.RecordAutomatic(alarmId);
+        // #145 리뷰 · R7-31: 알람 카드 [원판 뺌] 잠금 기준 = 승인 기록(cmdId별 경로·결과). 다른 경로 재승인만으로 앞 기록을 지우지 않음.
+        var cycleId = now.CycleId;
         var sent = _commands.Send(Cmds.ConfirmAuxClampOpen, args,
-            beforeSend: s => _clampCmd = s);   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
+            beforeSend: s =>
+            {
+                _clampCmd = s;   // 응답이 바로 와도 잠금 판정이 이 번호를 봄
+                if (penConfirm) _commands.ClampPenApprovals.RecordPen(alarmId, cycleId, s);
+                else _commands.ClampPenApprovals.RecordAutomatic(alarmId, cycleId, s);
+            });
         _store.AddNote("명령", $"고정부 열기 승인 보냄{(penConfirm ? " (작업자 펜 확인)" : "")} · {sent.CmdId} · 알람 {alarmId}", Tone.Neutral);
         // 이벤트 기록: 받음 · 결과 미확인 · 늦게 온 완료·거부를 바뀔 때마다 한 줄 (같은 문구는 한 번)
         string? logged = null;

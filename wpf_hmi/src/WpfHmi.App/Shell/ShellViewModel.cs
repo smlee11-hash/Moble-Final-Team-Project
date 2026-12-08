@@ -265,12 +265,12 @@ public sealed partial class ShellViewModel : ObservableObject
         var warns = groups.Count - alarms;
         HasAlarmSummary = top is not null;
         AlarmPage.BadgeText = alarms > 0 ? $"■ {alarms + warns}" : warns > 0 ? $"▲ {warns}" : "";
-        // 비상정지는 알람·경고보다 먼저, 가장 잘 보이는 자리에
+        // 소프트웨어 운전 정지(line/state ESTOP, H-018-R7-1)는 알람·경고보다 먼저, 가장 잘 보이는 자리에
         if (RunState == RunState.EStop)
         {
             AlarmSummaryTone = Tone.Alarm;
-            AlarmSummaryLevel = "■ 비상정지";
-            AlarmSummaryText = "모든 장치 정지 — 라인 옆 버튼을 해제하면 장비 확인 뒤 일시정지 또는 정지 가능";
+            AlarmSummaryLevel = "■ " + DisplayText.SoftwareStopText;
+            AlarmSummaryText = "하드웨어 비상정지 아님 — 정지 버튼 해제·현장 확인 뒤 운전 화면 [복구 확인]";
             return;
         }
         if (top is null)

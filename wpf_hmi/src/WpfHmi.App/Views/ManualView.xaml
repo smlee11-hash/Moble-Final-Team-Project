@@ -19,9 +19,10 @@
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Margin" Value="0,2,0,0" />
         </Style>
-        <!-- 카드 아래 명령 기록 (최근 3개) -->
+        <!-- 카드 아래 명령 기록 (최근 3개). R7-28 (12-07 V16): 거부 사유가 잘리지 않게 줄바꿈 + 툴팁에 전체 문구 -->
         <DataTemplate x:Key="LogTemplate">
-            <TextBlock FontFamily="{StaticResource F.Num}" FontSize="12" Foreground="{StaticResource B.TopBarText}">
+            <TextBlock FontFamily="{StaticResource F.Num}" FontSize="12" Foreground="{StaticResource B.TopBarText}"
+                       TextWrapping="Wrap" ToolTip="{Binding Text, Mode=OneWay}">
                 <Run Text="→" /> <Run Text="{Binding Text, Mode=OneWay}" />
             </TextBlock>
         </DataTemplate>
@@ -54,6 +55,10 @@
                 </StackPanel>
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="{Binding ModeText}" Style="{StaticResource T.Base}" FontSize="16" FontWeight="Bold" TextWrapping="Wrap" />
+                    <!-- H-018-R7-1: 소프트웨어 운전 정지 중 수동 구동 잠금 사유 -->
+                    <TextBlock Text="{Binding ManualLockText}" Style="{StaticResource T.Base}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource B.Ng}"
+                               Visibility="{Binding ManualLockText, Converter={StaticResource NotEmptyToVis}}" />
                     <TextBlock Style="{StaticResource T.Base}" FontSize="13" Margin="0,4,0,0"
                                Visibility="{Binding ModeResult, Converter={StaticResource NotEmptyToVis}}"
                                Foreground="{Binding ModeResult.Tone, Converter={StaticResource FgBrush}}">
@@ -105,22 +110,24 @@
                 </StackPanel>
             </Border>
 
-            <!-- 게이트·보조 벨트 -->
+            <!-- 고정부·보조 벨트 (12-07 팀장 결정 · R1 #147 auxbelt clampOpen·clampClose·run·stop). 게이트·목적지 버튼 없음, 보조 벨트 속도 없음 -->
             <Border Grid.Row="0" Grid.Column="2" Style="{StaticResource Card}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource CardHead}">
-                        <Run Text="게이트·보조 벨트" /> <Run Text=" 아두이노 · R2" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
+                        <Run Text="고정부·보조 벨트" /> <Run Text=" 아두이노 · R2" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
                     </TextBlock>
                     <UniformGrid Columns="2">
-                        <Button Content="게이트 열기" Style="{StaticResource Act}" CommandParameter="gate:open" />
-                        <Button Content="게이트 닫기" Style="{StaticResource Act}" CommandParameter="gate:close" />
-                        <Button Content="보조 벨트 → 마킹 위치" Style="{StaticResource Act}" CommandParameter="auxbelt:toMark" />
-                        <Button Content="보조 벨트 → 수거함" Style="{StaticResource Act}" CommandParameter="auxbelt:toBin" />
+                        <Button Content="고정부 열기" Style="{StaticResource Act}" CommandParameter="auxbelt:clampOpen" />
+                        <Button Content="고정부 닫기" Style="{StaticResource Act}" CommandParameter="auxbelt:clampClose"
+                                ToolTip="고정부 위치를 모르면 확인창(막대 주변 확인)" ToolTipService.ShowOnDisabled="True" />
+                        <Button Content="보조 벨트 운전" Style="{StaticResource Act}" CommandParameter="auxbelt:run" />
+                        <Button Content="보조 벨트 정지" Style="{StaticResource Act}" CommandParameter="auxbelt:stop" />
                     </UniformGrid>
-                    <TextBlock Style="{StaticResource State}"><Run Text="게이트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[gate].DisplayStatus, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Style="{StaticResource State}" Text="{Binding ClampText}"
+                               ToolTip="R1이 수동 고정부 완료 결과(clampState)로 알려 준 값. 알람·정지·끊김이면 미확인" />
                     <TextBlock Style="{StaticResource State}"><Run Text="보조 벨트:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[auxbelt].DisplayStatus, Mode=OneWay}" /></TextBlock>
                     <TextBlock Style="{StaticResource State}"><Run Text="받침:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[station].DisplayStatus, Mode=OneWay}" /></TextBlock>
-                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[gate]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
+                    <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[clamp]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>
             </Border>
 
@@ -132,7 +139,8 @@
                     </TextBlock>
                     <UniformGrid Columns="2">
                         <Button Content="대기 자세로" Style="{StaticResource Act}" CommandParameter="robot:home" />
-                        <Button Content="그리퍼 열기/닫기" Style="{StaticResource Act}" CommandParameter="robot:gripper" />
+                        <Button Content="그리퍼 열기" Style="{StaticResource Act}" CommandParameter="robot:gripper:OPEN" />
+                        <Button Content="그리퍼 닫기" Style="{StaticResource Act}" CommandParameter="robot:gripper:CLOSED" />
                     </UniformGrid>
                     <StackPanel Orientation="Horizontal" Margin="0,2,0,6">
                         <TextBlock Text="자세 이동" Style="{StaticResource T.Base}" Margin="0,0,8,0" />
@@ -155,7 +163,8 @@
                     <UniformGrid Columns="2">
                         <Button Content="원점 잡기" Style="{StaticResource Act}" CommandParameter="plotter:home" />
                         <Button Content="대기 위치" Style="{StaticResource Act}" CommandParameter="plotter:park" />
-                        <Button Content="펜 올림/내림" Style="{StaticResource Act}" CommandParameter="plotter:pen" />
+                        <Button Content="펜 올림" Style="{StaticResource Act}" CommandParameter="plotter:pen:UP" />
+                        <Button Content="펜 내림" Style="{StaticResource Act}" CommandParameter="plotter:pen:DOWN" />
                         <Button Content="시험 점 찍기" Style="{StaticResource Act}" CommandParameter="plotter:testDot" />
                     </UniformGrid>
                     <TextBlock Style="{StaticResource State}" FontFamily="{StaticResource F.Num}" Text="{Binding Store.Equip[plotter].DisplayStatus, Mode=OneWay}" />

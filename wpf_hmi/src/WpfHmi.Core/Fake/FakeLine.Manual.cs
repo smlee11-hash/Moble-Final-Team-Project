@@ -17,6 +17,10 @@ public sealed partial class FakeLine
     private bool _penDown;
     private double _plotX, _plotY;
     private string _plotPlace = "원점";
+    private string _clampState = "UNKNOWN";   // R1 #147 DONE.result.clampState 흉내 (시작은 미확인)
+
+    /// <summary>이번 수동 명령의 DONE.result (R1 #147 흉내). 없으면 null.</summary>
+    private IReadOnlyDictionary<string, string?>? _manualResult;
 
     private double BeltSpeed => _beltSpeed > 0 ? _beltSpeed : _o.MainBeltMmPerSec;
     private string RobotPose => _robotPose ?? (_o.RobotPoses.Length > 0 ? _o.RobotPoses[0] : "대기 자세");
@@ -48,20 +52,34 @@ public sealed partial class FakeLine
                                      && v >= _o.ManualSpeedMin && v <= _o.ManualSpeedMax
                 ? Do(() => _beltSpeed = v)
                 : $"속도 값이 올바르지 않습니다 ({_o.ManualSpeedMin}~{_o.ManualSpeedMax} mm/s 정수)",
+            // R1 #147: 고정부·보조 벨트 (게이트·toMark·toBin은 화면에서 삭제 — 아래 가짜 시험용 처리는 그대로 둠)
+            ("auxbelt", "clampOpen" or "clampClose") => Do(() =>
+            {
+                _clampState = action == "clampOpen" ? "OPEN" : "CLOSED";
+                _manualResult = new Dictionary<string, string?> { ["clampState"] = _clampState, ["clampBasis"] = "ESTIMATED" };
+            }),
+            ("auxbelt", "run") => _clampState != "OPEN" ? "고정부 열림을 확인하세요." : Do(() => _auxManual = "운전"),
+            ("auxbelt", "stop") => Do(() => _auxManual = "정지"),
             ("gate", "open") => Do(OpenGateManually),
             ("gate", "close") => Do(() => _gateManualOpen = false),
             ("auxbelt", "toMark") => Do(() => _auxManual = "마킹 위치로 이동함"),
             ("auxbelt", "toBin") => Do(() => _auxManual = "수거함 쪽으로 이동함"),
             ("robot", "home") => Do(() => _robotPose = null),
-            ("robot", "gripper") => Do(() => _gripperOpen = !_gripperOpen),
+            ("robot", "gripper") => value is "OPEN" or "CLOSED" ? Do(() => _gripperOpen = value == "OPEN")
+                : "그리퍼 목표를 OPEN 또는 CLOSED로 지정하세요.",
             ("robot", "movePose") => string.IsNullOrWhiteSpace(value) ? "자세 이름이 없습니다"
                 : _o.RobotPoses.Length > 0 && !_o.RobotPoses.Contains(value) ? $"모르는 자세입니다 ({value})"
                 : Do(() => _robotPose = value),
             ("plotter", "home") => Has("PLOTTER_FAULT") ? "플로터 알람 중입니다. 알람 확인 먼저" : Do(() => { _plotX = 0; _plotY = 0; _plotPlace = "원점"; }),
             ("plotter", "park") => Do(() => _plotPlace = "대기 위치"),
-            ("plotter", "pen") => Do(() => _penDown = !_penDown),
+            ("plotter", "pen") => value is "UP" or "DOWN" ? Do(() => _penDown = value == "DOWN")
+                : "펜 목표를 UP 또는 DOWN으로 지정하세요.",
             ("plotter", "testDot") => Has("PLOTTER_FAULT") ? "플로터 알람 중입니다. 알람 확인 먼저"
-                : Do(() => { _plotX = 10; _plotY = 10; _plotPlace = "시험 점"; }),
+                : Do(() =>
+                {
+                    _plotX = 10; _plotY = 10; _plotPlace = "시험 점";
+                    _manualResult = new Dictionary<string, string?> { ["pointVerified"] = null };   // 가짜는 CAM2 판정 없음
+                }),
             ("agv", "swapA") => StartSwap("A"),
             ("agv", "swapB") => StartSwap("B"),
             ("cam1", "snapTest") => _t < _cam1StaleUntil ? "카메라1 영상이 없습니다"

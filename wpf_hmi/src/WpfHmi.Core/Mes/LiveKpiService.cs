@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using WpfHmi.Core.Options;
 using WpfHmi.Core.Sources;
@@ -22,8 +24,13 @@ public sealed class LiveKpiService : IDisposable
     private CancellationTokenSource _wake = new();
     private long _generation;
 
-    public LiveKpiService(IMesClient mes, IUiDispatcher ui, IOptions<MesOptions> options, Func<DateTime>? clock = null)
+    private readonly ILogger _log;
+
+    /// <param name="logger">R7-29 (12-07 V17): 대기 시간을 넘긴 조회의 늦은 실패를 한 줄 남김. 없으면 남기지 않음.</param>
+    public LiveKpiService(IMesClient mes, IUiDispatcher ui, IOptions<MesOptions> options, Func<DateTime>? clock = null,
+        ILogger<LiveKpiService>? logger = null)
     {
+        _log = logger ?? NullLogger<LiveKpiService>.Instance;
         _mes = mes;
         _ui = ui;
         _o = options.Value;
@@ -62,17 +69,29 @@ public sealed class LiveKpiService : IDisposable
         long gen;
         lock (_gate) gen = _generation;
         LiveKpi? result;
+        Task<LiveKpi>? query = null;
         try
         {
             var timeout = TimeSpan.FromSeconds(Math.Max(0.05, _o.TimeoutSec));
-            result = await _mes.GetLiveKpiAsync().WaitAsync(timeout).ConfigureAwait(false);
+            query = _mes.GetLiveKpiAsync();
+            result = await query.WaitAsync(timeout).ConfigureAwait(false);
         }
         catch (Exception)
         {
             result = null;   // MES 꺼짐·오류 응답·깨진 JSON(MesUnavailableException)·시간 초과(TimeoutException) 모두 미확인
+            if (query is { IsCompleted: false }) ObserveLate(query);
         }
         Apply(gen, result);
     }
+
+    /// <summary>
+    /// R7-29 (12-07 V17 "처리되지 않은 작업 오류 … 3 s 안에 응답 없음"): 대기 시간을 넘겨 버린 조회가 나중에 실패하면
+    /// 그 예외를 여기서 관찰하고 로그 한 줄만 남긴다. 화면 값은 이미 미확인이므로 바꾸지 않는다.
+    /// </summary>
+    private void ObserveLate(Task<LiveKpi> query) =>
+        _ = query.ContinueWith(t => _log.LogInformation("MES KPI 조회 늦은 실패(이미 미확인 처리): {Message}",
+                t.Exception?.GetBaseException().Message),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
     private void Apply(long gen, LiveKpi? result)
     {

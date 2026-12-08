@@ -90,6 +90,10 @@
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
                                                        Foreground="{StaticResource B.WarnText}" Text="{Binding DiscRemovedBlockedText}"
                                                        Visibility="{Binding HasDiscRemovedBlocked, Converter={StaticResource BoolToVis}}" />
+                                            <!-- R7-27 (12-07 V14): [밀대 후퇴 승인] 대상 원판이 이미 제거됨 -->
+                                            <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
+                                                       Foreground="{StaticResource B.WarnText}" Text="{Binding PusherRetractBlockedText}"
+                                                       Visibility="{Binding HasPusherRetractBlocked, Converter={StaticResource BoolToVis}}" />
                                             <!-- R7-25: 알람이 바뀌어 보내지 않음 -->
                                             <TextBlock Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap" Style="{StaticResource T.Base}" FontWeight="Bold"
                                                        Foreground="{StaticResource B.WarnText}" Text="{Binding StaleText}"
