@@ -25,6 +25,7 @@ from r5.plotter import Cancelled, MotionError
 from r5.preview import PreviewDetector
 from r5.vision import Detection, detect, detect_near_calibration, pose_drift_mm
 from r5.workflow import REFERENCE_DRIFT_LIMIT_MM, stable_capture, write_image
+from software_stop import SoftwareStop
 
 
 COMMAND, REPLY, EVENT = ('line/r5/' + suffix for suffix in ('cmd', 'reply', 'event'))
@@ -99,7 +100,7 @@ class Arrival:
 
 
 class R1Link:
-    def __init__(self, folder, log, show_state, position, progress):
+    def __init__(self, folder, log, show_state, position, progress, get_plotter=None, simulated=False):
         self.folder = folder
         self.photo_root = folder / 'r1-evidence' if folder is not None else None
         self.planned_rings = ()
@@ -119,10 +120,20 @@ class R1Link:
         self.recipe_connection = None
         self.applied_recipe = dict(lotNo=None, recipeId=None, recipeVersion=None)
         self.recipe_replies = {}
+        self.software_stop = SoftwareStop(self.stop_folder(simulated))
+        self.last_plotter = None
+        self.get_plotter = get_plotter or (lambda: self.setup.plotter if self.setup else self.last_plotter)
 
     @property
     def armed(self):
         return self.setup is not None or self.task is not None
+
+    def stop_folder(self, simulated):
+        return self.folder / 'virtual' if simulated and self.folder is not None else self.folder
+
+    def set_stop_mode(self, simulated):
+        self.software_stop.close()
+        self.software_stop = SoftwareStop(self.stop_folder(simulated))
 
     def connect(self, host, port, simulated):
         from paho.mqtt import client as mqtt
@@ -174,7 +185,7 @@ class R1Link:
             body = json.loads(message.payload)
         except (UnicodeDecodeError, ValueError, RecursionError):
             return
-        if isinstance(body, dict):
+        if isinstance(body, dict) and not self.software_stop.offer(body):
             self.enqueue(COMMAND, body)
 
     def enqueue(self, kind, body):
@@ -189,8 +200,14 @@ class R1Link:
         return self.client.publish(topic, json.dumps(body, ensure_ascii=False), qos=1).rc == self.mqtt.MQTT_ERR_SUCCESS
 
     def arm(self, setup):
+        if self.software_stop.locked.is_set():
+            raise MotionError('소프트웨어 운전 정지 잠금 중입니다.')
+        if self.software_stop.needs_recovery:
+            raise MotionError('플로터 정지 복구에서 원점 복귀를 먼저 완료하세요.')
         if not self.online or not self.connected.is_set() or self.task:
             raise MotionError('MQTT 연결과 기존 작업 상태를 확인하세요.')
+        self.last_plotter = setup.plotter
+        setup.plotter.motion_locked = self.software_stop.locked
         self.setup = setup
         self.arrival = self.last_position = None
         self.last_submit = self.last_detection = self.last_false = 0.
@@ -230,10 +247,13 @@ class R1Link:
 
     def close(self):
         self.disconnect()
+        self.software_stop.close()
         self.worker.shutdown(wait=False)
         self.photo_worker.shutdown(wait=False)
 
     def guard(self):
+        if self.software_stop.locked.is_set():
+            raise Cancelled('소프트웨어 운전 정지 잠금 중입니다.')
         if not self.permit.is_set() or not self.connected.is_set():
             raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
 
@@ -263,7 +283,7 @@ class R1Link:
         # and no operator or other stop came after it.
         return bool(setup and not isinstance(error, Cancelled)
                     and mark_stop is not None and mark_stop == getattr(plotter, 'stop_count', None)
-                    and self.permit.is_set() and self.connected.is_set()
+                    and self.permit.is_set() and self.connected.is_set() and not self.software_stop.locked.is_set()
                     and setup.plotter.cancel.is_set() and not setup.plotter.fault
                     and not getattr(setup.plotter, 'link_error', '')
                     and setup.plotter.epoch == setup.origin[0]
@@ -299,7 +319,8 @@ class R1Link:
             if plotter.fault or getattr(plotter, 'link_error', '') or plotter.epoch != setup.origin[0]:
                 raise MotionError('마킹 ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
             # An operator stop disarms R1 before it stops the plotter; check permit inside the same lock.
-            if not self.permit.is_set() or not self.connected.is_set() or self.setup is not setup:
+            if (not self.permit.is_set() or not self.connected.is_set() or self.setup is not setup
+                    or self.software_stop.locked.is_set()):
                 raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
             # The MARK's own stop is now proven harmless: the controller is idle at park.
             plotter.mark_error_stop = None
@@ -317,12 +338,14 @@ class R1Link:
 
     def healthy(self):
         setup = self.setup
-        return bool(setup and self.permit.is_set() and self.connected.is_set()
+        return bool(setup and self.permit.is_set() and self.connected.is_set() and not self.software_stop.locked.is_set()
                     and not setup.plotter.fault and not setup.plotter.cancel.is_set()
                     and setup.plotter.epoch == setup.origin[0]
                     and self.camera_frame()[0] is not None)
 
     def tick(self):
+        self.software_stop.tick(self.get_plotter(), partial(self.publish, REPLY),
+                                lambda: self.disarm('소프트웨어 운전 정지 · R1 자동 운전 해제', stop=False))
         for _ in range(40):
             try:
                 kind, body = self.incoming.get_nowait()
@@ -430,13 +453,17 @@ class R1Link:
         cmd_id, action = body.get('cmdId'), body.get('cmd')
         if not valid_id(cmd_id):
             return
+        if self.software_stop.offer(body):
+            return
         active = self.task and self.task[0] == 'mark'
         if action == 'STATE?':
-            healthy = self.healthy()
+            stop_state = self.software_stop.snapshot(self.get_plotter())
+            healthy = not stop_state['stopLocked'] and self.healthy()
             idle_parked = bool(healthy and not active and self.last_position
                                and time.monotonic() - self.last_poll <= 2.5)
             self.publish(REPLY, {'cmdId': cmd_id, 'healthy': healthy, 'ready': idle_parked,
                                  **self.applied_recipe,
+                                 **stop_state,
                                  'acceptsMark': idle_parked and self.applied_recipe['lotNo'] is not None and
                                  not (self.task and self.task[0] == 'check') and
                                  bool(self.arrival and self.arrival.stop_pose is not None
@@ -449,6 +476,13 @@ class R1Link:
                                  'loadPositionClear': bool(idle_parked and self.setup.plotter.simulated
                                                            and not self.arrival and self.last_false
                                                            and time.monotonic() - self.last_false >= EMPTY_DWELL_S)})
+        elif self.software_stop.locked.is_set():
+            if action == 'CHECK_DISC_STOP':
+                self.stop_reply(body, False, 'STOP_LOCKED')
+            elif action == 'MARK':
+                self.error(body, 'STOP_LOCKED')
+            elif action == 'APPLY_RECIPE':
+                self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ERR', 'reason': 'STOP_LOCKED'})
         elif action == 'CHECK_DISC_STOP':
             self.check_stop(body)
         elif action == 'MARK':

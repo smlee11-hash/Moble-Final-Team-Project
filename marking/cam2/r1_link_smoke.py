@@ -10,10 +10,12 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 from paho.mqtt import client as mqtt
+from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, POINTS
 from r1_link import COMMAND, EVENT, REPLY
 from r5.geometry import FIDS, transform
+from r5.plotter import Cancelled
 from r5.vision import detect_near_calibration, pose_drift_mm
 
 
@@ -44,7 +46,7 @@ def run(app, folder, broker):
             if condition():
                 return
             time.sleep(.02)
-        raise AssertionError(f'{reason}\n{window.r1_log.toPlainText()}\n{received[-12:]}')
+        raise AssertionError(f'{reason}\n{window.status.text()}\n{window.r1_log.toPlainText()}\n{received[-12:]}')
 
     prefix = uuid.uuid4().hex
 
@@ -294,6 +296,72 @@ def run(app, folder, broker):
         wait(lambda: sum(item.get('cmdId') == command_id and item.get('status') == 'DONE'
                          for item in received) > counts, 'Persistent result replayed')
         assert window.plotter.commands == motion
+        window.virtual_wafer.click()
+        window.r1_button.click()
+        wait(lambda: window.r1.aux_empty_at, 'Empty station before software stop test')
+        window.virtual_wafer.click()
+        wait(lambda: window.r1.arrival is not None, 'Wafer before software stop test')
+        interrupted_arrival = window.r1.arrival.id
+        expect(send('CHECK_DISC_STOP', 'stop-for-interrupted', arrivalId=interrupted_arrival), stopped=True)
+
+        def hold_circle(*_):
+            # The pen has gone down and the worker is entering the circle stroke.
+            if not window.plotter.cancel.wait(10):
+                raise AssertionError('Software stop did not cancel active MARK')
+            raise Cancelled('Virtual plotter stopped during the circle')
+
+        with patch.object(window.plotter, 'trace_xy', side_effect=hold_circle) as trace:
+            interrupted = send('MARK', 'interrupted', **{**command, 'arrivalId': interrupted_arrival})
+            expect(interrupted, status='ACK')
+            wait(lambda: trace.called, 'MARK reached the circle stroke')
+            motion_at_stop = window.plotter.commands[:]
+            stop_id = f'{prefix}-stop-episode'
+            stop = send('SOFTWARE_STOP', 'software-stop', stopId=stop_id)
+            expect(stop, status='ACK', stopId=stop_id)
+            expect(stop, status='DONE', stopId=stop_id, stopped=True, stopLocked=True)
+            expect(interrupted, status='ERR', penClear=False)
+            expect(send('STATE?', 'software-stopped'), stopId=stop_id, stopped=True, stopLocked=True,
+                   acceptsMark=False, penClear=False)
+            expect(send('MARK', 'locked-mark', **command), status='ERR', reason='STOP_LOCKED')
+            assert not window.move.isEnabled() and not window.z_move.isEnabled()
+            assert not window.r1_button.isEnabled()
+
+            stop_count = window.plotter.stop_count
+            send('SOFTWARE_STOP', 'software-stop', stopId=stop_id)
+            wait(lambda: sum(item.get('cmdId') == stop and item.get('status') == 'DONE'
+                             for item in received) == 2, 'Duplicate stop replied without motion')
+            assert window.plotter.stop_count == stop_count
+            window.mqtt_button.click()
+            window.mqtt_button.click()
+            wait(lambda: window.r1.online, 'Reconnected with software stop active')
+            expect(send('SOFTWARE_STOP', 'reconnected-stop', stopId=stop_id), status='DONE',
+                   stopped=True, stopLocked=True)
+            assert window.plotter.stop_count == stop_count
+            expect(send('SOFTWARE_STOP_RESET', 'wrong-reset', stopId='old'), status='ERR',
+                   reason='STOP_ID_MISMATCH')
+            expect(send('SOFTWARE_STOP_RESET', 'reset', stopId=stop_id), status='DONE',
+                   stopId=stop_id, stopped=True, stopLocked=False)
+            expect(send('STATE?', 'after-reset'), stopId=stop_id, stopLocked=False, acceptsMark=False)
+            assert not window.r1.armed and window.plotter.cancel.is_set()
+            assert window.plotter.commands == motion_at_stop
+            assert find(interrupted, type='PEN_CLEAR') is None
+
+        # After local recovery and explicit preparation, R1 can verify removal from CAM2 again.
+        window.virtual_wafer.click()
+        hidden_at = time.monotonic()
+        wait(lambda: window.camera.snapshot(False)[1] > hidden_at + .15, 'Fresh empty recovery view')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            window.plotter_button.click()
+        wait(lambda: window.plotter is None, 'Disconnected stopped virtual plotter')
+        window.plotter_button.click()
+        wait(lambda: window.plotter is not None, 'Reconnected virtual plotter after reset')
+        window.load_profile_button.click()
+        wait(lambda: not window.busy and '불러오기 완료' in window.status.text(), 'Reloaded saved profile')
+        window.r1_button.click()
+        wait(lambda: window.r1.aux_empty_at, 'CAM2 confirmed empty after explicit recovery and re-arm')
+        expect(send('STATE?', 'ready-after-local-recovery'), ready=True, penClear=True, auxOccupied=False,
+               stopId=stop_id, stopLocked=False, acceptsMark=False)
+        assert not window.plotter.commands
         (folder / 'r1-exchange.json').write_text(json.dumps(received, ensure_ascii=False, indent=2), 'utf-8')
         assert window.grab().save(str(folder / 'r1-mqtt.png'))
         return 0
