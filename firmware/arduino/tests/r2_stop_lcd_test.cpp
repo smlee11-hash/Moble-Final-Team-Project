@@ -73,12 +73,35 @@ int main() {
   require(softwareStopLocked && !mainPulseOutput(), "Button did not stop main belt");
   std::string pressedToken = stopToken;
   reset("pressed-reset", pressedToken); expect("pressed-reset", "ERR", "STOP_BUTTON_PRESSED");
+  // Contact bounce and repeated IRQ flags belong to the same physical press.
+  for (int i = 0; i < 8; ++i) {
+    digitalWrite(STOP_BUTTON_PIN, LOW); tick();
+    digitalWrite(STOP_BUTTON_PIN, HIGH); cutStopOutputs(); stopTrip = true; tick();
+    require(pressedToken == stopToken, "Contact bounce minted another stop token");
+    require(softwareStopLocked && !mainPulseOutput(), "Bounce released output lock");
+  }
   digitalWrite(STOP_BUTTON_PIN, LOW); tick();
+  reset("bouncing-reset", pressedToken); expect("bouncing-reset", "ERR", "STOP_BUTTON_PRESSED");
+  digitalWrite(STOP_BUTTON_PIN, HIGH); stopTrip = true; tick();
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick();
+  tick(49); require(stopPressed, "Release accepted before 50ms of stable LOW");
+  tick(); require(!stopPressed, "Stable release not reported");
+  require(pressedToken == stopToken, "Release bounce changed the stop token");
   require(softwareStopLocked, "Releasing button automatically unlocked");
   reset("stale-reset", bootToken); expect("stale-reset", "ERR", "STOP_TOKEN_MISMATCH");
   reset("valid-reset", pressedToken); expect("valid-reset", "DONE");
   reset("duplicate-reset", pressedToken); expect("duplicate-reset", "DONE");
   require(!mainPulseOutput(), "Repeated RESET restarted motor");
+
+  // A short IRQ pulse is still a stop, even if LOW is read by foreground code.
+  cutStopOutputs(); stopTrip = true; tick();
+  require(stopPressed && softwareStopLocked && pressedToken != stopToken,
+      "Short IRQ pulse failed to create the next stop episode");
+  const std::string pulseToken = stopToken;
+  tick(); tick(50);
+  require(!stopPressed && pulseToken == stopToken, "Short pulse did not settle as one episode");
+  reset("prior-press-reset", pressedToken); expect("prior-press-reset", "ERR", "STOP_TOKEN_MISMATCH");
+  reset("pulse-reset", pulseToken); expect("pulse-reset", "DONE");
 
   command("remote-stop", "SOFTWARE_STOP"); expect("remote-stop", "DONE");
   std::string remoteToken = stopToken;
@@ -98,7 +121,7 @@ int main() {
   replyState("stop-while-tx", nullptr); tick();
   require(!feedRunning() && clampActive == NO_CLAMP_COMMAND && !pusherOutput() && !mainPulseOutput(), "UART blocked output stop");
   require(clampState == ClampState::Unknown && !returnEstimated, "Interrupted position reported confirmed");
-  digitalWrite(STOP_BUTTON_PIN, LOW); tick(); reset("after-feed", stopToken);
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick(); tick(50); reset("after-feed", stopToken);
   expect("after-feed", "DONE");
 
   // LCD init/current receipts are separate; old CLEAR must never redraw.
@@ -125,7 +148,7 @@ int main() {
   hostLcdIoHook = nullptr;
   require(softwareStopLocked && !mainPulseOutput(), "LCD prevented stop lock");
   expect("lcd-interrupted", "ERR", "STOP_LOCKED");
-  digitalWrite(STOP_BUTTON_PIN, LOW); tick(); reset("after-io", stopToken);
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick(); tick(50); reset("after-io", stopToken);
   hostLcdIoFails = true;
   display("lcd-error", 4, "NG"); settleLcd(); expect("lcd-error", "ERR", "LCD_IO_ERROR");
   hostLcdIoFails = false;

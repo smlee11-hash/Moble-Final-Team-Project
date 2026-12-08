@@ -67,6 +67,10 @@ bool nextStopGeneration(uint32_t& result) {
 }
 
 bool stopPressed = false, stopEventPending = false, stopStoreOk = false;
+// Assert immediately; re-arm a new press only after a stable closed NC input.
+constexpr unsigned long STOP_RELEASE_STABLE_MS = 50;
+bool stopReleasePending = false;
+unsigned long stopReleaseSince = 0;
 uint32_t stopBoot = 0;
 uint16_t stopEpisode = 0;
 char stopToken[21] = {};
@@ -107,8 +111,28 @@ void checkSoftwareStop() {
   const bool tripped = stopTrip;
   stopTrip = false;
   interrupts();
-  if (tripped || (pressed && !stopPressed)) lockSoftwareStop(true);
-  if (pressed != stopPressed) { stopPressed = pressed; stopEventPending = true; }
+  if (tripped || pressed) {
+    stopReleasePending = false;
+    if (!stopPressed || !softwareStopLocked) {
+      stopPressed = true;
+      lockSoftwareStop(true);
+    }
+    return;
+  }
+  if (!stopPressed) return;
+  if (!stopReleasePending) {
+    stopReleasePending = true;
+    stopReleaseSince = millis();
+  } else if (millis() - stopReleaseSince >= STOP_RELEASE_STABLE_MS) {
+    // An IRQ after the sample above must not be mistaken for stable release.
+    noInterrupts();
+    if (!stopTrip && digitalRead(STOP_BUTTON_PIN) == LOW) {
+      stopPressed = false;
+      stopEventPending = true;
+    }
+    stopReleasePending = false;
+    interrupts();
+  }
 }
 byte softwareStopCode() { return stopPressed ? 2 : softwareStopLocked ? 1 : 0; }
 void replySoftwareStop(const char* id, bool detailed) {
@@ -167,6 +191,7 @@ void beginSoftwareStop() {
   cutStopOutputs();
   pinMode(STOP_BUTTON_PIN, INPUT_PULLUP);
   stopPressed = digitalRead(STOP_BUTTON_PIN) == HIGH;
+  stopReleasePending = false;
   stopStoreOk = nextStopGeneration(stopBoot);
   if (!stopStoreOk) stopBoot = 0;  // Never expose an uncommitted generation as a valid token.
   stopEpisode = 1; updateStopToken();
