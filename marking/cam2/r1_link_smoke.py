@@ -10,6 +10,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 from paho.mqtt import client as mqtt
+from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, POINTS
 from r1_link import COMMAND, EVENT, REPLY
@@ -45,7 +46,7 @@ def run(app, folder, broker):
             if condition():
                 return
             time.sleep(.02)
-        raise AssertionError(f'{reason}\n{window.r1_log.toPlainText()}\n{received[-12:]}')
+        raise AssertionError(f'{reason}\n{window.status.text()}\n{window.r1_log.toPlainText()}\n{received[-12:]}')
 
     prefix = uuid.uuid4().hex
 
@@ -344,6 +345,23 @@ def run(app, folder, broker):
             assert not window.r1.armed and window.plotter.cancel.is_set()
             assert window.plotter.commands == motion_at_stop
             assert find(interrupted, type='PEN_CLEAR') is None
+
+        # After local recovery and explicit preparation, R1 can verify removal from CAM2 again.
+        window.virtual_wafer.click()
+        hidden_at = time.monotonic()
+        wait(lambda: window.camera.snapshot(False)[1] > hidden_at + .15, 'Fresh empty recovery view')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            window.plotter_button.click()
+        wait(lambda: window.plotter is None, 'Disconnected stopped virtual plotter')
+        window.plotter_button.click()
+        wait(lambda: window.plotter is not None, 'Reconnected virtual plotter after reset')
+        window.load_profile_button.click()
+        wait(lambda: not window.busy and '불러오기 완료' in window.status.text(), 'Reloaded saved profile')
+        window.r1_button.click()
+        wait(lambda: window.r1.aux_empty_at, 'CAM2 confirmed empty after explicit recovery and re-arm')
+        expect(send('STATE?', 'ready-after-local-recovery'), ready=True, penClear=True, auxOccupied=False,
+               stopId=stop_id, stopLocked=False, acceptsMark=False)
+        assert not window.plotter.commands
         (folder / 'r1-exchange.json').write_text(json.dumps(received, ensure_ascii=False, indent=2), 'utf-8')
         assert window.grab().save(str(folder / 'r1-mqtt.png'))
         return 0

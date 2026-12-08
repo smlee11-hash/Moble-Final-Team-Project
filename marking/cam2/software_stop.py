@@ -18,7 +18,7 @@ def confirmed_position(status):
     for key in ('MPos', 'WPos'):
         xyz = status.get(key, ())[:3]
         if len(xyz) == 3 and all(map(math.isfinite, xyz)):
-            return key, xyz
+            return status['state'], key, xyz
     return None
 
 
@@ -30,6 +30,7 @@ class SoftwareStop:
         self.incoming = SimpleQueue()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R5-stop')
         self.stop_id = None
+        self.needs_recovery = False
         self.retired = set()
         self.sequence = 0
         self.requests = {}
@@ -47,10 +48,13 @@ class SoftwareStop:
         try:
             record = json.loads(self.path.read_text(encoding='utf-8'))
             stop_id, locked, retired = record['stopId'], record['locked'], record['retired']
+            needs_recovery = record.get('needsRecovery', False)
             if (not isinstance(stop_id, str) or type(locked) is not bool or
+                    type(needs_recovery) is not bool or
                     not isinstance(retired, list) or not all(isinstance(item, str) for item in retired)):
                 raise ValueError('Invalid software stop record')
             self.stop_id, self.retired = stop_id, set(retired)
+            self.needs_recovery = needs_recovery
             if locked:
                 self.locked.set()
         except FileNotFoundError:
@@ -59,14 +63,29 @@ class SoftwareStop:
             self.saved = False
             self.locked.set()
 
-    def save(self, locked):
+    def save(self, locked, *, needs_recovery=None):
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         pending = self.path.with_suffix('.tmp')
-        pending.write_text(json.dumps(dict(stopId=self.stop_id, locked=locked, retired=sorted(self.retired))),
+        recover = self.needs_recovery if needs_recovery is None else needs_recovery
+        pending.write_text(json.dumps(dict(stopId=self.stop_id, locked=locked,
+                                           retired=sorted(self.retired), needsRecovery=recover)),
                            encoding='utf-8')
         pending.replace(self.path)
+
+    def require_recovery(self):
+        with self.gate:
+            self.needs_recovery = True
+            self.save(self.locked.is_set())
+
+    def finish_recovery(self, sequence):
+        with self.gate:
+            if self.locked.is_set() or self.sequence != sequence:
+                return False
+            self.save(False, needs_recovery=False)
+            self.needs_recovery = False
+            return True
 
     def offer(self, body):
         action, cmd_id, stop_id = body.get('cmd'), body.get('cmdId'), body.get('stopId')
@@ -121,7 +140,9 @@ class SoftwareStop:
                 reason = 'STOP_UNCONFIRMED'
             else:
                 try:
-                    self.save(False)
+                    needs_recovery = self.needs_recovery or (self.confirmed[4] == 'Hold' and not plotter.simulated)
+                    self.save(False, needs_recovery=needs_recovery)
+                    self.needs_recovery = needs_recovery
                     self.locked.clear()
                     reason = None
                 except OSError:
@@ -142,7 +163,7 @@ class SoftwareStop:
                 break
             current = confirmed_position(plotter.read_status(timeout=.60))
             if current is not None and current == previous:
-                return plotter, epoch, sequence, time.monotonic()
+                return plotter, epoch, sequence, time.monotonic(), current[0]
             previous = current
             time.sleep(.08)
         return None
@@ -194,7 +215,8 @@ class SoftwareStop:
             return
         controller = (plotter, plotter.epoch)
         # Recheck a repeated stop request without restarting an already stopped controller.
-        issue_stop = controller != self.issued_to or not plotter.cancel.is_set()
+        issue_stop = (controller != self.issued_to or not plotter.cancel.is_set()
+                      or getattr(plotter, 'recovery_homing', False))
         self.issued_to = controller
         self.job_sequence = self.sequence
         self.job = self.worker.submit(self.confirm, *controller, self.job_sequence, issue_stop)

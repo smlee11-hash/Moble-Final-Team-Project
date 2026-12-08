@@ -202,6 +202,8 @@ class R1Link:
     def arm(self, setup):
         if self.software_stop.locked.is_set():
             raise MotionError('소프트웨어 운전 정지 잠금 중입니다.')
+        if self.software_stop.needs_recovery:
+            raise MotionError('플로터 정지 복구에서 원점 복귀를 먼저 완료하세요.')
         if not self.online or not self.connected.is_set() or self.task:
             raise MotionError('MQTT 연결과 기존 작업 상태를 확인하세요.')
         self.last_plotter = setup.plotter

@@ -93,6 +93,8 @@ class SerialPlotter:
         self.last_corrupt_notice=0.
         self.home_lock=threading.Lock()
         self.homing_y=False
+        self.recovery_homing=False
+        self.homed_axes=set()
         self.limit_stop_axis=None
         self.serial=serial_factory(port=None,baudrate=baud,timeout=.1,write_timeout=1)
         self.serial.dtr=False;self.serial.rts=False;self.serial.port=port;self.serial.open()
@@ -139,7 +141,9 @@ class SerialPlotter:
                 if line=='ok' or line.startswith('error:'):self.answers.put(line)
                 elif line.startswith('ALARM:'):self.fault=line;self.answers.put(line)
                 elif line.startswith('[GC:'):self.modal=set(line[4:-1].split())
-                elif line=='[MSG:Homed:Y]':self.y_homed_count+=1
+                elif re.fullmatch(r'\[MSG:Homed:[XYZ]\]',line):
+                    self.homed_axes.add(line[-2])
+                    if line[-2]=='Y':self.y_homed_count+=1
                 elif re.match(r'^\$(?:\d+|/report_inches|/axes/z/[\w/]+|/axes/[xy]/motor0/(?:hard_limits|limit_(?:all|neg|pos)_pin))=',line) or line.startswith(
                         (self.Y_TRAVEL+'=',self.Y_SEEK_SCALER+'=',self.Y_SINGLE_AXIS+'=')):
                     key,value=line.split('=',1)
@@ -337,6 +341,68 @@ class SerialPlotter:
             raise MotionError('Idle·작업 위치·WCO를 읽지 못했습니다. 홈/보고 설정을 확인하세요.')
         return status
 
+    def recover_interrupted_job(self):
+        """Discard the paused planner and establish a new XYZ home after local confirmation."""
+        stop_count = getattr(self, 'stop_count', 0)
+
+        def check_recovery():
+            self._check_link()
+            if ((self.motion_locked is not None and self.motion_locked.is_set()) or
+                    getattr(self, 'stop_count', 0) != stop_count):
+                raise Cancelled('새 정지 요청으로 플로터 복구를 중단했습니다.')
+
+        with self.home_lock:
+            check_recovery()
+            self.cancel.set()
+        status = self._query_status(2., check_recovery)
+        paused = status['raw'].startswith(('<Hold:0|', '<Hold:0>'))
+        if (status['state'] not in ('Idle', 'Alarm') and not paused) or status.get('pins'):
+            raise MotionError('축이 멈추고 리미트 입력이 풀렸는지 확인하세요.')
+        epoch = self.epoch
+        with self.home_lock:
+            check_recovery()
+            self._write(b'\x18')
+        deadline = time.monotonic() + 4.
+        while self.epoch == epoch:
+            check_recovery()
+            if time.monotonic() >= deadline:
+                raise MotionError('컨트롤러 초기화 응답이 없습니다. 정지 상태와 USB를 확인하세요.')
+            time.sleep(.02)
+        epoch = self.epoch
+        status = self._query_status(2., check_recovery)
+        if status['state'] not in ('Alarm', 'Idle') or status.get('pins'):
+            raise MotionError('초기화 뒤 축 상태나 리미트 입력을 확인하세요.')
+
+        def check_home():
+            check_recovery()
+            if self.epoch != epoch:
+                raise MotionError('원점 복귀 중 컨트롤러가 다시 시작됐습니다.')
+
+        try:
+            with self.home_lock:
+                check_home()
+                self.homed_axes.clear()
+                self.recovery_homing = True
+            self._send('$H', 60., check_home)
+            status = self._query_status(2., check_home)
+            if status['state'] != 'Idle' or status.get('pins') or not {'X', 'Y', 'Z'} <= self.homed_axes:
+                raise MotionError('XYZ 원점 복귀 완료와 Idle 상태를 확인하지 못했습니다.')
+            with self.home_lock:
+                check_home()
+                self.expected_epoch = epoch
+                self.fault = ''
+                self.cancel.clear()
+                self.recovery_homing = False
+            return self.ready()
+        except Exception:
+            if self.recovery_homing and getattr(self, 'stop_count', 0) == stop_count:
+                self.stop()
+            self.cancel.set()
+            raise
+        finally:
+            with self.home_lock:
+                self.recovery_homing = False
+
     def jog_xy(self,dx,dy,feed):
         delta=np.asarray([dx,dy],dtype=float)
         if (not np.isfinite(delta).all() or not .1<=np.max(np.abs(delta))<=MANUAL_JOG_MAX_MM or
@@ -500,7 +566,7 @@ class SerialPlotter:
             self.cancel.set()
             try:
                 # FluidNC ignores Feed Hold during homing and requires a real-time reset.
-                self._write(b'\x18' if self.homing_y else b'!')
+                self._write(b'\x18' if self.homing_y or self.recovery_homing else b'!')
             except Exception:
                 pass
             return self.stop_count

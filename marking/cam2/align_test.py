@@ -34,7 +34,7 @@ from aligned_mark import (
 )
 from alignment_profile import AlignmentProfile
 from camera_settings import CameraSettings
-from engine import BenchCamera, BenchPlotter, G54Plotter, fresh_frame, manual_step, ready_session, work_xyz
+from engine import BenchCamera, BenchPlotter, G54Plotter, check_status, fresh_frame, manual_step, ready_session, work_xyz
 from r1_link import MarkSetup, R1Link
 from standalone_mark import StandaloneMarker
 from r5.camera import Camera
@@ -135,6 +135,7 @@ class AlignmentWindow(QMainWindow):
         self.park = self.park_origin = None
         self.current_xy = None
         self.busy = False
+        self.recovering_plotter = False
         self.standalone = None
         self.prepared_map = None
         self.planned_rings = ()
@@ -192,6 +193,9 @@ class AlignmentWindow(QMainWindow):
         self.plotter_button = QPushButton('플로터 연결')
         self.plotter_button.clicked.connect(self.toggle_plotter)
         connection.addWidget(self.plotter_button)
+        self.recover_plotter_button = QPushButton('플로터 정지 복구')
+        self.recover_plotter_button.clicked.connect(self.recover_plotter)
+        connection.addWidget(self.recover_plotter_button)
         connection.addStretch()
         self.stop_button = QPushButton('즉시 정지')
         self.stop_button.clicked.connect(self.stop)
@@ -725,14 +729,17 @@ class AlignmentWindow(QMainWindow):
                 self.standalone.stop_requested.set()
             self.status.setText('소프트웨어 운전 정지 · 펜과 플로터 이동 잠금')
         elif changed:
-            self.status.setText('소프트웨어 정지 잠금 해제 · 장치 상태를 확인하고 별도로 작업을 시작하세요.')
+            self.status.setText('잠금 해제 · 펜과 원판을 확인한 뒤 [플로터 정지 복구]를 누르세요.'
+                                if self.r1.software_stop.needs_recovery else
+                                '소프트웨어 정지 잠금 해제 · 장치 상태를 확인하고 별도로 작업을 시작하세요.')
         if changed or previous != (self.r1.armed, self.r1.online, self.r1.task is not None):
             self.refresh()
 
     def refresh(self):
         idle = not self.busy and not self.r1.armed
         locked = self.r1.software_stop.locked.is_set()
-        ready = (self.plotter is not None and not locked and not self.plotter.cancel.is_set()
+        needs_recovery = self.r1.software_stop.needs_recovery
+        ready = (self.plotter is not None and not locked and not needs_recovery and not self.plotter.cancel.is_set()
                  and not self.plotter.fault)
         pending = self.pending_pair is not None
         self.mode.setEnabled(idle and self.camera is None and self.plotter is None and self.r1.client is None)
@@ -740,6 +747,8 @@ class AlignmentWindow(QMainWindow):
         self.port.setReadOnly(not idle or self.plotter is not None or self.simulated)
         self.camera_button.setEnabled(idle)
         self.plotter_button.setEnabled(idle)
+        self.recover_plotter_button.setVisible(needs_recovery)
+        self.recover_plotter_button.setEnabled(idle and not locked and self.plotter is not None and not self.simulated)
         self.camera_button.setText('CAM2 연결 해제' if self.camera else 'CAM2 연결')
         self.plotter_button.setText('플로터 연결 해제' if self.plotter else '플로터 연결')
         self.measure.setEnabled(idle and self.camera is not None and not pending)
@@ -753,7 +762,8 @@ class AlignmentWindow(QMainWindow):
         self.cancel_pending.setVisible(pending)
         self.cancel_pending.setEnabled(idle and pending)
         self.export.setEnabled(idle and bool(self.work) and not pending)
-        self.stop_button.setEnabled(self.plotter is not None and not self.plotter.cancel.is_set())
+        self.stop_button.setEnabled(self.plotter is not None and
+                                    (self.recovering_plotter or not self.plotter.cancel.is_set()))
         self.read_z.setEnabled(idle and ready)
         self.park_button.setEnabled(idle and ready and not pending)
         self.z_move.setEnabled(idle and ready and (self.simulated or self.z_clear.isChecked()))
@@ -797,7 +807,7 @@ class AlignmentWindow(QMainWindow):
         self.r1_clear.setEnabled(idle and not self.simulated)
         self.r1_button.setText('R1 자동 운전 끄기' if self.r1.setup else 'R1 자동 운전 켜기')
         self.r1_button.setEnabled(not self.busy and (self.r1.setup is not None or
-                                  (not locked and not self.r1.armed and self.r1.online)))
+                                  (not locked and not needs_recovery and not self.r1.armed and self.r1.online)))
         self.virtual_wafer.setVisible(self.simulated)
         self.virtual_wafer.setEnabled(self.camera is not None and not self.busy and
                                      (not self.r1.task or self.r1.task[0] == 'poll'))
@@ -819,6 +829,7 @@ class AlignmentWindow(QMainWindow):
 
     def finish(self, result, error):
         self.busy = False
+        self.recovering_plotter = False
         self.standalone = None
         if error is None:
             self.done(result)
@@ -885,10 +896,18 @@ class AlignmentWindow(QMainWindow):
 
         def connect():
             plotter = BenchPlotter() if simulated else G54Plotter(port, 115200)
-            plotter.motion_locked = self.r1.software_stop.locked
+            stop = self.r1.software_stop
+            plotter.motion_locked = stop.locked
             try:
-                if plotter.motion_locked.is_set():
-                    return plotter, plotter.read_status()
+                status = plotter.read_status()
+                if (not simulated and stop.stop_id and not stop.locked.is_set() and not stop.needs_recovery
+                        and status['raw'].startswith(('<Hold:0|', '<Hold:0>'))):
+                    stop.require_recovery()
+                if stop.needs_recovery:
+                    plotter.cancel.set()
+                    return plotter, status
+                if stop.locked.is_set():
+                    return plotter, status
                 with ready_session(plotter) as (status, _):
                     return plotter, status
             except Exception:
@@ -897,11 +916,13 @@ class AlignmentWindow(QMainWindow):
 
         def done(result):
             self.plotter, status = result
-            if status.get('xy'):
-                self.set_position(status)
             if self.r1.software_stop.locked.is_set():
                 self.status.setText('플로터 연결됨 · 소프트웨어 정지 잠금 중')
                 return
+            if self.r1.software_stop.needs_recovery:
+                self.status.setText('플로터 연결됨 · 펜과 원판을 확인한 뒤 [플로터 정지 복구]를 누르세요.')
+                return
+            self.set_position(status)
             if not simulated:
                 self.port.setText(port)
                 try:
@@ -917,6 +938,10 @@ class AlignmentWindow(QMainWindow):
 
     def plotter_closed(self, _):
         self.plotter = None
+        self.clear_plotter_records()
+        self.status.setText('플로터 연결을 해제했습니다.')
+
+    def clear_plotter_records(self):
         self.clear_records()
         self.current_xy = None
         self.clear.setChecked(False)
@@ -930,7 +955,40 @@ class AlignmentWindow(QMainWindow):
             label.setText('—')
         self.mark_clear.setChecked(False)
         self.z_clear.setChecked(False)
-        self.status.setText('플로터 연결을 해제했습니다.')
+
+    def recover_plotter(self):
+        plotter, stop = self.plotter, self.r1.software_stop
+        if (self.busy or self.r1.armed or plotter is None or self.simulated or
+                stop.locked.is_set() or not stop.needs_recovery):
+            return
+        if QMessageBox.question(
+                self, '중단된 마킹 폐기 및 원점 복귀',
+                '펜이 원판에서 떨어져 있고 원판·고정부·케이블이 XYZ 원점 복귀 경로를 막지 않는지 확인하세요.\n'
+                '확인하면 컨트롤러를 초기화해 중단된 명령을 폐기한 뒤 XYZ 원점 복귀를 시작합니다.'
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        sequence = stop.sequence
+
+        def recover():
+            try:
+                status = plotter.recover_interrupted_job()
+                check_status(status)
+                with plotter.home_lock:
+                    plotter.check()
+                    if not stop.finish_recovery(sequence):
+                        raise MotionError('새 정지 요청으로 플로터 복구를 중단했습니다.')
+                return status
+            except Exception:
+                plotter.cancel.set()
+                raise
+
+        def done(status):
+            self.set_position(status)
+            self.status.setText('원점 복귀 완료 · 저장한 설정을 불러오고 펜을 올려 G54 대기 위치를 맞추세요.')
+
+        self.clear_plotter_records()
+        self.recovering_plotter = True
+        self.execute('중단 명령 폐기 및 XYZ 원점 복귀 중', recover, done)
 
     def set_position(self, status):
         self.current_xy = list(status['xy'])
