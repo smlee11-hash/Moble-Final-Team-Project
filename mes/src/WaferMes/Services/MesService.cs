@@ -1759,9 +1759,13 @@ public sealed partial class MesService
             d.RunId, d.SlotAngleOk, d.BinEstimated, d.CycleId, d.RecipeVersion, d.LotCheck);
     }
 
+    // events.ts에는 수신한 완료 시각이 저장된다. 저장 순서는 중복과 같은 시각의 동률을 처리할 때만 쓴다.
     private static int CountMarkOutStreak(Tx t) => t.Scalar<int>("""
         WITH completed AS (
-            SELECT id, TRIM(COALESCE(json_extract(payload,'$.cycleId'), json_extract(payload,'$.cycle_id'))) AS cycle,
+            SELECT id, ts, CASE
+                       WHEN json_type(payload,'$.cycleId')='text' THEN TRIM(json_extract(payload,'$.cycleId'))
+                       WHEN json_type(payload,'$.cycle_id')='text' THEN TRIM(json_extract(payload,'$.cycle_id'))
+                   END AS cycle,
                    UPPER(json_extract(payload,'$.outcome')) AS outcome
             FROM events
             WHERE name='DISC_COMPLETED' AND topic='line/mes/event' AND json_valid(payload)
@@ -1769,12 +1773,14 @@ public sealed partial class MesService
             SELECT MIN(id) AS id
             FROM completed WHERE cycle<>'' AND outcome IN ('FAILED','OK')
             GROUP BY cycle
+        ), last_success AS (
+            SELECT ts, id FROM effective JOIN completed USING (id)
+            WHERE outcome='OK' ORDER BY ts DESC, id DESC LIMIT 1
         )
         SELECT COUNT(*)
         FROM effective JOIN completed USING (id)
-        WHERE outcome='FAILED' AND id > COALESCE((
-            SELECT MAX(id) FROM effective JOIN completed USING (id) WHERE outcome='OK'
-        ), 0)
+        LEFT JOIN last_success AS ok ON 1
+        WHERE outcome='FAILED' AND (ok.id IS NULL OR (completed.ts, completed.id) > (ok.ts, ok.id))
         """);
 
     public Dictionary<string, object?> Kpi(long? lotId = null)
