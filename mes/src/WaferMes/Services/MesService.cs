@@ -50,7 +50,14 @@ public sealed partial class MesService
     /// <summary>배차 프로그램 상태 (agv/dispatch/state)</summary>
     public JsonObject DispatchState { get; private set; } = [];
     public int BinCount { get; private set; }
-    public int MarkOutStreak { get; private set; }
+    public int MarkOutStreak
+    {
+        get
+        {
+            using var t = Db.Begin();
+            return CountMarkOutStreak(t);
+        }
+    }
 
     public MesService(MesOptions o, Db db, IMqttOut mqttOut, LiveHub live, Func<DateTime>? now = null)
     {
@@ -509,7 +516,7 @@ public sealed partial class MesService
         """, d);
 
     /// <summary>원판이 바뀌면: 이벤트에 원판 연결 + WPF용 유지 메시지 + 화면 알림</summary>
-    private void Touch(Tx t, Disc d, string label)
+    private void Touch(Tx t, Disc d, string label, bool publishRetained = true)
     {
         GuardSeparation(t, d, ref label);
         if (_curP != null && LotNoOf(_curP) is { } ln) CheckLot(t, d, ln);
@@ -518,7 +525,7 @@ public sealed partial class MesService
             t.Exec("UPDATE events SET disc_id=@d, lot_id=COALESCE(lot_id,@l) WHERE id=@e AND disc_id IS NULL",
                 new { d = d.Id, l = d.LotId, e = _curEventId });
         Dirty("kpi");
-        Publish(Topics.MesDisc(d.DiscNo), DiscSummary(t, d), retain: true);
+        if (publishRetained) Publish(Topics.MesDisc(d.DiscNo), DiscSummary(t, d), retain: true);
         Notify("disc", ("disc", d.DiscNo), ("id", d.Id), ("state", d.State), ("result", d.Result), ("text", label));
     }
 
@@ -699,6 +706,10 @@ public sealed partial class MesService
                 break;
             }
 
+            case "DISC_COMPLETED":
+                Dirty("kpi");
+                break;
+
             case "MARK_RESULT":   // R1: CAM2가 다이 하나의 마킹 점을 확인한 결과
             {
                 var d = DiscOf(t, p);
@@ -714,9 +725,11 @@ public sealed partial class MesService
                             new { d = d.Id, die, x = p.Dbl("x_mm"), y = p.Dbl("y_mm"), inside, result, err, now });
                     else
                         t.Exec("UPDATE marks SET inside=@inside, result=@result, err_mm=COALESCE(@err,err_mm), verified_at=@now WHERE id=@id", new { inside, result, err, now, id });
-                    if (result != "UNKNOWN") MarkOutStreak = result == "OK" ? 0 : MarkOutStreak + 1;   // 확인 불가는 연속 불량 수를 바꾸지 않음
                     text = $"마킹 확인 {die} {MarkKo(result)}";
-                    Touch(t, d, text);
+                    // Keep the old cycle's mark history without replacing the latest display for this number.
+                    var newerCycle = d.DiscNo.HasValue && t.Scalar<long>(
+                        "SELECT EXISTS(SELECT 1 FROM discs WHERE disc_no=@DiscNo AND id>@Id)", d) != 0;
+                    Touch(t, d, text, publishRetained: !newerCycle);
                 }
                 break;
             }
@@ -993,7 +1006,6 @@ public sealed partial class MesService
 
     private void MarkVerified(Tx t, Disc d, JsonObject p, DateTime now)
     {
-        var anyOut = false;
         foreach (var n in p.Arr("dies"))
         {
             if (n is not JsonObject item) continue;
@@ -1006,9 +1018,7 @@ public sealed partial class MesService
                     new { d = d.Id, die, inside, err, now });
             else
                 t.Exec("UPDATE marks SET inside=@inside, err_mm=@err, verified_at=@now WHERE id=@id", new { inside, err, now, id });
-            anyOut |= !inside;
         }
-        MarkOutStreak = anyOut ? MarkOutStreak + 1 : 0;
     }
 
     // ───────────────────────── 팔레트 ─────────────────────────
@@ -1749,13 +1759,37 @@ public sealed partial class MesService
             d.RunId, d.SlotAngleOk, d.BinEstimated, d.CycleId, d.RecipeVersion, d.LotCheck);
     }
 
+    // events.ts에는 수신한 완료 시각이 저장된다. 저장 순서는 중복과 같은 시각의 동률을 처리할 때만 쓴다.
+    private static int CountMarkOutStreak(Tx t) => t.Scalar<int>("""
+        WITH completed AS (
+            SELECT id, ts, CASE
+                       WHEN json_type(payload,'$.cycleId')='text' THEN TRIM(json_extract(payload,'$.cycleId'))
+                       WHEN json_type(payload,'$.cycle_id')='text' THEN TRIM(json_extract(payload,'$.cycle_id'))
+                   END AS cycle,
+                   UPPER(json_extract(payload,'$.outcome')) AS outcome
+            FROM events
+            WHERE name='DISC_COMPLETED' AND topic='line/mes/event' AND json_valid(payload)
+        ), effective AS (
+            SELECT MIN(id) AS id
+            FROM completed WHERE cycle<>'' AND outcome IN ('FAILED','OK')
+            GROUP BY cycle
+        ), last_success AS (
+            SELECT ts, id FROM effective JOIN completed USING (id)
+            WHERE outcome='OK' ORDER BY ts DESC, id DESC LIMIT 1
+        )
+        SELECT COUNT(*)
+        FROM effective JOIN completed USING (id)
+        LEFT JOIN last_success AS ok ON 1
+        WHERE outcome='FAILED' AND (ok.id IS NULL OR (completed.ts, completed.id) > (ok.ts, ok.id))
+        """);
+
     public Dictionary<string, object?> Kpi(long? lotId = null)
     {
         using var t = Db.Begin();
         var k = KpiCalc.Compute(t, O, lotId, Now);
         k["bin_count"] = BinCount;
         k["bin_max"] = O.Line.BinMax;
-        k["mark_out_streak"] = MarkOutStreak;
+        k["mark_out_streak"] = CountMarkOutStreak(t);
         k["spc_streak"] = _spc.ToDictionary(kv => kv.Key, kv => kv.Value.Count);
         return k;
     }

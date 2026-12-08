@@ -1117,9 +1117,9 @@ public sealed class MesServiceTests : IDisposable
         await R1Ev("inspect", new { @event = "INSPECTED", eventId = "e1", runId = "run-007", discNo = 7, result = "NG", dies = NgDies("D2", "OPEN") });
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e2", runId = "run-007", discNo = 7, die = "D1", result = "MISSING" });
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e3", runId = "run-007", discNo = 7, die = "D2", result = "OUTSIDE" });
-        Assert.Equal(2, _mes.MarkOutStreak);
+        Assert.Equal(0, _mes.MarkOutStreak);
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e4", runId = "run-007", discNo = 7, die = "D3", result = "UNKNOWN" });
-        Assert.Equal(2, _mes.MarkOutStreak);                                                   // 확인 불가는 연속 불량 수를 바꾸지 않음
+        Assert.Equal(0, _mes.MarkOutStreak);
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e5", runId = "run-007", discNo = 7, die = "D4", result = "WHAT" });   // 모르는 값
         using (var t = T())
         {
@@ -1130,6 +1130,85 @@ public sealed class MesServiceTests : IDisposable
             Assert.Equal("UNKNOWN", m["D4"].Result);
         }
         await R1Ev("marking", new { @event = "MARK_RESULT", eventId = "e6", runId = "run-007", discNo = 7, die = "D2", result = "OK" });
+        Assert.Equal(0, _mes.MarkOutStreak);
+        Task Complete(string cycle, string eid, string outcome) =>
+            _mes.HandleAsync("line/mes/event", JsonSerializer.Serialize(new { @event = "DISC_COMPLETED", eventId = eid, cycleId = cycle, outcome }));
+        await Complete("cycle-7", "completed-1", "FAILED");
+        await Complete("cycle-7", "reissued-1", "FAILED");
+        await Complete("cycle-8", "completed-2", "UNVERIFIED");
+        Assert.Equal(1, _mes.MarkOutStreak);
+        await Complete("cycle-9", "completed-3", "OK");
+        await Complete("cycle-7", "late-1", "FAILED");
+        Assert.Equal(0, _mes.MarkOutStreak);
+    }
+
+    [Theory]
+    [InlineData("FAILED", "OK", 0)]
+    [InlineData("OK", "FAILED", 1)]
+    public async Task Mark_streak_orders_replayed_completions_by_event_time(string older, string newer, int expected)
+    {
+        var oldLot = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "inspect-old", cycleId = "old", lotNo = oldLot, discNo = 22,
+            result = "NG", dies = NgDies() });
+        var newLot = await ReserveAndActivate("w-2", "r1-2");
+        await V2(new { @event = "INSPECTED", eventId = "inspect-new", cycleId = "new", lotNo = newLot, discNo = 22,
+            result = "NG", dies = NgDies() });
+        await V2(new { @event = "DISC_COMPLETED", eventId = "complete-new", cycleId = "new", lotNo = newLot, discNo = 22,
+            outcome = newer, ts = "2026-12-08T01:01:00Z" });
+
+        var delayed = new { @event = "DISC_COMPLETED", eventId = "complete-old", cycleId = "old", lotNo = oldLot, discNo = 22,
+            outcome = older, ts = "2026-12-08T10:00:00+09:00" };
+        await V2(delayed);
+        await V2(delayed);
+
+        Assert.Equal(expected, _mes.MarkOutStreak);
+        Assert.Equal(expected, _mes.Kpi()["mark_out_streak"]);
+        Assert.Equal(LotIdOf(oldLot), LotIdOfEvent("complete-old"));
+        var saved = SavedFor("complete-old");
+        Assert.Equal("old", saved.Str("cycleId"));
+        Assert.True(saved.Bool("duplicate"));
+        using var t = T();
+        Assert.Equal(2, t.Scalar<int>("SELECT COUNT(*) FROM events WHERE name='DISC_COMPLETED'"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mark_streak_uses_disc_completion_and_late_dies_still_contribute_to_marking_kpi(bool reverseAndDelay)
+    {
+        var lot = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "inspect", cycleId = "cycle-1", lotNo = lot, discNo = 22,
+            result = "NG", dies = NgDies("D2", "OPEN") });
+        var outside = new { @event = "MARK_RESULT", eventId = "mark-d1", cycleId = "cycle-1", lotNo = lot, discNo = 22,
+            die = "D1", result = "OUTSIDE" };
+        var ok = new { @event = "MARK_RESULT", eventId = "mark-d2", cycleId = "cycle-1", lotNo = lot, discNo = 22,
+            die = "D2", result = "OK" };
+        Task Complete(string cycleId, string eventId, string outcome) =>
+            V2(new { @event = "DISC_COMPLETED", eventId, cycleId, lotNo = lot, discNo = 22, outcome });
+
+        await V2(reverseAndDelay ? ok : outside);
+        if (!reverseAndDelay) await V2(ok);
+        Assert.Equal(0, _mes.MarkOutStreak);
+
+        await Complete("cycle-1", "complete", "FAILED");
+        Assert.Equal(1, _mes.MarkOutStreak);
+        if (reverseAndDelay) await V2(outside);
+        await Complete("cycle-1", "reissued", "FAILED");
+        await Complete("cycle-unknown", "unknown", "UNVERIFIED");
+        await Complete("cycle-skipped", "skipped", "SKIPPED");
+        await Complete("cycle-loaded", "loaded", "LOADED");
+        await Complete("cycle-removed", "removed", "REMOVED");
+        Assert.Equal(1, _mes.MarkOutStreak);
+
+        var kpi = J(_mes.Kpi(LotIdOf(lot)));
+        Assert.Equal(0.5, kpi["marking"]!["inside_rate"]!.GetValue<double>());
+        Assert.Equal(1, kpi["spc_streak"]!["D2"]!.GetValue<int>());
+        using (var t = T())
+            Assert.Equal(["OUTSIDE", "OK"], t.Q<string>("SELECT result FROM marks ORDER BY die"));
+
+        await Complete("cycle-2", "complete-next", "FAILED");
+        Assert.Equal(2, _mes.MarkOutStreak);
+        await Complete("cycle-3", "complete-success", "OK");
         Assert.Equal(0, _mes.MarkOutStreak);
     }
 
@@ -1775,6 +1854,35 @@ public sealed class MesServiceTests : IDisposable
         var lots = await ApiLots();
         Assert.Equal(((0, 0), (1, 1)), (lots[lotA], lots[lotB]));
         Assert.Equal(1, _mes.BinCount);
+    }
+
+    [Fact]
+    public async Task Legacy_missing_pad_is_stored_and_counted_as_pad_missing()
+    {
+        var lot = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "inspect-pad", cycleId = "c-pad", lotNo = lot, discNo = 5, result = "NG", dies = NgDies("D1", "MISSING_PAD") });
+
+        using (var t = T())
+            Assert.Equal("PAD_MISSING", t.Scalar<string>("SELECT defect_type FROM die_results WHERE die='D1'"));
+
+        var kpi = JsonNode.Parse(Json.Ser(_mes.Kpi(LotIdOf(lot))))!;
+        Assert.Equal("PAD_MISSING", kpi["pareto"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Late_mark_keeps_history_without_overwriting_newer_retained_disc()
+    {
+        var lot = await ReserveAndActivate("w-1", "r1-1");
+        await V2(new { @event = "INSPECTED", eventId = "old-inspect", cycleId = "c-old", lotNo = lot, discNo = 5, result = "OK", dies = OkDies() });
+        await V2(new { @event = "INSPECTED", eventId = "new-inspect", cycleId = "c-new", lotNo = lot, discNo = 5, result = "OK", dies = OkDies() });
+        _out.Sent.Clear();
+
+        await V2(new { @event = "MARK_RESULT", eventId = "old-mark", cycleId = "c-old", lotNo = lot, discNo = 5, die = "D2", result = "OUTSIDE" });
+
+        Assert.DoesNotContain(_out.Sent, msg => msg.Topic == "mes/disc/5" && msg.Retain);
+        using var t = T();
+        Assert.Equal("OUTSIDE", t.Scalar<string>(
+            "SELECT m.result FROM marks m JOIN discs d ON d.id=m.disc_id WHERE d.cycle_id='c-old' AND m.die='D2'"));
     }
 
     [Fact]
