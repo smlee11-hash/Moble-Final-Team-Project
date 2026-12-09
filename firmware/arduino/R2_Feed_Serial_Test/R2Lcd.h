@@ -1,5 +1,57 @@
 #pragma once
 
+#if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
+#define R2_LCD_FONT_STORAGE PROGMEM
+#else
+#define R2_LCD_FONT_STORAGE
+#endif
+// Rounded two-row letters, with consistent width/height and a blank top/bottom row.
+const byte lcdDisplayGlyphs[8][8] R2_LCD_FONT_STORAGE = {
+  {24,24,24,24,24,24,24,24}, {3,3,3,3,3,3,3,3},
+  {7,15,28,24,24,24,24,24}, {28,30,7,3,3,3,3,3},
+  {24,24,24,24,24,28,15,7}, {3,3,3,3,3,7,30,28},
+  {24,24,28,28,26,26,25,25}, {19,19,11,11,7,7,3,3}
+};
+const byte lcdDisplayNgGlyphs[2][8] R2_LCD_FONT_STORAGE = {
+  {28,30,7,0,0,0,0,0}, {31,31,3,3,3,7,30,28}
+};
+// Dedicated K quadrants replace ROM fragments; the O quadrants are unchanged.
+const byte lcdOkKGlyphs[4][8] R2_LCD_FONT_STORAGE = {
+  {24,24,24,24,24,25,26,28}, {3,6,12,24,16,0,0,0},
+  {28,26,25,24,24,24,24,24}, {0,0,0,16,24,12,6,3}
+};
+// UNKNOWN: uniform 5x7 capitals doubled vertically (14 dots), centered in 13 cells.
+// U/O share their lower half; U/W share their upper half, fitting all letters in CGRAM.
+const byte lcdUnknownGlyphs[8][8] R2_LCD_FONT_STORAGE = {
+  {17,17,17,17,17,17,17,17}, {17,17,17,17,14,14,0,0},
+  {14,14,17,17,17,17,17,17}, {17,17,25,25,25,25,21,21},
+  {19,19,19,19,17,17,0,0}, {17,17,18,18,20,20,24,24},
+  {20,20,18,18,17,17,0,0}, {21,21,21,21,10,10,0,0}
+};
+const byte lcdUnknownCells[2][13] R2_LCD_FONT_STORAGE = {
+  {0,' ',3,' ',5,' ',3,' ',2,' ',0,' ',3},
+  {1,' ',4,' ',6,' ',4,' ',1,' ',7,' ',4}
+};
+const byte* lcdGlyphData(byte index, byte style) {
+  if (style == 2) return lcdUnknownGlyphs[index];
+  if (style == 0 && (index < 2 || index > 5))
+    return lcdOkKGlyphs[index < 2 ? index : index - 4];
+  if (style == 1 && (index == 3 || index == 5))
+    return lcdDisplayNgGlyphs[index == 3 ? 0 : 1];
+  return lcdDisplayGlyphs[index];
+}
+// U, N, K, O, W, G: top-left, top-right, bottom-left, bottom-right.
+const byte lcdDisplayLetters[6][4] R2_LCD_FONT_STORAGE = {
+  {0,1,4,5}, {6,1,0,7}, {4,'/',2,7}, {2,3,4,5}, {0,1,'V','V'}, {2,3,4,5}
+};
+byte lcdFontByte(const byte* value) {
+#if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
+  return pgm_read_byte(value);
+#else
+  return *value;
+#endif
+}
+
 // Keep the physically checked library/address, but do at most one character
 // per scheduler pass. The A2 pin-change ISR remains active during Wire calls.
 #if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
@@ -21,18 +73,50 @@ bool lcdIoWrite(byte value) {
   Wire.clearWireTimeoutFlag();
   return inspectionLcd.write(value) == 1 && !Wire.getWireTimeoutFlag();
 }
+bool lcdIoPosition(byte row) {
+  Wire.clearWireTimeoutFlag();
+  return inspectionLcd.setCursor(0, row) == 0 && !Wire.getWireTimeoutFlag();
+}
+__attribute__((noinline)) bool lcdIoGlyph(byte index, byte style) {
+  byte glyph[8];
+  const byte* data = lcdGlyphData(index, style);
+  for (byte row = 0; row < 8; ++row) glyph[row] = lcdFontByte(data + row);
+  Wire.clearWireTimeoutFlag();
+  return inspectionLcd.createChar(index, glyph) == 0 && !Wire.getWireTimeoutFlag();
+}
 #else
 bool hostLcdIoFails = false;
 void (*hostLcdIoHook)() = nullptr;
 unsigned int hostLcdClears = 0, hostLcdWrites = 0;
+byte hostLcdRow = 0, hostLcdColumn = 0;
+byte hostLcdCells[4][20] = {};
+byte hostLcdGlyphs[8][8] = {};
+unsigned int hostLcdGlyphLoads = 0;
 bool lcdIoBegin() { if (hostLcdIoHook) hostLcdIoHook(); return !hostLcdIoFails; }
 bool lcdIoClear() {
   if (hostLcdIoHook) hostLcdIoHook();
   ++hostLcdClears; return !hostLcdIoFails;
 }
-bool lcdIoWrite(byte) {
+bool lcdIoPosition(byte row) {
   if (hostLcdIoHook) hostLcdIoHook();
-  ++hostLcdWrites; return !hostLcdIoFails;
+  hostLcdRow = row; hostLcdColumn = 0;
+  return !hostLcdIoFails;
+}
+bool lcdIoGlyph(byte index, byte style) {
+  if (hostLcdIoHook) hostLcdIoHook();
+  ++hostLcdGlyphLoads;
+  if (!hostLcdIoFails) {
+    const byte* data = lcdGlyphData(index, style);
+    for (byte row = 0; row < 8; ++row) hostLcdGlyphs[index][row] = data[row];
+  }
+  return !hostLcdIoFails;
+}
+bool lcdIoWrite(byte value) {
+  if (hostLcdIoHook) hostLcdIoHook();
+  ++hostLcdWrites;
+  if (!hostLcdIoFails && hostLcdRow < 4 && hostLcdColumn < 20)
+    hostLcdCells[hostLcdRow][hostLcdColumn++] = value;
+  return !hostLcdIoFails;
 }
 #endif
 
@@ -45,8 +129,22 @@ LcdState lcdStateFromText(const char* text) {
   if (COMMAND_EQUALS(text, "UNKNOWN")) return LcdState::Unknown;
   return LcdState::Invalid;
 }
-R2Text lcdText(LcdState state) {
-  return state == LcdState::Ok ? R2_TEXT("OK") : state == LcdState::Ng ? R2_TEXT("NG") : R2_TEXT("UNKNOWN");
+byte lcdLargeCell(LcdState state, byte row, byte column) {
+  if (row == 0 || row == 3) return ' ';
+  if (state == LcdState::Unknown) {
+    if (column < 3 || column > 15) return ' ';
+    return lcdFontByte(&lcdUnknownCells[row - 1][column - 3]);
+  }
+  const byte count = 2;
+  const byte width = count * 3 - 1, start = (20 - width) / 2;
+  if (column < start || column >= start + width) return ' ';
+  const byte position = column - start;
+  if (position % 3 == 2) return ' ';
+  const byte ordinal = position / 3;
+  if (state == LcdState::Ok && ordinal == 1)
+    return (row == 1 ? 0 : 6) + position % 3;
+  const byte letter = state == LcdState::Ok ? 3 : (ordinal == 0 ? 1 : 5);
+  return lcdFontByte(&lcdDisplayLetters[letter][(row - 1) * 2 + position % 3]);
 }
 char lcdRequestId[MAX_ID_BYTES + 1] = {};
 bool lcdInitSeen = false;
@@ -216,14 +314,20 @@ void serviceLcd() {
     return;
   }
   if (motionStopRequested()) { finishLcd(LcdResult::Stopped); return; }
-  const R2Text text = lcdText(lcdRequested);
-#if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
-  const byte ch = pgm_read_byte(reinterpret_cast<const char*>(text) + lcdStep - 1);
-#else
-  const byte ch = reinterpret_cast<const char*>(text)[lcdStep - 1];
-#endif
-  if (!ch) { finishLcd(LcdResult::Done); return; }
-  const bool ok = lcdIoWrite(ch); checkSoftwareStop();
+  const byte glyphSteps = 8;
+  if (lcdStep <= glyphSteps) {
+    const byte style = lcdRequested == LcdState::Ok ? 0 : lcdRequested == LcdState::Ng ? 1 : 2;
+    const bool ok = lcdIoGlyph(lcdStep - 1, style); checkSoftwareStop();
+    if (!ok) { lcdReady = false; finishLcd(LcdResult::Failed); return; }
+    ++lcdStep; return;
+  }
+  const byte cell = lcdStep - 1 - glyphSteps;
+  if (cell >= 84) { finishLcd(LcdResult::Done); return; }
+  const byte row = cell / 21, column = cell % 21;
+  const bool ok = column == 0 ? lcdIoPosition(row) :
+      lcdIoWrite(lcdLargeCell(lcdRequested, row, column - 1));
+  checkSoftwareStop();
   if (!ok) { lcdReady = false; finishLcd(LcdResult::Failed); return; }
-  lcdVisible = true; ++lcdStep;
+  if (column != 0) lcdVisible = true;
+  ++lcdStep;
 }

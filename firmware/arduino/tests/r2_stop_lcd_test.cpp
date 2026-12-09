@@ -46,7 +46,7 @@ void expect(const char* id, const char* status, const char* reason = nullptr) {
   }
   require(false, "Missing command response");
 }
-void settleLcd() { for (int i = 0; i < 25; ++i) tick(); }
+void settleLcd() { for (int i = 0; i < 120; ++i) tick(); }
 std::string issueSession(const char* id) {
   command(id, "LCD_SESSION?");
   StaticJsonDocument<512> doc;
@@ -138,6 +138,10 @@ int main() {
   expect("legacy-lcd", "ERR", "INVALID_REQUEST");
   display("lcd-init", 0, "CLEAR"); settleLcd(); expect("lcd-init", "DONE");
   display("lcd-ng", 1, "NG"); settleLcd(); expect("lcd-ng", "DONE");
+  require(hostLcdWrites == 80 && hostLcdGlyphLoads == 8 && hostLcdCells[0][7] == ' ' &&
+      hostLcdCells[1][7] == 6 && hostLcdCells[2][11] == 5 &&
+      hostLcdCells[3][11] == ' ' && hostLcdGlyphs[3][3] == 0 && hostLcdGlyphs[5][0] == 31,
+      "NG was not centered with rounded two-row glyphs");
   const auto cleared = hostLcdClears, written = hostLcdWrites;
   display("lcd-ng", 1, "NG"); expect("lcd-ng", "DONE");
   display("lcd-init", 0, "CLEAR"); expect("lcd-init", "DONE");
@@ -147,6 +151,12 @@ int main() {
   display("lcd-ng", 1, "OK"); expect("lcd-ng", "ERR", "CMD_ID_CONFLICT");
   command("lcd-ng", "MAIN_RUN"); expect("lcd-ng", "ERR", "CMD_ID_CONFLICT");
   display("lcd-unknown", 2, "UNKNOWN"); settleLcd(); expect("lcd-unknown", "DONE");
+  require(hostLcdGlyphLoads == 16 && hostLcdGlyphs[4][0] == 19 && hostLcdGlyphs[7][4] == 10 &&
+      hostLcdCells[0][3] == ' ' && hostLcdCells[1][3] == 0 && hostLcdCells[1][7] == 5 &&
+      hostLcdCells[2][7] == 6 && hostLcdCells[1][13] == 0 && hostLcdCells[2][13] == 7 &&
+      hostLcdCells[1][15] == 3 && hostLcdCells[2][15] == 4 &&
+      hostLcdCells[1][16] == ' ' && hostLcdCells[3][15] == ' ',
+      "UNKNOWN did not use uniform centered capitals with complete N/K/W shapes");
 
   // USB reconnect without reboot: issuance does not change the active display.
   const std::string oldSession = testSession;
@@ -171,6 +181,11 @@ int main() {
   require(hostLcdClears == reconnectedClears && hostLcdWrites == reconnectedWrites && lcdVisible,
       "Old session or initialization replay changed NG display");
   display("reconnect-ng", 1, "OK"); expect("reconnect-ng", "ERR", "CMD_ID_CONFLICT");
+  display("dedicated-ok", 2, "OK"); settleLcd(); expect("dedicated-ok", "DONE");
+  require(hostLcdCells[1][10] == 0 && hostLcdCells[1][11] == 1 &&
+      hostLcdCells[2][10] == 6 && hostLcdCells[2][11] == 7 &&
+      hostLcdGlyphs[1][4] == 16 && hostLcdGlyphs[7][3] == 16,
+      "OK K used an unrelated ROM or shared glyph fragment");
   display("bad-session", 2, "NG", std::string(33, 'x')); expect("bad-session", "ERR", "INVALID_REQUEST");
   display("bad-session-char", 2, "NG", "lcd_bad"); expect("bad-session-char", "ERR", "INVALID_REQUEST");
   display("negative-sequence", -1, "NG"); expect("negative-sequence", "ERR", "INVALID_REQUEST");
