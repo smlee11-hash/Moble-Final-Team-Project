@@ -14,7 +14,7 @@ using R2Text = const char*;
 struct R2UsbRequest {
   const char* id = nullptr;
   const char* command = nullptr;
-  const char* target = nullptr;
+  const char* target = nullptr;  // STATE target ID or LCD session ID.
   // Recipe lot / LCD state / reset token share the command-specific payload.
   const char* text = nullptr;
   R2Text error = nullptr;

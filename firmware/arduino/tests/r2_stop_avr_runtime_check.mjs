@@ -77,13 +77,13 @@ function send(request, final = 'DONE', label = request.cmd) {
   }
   const limit = cpu.cycles + 16000000;
   while (!replies.slice(offset).some(r => (r.cmdId === null && r.status === 'ERR') ||
-      (r.cmdId === request.cmdId && (r.type === 'STATE' || r.type === 'STOP_STATE' || r.status === final || r.status === 'ERR')))) {
+      (r.cmdId === request.cmdId && (r.type === 'STATE' || r.type === 'STOP_STATE' || r.type === 'LCD_SESSION' || r.status === final || r.status === 'ERR')))) {
     if (cpu.cycles >= limit) throw Error('UART timeout: ' + request.cmdId + ' ' + request.cmd + ' replies=' + JSON.stringify(replies.slice(-3)));
     run(1000);
   }
   const result = replies.slice(offset).filter(r => r.cmdId === request.cmdId ||
       (r.cmdId === null && r.status === 'ERR')).at(-1);
-  if (final !== 'ANY' && (request.cmd === 'STATE?' ? result?.type !== 'STATE' : request.cmd === 'SOFTWARE_STOP_STATE?' ? result?.type !== 'STOP_STATE' : result?.status !== final))
+  if (final !== 'ANY' && (request.cmd === 'STATE?' ? result?.type !== 'STATE' : request.cmd === 'SOFTWARE_STOP_STATE?' ? result?.type !== 'STOP_STATE' : request.cmd === 'LCD_SESSION?' ? result?.type !== 'LCD_SESSION' : result?.status !== final))
     throw Error('Unexpected reply, RAM gap=' + (minSP - heapEnd + 1) +
       ', phase=' + phase + ': ' + JSON.stringify(result));
   return result;
@@ -127,9 +127,11 @@ for (const request of [
 // foreground is in hd44780/Wire initialization with a nonresponding I2C bus.
 send({cmdId:'irq-feed',cmd:'FEED'}, 'ACK');
 const faultId = 'lcd-irq';
+const lcdSession = send({cmdId:'lcd-session',cmd:'LCD_SESSION?'});
+if (lcdSession.type !== 'LCD_SESSION' || !lcdSession.lcdSessionId) throw Error('Missing LCD session');
 phase = 'lcd-i2c-fault-and-stop';
 const faultOffset = replies.length;
-for (const b of Buffer.from(JSON.stringify({cmdId:faultId,cmd:'LCD_DISPLAY',displaySeq:0,state:'CLEAR'})+'\n')) {
+for (const b of Buffer.from(JSON.stringify({cmdId:faultId,cmd:'LCD_DISPLAY',lcdSessionId:lcdSession.lcdSessionId,displaySeq:0,state:'CLEAR'})+'\n')) {
   while (!uart.writeByte(b)) run(100);
   run(1600);
 }

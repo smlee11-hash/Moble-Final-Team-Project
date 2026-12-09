@@ -51,12 +51,45 @@ R2Text lcdText(LcdState state) {
 char lcdRequestId[MAX_ID_BYTES + 1] = {};
 bool lcdInitSeen = false;
 long lcdSequence = -1;
+long lcdActiveSequence = -1;
+uint16_t lcdIssuedSession = 0, lcdActiveSession = 0, lcdRequestSession = 0;
 LcdState lcdRequested = LcdState::Clear;
-LcdResult lcdResult = LcdResult::Empty, lcdInitResult = LcdResult::Empty;
+LcdResult lcdResult = LcdResult::Empty;
 bool lcdReady = false, lcdInitialized = false, lcdVisible = false, lcdExpiryAttempted = false;
 byte lcdStep = 0;
 unsigned long lcdLastQueryAt = 0;
 constexpr unsigned long LCD_QUERY_EXPIRY_MS = 7000;
+
+bool validLcdSessionText(const char* text) {
+  if (!text || !*text) return false;
+  byte count = 0;
+  for (; *text; ++text) {
+    const char c = *text;
+    if (++count > 32 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-')) return false;
+  }
+  return true;
+}
+void formatLcdSession(char* text, uint16_t number) {
+  text[0] = 'l'; text[1] = 'c'; text[2] = 'd'; text[3] = '-';
+  char* out = appendStopNumber(text + 4, stopBoot);
+  *out++ = '-'; out = appendStopNumber(out, number); *out = '\0';
+}
+bool matchLcdNumber(const char*& text, uint32_t expected) {
+  if (*text < '0' || *text > '9' || (*text == '0' && text[1] >= '0' && text[1] <= '9')) return false;
+  uint32_t value = 0;
+  do {
+    const byte digit = *text++ - '0';
+    if (value > 429496729UL || (value == 429496729UL && digit > 5)) return false;
+    value = value * 10 + digit;
+  } while (*text >= '0' && *text <= '9');
+  return value == expected;
+}
+bool matchesLcdSession(const char* text, uint16_t number) {
+  if (!number || !stopBoot) return false;
+  if (*text++ != 'l' || *text++ != 'c' || *text++ != 'd' || *text++ != '-') return false;
+  return matchLcdNumber(text, stopBoot) && *text++ == '-' && matchLcdNumber(text, number) && !*text;
+}
 
 bool knownMotionId(const char* id) {
   if (feedId[0] && !strcmp(id, feedId)) return true;
@@ -74,41 +107,64 @@ void replyLcdResult(const char* id, LcdResult result) {
   reply.text(R2_TEXT("status"), R2_TEXT("DONE")); reply.end();
 }
 void finishLcd(LcdResult result) {
-  lcdResult = result;
-  if (lcdSequence == 0) {
-    lcdInitResult = result;
-    lcdInitialized = result == LcdResult::Done;
+  if (lcdSequence == 0 && result == LcdResult::Done) {
+    if (lcdRequestSession != lcdIssuedSession || lcdRequestSession == lcdActiveSession)
+      result = LcdResult::Superseded;
+    else {
+      lcdInitSeen = false;
+      if (!storeReceiptId(LCD_INIT_RECEIPT_ADDRESS, lcdRequestId)) result = LcdResult::Failed;
+      else {
+        lcdActiveSession = lcdRequestSession; lcdActiveSequence = 0;
+        lcdInitialized = true; lcdInitSeen = true;
+      }
+    }
   }
+  lcdResult = result;
   replyLcdResult(lcdRequestId, result);
 }
-void handleLcd(const char* id, long sequence, const char* stateText) {
+#if defined(__AVR__)
+// Keep the formatting buffer out of the long-lived foreground stack frame.
+__attribute__((noinline))
+#endif
+void handleLcdSession(const char* id) {
+  if (knownMotionId(id)) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
+  if (!stopStoreOk || !stopBoot || lcdIssuedSession == 0xFFFF) {
+    replyError(id, R2_TEXT("LCD_SESSION_UNCONFIRMED")); return;
+  }
+  if (lcdResult == LcdResult::Pending && lcdSequence == 0) finishLcd(LcdResult::Superseded);
+  ++lcdIssuedSession;
+  char session[21]; formatLcdSession(session, lcdIssuedSession);
+  R2JsonStream reply;
+  reply.field(R2_TEXT("cmdId"), id);
+  reply.text(R2_TEXT("type"), R2_TEXT("LCD_SESSION"));
+  reply.field(R2_TEXT("lcdSessionId"), session); reply.end();
+}
+void handleLcd(const char* id, long sequence, const char* stateText, const char* sessionText) {
   const LcdState state = lcdStateFromText(stateText);
-  // Retain the boot initialization receipt separately from the latest request.
+  const uint16_t session = matchesLcdSession(sessionText, lcdIssuedSession) ? lcdIssuedSession :
+      matchesLcdSession(sessionText, lcdActiveSession) ? lcdActiveSession : 0;
+  if (!session) { replyError(id, R2_TEXT("LCD_SESSION_UNCONFIRMED")); return; }
+  // Retain the active session's initialization separately from the latest request.
   if (lcdInitSeen && receiptIdEquals(LCD_INIT_RECEIPT_ADDRESS, id)) {
-    if (sequence != 0 || state != LcdState::Clear) {
+    if (session != lcdActiveSession || sequence != 0 || state != LcdState::Clear) {
       replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return;
     }
-    replyAck(id); replyLcdResult(id, lcdInitResult); return;
+    replyAck(id); replyLcdResult(id, LcdResult::Done); return;
   }
   if (lcdRequestId[0] && !strcmp(id, lcdRequestId)) {
-    if (sequence != lcdSequence || state != lcdRequested) {
+    if (session != lcdRequestSession || sequence != lcdSequence || state != lcdRequested) {
       replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return;
     }
     replyAck(id); replyLcdResult(id, lcdResult); return;
   }
   if (knownMotionId(id)) { replyError(id, R2_TEXT("CMD_ID_CONFLICT")); return; }
   if (sequence == 0) {
-    // No connection identity is present on the wire. Never guess that an
-    // unknown zero-sequence CLEAR is from a new rather than a stale connection.
-    if (state != LcdState::Clear || lcdInitSeen) {
+    if (state != LcdState::Clear || session != lcdIssuedSession || session == lcdActiveSession) {
       replyError(id, R2_TEXT("LCD_SESSION_UNCONFIRMED")); return;
     }
-    lcdInitSeen = true;
-    if (!storeReceiptId(LCD_INIT_RECEIPT_ADDRESS, id)) {
-      lcdInitResult = LcdResult::Failed; replyError(id, R2_TEXT("LCD_IO_ERROR")); return;
-    }
-    lcdInitResult = LcdResult::Pending;
-  } else if (!lcdInitialized || sequence <= lcdSequence) {
+  } else if (session != lcdActiveSession || !lcdInitialized) {
+    replyError(id, R2_TEXT("LCD_SESSION_UNCONFIRMED")); return;
+  } else if (sequence <= lcdActiveSequence) {
     replyError(id, R2_TEXT("INVALID_REQUEST")); return;
   }
   if (motionStopRequested() && state != LcdState::Clear) {
@@ -116,13 +172,17 @@ void handleLcd(const char* id, long sequence, const char* stateText) {
   }
   if (lcdResult == LcdResult::Pending) finishLcd(LcdResult::Superseded);
   strcpy(lcdRequestId, id);
+  lcdRequestSession = session;
   lcdSequence = sequence; lcdRequested = state;
+  if (sequence != 0) lcdActiveSequence = sequence;
   lcdResult = LcdResult::Pending; lcdStep = 0;
   replyAck(id);
 }
 void beginLcd() {
   lcdRequestId[0] = '\0'; lcdInitSeen = false; lcdSequence = -1;
-  lcdResult = lcdInitResult = LcdResult::Empty;
+  lcdActiveSequence = -1;
+  lcdIssuedSession = lcdActiveSession = lcdRequestSession = 0;
+  lcdResult = LcdResult::Empty;
   lcdReady = lcdInitialized = lcdVisible = lcdExpiryAttempted = false;
   lcdLastQueryAt = millis();
 }
