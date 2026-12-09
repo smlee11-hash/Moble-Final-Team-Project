@@ -50,14 +50,6 @@ internal sealed class RejectWaferCycle(string cycleId, WaferInspection inspectio
     };
     public bool Completed => _phase == Phase.Complete;
     public bool IsMarking => _phase == Phase.Marking;
-    public bool MarkResultRecorded { get; set; }
-
-    public void CompleteSharedDischarge()
-    {
-        // 앞 원판만 수거되고 뒤 원판이 벨트에 남아 있다. 전체 비움과 벨트 정지는 뒤 원판이 처리한다.
-        if (_phase == Phase.Discharging && _binConfirmed)
-            _phase = Phase.Complete;
-    }
     public bool AwaitingMarkArrival =>
         _phase == Phase.Transfer && _beltConfirmed && Outcome == MarkOutcome.Pending && _markArrivalId is null;
     public bool AtAuxEntry => _phase == Phase.Handoff;

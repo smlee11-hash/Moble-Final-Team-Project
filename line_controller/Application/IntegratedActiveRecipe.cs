@@ -196,7 +196,7 @@ internal sealed partial class IntegratedLine
         if (_auxiliaryWafer is { Completed: true } auxiliary)
         {
             RecordWaferCompletion(auxiliary);
-            ReleaseAuxiliaryHead(auxiliary);
+            _auxiliaryWafer = null;
         }
         // R1-40: 저장 대기 중인 작업자 제거 건은 자동 완료로 기록하지 않는다(제거 확정 경로가 기록).
         if (Wafer is { Completed: true } completed && _activeRecorded != completed.CycleId &&

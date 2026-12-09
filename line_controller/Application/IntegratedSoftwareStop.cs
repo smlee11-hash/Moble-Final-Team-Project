@@ -467,8 +467,7 @@ internal sealed partial class IntegratedLine
         bool recoveryNeeded = HasActiveWafer || _unfinishedCycles.Count != 0 || _clampMustRecover ||
             _discHold is not null || _r2Observed?.FeederReady != true || _alarmBeforeSoftwareStop is not null;
         // 검사 전 공급이 멈춰도 R1에 처리 건이 있다. WPF는 이 번호로 제거와 밀대 후퇴 승인을 보낸다.
-        var markingWafer = ActiveWafers.FirstOrDefault(wafer => wafer.Reject is { MarkArrivalId: not null, IsDischarging: false })
-            ?? ActiveWafers.FirstOrDefault(wafer => wafer.Reject?.MarkArrivalId is not null);
+        var markingWafer = ActiveWafers.FirstOrDefault(wafer => wafer.Reject?.MarkArrivalId is not null);
         var interruptedFeed = IsInterruptedFeed(Wafer) ? Wafer : null;
         var recoveryWafer = markingWafer ?? interruptedFeed;
         var priorAlarm = _alarmBeforeSoftwareStop;

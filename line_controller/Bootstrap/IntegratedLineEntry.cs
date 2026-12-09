@@ -57,7 +57,7 @@ internal static class IntegratedLineEntry
             try
             {
                 string mode = !allowConcurrentFeed ? "한 장 순차 운전" :
-                    port is null ? "최대 네 장 모의 운전" : "최대 네 장 실물 시험";
+                    port is null ? "최대 세 장 모의 운전" : "최대 세 장 실물 시험";
                 Console.WriteLine($"R1 {mode} · R2 {(port ?? "모의")} · 로그 {directory} · MES 미확인 {pendingMes.Count}건 · 충돌 보류 {pendingMes.ConflictCount}건");
                 Console.WriteLine(IntegratedLine.LcdDisplayRequested
                     ? $"검사 결과 LCD 송신 켬 ({IntegratedLine.LcdDisplaySetting}=true)"

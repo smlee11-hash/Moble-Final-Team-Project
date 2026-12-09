@@ -48,6 +48,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private string? _pauseId;
     private string? _activeRecorded;
     private string? _inspectionRecorded;
+    private string? _markRecorded;
     private long _markRequestedAt;
     private bool _drainPaused;
     private bool _drainCompleted;
@@ -95,10 +96,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     private SingleWaferCycle? _auxiliaryWafer;
     private DateTimeOffset _auxiliaryProgress;
     private IEnumerable<SingleWaferCycle> ActiveWafers =>
-        new[] { _auxiliaryWafer, _auxEntryWafer, _palletWafer, Wafer }.OfType<SingleWaferCycle>().Where(wafer => !wafer.Completed);
+        new[] { _auxiliaryWafer, _palletWafer, Wafer }.OfType<SingleWaferCycle>().Where(wafer => !wafer.Completed);
     private bool HasActiveWafer => ActiveWafers.Any();
-    private SingleWaferCycle? MarkingWafer =>
-        _auxiliaryWafer?.Reject?.IsDischarging == true && RearNg is { } rear ? rear : _auxiliaryWafer ?? Wafer;
+    private SingleWaferCycle? MarkingWafer => _auxiliaryWafer ?? Wafer;
 
     public IReadOnlyList<LineOutput> Receive(string topic, byte[] payload, long receivedAt, CancellationToken token) => Process(() =>
     {
@@ -432,28 +432,16 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         if (_auxiliaryWafer is { } auxiliary)
         {
-            var progress = _auxiliaryProgress;
-            if (auxiliary.Reject?.IsDischarging == true && RearNg is { } following)
-            {
-                var followingProgress = following == _auxEntryWafer ? _auxEntryProgress : _cycleProgress;
-                if (followingProgress > progress)
-                    progress = followingProgress;
-            }
-            if (!AdvanceTrackedWafer(auxiliary, progress, token))
+            if (!AdvanceTrackedWafer(auxiliary, _auxiliaryProgress, token))
                 return;
             if (auxiliary.Completed)
             {
                 RecordWaferCompletion(auxiliary);
-                ReleaseAuxiliaryHead(auxiliary);
+                _auxiliaryWafer = null;
                 if (_localMesWriteError is not null)
                     return;
             }
         }
-        if (_state == RunState.Alarm ||
-            (_auxEntryWafer is { } rear && !AdvanceTrackedWafer(rear, _auxEntryProgress, token)))
-            return;
-        if (_state == RunState.Alarm)
-            return;
         if (Wafer is { Completed: false } wafer)
         {
             if (allowConcurrentFeed && WaitingForEarlierWafer(wafer))
@@ -522,7 +510,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         }
         if (!wafer.Completed)
             AdvanceWafer(wafer, token);
-        return _state != RunState.Alarm;
+        return true;
     }
 
     private void RecordWaferCompletion(SingleWaferCycle completed)
@@ -570,14 +558,12 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
     {
         if (wafer == _auxiliaryWafer)
             _auxiliaryProgress = DateTimeOffset.UtcNow;
-        else if (wafer == _auxEntryWafer)
-            _auxEntryProgress = DateTimeOffset.UtcNow;
         else
             _cycleProgress = DateTimeOffset.UtcNow;
     }
 
     private bool CanCheckSupplySlot =>
-        _state == RunState.Running && Wafer is not { Completed: false } && ActiveWafers.Count() < 4 &&
+        _state == RunState.Running && Wafer is not { Completed: false } &&
         (CanRequestRobotPickup || CanFeedWhileRobotTransfers()) &&
         _pendingFeed is null && _appliedLot is not null && !LotChangePending &&
         Ready("r3") && _cam1ZoneEmpty && _cam1Session is not null && _lastPassSeq >= 0;

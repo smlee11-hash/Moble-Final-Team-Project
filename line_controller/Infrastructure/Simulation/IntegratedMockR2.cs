@@ -13,7 +13,6 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private double? _beltSpeed;
     private long _ngExitCount = 4;
     private bool _ngExitBlocked;
-    private bool _fixtureAuxLoad;
     private int _ngExitPolls;
     // 재시작 시험: R1만 다시 켜고 UNO는 공급 중단 고장·밀대 복귀 미확인을 그대로 들고 있는 상황이다.
     private string? _feedFault = interruptedFeedFixture == "boot-return-unknown" ? "FEED_CANCELED" : null;
@@ -37,15 +36,6 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     {
         if (UsbDropped)
             throw new IOException("모의 R2 USB 단절");
-        // 두 NG 통합 시험은 파일로 시작 IR과 수거 누적 횟수를 독립적으로 지정한다.
-        if (ngExitFixture == "shared" && Environment.GetEnvironmentVariable("R1_LOG_DIR") is { } dir &&
-            File.Exists(Path.Combine(dir, "shared-ir.txt")) &&
-            File.ReadAllText(Path.Combine(dir, "shared-ir.txt")).Split(',') is [var entry, var count] &&
-            long.TryParse(count, out long observed))
-        {
-            _fixtureAuxLoad = entry == "1";
-            _ngExitCount = observed;
-        }
         // 루프백 시험에서는 배출 중 첫 조회에 감지, 다음 조회에 통과 또는 UNO 카운트 초기화를 모의한다.
         if (_aux && _ngExitPolls > 0 && --_ngExitPolls == 0)
         {
@@ -69,7 +59,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     }
 
     // 자동 재검 시험은 주 벨트 정지 전 비움, 정지 후 투하 관측 또는 관측 단절을 모의한다.
-    private bool? AuxLoadOccupied => ngExitFixture == "shared" ? _fixtureAuxLoad : auxLoadScenario?.ToLowerInvariant() switch
+    private bool? AuxLoadOccupied => auxLoadScenario?.ToLowerInvariant() switch
     {
         "occupied" => true,
         "unknown" => null,
@@ -215,7 +205,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
                 if (command == "AUX_RUN" && clampFixture is not null && state.ClampState != "OPEN")
                     throw new InvalidOperationException("모의 고정부 열림을 먼저 확인하세요.");
                 _aux = command == "AUX_RUN";
-                if (_aux && ngExitFixture is not (null or "shared") && id.EndsWith("-aux-discharge", StringComparison.Ordinal))
+                if (_aux && ngExitFixture is not null && id.EndsWith("-aux-discharge", StringComparison.Ordinal))
                 {
                     _ngExitBlocked = true;
                     _ngExitPolls = 2;
