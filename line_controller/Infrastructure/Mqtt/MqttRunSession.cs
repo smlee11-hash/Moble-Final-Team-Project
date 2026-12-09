@@ -41,7 +41,37 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         using var client = factory.CreateMqttClient();
         using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var statePublishGate = new SemaphoreSlim(1);
+        var stopWake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) {
+            SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite,
+        });
+        void SignalSoftwareStop()
+        {
+            stopWake.Writer.TryWrite(true);
+            _events.Writer.TryWrite(new LineTick());
+        }
         LineStateInfo? publishedState = null;
+
+        async Task PublishPriorityStopsAsync(string connectionId)
+        {
+            string? publishedStop = null;
+            try
+            {
+                await foreach (bool _ in stopWake.Reader.ReadAllAsync(disconnected.Token))
+                {
+                    if (line?.SoftwareStopForPublish is not { } stop || stop.Id == publishedStop)
+                        continue;
+                    // 별도 발행 경로에서 로봇과 플로터에 정지를 보낸다. 일반 USB 응답 또는 화면 발행이 끝날 때까지 기다리지 않는다.
+                    await Task.WhenAll(IntegratedLine.SoftwareStopRequests(stop, connectionId).Select(entry =>
+                        PublishAsync(client, entry.Topic, entry.Body, retain: false, disconnected.Token)));
+                    publishedStop = stop.Id;
+                }
+            }
+            catch (OperationCanceledException) when (disconnected.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                _events.Writer.TryComplete(new MqttSessionInterruptedException("우선 정지의 MQTT 전달을 확인하지 못했습니다.", error));
+            }
+        }
 
         async Task PublishLineStateAsync(LineStateInfo? newState = null)
         {
@@ -55,6 +85,10 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                 // 장비 응답을 기다리는 동안에도 마지막 상태에 프로그램 경과 시간을 채워 WPF에 보낸다.
                 // 시간 갱신과 상태 전환을 순서대로 발행해 이전 상태가 최신 유지 메시지를 덮지 않게 한다.
                 var updated = (newState ?? publishedState!) with { UptimeSec = seconds };
+                if (line?.CurrentSoftwareStop is not null)
+                    updated = updated with { Run = RunState.EStop, RunHold = true,
+                        RunHoldReason = updated.Run == RunState.EStop ? updated.RunHoldReason : "소프트웨어 운전 정지",
+                        StartLotAllowed = false, StartLotBlockReason = "소프트웨어 운전 정지", DrainCompleted = false };
                 await PublishAsync(client, LineTopics.State, updated, retain: true, disconnected.Token,
                     logToConsole: newState is not null);
                 publishedState = updated;
@@ -108,6 +142,7 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         }
         Task timer = Task.CompletedTask;
         Task stateRefresh = Task.CompletedTask;
+        Task priorityStops = Task.CompletedTask;
         try
         {
             var topics = line is null ? [LineTopics.Command, LineTopics.CommandResultRequest] : IntegratedLine.InputTopics;
@@ -123,7 +158,13 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
             // R6가 이번 연결에서 만든 재검 요청인지 확인할 수 있도록, 구독이 성공한 뒤 연결 번호를 발급한다.
             r1 = r1 with { LastSeen = DateTimeOffset.UtcNow, R1ConnectionId = line is null ? null : Guid.NewGuid().ToString("N") };
             if (line is not null)
+            {
                 line.OpenMqttConnection(r1.R1ConnectionId!);
+                line.SoftwareStopSignaled += SignalSoftwareStop;
+                priorityStops = PublishPriorityStopsAsync(r1.R1ConnectionId!);
+                if (line.CurrentSoftwareStop is not null)
+                    SignalSoftwareStop();
+            }
             var initialState = line?.InitialStateForPublish() ?? controller.State;
             await PublishLineStateAsync(initialState);
             if (line is not null)
@@ -153,6 +194,11 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                         : line.Tick(disconnected.Token);
                     foreach (var entry in output)
                     {
+                        // 버튼 입력이 일반 동작을 계산하는 도중 도착해도 대기 중이던 이동 명령을 발행하지 않는다.
+                        var stop = line.CurrentSoftwareStop;
+                        if ((stop is not null && entry.Topic.EndsWith("/cmd", StringComparison.Ordinal) &&
+                            !entry.WhileSoftwareStopped) || (entry.StopResetId is not null && entry.StopResetId != stop?.Id))
+                            continue;
                         if (entry.Body is LineStateInfo state)
                             await PublishLineStateAsync(state);
                         else
@@ -195,8 +241,10 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
         }
         finally
         {
+            if (line is not null)
+                line.SoftwareStopSignaled -= SignalSoftwareStop;
             disconnected.Cancel();
-            await Task.WhenAll(timer, stateRefresh);
+            await Task.WhenAll(timer, stateRefresh, priorityStops);
             if (client.IsConnected)
             {
                 using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));

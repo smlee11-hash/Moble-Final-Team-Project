@@ -25,6 +25,7 @@ public static class LineMessageJson
         options.Converters.Add(new JsonStringEnumConverter<DiscLocation>(JsonNamingPolicy.SnakeCaseUpper, allowIntegerValues: false));
         options.Converters.Add(new JsonStringEnumConverter<DiscResult>(names, allowIntegerValues: false));
         options.Converters.Add(new JsonStringEnumConverter<LineDockPalletState>(names, allowIntegerValues: false));
+        options.Converters.Add(new JsonStringEnumConverter<LinePalletSlotState>(names, allowIntegerValues: false));
         options.MakeReadOnly(populateMissingResolver: true);
         return options;
     }

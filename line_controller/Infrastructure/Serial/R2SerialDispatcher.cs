@@ -17,6 +17,7 @@ internal sealed class R2SerialDispatcher : IDisposable
     }
 
     public bool? Connected => Volatile.Read(ref _connection).Connected;
+    public event Action<R2Reply>? StopButtonChanged;
 
     public async Task<R2Reply> ExchangeAsync(string id, string command, string json, TimeSpan timeout,
         CancellationToken token, TimeSpan? ackTimeout = null, long? usbSession = null)
@@ -107,6 +108,7 @@ internal sealed class R2SerialDispatcher : IDisposable
     {
         var buffer = new byte[256];
         var framer = new R2ReplyFramer();
+        bool softwareStopLocked = false;
         while (!token.IsCancellationRequested)
         {
             foreach (var request in waiting.Values.Where(value => value.Response.Task.IsCompleted).ToArray())
@@ -117,6 +119,15 @@ internal sealed class R2SerialDispatcher : IDisposable
             {
                 if (request.Response.Task.IsCompleted)
                     continue;
+                if (softwareStopLocked && request.Command is not ("STATE?" or "SOFTWARE_STOP_STATE?" or
+                    "SOFTWARE_STOP" or "SOFTWARE_STOP_RESET" or
+                    "MAIN_STOP" or "AUX_STOP" or "AUX_CLAMP_STOP" or "LCD_SESSION?" or "LCD_DISPLAY"))
+                {
+                    request.Response.TrySetException(R2SerialSession.CommandError(request.Command, request.Id, "STOP_LOCKED"));
+                    continue;
+                }
+                if (waiting.TryGetValue(request.Id, out var prior) && prior.Response.Task.IsCompleted)
+                    waiting.Remove(request.Id);
                 if (!waiting.TryAdd(request.Id, request))
                 {
                     request.Response.TrySetException(new InvalidOperationException($"이미 응답을 기다리는 R2 명령입니다 · {request.Id}"));
@@ -128,7 +139,17 @@ internal sealed class R2SerialDispatcher : IDisposable
             int length = link.Read(buffer);
             for (int i = 0; i < length; i++)
             {
-                if (framer.ReadByte(buffer[i]) is not { CmdId: { } id } reply || !waiting.TryGetValue(id, out var request))
+                if (framer.ReadByte(buffer[i]) is not { } message)
+                    continue;
+                var reply = message with { UsbSession = usbSession };
+                // UNO가 먼저 정지한 뒤 보내는 알림에는 기존 요청 번호가 없다.
+                if (reply.Type == "STOP_BUTTON")
+                {
+                    softwareStopLocked |= reply.StopPressed == true || reply.StopLocked == true;
+                    StopButtonChanged?.Invoke(reply);
+                    continue;
+                }
+                if (reply.CmdId is not { } id || !waiting.TryGetValue(id, out var request))
                     continue;
                 if (reply.Status == "ACK")
                 {
@@ -143,7 +164,15 @@ internal sealed class R2SerialDispatcher : IDisposable
                 else if (R2SerialSession.IsFinalReply(request.Command, reply))
                 {
                     waiting.Remove(id);
-                    request.Response.TrySetResult(reply with { UsbSession = usbSession });
+                    if (request.Command is "STATE?" or "SOFTWARE_STOP_STATE?")
+                    {
+                        if (reply.Stop is 1 or 2 || reply.StopPressed == true || reply.StopLocked == true)
+                            softwareStopLocked = true;
+                        StopButtonChanged?.Invoke(reply);
+                    }
+                    if (request.Command == "SOFTWARE_STOP_RESET" && reply is { StopPressed: false, StopLocked: false })
+                        softwareStopLocked = false;
+                    request.Response.TrySetResult(reply);
                 }
             }
         }

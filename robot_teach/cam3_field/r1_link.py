@@ -11,7 +11,9 @@ CMD, REPLY, EVENT = "line/r4/cmd", "line/r4/reply", "line/r4/event"
 ARRIVAL_SECONDS = 0.3
 MAX_SAMPLE_GAP = 0.25
 REPORT_INTERVAL = 2.0
-MAX_STATUS_AGE = 2.0
+# H-019-R4-2: allow one 2 s reporting interval plus 3 s transport/loop headroom.
+# Camera freshness (1 s), faults and command timeouts remain independent.
+MAX_STATUS_AGE = 5.0
 
 
 class DiscReader:
@@ -56,6 +58,7 @@ class Broker:
         self.state_reports = Queue(maxsize=128)
         self.dropped_state_logs = 0
         self.state_provider = None
+        self.control_provider = None
         self.diagnostics = None
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"r4-cam3-{uuid4().hex}")
         self.client.reconnect_delay_set(min_delay=1, max_delay=5)
@@ -115,6 +118,8 @@ class Broker:
             return
         if isinstance(command, dict):
             cmd_id=command.get('cmdId')
+            if getattr(self,'control_provider',None) is not None and self.control_provider(command):
+                return
             if (command.get('cmd')=='STATE?' and self.state_provider is not None
                     and isinstance(cmd_id,str) and 0<len(cmd_id)<=256):
                 self.queue_state_log('MQTT_STATE_QUERY', {'cmdId':cmd_id,

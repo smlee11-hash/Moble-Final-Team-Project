@@ -3,9 +3,16 @@ namespace LineController;
 internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR2
 {
     public bool? TransportConnected => session.TransportConnected;
+    public event Action<R2Reply>? StopButtonChanged
+    {
+        add => session.AddStopButtonHandler(value);
+        remove => session.RemoveStopButtonHandler(value);
+    }
 
     public R2Reply State(CancellationToken token, TimeSpan? responseTimeout = null) =>
         session.Query(null, token, responseTimeout);
+
+    public R2Reply SoftwareStopState(CancellationToken token) => session.SoftwareStopState(token);
 
     public R2Reply QueryPrevious(string targetCmdId, CancellationToken token) =>
         session.Query(targetCmdId, token, TimeSpan.FromMilliseconds(500));
@@ -28,8 +35,15 @@ internal sealed class IntegratedSerialR2(R2SerialSession session) : IIntegratedR
     public Task<R2Reply> ExecuteClampAsync(string id, string command, CancellationToken token) =>
         session.ExecuteAsync(id, command, token, TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(1500));
 
-    public Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
-        CancellationToken token) => session.SetInspectionDisplayAsync(id, displaySeq, state, usbSession, token);
+    public Task<R2Reply> ResetSoftwareStopAsync(string id, string stopToken, long? usbSession, CancellationToken token) =>
+        session.ResetSoftwareStopAsync(id, stopToken, usbSession, token);
+
+    public Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token) =>
+        session.QueryInspectionDisplaySessionAsync(usbSession, token);
+
+    public Task<R2Reply> SetInspectionDisplayAsync(string id, string lcdSessionId, int displaySeq, string state,
+        long? usbSession, CancellationToken token) =>
+        session.SetInspectionDisplayAsync(id, lcdSessionId, displaySeq, state, usbSession, token);
 
     public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {

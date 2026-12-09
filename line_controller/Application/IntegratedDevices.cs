@@ -23,14 +23,19 @@ internal sealed partial class IntegratedLine
 
     private void ReportDevice(string topic, JsonElement body, long receivedAt, CancellationToken token)
     {
+        if (ReportSoftwareStopReply(topic, body, receivedAt))
+            return;
+        bool softwareStopped = CurrentSoftwareStop is not null;
+        if (!softwareStopped && ReportManualDeviceReply(topic, body, receivedAt))
+            return;
         if (topic == "line/r3/reply" && ReportSnapTest(body))
             return;
-        if (topic == "line/r4/reply" && body.Str("type") == "RESULT")
+        if (!softwareStopped && topic == "line/r4/reply" && body.Str("type") == "RESULT")
         {
-            ReportRobotRecovery(body, receivedAt);
+            ReportRobotRecovery(body, receivedAt, token);
             return;
         }
-        if (ReportLotStart(topic, body))
+        if (!softwareStopped && ReportLotStart(topic, body))
             return;
         ReportClearanceObservation(topic, body, receivedAt);
         if (StateReplyTopics.TryGetValue(topic, out string? device) && _polls.TryGetValue(device, out var poll)
@@ -40,7 +45,9 @@ internal sealed partial class IntegratedLine
         {
             _polls.Remove(device);
             ReportReady(device, body, poll.Sent, receivedAt);
-            if (device == "r3")
+            if (softwareStopped)
+                ReportSoftwareStopState(device, body, poll.Sent, receivedAt);
+            if (!softwareStopped && device == "r3")
                 ConfirmLotStartClearance(poll.Id, token);
             return;
         }
@@ -61,13 +68,25 @@ internal sealed partial class IntegratedLine
             ReportSwap(body, receivedAt);
             return;
         }
+        if (softwareStopped)
+            return;
         if (topic == "line/r4/event" && body.Str("type") == "SLOT_STATE")
         {
             if (body.Str("slot") is { } slot && _slots.ContainsKey(slot))
             {
-                _camEmptySlots.Remove(slot);
-                if (!_blockedDocks.Contains(slot[..1]) && body.IsTrue("palletPresent") && body.Str("state") == "EMPTY")
-                    _camEmptySlots[slot] = DateTimeOffset.UtcNow.AddSeconds(7);
+                _camSlots.Remove(slot);
+                if (!_blockedDocks.Contains(slot[..1]) && body.IsTrue("palletPresent"))
+                {
+                    // CAM3의 같은 칸 관측을 화면에 쓰고, 신선한 EMPTY만 실제 적재 후보로 사용한다.
+                    var state = body.Str("state") switch
+                    {
+                        "EMPTY" => SlotObservation.Empty,
+                        "OCCUPIED" => SlotObservation.Occupied,
+                        _ => SlotObservation.Unknown,
+                    };
+                    if (state != SlotObservation.Unknown)
+                        _camSlots[slot] = (state, DateTimeOffset.UtcNow + DeviceReplyLifetime);
+                }
                 if (_nextSlotDuringTransfer?.SlotId == slot &&
                     (body.Str("state") == "OCCUPIED" || body.TryGetProperty("palletPresent", out var present) &&
                         present.ValueKind == JsonValueKind.False))
@@ -117,7 +136,7 @@ internal sealed partial class IntegratedLine
         if (topic == "line/r3/event" && Wafer is { Completed: false } main)
         {
             if (body.Str("type") is "INSPECTED" or "INSPECT_FAIL" && !CheckCameraProgress(main, receivedAt, token) &&
-                _activeAlarm?.Code is not (Cam1ResultUnconfirmed or StationArrivalUnconfirmed or "COMM_LOST"))
+                _activeAlarm?.Code is not (Cam1ResultUnconfirmed or StationArrivalUnconfirmed or WaferIdentityMismatch or "COMM_LOST"))
                 ReportInspection(main, body, receivedAt);
             else if (body.Str("type") is "INSPECTED" or "INSPECT_FAIL")
                 log.Write("inspection-not-applied", new { main.CycleId, body });
@@ -128,10 +147,10 @@ internal sealed partial class IntegratedLine
             var target = body.Str("type") == "STATION_ARRIVED" ? Wafer : WaferForRobotCommand(body.Str("cmdId"));
             if (body.Str("type") == "STATION_ARRIVED" && (target is null ||
                 CheckCameraProgress(target, receivedAt, token) ||
-                _activeAlarm?.Code is Cam1ResultUnconfirmed or StationArrivalUnconfirmed or "COMM_LOST"))
+                _activeAlarm?.Code is Cam1ResultUnconfirmed or StationArrivalUnconfirmed or WaferIdentityMismatch or "COMM_LOST"))
                 return;
             if (target is { Completed: false })
-                ReportRobot(target, body);
+                ReportRobot(target, body, token);
         }
     }
 
@@ -249,7 +268,6 @@ internal sealed partial class IntegratedLine
     private void PublishInspection(SingleWaferCycle wafer, JsonElement body, IReadOnlyList<MarkTarget> defects)
     {
         var inspection = wafer.Inspection!;
-        CountInspection(wafer, inspection.Verdict);
         string result = inspection.Verdict.ToString().ToUpperInvariant();
         string type = inspection.Verdict == InspectionVerdict.Unknown ? "INSPECT_FAIL" : "INSPECTED";
         var dies = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -292,6 +310,7 @@ internal sealed partial class IntegratedLine
             die = die.Die, status = die.State, type = die.Kind, x_mm = die.Point?.X, y_mm = die.Point?.Y,
         }), LineMessageJson.Options);
         RecordMes("INSPECTION_RESULT", wafer, mes);
+        CountInspection(wafer, inspection.Verdict);
 
         // WPF는 검사 결과를 line/event의 inspection에 담아 표시한다. 미판독 번호는 만들어 넣지 않는다.
         var ts = DateTimeOffset.UtcNow;
@@ -306,7 +325,7 @@ internal sealed partial class IntegratedLine
         Send(LineTopics.Event, new { id = ++_eventId, ts, type, disc = inspection.DiscNo, inspection = wpf, detail = reason });
     }
 
-    private void ReportRobot(SingleWaferCycle wafer, JsonElement body)
+    private void ReportRobot(SingleWaferCycle wafer, JsonElement body, CancellationToken token)
     {
         string? id = body.Str("cmdId");
         switch (body.Str("type"))
@@ -326,7 +345,7 @@ internal sealed partial class IntegratedLine
                 {
                     "OK" => SlotAngle.Ok, "NG" => SlotAngle.Ng, _ => SlotAngle.Unknown,
                 };
-                wafer.ReportLoadingVerification(id, slot, state, angle);
+                ApplyPlacementVerification(wafer, id, slot, state, angle, token);
                 break;
             case "RELEASED" when id is not null:
                 wafer.Reject?.ReportRobotHandoff(id, released: true);
@@ -522,7 +541,9 @@ internal sealed partial class IntegratedLine
         {
             ["event"] = type, ["eventId"] = eventId, ["runId"] = _runId, ["cycleId"] = wafer.CycleId,
             ["lotNo"] = lot.Number, ["recipeVersion"] = lot.RecipeVersion,
-            ["discNo"] = type == "EXIT_IR" ? null : wafer.Inspection?.DiscNo ?? wafer.Arrival?.DiscNo,
+            // 번호가 불일치한 건의 제거는 cycleId로 남긴다. 검사한 번호를 실제 제거한 번호로 단정하지 않는다.
+            ["discNo"] = type == "EXIT_IR" || type is "DISC_REMOVED" or "DISC_COMPLETED" && wafer.HasConflictingDiscNumbers
+                ? null : wafer.Inspection?.DiscNo ?? wafer.Arrival?.DiscNo,
             ["ts"] = DateTimeOffset.UtcNow,
         };
         foreach (var field in document.RootElement.EnumerateObject())
@@ -557,24 +578,19 @@ internal sealed partial class IntegratedLine
             if (_blockedDocks.Contains(dock) || !_slots.Values.Where(s => s.SlotId.StartsWith(dock, StringComparison.Ordinal))
                 .All(s => s.State == LoadingSlotState.Occupied))
                 continue;
-            string id = NewId();
-            SaveDockReservation(new DockReservation(id, dock, null));
-            _blockedDocks.Add(dock);
-            _swapJobs[dock] = id;
-            _swapStarted[dock] = DateTimeOffset.UtcNow;
-            foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)))
-                _camEmptySlots.Remove(slot);
-            Send("line/mes/cmd", new { cmd = "SWAP_REQUEST", jobId = id, dock });
+            BeginDockSwap(new(NewId(), dock, null), "SWAP_REQUEST");
             break;
         }
     }
 
     private void ReportSwap(JsonElement body, long receivedAt)
     {
-        if (body.Str("dock") is not { } dock || !_swapJobs.TryGetValue(dock, out string? id) || id != body.Str("jobId"))
+        if (body.Str("dock") is not { } dock || !_swapJobs.TryGetValue(dock, out string? id) ||
+            id != (body.Str("jobId") ?? body.Str("swapId")))
             return;
 
         string? type = body.Str("type");
+        string? manualOperator = _dockReservation?.ManualOperatorId;
         if (type == "SWAP_PROGRESS")
         {
             string? stage = body.Str("stage");
@@ -613,9 +629,32 @@ internal sealed partial class IntegratedLine
         {
             // R6의 SWAP_DONE은 빈 팔레트를 내려놓고 차량이 공유 구역을 벗어난 뒤에만 발행한다.
             ConfirmSwap(dock);
+            if (manualOperator is not null)
+                CompleteManualSwap(manualOperator, null, JsonSerializer.SerializeToElement(new
+                {
+                    jobId = id, dock, fullRemoved = true, emptyPlaced = true, newPallet = body.Str("newPallet"),
+                }, LineMessageJson.Options));
         }
         else if (type is "SWAP_ERR" or "SWAP_DONE")
         {
+            if (manualOperator is not null && type == "SWAP_DONE")
+            {
+                log.Write("manual-swap-incomplete-done", new { dock, id });
+                return; // 최신 허가와 반출·배치 확인을 갖춘 완료가 올 때까지 기존 교환 감시를 유지한다.
+            }
+            if (manualOperator is not null && type == "SWAP_ERR")
+            {
+                string? error = body.Str("reason");
+                if (!HasDockGrant(id, dock) && error is "INVALID_DOCK" or "AGV_NOT_CONFIGURED" or "NO_PALLET_AT_DOCK")
+                {
+                    // 배차 전에 명시적으로 거절된 작업은 팔레트 상태를 바꾸지 않고 예약만 푼다.
+                    ReleaseDockSwap(dock);
+                    CompleteManualSwap(manualOperator, $"AGV 수동 교환 거절 · {error}");
+                    return;
+                }
+                if (error != "UNKNOWN_JOB")
+                    CompleteManualSwap(manualOperator, $"AGV 수동 교환 미완료 · {error ?? "실제 위치 확인 필요"}");
+            }
             if (type == "SWAP_ERR" && body.Str("reason") is { } reason &&
                 !string.IsNullOrWhiteSpace(reason) && reason != "UNKNOWN_JOB")
                 StopRestoredSwapQueries();

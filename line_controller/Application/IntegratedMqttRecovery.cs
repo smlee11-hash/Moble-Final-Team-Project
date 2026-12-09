@@ -19,10 +19,14 @@ internal sealed partial class IntegratedLine
     public void HandleMqttDisconnect()
     {
         _r1ConnectionId = null;
+        InterruptManualDeviceCommand("MQTT 연결이 끊겼습니다. 진행하던 수동 점검의 실제 상태를 확인하세요.");
+        OnSoftwareStopMqttDisconnect();
         InvalidateClampPenApproval();
         if (_discHold is { Applied: false } pendingHold)
             _interruptedRecheckId = pendingHold.CmdId;
-        if (_activeAlarm is not null || _state == RunState.EStop)
+        if (CurrentSoftwareStop is not null)
+            ApplySoftwareStop();
+        else if (_activeAlarm is not null || _state == RunState.EStop)
             StopOutputs();
         else
         {
@@ -38,7 +42,7 @@ internal sealed partial class IntegratedLine
         _readyUntil.Clear();
         _operationalUntil.Clear();
         _linkObservations.Clear();
-        _camEmptySlots.Clear();
+        _camSlots.Clear();
         _publishedEquipment.Clear();
         _robotState = null;
         _stationEmptyAt = _auxEmptyAt = _cam1ClearancePoll = _r5ClearancePoll = 0;

@@ -29,6 +29,12 @@ class RecoveryStore:
     @classmethod
     def for_line(cls, config, broker, port):
         setup = str(Path(config).resolve())
+        if Path(config).is_file():
+            data=json.loads(Path(config).read_text(encoding='utf-8-sig'))
+            if data.get('stateIdentityConfig'):
+                # A PC-local camera-index copy must keep the same pending
+                # transfer/result/stop journals as its original configuration.
+                setup=str(Path(data['stateIdentityConfig']).resolve())
         key = hashlib.sha256(json.dumps([setup, broker.casefold(), port]).encode()).hexdigest()
         root = Path(__file__).resolve().parents[4] / "local_data" / "r4_slot_recovery"
         return cls(root / (key + ".json"))

@@ -159,14 +159,15 @@ public class ManualViewModelTests
         var rig = new Rig();
         rig.State(RunState.Paused, ControlMode.Manual);
         Assert.Equal(Tone.Warn, rig.Manual.ModeTone);
-        foreach (var p in new[] { "gate:open", "gate:close", "auxbelt:toMark", "auxbelt:toBin" })
+        // 12-07 팀장 결정 · R1 #147: 게이트·목적지 버튼 대신 고정부·보조 벨트 4버튼
+        foreach (var p in new[] { "auxbelt:clampOpen", "auxbelt:run", "auxbelt:stop", "auxbelt:clampOpen" })
             rig.Manual.DoCommand.Execute(p);
         Assert.Equal(4, rig.Source.Sent.Count);
         Assert.Equal("auxbelt", rig.Source.Sent[^1].Args!["device"]);
-        Assert.Equal("toBin", rig.Source.Sent[^1].Args!["action"]);
-        Assert.Equal(3, rig.Manual.Logs["gate"].Count);              // 게이트·보조 벨트 카드
+        Assert.Equal("clampOpen", rig.Source.Sent[^1].Args!["action"]);
+        Assert.Equal(3, rig.Manual.Logs["clamp"].Count);             // 고정부·보조 벨트 카드
         Assert.Empty(rig.Manual.Logs["robot"]);
-        Assert.StartsWith("보조 벨트 → 수거함", rig.Manual.Logs["gate"][0].Text);
+        Assert.StartsWith("고정부 열기", rig.Manual.Logs["clamp"][0].Text);
     }
 
     [Fact]

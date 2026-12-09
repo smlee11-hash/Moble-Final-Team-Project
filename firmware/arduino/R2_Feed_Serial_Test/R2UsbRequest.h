@@ -15,9 +15,10 @@ struct R2UsbRequest {
   const char* id = nullptr;
   const char* command = nullptr;
   const char* target = nullptr;
-  const char* lot = nullptr;
+  // Recipe lot / LCD state / reset token share the command-specific payload.
+  const char* text = nullptr;
   R2Text error = nullptr;
-  long recipeId = 0;
+  long number = 0;  // Recipe ID or LCD display sequence, depending on command.
   long recipeVersion = 0;
   byte speed = 0;
 };

@@ -17,7 +17,8 @@ internal sealed partial class IntegratedLine
             return;
         }
         if (_mode != ControlMode.Manual || _state is not (RunState.Idle or RunState.Paused) ||
-            HasActiveWafer || _unfinishedCycles.Count != 0)
+            HasActiveWafer || _unfinishedCycles.Count != 0 || _manualDeviceCommand is not null ||
+            _clampMotion is not null || _dockReservation?.ManualOperatorId is not null)
         {
             Reply(operatorId, AckStatus.Err, "진행 중인 원판을 정리하고 라인을 정지한 뒤 수동 모드에서 촬영하세요.");
             return;

@@ -1,0 +1,196 @@
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
+#include "../R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino"
+
+namespace {
+void require(bool ok, const char* message) {
+  if (!ok) { std::cerr << message << '\n'; std::exit(EXIT_FAILURE); }
+}
+void tick(unsigned long ms = 1) { Serial.advanceTime(ms * 1000); loop(); }
+void send(const std::string& text) {
+  for (char c : text + '\n') { Serial.receive(std::string_view(&c, 1)); loop(); }
+}
+void command(const char* id, const char* cmd) {
+  send(std::string("{\"cmdId\":\"") + id + "\",\"cmd\":\"" + cmd + "\"}");
+}
+void reset(const char* id, const std::string& token) {
+  send(std::string("{\"cmdId\":\"") + id + "\",\"cmd\":\"SOFTWARE_STOP_RESET\",\"stopToken\":\"" + token + "\"}");
+}
+void display(const char* id, long seq, const char* state) {
+  send(std::string("{\"cmdId\":\"") + id + "\",\"cmd\":\"LCD_DISPLAY\",\"displaySeq\":" +
+      std::to_string(seq) + ",\"state\":\"" + state + "\"}");
+}
+std::vector<std::string> wires() {
+  std::vector<std::string> lines;
+  const std::string& all = Serial.output();
+  size_t pos = 0;
+  while (pos < all.size()) {
+    auto end = all.find('\n', pos); require(end != std::string::npos, "Truncated JSON line");
+    lines.push_back(all.substr(pos, end - pos)); pos = end + 1;
+  }
+  return lines;
+}
+void expect(const char* id, const char* status, const char* reason = nullptr) {
+  auto lines = wires();
+  for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+    StaticJsonDocument<2048> doc;
+    require(!deserializeJson(doc, *it), "Interleaved or malformed reply JSON");
+    if (doc["cmdId"] != id) continue;
+    require(doc["status"] == status, "Unexpected command status");
+    if (reason) require(doc["reason"] == reason, "Unexpected refusal reason");
+    return;
+  }
+  require(false, "Missing command response");
+}
+void settleLcd() { for (int i = 0; i < 25; ++i) tick(); }
+void pressDuringLcd() {
+  digitalWrite(STOP_BUTTON_PIN, HIGH);
+  // Models the pin-change interrupt while foreground code is inside I2C.
+  cutStopOutputs(); stopTrip = true;
+  require(!mainPulseOutput() && !auxPulseOutput() &&
+      digitalRead(ACT_IN1_PIN) == LOW && digitalRead(ACT_IN2_PIN) == LOW,
+      "Interrupt did not cut motor outputs before LCD returned");
+}
+}
+
+int main() {
+  digitalWrite(EXIT_IR_PIN, HIGH); digitalWrite(AUX_LOAD_IR_PIN, HIGH);
+  digitalWrite(NG_EXIT_IR_PIN, HIGH); digitalWrite(STOP_BUTTON_PIN, LOW);
+  setup(); Serial.enableAsyncTransmit(); tick();
+  require(softwareStopLocked && !mainPulseOutput() && !clampServoStarted, "Boot must be locked and motionless");
+  std::string bootToken = stopToken;
+  command("boot-run", "MAIN_RUN"); expect("boot-run", "ERR", "STOP_LOCKED");
+  command("details", "SOFTWARE_STOP_STATE?");
+  require(wires().back().find("STOP_STATE") != std::string::npos, "20-byte stop query rejected");
+  reset("boot-reset", bootToken); expect("boot-reset", "DONE");
+  require(!softwareStopLocked && !mainPulseOutput(), "Reset moved a motor");
+
+  command("main-on", "MAIN_RUN"); require(mainPulseOutput(), "Normal run blocked after approval");
+  digitalWrite(STOP_BUTTON_PIN, HIGH); tick();
+  require(softwareStopLocked && !mainPulseOutput(), "Button did not stop main belt");
+  std::string pressedToken = stopToken;
+  reset("pressed-reset", pressedToken); expect("pressed-reset", "ERR", "STOP_BUTTON_PRESSED");
+  // Contact bounce and repeated IRQ flags belong to the same physical press.
+  for (int i = 0; i < 8; ++i) {
+    digitalWrite(STOP_BUTTON_PIN, LOW); tick();
+    digitalWrite(STOP_BUTTON_PIN, HIGH); cutStopOutputs(); stopTrip = true; tick();
+    require(pressedToken == stopToken, "Contact bounce minted another stop token");
+    require(softwareStopLocked && !mainPulseOutput(), "Bounce released output lock");
+  }
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick();
+  reset("bouncing-reset", pressedToken); expect("bouncing-reset", "ERR", "STOP_BUTTON_PRESSED");
+  digitalWrite(STOP_BUTTON_PIN, HIGH); stopTrip = true; tick();
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick();
+  tick(49); require(stopPressed, "Release accepted before 50ms of stable LOW");
+  tick(); require(!stopPressed, "Stable release not reported");
+  require(pressedToken == stopToken, "Release bounce changed the stop token");
+  require(softwareStopLocked, "Releasing button automatically unlocked");
+  reset("stale-reset", bootToken); expect("stale-reset", "ERR", "STOP_TOKEN_MISMATCH");
+  reset("valid-reset", pressedToken); expect("valid-reset", "DONE");
+  reset("duplicate-reset", pressedToken); expect("duplicate-reset", "DONE");
+  require(!mainPulseOutput(), "Repeated RESET restarted motor");
+
+  // A short IRQ pulse is still a stop, even if LOW is read by foreground code.
+  cutStopOutputs(); stopTrip = true; tick();
+  require(stopPressed && softwareStopLocked && pressedToken != stopToken,
+      "Short IRQ pulse failed to create the next stop episode");
+  const std::string pulseToken = stopToken;
+  tick(); tick(50);
+  require(!stopPressed && pulseToken == stopToken, "Short pulse did not settle as one episode");
+  reset("prior-press-reset", pressedToken); expect("prior-press-reset", "ERR", "STOP_TOKEN_MISMATCH");
+  reset("pulse-reset", pulseToken); expect("pulse-reset", "DONE");
+
+  command("remote-stop", "SOFTWARE_STOP"); expect("remote-stop", "DONE");
+  std::string remoteToken = stopToken;
+  command("remote-stop", "SOFTWARE_STOP"); require(remoteToken == stopToken, "Repeated STOP changed episode");
+  for (auto cmd : {"MAIN_RUN", "AUX_RUN", "FEED", "RECOVER_PUSHER", "CLEAR_FEED_FAULT", "AUX_CLAMP_OPEN", "AUX_CLAMP_CLOSE"}) {
+    command(cmd, cmd); expect(cmd, "ERR", "STOP_LOCKED");
+  }
+  command("stop-ok", "AUX_STOP"); expect("stop-ok", "DONE");
+  reset("remote-reset", remoteToken); expect("remote-reset", "DONE");
+
+  // Stop during active feed + clamp, including a full UART transmit buffer.
+  send("{\"cmdId\":\"recipe\",\"cmd\":\"APPLY_RECIPE\",\"lotNo\":\"STOP-TEST\",\"recipeId\":1,\"recipeVersion\":1,\"params\":{\"belt_speed_mm_s\":25}}");
+  command("feed-main", "MAIN_RUN"); command("feed-active", "FEED");
+  command("clamp-active", "AUX_CLAMP_OPEN");
+  require(feedRunning() && clampActive != NO_CLAMP_COMMAND, "Motion fixture did not start");
+  Serial.fillTransmitBuffer(); digitalWrite(STOP_BUTTON_PIN, HIGH);
+  replyState("stop-while-tx", nullptr); tick();
+  require(!feedRunning() && clampActive == NO_CLAMP_COMMAND && !pusherOutput() && !mainPulseOutput(), "UART blocked output stop");
+  require(clampState == ClampState::Unknown && !returnEstimated, "Interrupted position reported confirmed");
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick(); tick(50); reset("after-feed", stopToken);
+  expect("after-feed", "DONE");
+
+  // LCD init/current receipts are separate; old CLEAR must never redraw.
+  display("lcd-init", 0, "CLEAR"); settleLcd(); expect("lcd-init", "DONE");
+  display("lcd-ng", 1, "NG"); settleLcd(); expect("lcd-ng", "DONE");
+  const auto cleared = hostLcdClears, written = hostLcdWrites;
+  display("lcd-ng", 1, "NG"); expect("lcd-ng", "DONE");
+  display("lcd-init", 0, "CLEAR"); expect("lcd-init", "DONE");
+  require(hostLcdClears == cleared && hostLcdWrites == written, "Duplicate display or init redrew LCD");
+  display("lcd-stale", 0, "CLEAR"); expect("lcd-stale", "ERR", "LCD_SESSION_UNCONFIRMED");
+  display("lcd-same-seq", 1, "OK"); expect("lcd-same-seq", "ERR", "INVALID_REQUEST");
+  display("lcd-ng", 1, "OK"); expect("lcd-ng", "ERR", "CMD_ID_CONFLICT");
+  command("lcd-ng", "MAIN_RUN"); expect("lcd-ng", "ERR", "CMD_ID_CONFLICT");
+  display("lcd-unknown", 2, "UNKNOWN"); settleLcd(); expect("lcd-unknown", "DONE");
+  command("query-heartbeat", "STATE?");
+  tick(6999 - (millis() - lcdLastQueryAt)); require(lcdVisible, "LCD expired before seven seconds");
+  tick(1); require(!lcdVisible, "LCD did not clear after query expiry");
+
+  // Simulate the motor-cut IRQ while inside an LCD operation.
+  command("io-heartbeat", "STATE?");
+  command("io-main", "MAIN_RUN"); require(mainPulseOutput(), "LCD test main fixture did not run");
+  hostLcdIoHook = pressDuringLcd;
+  display("lcd-interrupted", 3, "OK"); settleLcd();
+  hostLcdIoHook = nullptr;
+  require(softwareStopLocked && !mainPulseOutput(), "LCD prevented stop lock");
+  expect("lcd-interrupted", "ERR", "STOP_LOCKED");
+  digitalWrite(STOP_BUTTON_PIN, LOW); tick(); tick(50); reset("after-io", stopToken);
+  hostLcdIoFails = true;
+  display("lcd-error", 4, "NG"); settleLcd(); expect("lcd-error", "ERR", "LCD_IO_ERROR");
+  hostLcdIoFails = false;
+  command("io-error-stop", "SOFTWARE_STOP"); expect("io-error-stop", "DONE");
+  reset("receipt-reset", stopToken);
+  // EEPROM writes must not turn a 2.25-second extension into a full-ID delay.
+  command("receipt-main", "MAIN_RUN");
+  returnEstimated = true; feedFault = nullptr;
+  command("receipt-feed", "FEED"); require(feedRunning(), "Receipt timing fixture did not start");
+  const auto receiptFeedStarted = phaseStartedAt;
+  tick(PUSHER_EXTEND_MS - 50);
+  hostReceiptWriteDelayUs = 3400;
+  const std::string longReceiptId(64, 'e');
+  send("{\"cmdId\":\"" + longReceiptId + "\",\"cmd\":\"CLEAR_FEED_FAULT\"}");
+  require(feedPhase != FeedPhase::Extending &&
+      arduino_mock::fellAtMillis[ACT_IN2_PIN] - receiptFeedStarted >= PUSHER_EXTEND_MS &&
+      arduino_mock::fellAtMillis[ACT_IN2_PIN] - receiptFeedStarted < PUSHER_EXTEND_MS + 10,
+      "EEPROM receipt writing delayed the pusher extension deadline");
+  expect(longReceiptId.c_str(), "ERR", "FEED_ACTIVE");
+  hostReceiptWriteDelayUs = 0;
+  command("receipt-feed-stop", "MAIN_STOP");
+  hostReceiptWriteFails = true;
+  command("new-receipt-write-fails", "CLEAR_FEED_FAULT");
+  expect("new-receipt-write-fails", "ERR", "MARKER_WRITE_FAILED");
+  hostReceiptWriteFails = false;
+
+  // Reboot changes token and remains locked; interrupted EEPROM writes fail closed.
+  std::string priorBoot = stopToken;
+  setup(); tick(); require(softwareStopLocked && priorBoot != stopToken, "Reboot reused a reset token");
+  reset("old-boot-reset", priorBoot); expect("old-boot-reset", "ERR", "STOP_TOKEN_MISMATCH");
+  hostStopStoreFails = true; setup(); tick();
+  reset("bad-store-reset", stopToken); expect("bad-store-reset", "ERR", "STOP_RECORD_UNCONFIRMED");
+  require(softwareStopLocked, "Failed EEPROM verification unlocked outputs");
+  const std::string failedToken = stopToken;
+  hostStopStoreFails = false;
+  digitalWrite(STOP_BUTTON_PIN, HIGH); setup(); tick();
+  require(softwareStopCode() == 2 && failedToken != stopToken, "Held-button boot or invalid generation was accepted");
+  reset("held-boot", stopToken); expect("held-boot", "ERR", "STOP_BUTTON_PRESSED");
+
+  for (const auto& wire : wires()) {
+    StaticJsonDocument<2048> doc;
+    require(wire.size() + 1 <= 1024 && !deserializeJson(doc, wire), "Invalid or oversized USB response");
+  }
+  std::cout << "PASS stop/LCD: locked boot, local stop, UART/I2C overlap, reset tokens, duplicate/late LCD, expiry and I/O/storage failure\n";
+}

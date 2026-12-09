@@ -14,26 +14,6 @@ internal sealed partial class IntegratedLine
     private const string ManualBeltSpeedState = "manual-belt-speed";
     private bool _manualBeltSpeedNeedsRestore;
 
-    // 현재 WPF의 버튼 전체와 맞춘다. 실물 완료 신호가 없는 항목은 각각 명시적으로 거절한다.
-    private static readonly Dictionary<(string Device, string Action), string> PendingManualActions = new()
-    {
-        [("feeder", "push")] = "R2 밀대 전진",
-        [("feeder", "retract")] = "R2 밀대 복귀",
-        [("gate", "open")] = "R2 게이트 열기",
-        [("gate", "close")] = "R2 게이트 닫기",
-        [("auxbelt", "toMark")] = "R2·R5 마킹 위치 정지",
-        [("auxbelt", "toBin")] = "R2 수거 위치 통과",
-        [("robot", "home")] = "R4 대기 자세",
-        [("robot", "gripper")] = "R4 그리퍼",
-        [("robot", "movePose")] = "R4 지정 자세",
-        [("plotter", "home")] = "R5 원점",
-        [("plotter", "park")] = "R5 대기 위치",
-        [("plotter", "pen")] = "R5 펜 상승·하강",
-        [("plotter", "testDot")] = "R5 시험 마킹",
-        [("agv", "swapA")] = "R6 도크 A 수동 교환",
-        [("agv", "swapB")] = "R6 도크 B 수동 교환",
-    };
-
     private void ExecuteOperatorService(LineCommand command, CancellationToken token)
     {
         if (command.Cmd == "MANUAL" && Argument(command, "device") == "cam1" && Argument(command, "action") == "snapTest")
@@ -53,9 +33,11 @@ internal sealed partial class IntegratedLine
             "MANUAL" => ExecuteManualAction(command, token),
             _ => "지원하지 않는 작업자 명령입니다.",
         };
-        if (_pendingPusherRecovery?.Command.CmdId == command.CmdId || _clampMotion?.OperatorCmdId == command.CmdId)
-            return; // 밀대·고정부의 동작 결과와 최신 상태 확인까지 원래 요청의 ACK를 유지한다.
-        Reply(command.CmdId!, reason is null ? AckStatus.Done : AckStatus.Err, reason);
+        if (_pendingPusherRecovery?.Command.CmdId == command.CmdId || _clampMotion?.OperatorCmdId == command.CmdId ||
+            _manualDeviceCommand?.OperatorId == command.CmdId || _dockReservation?.ManualOperatorId == command.CmdId)
+            return; // 장비의 동작과 확인을 기다리는 동안 원래 WPF 명령은 ACK 상태를 유지한다.
+        if (_replies.GetValueOrDefault(command.CmdId!)?.Status == AckStatus.Ack)
+            Reply(command.CmdId!, reason is null ? AckStatus.Done : AckStatus.Err, reason);
     }
 
     private static string? Argument(LineCommand command, string name) => command.Args?.GetValueOrDefault(name);
@@ -97,6 +79,7 @@ internal sealed partial class IntegratedLine
         }
 
         _activeAlarm = null;
+        _softwareStopFeedRecoveryCycle = null;
         _resumeAfterRecheck = false;
         Send(LineTopics.Alarms, ActiveAlarms, retain: true);
         EmitEvent("ALARM_CLEARED", alarm.Disc, "장비 상태와 미완료 원판을 확인해 알람을 해제했습니다.",
@@ -200,6 +183,8 @@ internal sealed partial class IntegratedLine
             return "제거한 원판에 해당하는 현재 처리 건을 한 건으로 확인할 수 없습니다.";
 
         var wafer = matches[0];
+        if (wafer.CycleId == _softwareStopFeedRecoveryCycle && _activeAlarm?.CycleId != wafer.CycleId)
+            return "마킹 위치 원판을 먼저 정리한 뒤 공급 중단 원판을 확인하세요.";
         if (wafer.OperatorDischargeRecorded)
             return "해당 원판은 수거함에서 확인한 건입니다. 수거 확인 처리를 마무리하세요.";
         if (_robotRecovery is { } unresolved && unresolved.Wafer != wafer && !RobotAtStandby)
@@ -348,6 +333,8 @@ internal sealed partial class IntegratedLine
 
     private string? StoppedDeviceHoldReason(CancellationToken token, bool refreshR2 = true)
     {
+        if (ManualMotionHoldReason() is { } manualReason)
+            return manualReason;
         // R1-36: 막는 조건 하나만 장비 이름과 함께 돌려준다.
         if (_mainOn || _mainStopRequired)
             return "주 벨트를 정지하세요.";
@@ -384,12 +371,15 @@ internal sealed partial class IntegratedLine
         if (requested == _mode)
             return null;
         if (_state is not (RunState.Idle or RunState.Paused) || _pendingSnap is not null ||
+            _manualDeviceCommand is not null || _clampMotion is not null || _dockReservation?.ManualOperatorId is not null ||
             _lotStartClearance is not null || _lotStart is not null || _lotRollback is { Failure: null } ||
             ActiveRecipeApplying || _discHold is not null ||
             HasActiveWafer || _unfinishedCycles.Count != 0 || _activeRobotCommand is not null)
             return "진행 중인 작업과 시험 원판을 정리한 뒤 모드를 변경하세요.";
         if (StoppedDeviceHoldReason(token) is { } reason)
             return reason;
+        if (requested == ControlMode.Auto && UseAuxClamp && (_clampMustRecover || !ClampAt(LatestClampState, "OPEN")))
+            return "보조 벨트 고정부를 연 뒤 자동 모드로 전환하세요.";
         if (requested == ControlMode.Auto && RestoreActiveBeltSpeed(token) is { } restoreReason)
             return restoreReason;
 
@@ -404,10 +394,12 @@ internal sealed partial class IntegratedLine
         if (_mode != ControlMode.Manual || _state is not (RunState.Idle or RunState.Paused))
             return "라인이 정지한 상태에서 수동 모드로 전환하세요.";
         var action = (Argument(command, "device") ?? "", Argument(command, "action") ?? "");
-        if (_pendingSnap is not null && action != ("mainbelt", "stop"))
-            return "CAM1 시험 촬영이 끝난 뒤 장비를 움직이세요.";
-        if (PendingManualActions.TryGetValue(action, out var pending))
-            return $"{pending}의 실물 명령과 완료 신호가 아직 연결되지 않았습니다.";
+        bool stopBelt = action is ("mainbelt", "stop") or ("auxbelt", "stop");
+        if (!stopBelt && (_pendingSnap is not null || _manualDeviceCommand is not null || _clampMotion is not null ||
+            _dockReservation?.ManualOperatorId is not null))
+            return "진행 중인 수동 점검이 끝난 뒤 장비를 움직이세요.";
+        if (!stopBelt && ManualMotionHoldReason() is { } motionReason)
+            return motionReason;
         if (action == ("mainbelt", "speed"))
         {
             if (SetManualBeltSpeed(command, token) is { } speedError)
@@ -415,6 +407,8 @@ internal sealed partial class IntegratedLine
         }
         else if (action == ("mainbelt", "stop"))
             Belt("MAIN", false, command.CmdId!, token);
+        else if (action == ("auxbelt", "stop"))
+            Belt("AUX", false, command.CmdId!, token);
         else if (action == ("mainbelt", "run"))
         {
             if (_mainOn)
@@ -442,7 +436,7 @@ internal sealed partial class IntegratedLine
                 throw new InvalidDataException("시험 원판의 출구 통과와 공급기 복귀를 확인하지 못했습니다.");
         }
         else
-            return "WPF 수동 점검의 장비와 동작 이름을 확인하세요.";
+            return ExecuteAdditionalManualAction(command, action, token);
 
         EmitEvent("OPERATOR", detail: $"수동 점검 완료 · {action.Item1}/{action.Item2}", user: command.User, cycleId: _manualFeedCycle);
         return null;
@@ -461,17 +455,35 @@ internal sealed partial class IntegratedLine
             return "수동 속도를 변경하려면 주 벨트를 정지하고 공급 동작을 끝내세요.";
 
         // R2가 속도를 적용한 뒤 응답이 유실되거나 R1이 종료될 수 있어, 전송 전에 복원 필요 상태를 기록한다.
-        if (!_manualBeltSpeedNeedsRestore)
+        bool restoreAlreadyPending = _manualBeltSpeedNeedsRestore;
+        if (!restoreAlreadyPending)
         {
             pendingMes.SaveLineState(ManualBeltSpeedState, JsonSerializer.SerializeToElement(true));
             _manualBeltSpeedNeedsRestore = true;
         }
         string id = command.CmdId!;
         log.Write("r2-request", new { id, command = "MAIN_SET_SPEED", beltSpeed = speed });
-        var reply = r2.SetMainBeltSpeed(id, speed, token);
+        R2Reply reply;
+        try
+        {
+            reply = r2.SetMainBeltSpeed(id, speed, token);
+        }
+        catch (R2CommandRejectedException error) when (error.Reason == "UNSUPPORTED_COMMAND")
+        {
+            // R2가 이 명령을 실행하지 않았다고 답했다. 이전 수동 변경의 복원 기록은 보존한다.
+            log.Write("r2-manual-speed-rejected", new { id, error.Reason });
+            if (!restoreAlreadyPending)
+            {
+                pendingMes.ClearLineState(ManualBeltSpeedState);
+                _manualBeltSpeedNeedsRestore = false;
+            }
+            return "현재 R2 펌웨어는 주 벨트 수동 속도 변경을 지원하지 않습니다.";
+        }
         log.Write("r2-reply", reply);
         if (reply is not { Status: "DONE", Belt: "MAIN", PulseOutput: false } || reply.BeltSpeedMmPerSecond != speed)
             return "R2의 주 벨트 정지와 요청한 속도 적용값을 확인하지 못했습니다.";
+        Reply(id, AckStatus.Done, result: JsonSerializer.SerializeToElement(
+            new { belt_speed_mm_s = speed, pulseOutput = false }, LineMessageJson.Options));
         return null;
     }
 

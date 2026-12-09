@@ -640,6 +640,7 @@ def emit(event, *, output=None, **fields):
 
 
 def read_commands(inbox, cancel, heartbeat):
+    if not hasattr(cancel,'control_lock'):cancel.control_lock=threading.RLock()
     try:
         for line in sys.stdin:
             cmd = json.loads(line)
@@ -648,16 +649,85 @@ def read_commands(inbox, cancel, heartbeat):
                 continue
             if cmd["action"] == "stop":
                 return
+            if cmd['action']=='software_stop':
+                stop_id=cmd.get('stopId')
+                if not isinstance(stop_id,str) or not 0<len(stop_id)<=256:
+                    continue
+                with cancel.control_lock:
+                    cancel.software_stop=stop_id
+                    cancel.set()
+            if getattr(cancel,'software_stop',None) and cmd['action'] not in (
+                    'software_stop','software_stop_reset','status'):
+                continue
             inbox.put(cmd)
     finally:
         cancel.set()
         inbox.put(None)
 
 
+def software_stop_loop(robot, inbox, cancel, output):
+    """Only the SDK-owning Pi thread stops/clears/reads the robot. Never opens jaws."""
+    stop_id=None
+    stopped=False
+    confirmed_stop=False
+    last_status=-math.inf
+    guard=getattr(cancel,'control_lock',threading.RLock())
+    while True:
+        requested=getattr(cancel,'software_stop',None)
+        if requested is None:return False
+        if requested!=stop_id:
+            stop_id=requested
+            confirmed_stop=False
+            try:
+                if robot.robot.stop()!=1 or robot.robot.clear_queue()!=1:
+                    raise RuntimeError('SDK stop/clear queue not confirmed')
+                # Stopped means real feedback, not ACK or elapsed dwell.
+                for _ in range(2):
+                    if robot.robot.is_moving()!=0 or robot.robot.is_all_servo_enable()!=1:
+                        raise RuntimeError('Stopped servo-hold feedback not confirmed')
+                    time.sleep(.05)
+                robot.engaged=False
+                stopped=confirmed_stop=True
+                emit('STOPPED',output=output,stopId=stop_id,stopped=True,stopLocked=True)
+            except Exception as error:
+                stopped=False
+                emit('STOP_REJECTED',output=output,stopId=stop_id,detail=str(error))
+        if time.monotonic()-last_status>=.5:
+            try:
+                stopped=confirmed_stop and robot.robot.is_moving()==0 and robot.robot.is_all_servo_enable()==1
+                emit('STATUS',output=output,atStandby=False,stopId=stop_id,
+                     stopped=stopped,stopLocked=True)
+            except Exception as error:
+                stopped=False
+                emit('STOP_REJECTED',output=output,stopId=stop_id,detail=str(error))
+            last_status=time.monotonic()
+        try:command=inbox.get(timeout=.1)
+        except queue.Empty:continue
+        if command is None:return False
+        if command.get('action')=='software_stop':
+            # Repeat requests explicitly re-confirm the current physical stop.
+            if command.get('stopId')==getattr(cancel,'software_stop',None):stop_id=None
+        elif command.get('action')=='software_stop_reset':
+            if (command.get('stopId')==stop_id and stopped
+                    and getattr(cancel,'software_stop',None)==stop_id):
+                if robot.robot.is_moving()!=0 or robot.robot.clear_queue()!=1:
+                    emit('STOP_REJECTED',output=output,stopId=stop_id,detail='Reset stop/queue feedback unconfirmed')
+                    continue
+                # Leave the SDK paused. The next separately authorized action
+                # must prepare/resume. Never replay a pre-stop trajectory.
+                with guard:
+                    if getattr(cancel,'software_stop',None)!=stop_id:continue
+                    cancel.software_stop=None
+                    cancel.clear()
+                emit('STOP_RESET_DONE',output=output,stopId=stop_id,stopped=True,stopLocked=False)
+                return True
+
+
 def pi_worker(serial_device="/dev/ttyAMA0"):
     import contextlib
     import fcntl
     cancel, inbox = threading.Event(), queue.Queue()
+    cancel.control_lock=threading.RLock()
     heartbeat = [time.monotonic()]
     worker_output, last_progress = sys.stdout, -math.inf
 
@@ -712,7 +782,12 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
             ordered, next_index = start.get("ordered", False) and not dry, start.get("nextIndex", 0)
             if type(next_index) is not int or not 0 <= next_index < len(SLOTS):
                 raise ValueError("Invalid resumed sequence index.")
-            while not cancel.is_set():
+            while True:
+                if getattr(cancel,'software_stop',None):
+                    if not software_stop_loop(robot,inbox,cancel,worker_output):break
+                    state,planned_slot='WAIT',None
+                    continue
+                if cancel.is_set():break
                 try:
                     cmd = inbox.get(timeout=0.2)
                 except queue.Empty:
@@ -723,75 +798,97 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                     continue
                 if cmd is None:
                     break
-                action = cmd["action"]
-                if action == 'center' and line_routes is not None and state in ('WAIT','HOLD','NG_HOLD'):
-                    if 'recover_center' not in center_recovery:
-                        raise RuntimeError('CENTER recovery module unavailable')
-                    extra = [('NG',ng_route[0],ng_route[1])] if ng_route is not None else []
-                    with contextlib.redirect_stdout(sys.stderr):
-                        center_recovery['recover_center'](robot,fields,extra_routes=extra)
-                    state,planned_slot='WAIT',None
-                    emit('CENTER_RECOVERED',gripper='OPEN')
-                elif action == "status" and state == "WAIT" and line_routes is not None:
-                    with contextlib.redirect_stdout(sys.stderr):
-                        standby = robot.at_line_standby()
-                    emit("STATUS", atStandby=standby)
-                elif action == "ng_pick" and state == "WAIT" and ng_route is not None:
-                    field = robot.field = fields["A"]
-                    with contextlib.redirect_stdout(sys.stderr):
-                        if not robot.at_line_standby():
-                            raise RuntimeError("Recheck CENTER and empty open gripper.")
-                        robot.pick(cmd["pixel"])
-                    state = "NG_HOLD"
-                    emit("AT_PICK_ABOVE")
-                elif action == "ng_place" and state == "NG_HOLD":
-                    event_output = sys.stdout
-                    with contextlib.redirect_stdout(sys.stderr):
-                        robot.place_ng(*ng_route, released=lambda: emit("NG_RELEASED", output=event_output))
-                    if not robot.stop():
-                        raise RuntimeError("NG CENTER reached; robot stop not confirmed.")
-                    state = "WAIT"
-                    emit("AT_CENTER")
-                elif action == "pick" and state == "WAIT":
-                    if ordered and next_index >= len(SLOTS):
-                        raise RuntimeError("Pallet sequence already complete.")
-                    with contextlib.redirect_stdout(sys.stderr):
-                        if line_routes is not None:
-                            field = robot.field = fields[cmd["lineDock"]]
+                try:
+                    action = cmd["action"]
+                    if action=='manual' and line_routes is not None and state=='WAIT':
+                        if 'manual_command' not in center_recovery:raise RuntimeError('Manual route module unavailable')
+                        original_check=robot.check_cancel
+                        deadline=time.monotonic()+18
+                        def manual_check():
+                            original_check()
+                            if time.monotonic()>deadline:raise RuntimeError('Manual command exceeded 18 seconds')
+                        robot.check_cancel=manual_check
+                        try:
+                            with contextlib.redirect_stdout(sys.stderr):
+                                result=center_recovery['manual_command'](robot,fields,ng_route,cmd['command'],cmd['args'])
+                        finally:robot.check_cancel=original_check
+                        emit('MANUAL_DONE',cmdId=cmd['cmdId'],result=result)
+                    elif action == 'center' and line_routes is not None and state in ('WAIT','HOLD','NG_HOLD'):
+                        if 'recover_center' not in center_recovery:
+                            raise RuntimeError('CENTER recovery module unavailable')
+                        extra = [('NG',ng_route[0],ng_route[1])] if ng_route is not None else []
+                        with contextlib.redirect_stdout(sys.stderr):
+                            center_recovery['recover_center'](robot,fields,extra_routes=extra)
+                        state,planned_slot='WAIT',None
+                        emit('CENTER_RECOVERED',gripper='OPEN')
+                    elif action == "status" and state == "WAIT" and line_routes is not None:
+                        with contextlib.redirect_stdout(sys.stderr):
+                            standby = robot.at_line_standby()
+                            detail={}
+                            if not standby:
+                                actual=robot.bench.angles()
+                                detail={'jointErrorDeg':[round(a-b,2) for a,b in zip(actual,fields['A'].center)],
+                                        'servoEnabled':robot.robot.is_all_servo_enable()}
+                        emit("STATUS", atStandby=standby, **detail)
+                    elif action == "ng_pick" and state == "WAIT" and ng_route is not None:
+                        field = robot.field = fields["A"]
+                        with contextlib.redirect_stdout(sys.stderr):
                             if not robot.at_line_standby():
                                 raise RuntimeError("Recheck CENTER and empty open gripper.")
-                            if cmd.get("plannedSlot") not in SLOTS or cmd.get("waferAlignment") is None:
-                                raise ValueError("R1 pallet transfer needs a reserved slot and measured notch.")
-                        planned_slot = cmd.get("plannedSlot")
-                        if field.pallet_correction is not None and not dry:
-                            if planned_slot not in SLOTS or (ordered and planned_slot != SLOTS[next_index]):
-                                raise ValueError("Invalid planned pallet slot.")
-                            planned_offset = cmd["plannedOffset"]
-                            field.corrected_place(planned_slot, planned_offset)
-                            for seed in field.slots[planned_slot]:
-                                robot.shifted_joints(seed, planned_offset)
-                        robot.wafer_alignment = cmd.get("waferAlignment") if not dry else None
-                        if robot.wafer_alignment is not None:
-                            for seed in field.slots[cmd['plannedSlot']]:
-                                corrected = robot.shifted_joints(seed, cmd['plannedOffset']) if field.pallet_correction is not None else seed
-                                robot.aligned_wrist(corrected, robot.wafer_alignment)
-                        robot.pick(cmd["pixel"], dry)
-                    state = "HOLD"
-                    emit("AT_PICK_ABOVE" if field.direct_transfer else "AT_HOLD")
-                elif action == "place" and state == "HOLD":
-                    if ordered and cmd["slot"] != SLOTS[next_index]:
-                        raise RuntimeError("The requested pocket is out of sequence.")
-                    if line_routes is not None and cmd["slot"] != planned_slot:
-                        raise RuntimeError("The requested pocket differs from the R1 reservation.")
-                    with contextlib.redirect_stdout(sys.stderr):
-                        robot.place(cmd["slot"], dry, cmd.get("offset"))
-                    if not robot.stop():
-                        raise RuntimeError("CENTER reached; robot stop not confirmed.")
-                    state = "WAIT"
-                    next_index += 1
-                    emit("AT_CENTER")
-                else:
-                    raise RuntimeError("Unexpected command for the current cycle stage.")
+                            robot.pick(cmd["pixel"])
+                        state = "NG_HOLD"
+                        emit("AT_PICK_ABOVE")
+                    elif action == "ng_place" and state == "NG_HOLD":
+                        event_output = sys.stdout
+                        with contextlib.redirect_stdout(sys.stderr):
+                            robot.place_ng(*ng_route, released=lambda: emit("NG_RELEASED", output=event_output))
+                        if not robot.stop():
+                            raise RuntimeError("NG CENTER reached; robot stop not confirmed.")
+                        state = "WAIT"
+                        emit("AT_CENTER")
+                    elif action == "pick" and state == "WAIT":
+                        if ordered and next_index >= len(SLOTS):
+                            raise RuntimeError("Pallet sequence already complete.")
+                        with contextlib.redirect_stdout(sys.stderr):
+                            if line_routes is not None:
+                                field = robot.field = fields[cmd["lineDock"]]
+                                if not robot.at_line_standby():
+                                    raise RuntimeError("Recheck CENTER and empty open gripper.")
+                                if cmd.get("plannedSlot") not in SLOTS or cmd.get("waferAlignment") is None:
+                                    raise ValueError("R1 pallet transfer needs a reserved slot and measured notch.")
+                            planned_slot = cmd.get("plannedSlot")
+                            if field.pallet_correction is not None and not dry:
+                                if planned_slot not in SLOTS or (ordered and planned_slot != SLOTS[next_index]):
+                                    raise ValueError("Invalid planned pallet slot.")
+                                planned_offset = cmd["plannedOffset"]
+                                field.corrected_place(planned_slot, planned_offset)
+                                for seed in field.slots[planned_slot]:
+                                    robot.shifted_joints(seed, planned_offset)
+                            robot.wafer_alignment = cmd.get("waferAlignment") if not dry else None
+                            if robot.wafer_alignment is not None:
+                                for seed in field.slots[cmd['plannedSlot']]:
+                                    corrected = robot.shifted_joints(seed, cmd['plannedOffset']) if field.pallet_correction is not None else seed
+                                    robot.aligned_wrist(corrected, robot.wafer_alignment)
+                            robot.pick(cmd["pixel"], dry)
+                        state = "HOLD"
+                        emit("AT_PICK_ABOVE" if field.direct_transfer else "AT_HOLD")
+                    elif action == "place" and state == "HOLD":
+                        if ordered and cmd["slot"] != SLOTS[next_index]:
+                            raise RuntimeError("The requested pocket is out of sequence.")
+                        if line_routes is not None and cmd["slot"] != planned_slot:
+                            raise RuntimeError("The requested pocket differs from the R1 reservation.")
+                        with contextlib.redirect_stdout(sys.stderr):
+                            robot.place(cmd["slot"], dry, cmd.get("offset"))
+                        if not robot.stop():
+                            raise RuntimeError("CENTER reached; robot stop not confirmed.")
+                        state = "WAIT"
+                        next_index += 1
+                        emit("AT_CENTER")
+                    else:
+                        raise RuntimeError("Unexpected command for the current cycle stage.")
+                except Exception:
+                    if getattr(cancel,'software_stop',None):continue
+                    raise
         except Exception as exc:
             if robot is not None:
                 with contextlib.suppress(Exception):
@@ -814,6 +911,9 @@ class Link:
             ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", args.host, remote],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.inbox = queue.Queue()
+        self.ready_received=threading.Event()
+        self.motion_locked=threading.Event()
+        self.control_event=None
         from r4_link_transport import CommandWriter
         def write_fault(reason):
             self.inbox.put({'event': 'FAULT', 'detail': reason})
@@ -838,11 +938,20 @@ class Link:
     def read(self):
         try:
             for line in self.process.stdout:
-                self.inbox.put(json.loads(line))
+                event=json.loads(line)
+                if event.get('event')=='READY':self.ready_received.set()
+                if self.control_event is not None:self.control_event(event)
+                self.inbox.put(event)
         finally:
-            self.inbox.put({"event": "FAULT", "detail": "Pi connection closed."})
+            event={"event":"FAULT","detail":"Pi connection closed."}
+            if self.control_event is not None:self.control_event(event)
+            self.inbox.put(event)
 
     def send(self, cmd):
+        gate=getattr(self,'motion_locked',None)
+        if gate is not None and gate.is_set() and cmd.get('action') not in (
+                'stop','software_stop','software_stop_reset','status','heartbeat'):
+            raise OSError('Software stop locked; motion rejected.')
         self.writer.send(cmd)
 
     def stop(self):

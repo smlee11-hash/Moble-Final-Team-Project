@@ -9,8 +9,8 @@ internal sealed partial class IntegratedLine
         code is "COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
             "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE" or
             "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "RECHECK_STOP_UNCONFIRMED" or
-            StationArrivalUnconfirmed or Cam1ResultUnconfirmed or AuxRecoveryRequired or AuxDischargeUnconfirmed or
-            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm or ClampAlarmCode;
+            StationArrivalUnconfirmed or Cam1ResultUnconfirmed or WaferIdentityMismatch or AuxRecoveryRequired or AuxDischargeUnconfirmed or
+            R5UnhealthyAlarm or AuxMarkArrivalTimeoutAlarm or ClampAlarmCode or SoftwareStopRecoveryAlarm;
 
     private AlarmClearBlockReason[] ReadAlarmClearBlockReasons(ActiveAlarm alarm)
     {
@@ -28,7 +28,7 @@ internal sealed partial class IntegratedLine
             reasons.Add(new("REMOVAL_RECORD_PENDING", "원판 제거 기록의 로컬 저장을 확인한 뒤 같은 원판으로 다시 확인하세요."));
         if (_discHold is { Applied: true })
             reasons.Add(new("RECHECK_RELEASE_REQUIRED", "MES에서 해당 원판의 재검 보류를 해제하세요."));
-        if (alarm.Code is StationArrivalUnconfirmed or Cam1ResultUnconfirmed && !RecoveryStationEmpty)
+        if (alarm.Code is StationArrivalUnconfirmed or Cam1ResultUnconfirmed or WaferIdentityMismatch && !RecoveryStationEmpty)
             reasons.Add(new("STATION_NOT_CLEAR", "CAM3의 최신 픽업 받침 비움 응답을 기다리고 있습니다."));
 
         // 알람 이후에 R2가 보고한 상태만 해제 판단에 사용한다.
@@ -48,7 +48,9 @@ internal sealed partial class IntegratedLine
                 reasons.Add(new("R2_FEED_FAULT", "R2 공급 고장 해제 대기"));
             else if (!supply.FeederReady)
                 reasons.Add(new("R2_FEEDER_NOT_READY", "R2 공급기의 출구와 밀대 대기 상태를 확인하세요."));
-            if (IsInterruptedFeed(Wafer) && supply.ReturnState == "UNKNOWN" && _pendingPusherRecovery is null &&
+            // 두 장이 정지했으면 공급 건의 알람에만 후퇴 승인 버튼을 표시한다.
+            if (IsInterruptedFeed(Wafer) && (_softwareStopFeedRecoveryCycle is null || alarm.CycleId == _softwareStopFeedRecoveryCycle) &&
+                supply.ReturnState == "UNKNOWN" && _pendingPusherRecovery is null &&
                 _pendingFeed is null && supply.ActiveCmdId is null && supply.PusherOutput == false)
                 reasons.Add(new("R2_PUSHER_RETRACT_REQUIRED", "밀대 주변을 확인하세요. 현장 조치에서 승인하면 밀대가 후퇴합니다."));
         }

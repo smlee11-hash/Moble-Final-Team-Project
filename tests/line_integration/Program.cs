@@ -35,7 +35,10 @@ bool legacyAuxLoadClear = false;
 string? busyMarkId = null;
 bool cam1Busy = false;
 bool cam1Responds = true;
+bool cam1Healthy = true;
+bool cam1ReportsRecipe = true;
 bool robotResponds = true;
+bool reportRobotPallets = true;
 bool robotHealthy = true;
 bool robotReady = true;
 string? recoveryInspectionLot = null;
@@ -93,7 +96,13 @@ try
     bool lcdOnly = args.Contains("--lcd-only");
     bool clampOnly = args.Contains("--aux-clamp-only");
     bool removalOnly = args.Contains("--operator-removal-only");
-    if (clampOnly || lcdOnly || removalOnly)
+    bool manualOnly = args.Contains("--manual-only");
+    bool activeRecipeOnly = args.Contains("--active-recipe-only");
+    bool palletStateOnly = args.Contains("--pallet-state-only");
+    bool identityAndCountersOnly = args.Contains("--identity-and-counters-only");
+    bool placementRecoveryOnly = args.Contains("--placement-recovery-only");
+    if (clampOnly || lcdOnly || removalOnly || manualOnly || activeRecipeOnly || palletStateOnly ||
+        identityAndCountersOnly || placementRecoveryOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -114,6 +123,23 @@ try
             await VerifyOperatorRemoval();
             await VerifyOperatorRemoval(restartAfterWriteFailure: true);
             await VerifyRobotStoppedRemovalAndLateVerification();
+        }
+        if (placementRecoveryOnly)
+            await VerifyPlacementRecoveryAfterRobotReturn();
+        if (manualOnly)
+        {
+            await VerifyOperatorManual();
+            await VerifyUnsupportedManualSpeed();
+            await VerifyManualDeviceRoutes();
+        }
+        if (activeRecipeOnly)
+            await VerifyActiveRecipeStartup();
+        if (palletStateOnly)
+            await VerifyPalletSlotStates();
+        if (identityAndCountersOnly)
+        {
+            await VerifyCameraIdentityMismatch();
+            await VerifyCounterRunRestore();
         }
         passed = true;
         return;
@@ -540,7 +566,11 @@ try
     await VerifyRecheckAtAuxEntry();
     await VerifyRecheckAfterAuxEntry();
     await VerifyLineClearanceRestart();
+    await VerifyCameraIdentityMismatch();
+    await VerifyCounterRunRestore();
     await VerifyOperatorManual();
+    await VerifyUnsupportedManualSpeed();
+    await VerifyManualDeviceRoutes();
     await VerifyBinReportReplay();
     await VerifyOperatorRemoval();
     await VerifyOperatorRemoval(restartAfterWriteFailure: true);
@@ -561,6 +591,7 @@ try
     // 저장 장애 시험의 최종 알람을 다음 실행의 레시피 시험으로 넘기지 않는다.
     await Wait("line/link", j => LinkIsConnected(j, "R1", false));
     await VerifyActiveRecipeStartup();
+    await VerifyPalletSlotStates();
     await VerifyLongFeedKeepsStateCurrent();
     await VerifyUnavailableR2UsbAtStartup();
     await VerifyPlacementRecoveryAfterRobotReturn();
@@ -694,6 +725,138 @@ async Task VerifyCameraRecovery()
 
 }
 
+async Task VerifyCameraIdentityMismatch()
+{
+    await SendLot("LOT-CAMERA-MISMATCH");
+    await WithFreshLine("camera-number-mismatch", async dir =>
+    {
+        expectRobotAlarm = true;
+        await Fed(1, dir);
+        int firstMessage = seen.Count;
+        await Inspect(4, false, sendArrival: false);
+        await Arrive(7);
+        var alarm = (await Wait("line/alarm", j => j.GetArrayLength() == 1 &&
+            Str(j[0], "code") == "WAFER_IDENTITY_MISMATCH"))[0];
+        string? alarmId = Str(alarm, "alarmId");
+        string? cycleId = Str(alarm, "cycleId");
+        Assert(Str(alarm, "detail") is { } detail && detail.Contains("04번") && detail.Contains("07번") &&
+            alarm.GetProperty("disc").GetInt32() == 7 &&
+            !seen.Skip(firstMessage).Any(row => row.Topic == "line/r4/cmd" && Str(row.Body, "cmd") is "PICK_OK" or "PICK_NG"),
+            "Distinct CAM1/CAM3 numbers stop the line, report both numbers and never request pickup");
+        await WaitRobotPoll("camera-number-recovery");
+        await Operate("mismatch-ack", "ALARM_ACK", args: new { alarmId });
+        await Operate("mismatch-occupied", "DISC_REMOVED", "ERR", new { alarmId, cycleId, disc = "7" });
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Operate("mismatch-removed", "DISC_REMOVED", args: new { alarmId, cycleId, disc = "7" });
+        var removed = seen.Last(row => row.Topic == "line/mes/event" &&
+            Str(row.Body, "event") == "DISC_REMOVED" && Str(row.Body, "cycleId") == cycleId).Body;
+        Assert(removed.GetProperty("discNo").ValueKind == JsonValueKind.Null && R2CommandCount(dir, "MAIN_RUN") == 1,
+            "Removal closes the original cycle without attributing it to an unverified number or restarting automatically");
+        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+        await Operate("mismatch-new-run", "RUN");
+        await Fed(2, dir);
+    });
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Console.WriteLine("PASS R1-22/29: CAM1/CAM3 mismatch blocks picking and recovers without restarting R1");
+}
+
+async Task VerifyCounterRunRestore()
+{
+    const string trial = "counter-run-restore";
+    await SendLot("LOT-COUNTER-RECOVERY");
+    string? runId = null;
+    await WithFreshLine(trial, async dir =>
+    {
+        string pending = Path.GetDirectoryName(Directory.EnumerateFiles(Path.Combine(dir, "mes-pending"),
+            "writer.lock", SearchOption.AllDirectories).Single())!;
+        string checkpoint = Path.Combine(pending, "run-counters.state");
+        // 수량 파일만 실패하도록 막는다. 원판 이력과 장비 시험용 파일은 기존 경로를 사용한다.
+        string barrier = checkpoint + ".tmp";
+        Directory.CreateDirectory(barrier);
+        await Operate("counter-run-while-storage-blocked", "RUN");
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 1 && !File.Exists(checkpoint),
+            "An unavailable counter file does not fail RUN or issue a second MAIN_RUN");
+        await Fed(1, dir);
+        await Command("counter-run-pause", "PAUSE");
+        await WaitAck("counter-run-pause", "ACK");
+        await Inspect(1, false);
+        var picker = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+        string? cmdId = Str(picker, "cmdId");
+        await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId, slot = Str(picker, "slot"), state = "OCCUPIED" });
+        await Send("line/r4/reply", new { cmdId, status = "DONE" });
+        await WaitAck("counter-run-pause", "DONE");
+        var complete = seen.LastOrDefault(row => row.Topic == "line/mes/event" &&
+            Str(row.Body, "event") == "DISC_COMPLETED" && Str(row.Body, "lotNo") == "LOT-COUNTER-RECOVERY" &&
+            row.Body.GetProperty("discNo").GetInt32() == 1).Body;
+        if (complete.ValueKind == JsonValueKind.Undefined)
+            complete = await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" &&
+                Str(j, "lotNo") == "LOT-COUNTER-RECOVERY" && j.GetProperty("discNo").GetInt32() == 1);
+        runId = Str(complete, "runId");
+        Assert(runId is not null && HasCounters((await ReadRetained("line/counters"))["line/counters"], 1, 1, 0, 0) &&
+            !File.Exists(checkpoint), "Counters still advance and publish while only their checkpoint is unavailable");
+        Directory.Delete(barrier);
+        using var retry = CancellationTokenSource.CreateLinkedTokenSource(token);
+        retry.CancelAfter(TimeSpan.FromSeconds(6));
+        while (!File.Exists(checkpoint))
+            await Task.Delay(20, retry.Token);
+        using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(checkpoint, retry.Token));
+        Assert(Str(saved.RootElement, "runId") == runId && HasCounters(saved.RootElement.GetProperty("counters"), 1, 1, 0, 0),
+            "Without a restart the retry saves the latest count, not the failed zero-count write");
+    }, start: false);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    await WithFreshLine(trial, async dir =>
+    {
+        await Wait("line/state", j => Str(j, "lot") == "LOT-COUNTER-RECOVERY");
+        Assert(HasCounters((await ReadRetained("line/counters"))["line/counters"], 1, 1, 0, 0) &&
+            R2CommandCount(dir, "MAIN_RUN") == 1, "Restart restores the same run's counters while waiting for operator RUN");
+        await Operate("counter-run-resume", "RUN");
+        await Fed(2, dir);
+        await Operate("counter-run-drain", "DRAIN");
+        await Inspect(2, false);
+        var picker = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+        string? cmdId = Str(picker, "cmdId");
+        await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId, slot = Str(picker, "slot"), state = "OCCUPIED" });
+        await Send("line/r4/reply", new { cmdId, status = "DONE" });
+        await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
+        var complete = seen.LastOrDefault(row => row.Topic == "line/mes/event" &&
+            Str(row.Body, "event") == "DISC_COMPLETED" && Str(row.Body, "lotNo") == "LOT-COUNTER-RECOVERY" &&
+            row.Body.GetProperty("discNo").GetInt32() == 2).Body;
+        if (complete.ValueKind == JsonValueKind.Undefined)
+            complete = await Wait("line/mes/event", j => Str(j, "event") == "DISC_COMPLETED" &&
+                Str(j, "lotNo") == "LOT-COUNTER-RECOVERY" && j.GetProperty("discNo").GetInt32() == 2);
+        Assert(Str(complete, "runId") == runId &&
+            HasCounters((await ReadRetained("line/counters"))["line/counters"], 2, 2, 0, 0),
+            "Manual RUN continues the same run ID and adds exactly one new wafer");
+    }, start: false);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    await WithFreshLine(trial, async dir =>
+    {
+        await Wait("line/state", j => Str(j, "lot") == "LOT-COUNTER-RECOVERY");
+        Assert(HasCounters((await ReadRetained("line/counters"))["line/counters"], 0, 0, 0, 0),
+            "A run that completed DRAIN cannot be restored even if the lot is still active");
+        await Operate("counter-run-new", "RUN");
+        await Fed(3, dir);
+        string? cycleId = ReadClearance(dir).GetProperty("unfinishedCycles")[0].GetString();
+        // 재시작 직후 스풀에서 다시 보내는 이전 EXIT_IR과 새 투입을 처리 건 번호로 구분한다.
+        bool IsNewFeed(JsonElement body) => Str(body, "event") == "EXIT_IR" && Str(body, "cycleId") == cycleId;
+        var report = seen.LastOrDefault(row => row.Topic == "line/mes/event" && IsNewFeed(row.Body)).Body;
+        if (report.ValueKind == JsonValueKind.Undefined)
+            report = await Wait("line/mes/event", IsNewFeed);
+        Assert(Str(report, "runId") is { } id && id != runId, "A new run uses a new run ID");
+    }, start: false);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    await SendLot("LOT-COUNTER-NEXT");
+    await WithFreshLine(trial, async dir =>
+    {
+        await Wait("line/state", j => Str(j, "lot") == "LOT-COUNTER-NEXT");
+        Assert(HasCounters((await ReadRetained("line/counters"))["line/counters"], 0, 0, 0, 0) &&
+            !Directory.EnumerateFiles(Path.Combine(dir, "mes-pending"), "run-counters.state", SearchOption.AllDirectories).Any(),
+            "An open run from another lot is discarded rather than restoring its counts");
+    }, start: false);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Console.WriteLine("PASS R7-30: interrupted run restores count and run ID, completed and different lots start fresh");
+}
+
 async Task VerifyMqttRobotRecovery()
 {
     await SendLot("LOT-MQTT-IN-FLIGHT");
@@ -792,60 +955,87 @@ async Task VerifyMqttDockRecovery()
 
 async Task VerifyPlacementRecoveryAfterRobotReturn()
 {
-    await SendLot("LOT-PLACEMENT-RECOVERY");
-    await WithFreshLine("r1-25-placement-recovery", async dir =>
+    foreach (string verification in new[] { "EMPTY", "UNKNOWN", "UNKNOWN-THEN-OCCUPIED" })
     {
-        expectRobotAlarm = true;
-        await Fed(1, dir);
-        await Inspect(15, false);
-        var inspection = await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
-        string? cycleId = Str(inspection, "cycleId");
-        var pickup = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "slot") == "A1");
-        string? pickId = Str(pickup, "cmdId");
+        await SendLot("LOT-PLACEMENT-RECOVERY");
+        await WithFreshLine($"r1-23-placement-{verification}", async dir =>
+        {
+            await Fed(1, dir);
+            await Inspect(15, false);
+            var inspection = await Wait("line/mes/event", j => Str(j, "event") == "INSPECTION_RESULT");
+            string? cycleId = Str(inspection, "cycleId");
+            var pickup = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "slot") == "A1");
+            string? pickId = Str(pickup, "cmdId");
 
-        // 오전 실물 시험의 R4 보고 순서: CENTER 복귀, 목표 칸 미확인, 장비 비정상.
-        robotReady = false;
-        await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
-        await VerifySlot(pickId, "UNKNOWN");
-        await Checkpoint("placement-before-unhealthy");
-        robotHealthy = false;
-        var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_UNHEALTHY");
-        Assert(Str(alarms[0], "cycleId") == cycleId, "R4 fault must keep the unfinished placement associated with its wafer");
-        await Operate("placement-alarm-ack", "ALARM_ACK", args: new { alarmId = Str(alarms[0], "alarmId") });
+            await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+            await VerifySlot("other-pick-id", "A1", "EMPTY");
+            await VerifySlot(pickId, "A2", "EMPTY");
+            await Checkpoint("placement-wrong-id-or-slot");
 
-        robotHealthy = robotReady = true;
-        await WaitRobotPoll("placement-robot-ready");
-        await VerifySlot(pickId, "EMPTY");
-        await Operate("placement-station-unconfirmed", "DISC_REMOVED", "ERR", new { cycleId },
-            "CAM3에서 픽업 받침이 비었는지 다시 확인하세요.");
-        await Send("line/r4/event", new { type = "STATION_EMPTY" });
-        await VerifySlot(pickId, "UNKNOWN");
-        await VerifySlot("other-pick-id", "EMPTY");
-        await Operate("placement-slot-unconfirmed", "DISC_REMOVED", "ERR", new { cycleId },
-            "CAM3에서 목표 칸 A1의 비움을 다시 확인하세요.");
+            expectRobotAlarm = true;
+            await VerifySlot(pickId, "A1", verification == "EMPTY" ? "EMPTY" : "UNKNOWN");
+            var watch = Stopwatch.StartNew();
+            var alarms = await Wait("line/alarm", j => j.GetArrayLength() == 1 && Str(j[0], "code") == "R4_PICK_FAILED");
+            Assert(watch.Elapsed < TimeSpan.FromSeconds(10), "Placement verification must raise an immediate alarm, before the progress timeout");
+            string? detail = Str(alarms[0], "detail");
+            Assert(Str(alarms[0], "cycleId") == cycleId &&
+                detail?.Contains("15번 원판의 목표 칸 A1", StringComparison.Ordinal) == true &&
+                detail.Contains(verification == "EMPTY" ? "빈 칸" : "적재를 확인할 수 없습니다", StringComparison.Ordinal),
+                "The alarm must name the wafer and slot and distinguish EMPTY from UNKNOWN");
+            string? alarmId = Str(alarms[0], "alarmId");
+            await Operate("placement-alarm-ack", "ALARM_ACK", args: new { alarmId });
+            await WaitRobotPoll("placement-robot-ready");
 
-        await VerifySlot(pickId, "EMPTY");
-        await Send("line/cmd", new { cmdId = "placement-remove", cmd = "DISC_REMOVED", args = new { cycleId },
-            ts = DateTimeOffset.UtcNow, user = "test" });
-        var removal = await Wait("line/cmd/ack", j =>
-            Str(j, "cmdId") == "placement-remove" && Str(j, "status") is "DONE" or "ERR");
-        Assert(Str(removal, "status") == "DONE", $"Verified placement removal was rejected: {removal}");
-        await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED");
-        Assert(R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
-            LogOccurrenceCount(dir, "\"kind\":\"restart-recovery-confirmed\"") == 0,
-            "Placement removal must clear the alarm within the running R1 process and keep the belt stopped");
+            if (verification == "UNKNOWN-THEN-OCCUPIED")
+            {
+                await SlotState("A1", "OCCUPIED");
+                await Checkpoint("placement-occupancy-only");
+                Assert(!HasPlacementCompletion(), "SLOT_STATE alone does not identify the placed wafer");
+                await VerifySlot(pickId, "A1", "OCCUPIED");
+                await Wait("line/mes/event", j => Str(j, "event") == "SLOT_VERIFIED" && Str(j, "cycleId") == cycleId);
+            }
+            else
+            {
+                await SlotState("A1", "EMPTY");
+                await Operate("placement-station-unconfirmed", "DISC_REMOVED", "ERR", new { cycleId },
+                    "원판 처리 건, 로봇 대기 및 빈 그리퍼와 CAM3 받침 비움을 확인하세요.");
+                await Send("line/r4/event", new { type = "STATION_EMPTY" });
+                await SlotState("A1", "UNKNOWN");
+                await SlotState("A2", "EMPTY");
+                await VerifySlot("other-pick-id", "A1", "EMPTY");
+                await Operate("placement-slot-unconfirmed", "DISC_REMOVED", "ERR", new { cycleId },
+                    "CAM3에서 목표 칸 A1의 비움을 확인하세요.");
 
-        // R1은 새 공급을 승인할 때 빈 칸을 고르므로 RUN 전에 CAM3의 최신 A1 관측을 전달한다.
-        await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "EMPTY", palletPresent = true });
-        await Operate("placement-run-again", "RUN");
-        await Fed(2, dir);
-        await Inspect(10, false, sequence: 16);
-        var next = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "cmdId") != pickId);
-        Assert(Str(next, "slot") == "A1", "The next cycle must be able to reserve the released A1 slot");
+                await SlotState("A1", "EMPTY");
+                await Operate("placement-remove", "DISC_REMOVED", args: new { cycleId, alarmId });
+                Assert(!HasPlacementCompletion(), "An operator removal must not be recorded as a successful placement");
+            }
 
-        Task VerifySlot(string? cmdId, string state) => Send("line/r4/event",
-            new { type = "SLOT_VERIFIED", cmdId, slot = "A1", state, angleResult = "UNKNOWN" });
-    });
+            await Wait("line/event", j => Str(j, "type") == "ALARM_CLEARED" && Str(j, "alarmId") == alarmId);
+            Assert(R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1,
+                "Placement recovery must not restart the line");
+
+            if (verification != "UNKNOWN-THEN-OCCUPIED")
+            {
+                await SlotState("A1", "EMPTY");
+                await Operate("placement-run-again", "RUN");
+                await Fed(2, dir);
+                await Inspect(10, false, sequence: 16);
+                var next = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "cmdId") != pickId);
+                Assert(Str(next, "slot") == "A1", "Only a verified removal may make A1 available to the next cycle");
+            }
+
+            bool HasPlacementCompletion() => seen.Any(row => row.Topic == "line/mes/event" &&
+                Str(row.Body, "event") == "SLOT_VERIFIED" && Str(row.Body, "cycleId") == cycleId);
+        });
+    }
+    Console.WriteLine("PASS R1-23: immediate placement alarms, fresh CAM3 slot recheck, removal, and verified placement recovery");
+
+    Task VerifySlot(string? cmdId, string slot, string state) => Send("line/r4/event",
+        new { type = "SLOT_VERIFIED", cmdId, slot, state, angleResult = "UNKNOWN" });
+
+    Task SlotState(string slot, string state) => Send("line/r4/event",
+        new { type = "SLOT_STATE", slot, state, palletPresent = true });
 }
 
 // H-012 기본값: R1_ENABLE_LCD_DISPLAY가 없으면 연결 직후 CLEAR를 포함해 LCD 요청을 한 번도 보내지 않는다.
@@ -875,6 +1065,8 @@ async Task VerifyInspectionDisplay()
         {
             await Fed(1, dir);
             await WaitLcd(dir, 0, "CLEAR");
+            Assert(LogOccurrenceCount(dir, "\"kind\":\"r2-lcd-initialization-retry\"") == (verdict == "NG" ? 1 : 0),
+                "The missing initialization reply must be recovered with exactly one retry.");
 
             if (verdict == "LATE")
                 await Arrive(1);
@@ -903,7 +1095,7 @@ async Task VerifyInspectionDisplay()
                 return Send("line/r3/event", new { type = "INSPECT_FAIL", inspectionId = "lcd-failed",
                     sessionId = cursor, passSeq = pass, verdict = "UNKNOWN", reason = "NO_DISC_ID" });
             }
-        }, concurrent: verdict == "NG", lcdDisplay: true);
+        }, concurrent: verdict == "NG", lcdDisplay: true, lcdInitializationReplyLost: verdict == "NG");
     }
     Console.WriteLine("PASS H-012: OK, NG, UNKNOWN, duplicate result, matching arrival, and a result after arrival");
 
@@ -1588,7 +1780,7 @@ async Task VerifyOperatorManual()
         }
         Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 3 && R2CommandCount(dir, "MAIN_RUN") == 0,
             "Each valid manual speed must be sent once without starting the belt");
-        await Operate("manual-robot", "MANUAL", "ERR", new { device = "robot", action = "home" });
+        await Operate("manual-removed-gate", "MANUAL", "ERR", new { device = "gate", action = "open" });
         var snapArgs = new { device = "cam1", action = "snapTest" };
         const string snapId = "manual-cam1-snap";
         await Send("line/cmd", new { cmdId = snapId, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test", args = snapArgs });
@@ -1638,6 +1830,109 @@ async Task VerifyOperatorManual()
             LogOccurrenceCount(dir, "\"kind\":\"r2-manual-speed-restored\"") == 1,
             "AUTO selection must restore the active recipe and keep the belt stopped");
     }, start: false);
+}
+
+async Task VerifyManualDeviceRoutes()
+{
+    await SendLot("LOT-MANUAL-DEVICES");
+    await WithFreshLine("manual-device-routes", async dir =>
+    {
+        await WaitRobotPoll("manual-device-ready");
+        await Operate("manual-devices-on", "SET_MODE", args: new { mode = "MANUAL" });
+        await Operate("pusher-forward", "MANUAL", args: new { device = "feeder", action = "push" });
+        await Operate("pusher-forward", "MANUAL", args: new { device = "feeder", action = "push" });
+        await Operate("aux-pusher-extended", "MANUAL", "ERR", new { device = "auxbelt", action = "run" });
+        await Operate("manual-auto-pusher-extended", "SET_MODE", "ERR", new { mode = "AUTO" });
+        await Operate("pusher-return", "MANUAL", args: new { device = "feeder", action = "retract" });
+        Assert(R2CommandCount(dir, "PUSHER_EXTEND") == 1 && R2CommandCount(dir, "PUSHER_RETRACT") == 1 &&
+            R2CommandCount(dir, "FEED") == 0, "Manual pusher commands must not cause a feed cycle or repeat");
+
+        await Operate("manual-old-to-mark", "MANUAL", "ERR", new { device = "auxbelt", action = "toMark" });
+        await Operate("manual-clamp-close", "MANUAL", args: new { device = "auxbelt", action = "clampClose" });
+        await Operate("manual-auto-clamp-closed", "SET_MODE", "ERR", new { mode = "AUTO" });
+        await Operate("manual-clamp-open", "MANUAL", args: new { device = "auxbelt", action = "clampOpen" });
+        await Operate("manual-aux-start", "MANUAL", args: new { device = "auxbelt", action = "run" });
+        await Operate("manual-clamp-while-aux-runs", "MANUAL", "ERR", new { device = "auxbelt", action = "clampClose" });
+        await Operate("manual-aux-stop", "MANUAL", args: new { device = "auxbelt", action = "stop" });
+        Assert(R2CommandCount(dir, "AUX_RUN") == 1 && R2CommandCount(dir, "AUX_CLAMP_CLOSE") == 1,
+            "Only the explicit belt and clamp commands may cause these motions");
+
+        await Operate("manual-gripper-no-target", "MANUAL", "ERR", new { device = "robot", action = "gripper" });
+        await SendManual("manual-robot-pose", "robot", "movePose", "PICK_ABOVE");
+        await WaitAck("manual-robot-pose", "ACK");
+        var robot = await Wait("line/r4/cmd", j => Str(j, "cmd") == "ROBOT_MOVE_POSE");
+        Assert(Str(robot.GetProperty("args"), "poseId") == "PICK_ABOVE", "WPF pose ID must be passed to R4 args");
+        await Send("line/r4/reply", new { cmdId = "incorrect-id", status = "DONE" });
+        await Send("line/r4/reply", new { cmdId = Str(robot, "cmdId"), status = "ACK" });
+        await Operate("manual-plotter-blocked", "MANUAL", "ERR", new { device = "plotter", action = "home" });
+        await Send("line/r4/reply", new { cmdId = Str(robot, "cmdId"), status = "DONE" });
+        await WaitAck("manual-robot-pose", "DONE");
+        await Operate("manual-robot-pose", "MANUAL", args: new { device = "robot", action = "movePose", value = "PICK_ABOVE" });
+        Assert(LogOccurrenceCount(dir, "\"cmd\":\"ROBOT_MOVE_POSE\"") == 1, "Repeated WPF ID must not resend the movement");
+        await WaitRobotPoll("manual-after-robot");
+
+        await Operate("manual-pen-no-target", "MANUAL", "ERR", new { device = "plotter", action = "pen" });
+        await SendManual("manual-trial-dot", "plotter", "testDot");
+        var plotter = await Wait("line/r5/cmd", j => Str(j, "cmd") == "PLOTTER_TEST_DOT");
+        await Send("line/r5/reply", new { cmdId = Str(plotter, "cmdId"), status = "DONE", result = new { pointVerified = (bool?)null } });
+        Assert((await WaitAck("manual-trial-dot", "DONE")).GetProperty("result").GetProperty("pointVerified").ValueKind == JsonValueKind.Null &&
+            LogOccurrenceCount(dir, "\"event\":\"MARK_RESULT\"") == 0, "A trial dot must preserve UNKNOWN and never enter production records");
+        await Wait("line/r5/cmd", j => Str(j, "cmd") == "STATE?");
+        await Checkpoint("manual-after-plotter");
+
+        await SendManual("manual-agv-a", "agv", "swapA");
+        await WaitAck("manual-agv-a", "ACK");
+        var swap = await Wait("line/mes/cmd", j => Str(j, "cmd") == "SWAP_TEST");
+        Assert(Str(swap, "dock") == "A" && Str(swap, "jobId") == "manual-agv-a",
+            "Manual swap must be available before full and retain the request ID");
+        await Send("mes/line/reply", new { type = "SWAP_DONE", jobId = "manual-agv-a", dock = "A", fullRemoved = true, emptyPlaced = true });
+        await Checkpoint("manual-swap-premature");
+        Assert(!seen.Any(row => row.Topic == "line/cmd/ack" && Str(row.Body, "cmdId") == "manual-agv-a" &&
+            Str(row.Body, "status") == "DONE"), "Swap completion before dock grant must be rejected");
+        await Send("agv/line/dock/request", new { type = "DOCK_ACCESS_REQUEST", jobId = "manual-agv-a", requestId = "permit-a", dock = "A" });
+        await Wait("line/agv/dock/reply", j => Str(j, "requestId") == "permit-a" && j.GetProperty("granted").GetBoolean());
+        await Operate("manual-agv-busy", "SET_MODE", "ERR", new { mode = "AUTO" });
+        await Send("mes/line/reply", new { type = "SWAP_DONE", jobId = "manual-agv-a", dock = "A",
+            fullRemoved = true, emptyPlaced = true, newPallet = "P3" });
+        Assert(Str((await WaitAck("manual-agv-a", "DONE")).GetProperty("result"), "newPallet") == "P3",
+            "The confirmed swap result must return to the original operator command");
+        await Operate("manual-devices-auto", "SET_MODE", args: new { mode = "AUTO" });
+        Assert(R2CommandCount(dir, "MAIN_RUN") == 0, "Returning to AUTO must not start the line");
+    }, start: false, clampFixture: "manual");
+    Console.WriteLine("PASS H-001 / R1-04: manual pusher, auxiliary/clamp, R4/R5 results and dock-authorized AGV swap");
+
+    Task SendManual(string id, string device, string action, string? value = null) =>
+        Send("line/cmd", new { cmdId = id, cmd = "MANUAL", ts = DateTimeOffset.UtcNow, user = "test",
+            args = new { device, action, value } });
+}
+
+async Task VerifyUnsupportedManualSpeed()
+{
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    await SendReservation("LOT-MANUAL-UNSUPPORTED", null, fullActiveRecipe: true);
+    await WithFreshLine("manual-speed-unsupported", async dir =>
+    {
+        await WaitRobotPoll("manual-unsupported-ready");
+        await Operate("manual-unsupported-mode", "SET_MODE", args: new { mode = "MANUAL" });
+
+        // 12-07 시험의 R2 펌웨어처럼 수동 속도만 지원하지 않는 경우를 재현한다.
+        const string request = "manual-unsupported-speed";
+        await Operate(request, "MANUAL", "ERR", new { device = "mainbelt", action = "speed", value = "25" },
+            reason: "현재 R2 펌웨어는 주 벨트 수동 속도 변경을 지원하지 않습니다.");
+        var snapshot = await ReadRetained("line/state", "line/alarm");
+        Assert(Str(snapshot["line/state"], "mode") == "MANUAL" && Str(snapshot["line/state"], "run") == "IDLE" &&
+            snapshot["line/alarm"].GetArrayLength() == 0 &&
+            !File.Exists(Path.Combine(dir, "mes-pending", "manual-belt-speed.state")),
+            "Unsupported speed must leave no global fault or new recovery record");
+
+        await Operate("manual-unsupported-belt-test", "MANUAL", args: new { device = "mainbelt", action = "run" });
+        await Operate("manual-unsupported-belt-stop", "MANUAL", args: new { device = "mainbelt", action = "stop" });
+        await Operate("manual-unsupported-auto", "SET_MODE", args: new { mode = "AUTO" });
+        Assert(R2CommandCount(dir, "MAIN_SET_SPEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1 &&
+            R2CommandCount(dir, "MAIN_STOP") == 1, "Other manual actions and return to AUTO must be available");
+    }, start: false, manualSpeedUnsupported: true);
+    await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    Console.WriteLine("PASS R1-45: unsupported manual speed rejects only the matching command, leaving manual operation and AUTO available");
 }
 
 async Task VerifyBinReportReplay()
@@ -2436,7 +2731,15 @@ async Task VerifyActiveRecipeStartup()
         await WithFreshLine(trial, async dir =>
         {
             int start = seen.Count;
-            await Wait("line/state", j => Str(j, "lot") == lot && j.GetProperty("runHold").GetBoolean());
+            cam1Responds = false;
+            await WaitForCam1RecipeReason("최신 상태 응답 없음");
+            cam1Healthy = false;
+            cam1Responds = true;
+            await WaitForCam1RecipeReason("장비 미준비");
+            cam1Healthy = true;
+            cam1ReportsRecipe = false;
+            await WaitForCam1RecipeReason("레시피 값 누락 또는 형식 오류");
+            cam1ReportsRecipe = true;
             await Command("recipe-early-run", "RUN");
             await WaitAck("recipe-early-run", "ERR");
             await WaitRobotPoll("recipe-no-clearance");
@@ -2489,10 +2792,74 @@ async Task VerifyActiveRecipeStartup()
     }
     finally
     {
+        cam1Responds = cam1Healthy = cam1ReportsRecipe = true;
         recoveryInspectionLot = null;
         recoveryMarkingLot = null;
         expectRobotAlarm = false;
     }
+    Console.WriteLine("PASS R1-38: recipe reply missing, device not ready, and missing recipe fields give separate hold reasons");
+
+    Task<JsonElement> WaitForCam1RecipeReason(string reason) =>
+        Wait("line/state", j => Str(j, "lot") == lot && j.GetProperty("runHold").GetBoolean() &&
+            Str(j, "runHoldReason")?.Contains($"R3 미확인({reason})", StringComparison.Ordinal) == true);
+}
+
+async Task VerifyPalletSlotStates()
+{
+    reportRobotPallets = false;
+    try
+    {
+        await WithFreshLine("camera-pallet-state", async _ =>
+        {
+            var initial = (await ReadRetained("line/pallets"))["line/pallets"];
+            Assert(HasSlotStates(initial, "A", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN") &&
+                HasSlotStates(initial, "B", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"),
+                "A fresh R1 cannot show unobserved pallet slots as empty");
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "OCCUPIED", palletPresent = true });
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A2", state = "EMPTY", palletPresent = true });
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "OCCUPIED", palletPresent = true });
+            var observed = await Wait("line/pallets", j => HasSlotStates(j, "A", "OCCUPIED", "EMPTY", "UNKNOWN", "UNKNOWN") &&
+                HasSlotStates(j, "B", "OCCUPIED", "UNKNOWN", "UNKNOWN", "UNKNOWN"));
+            Assert(HasPallet(observed, "A", "LOADING", null, null, null, null),
+                "Camera occupancy needs no invented disc number and does not change the existing dock state");
+
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "UNKNOWN", palletPresent = true });
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "OCCUPIED", palletPresent = false });
+            await Wait("line/pallets", j => HasSlotStates(j, "A", "UNKNOWN", "EMPTY", "UNKNOWN", "UNKNOWN") &&
+                HasSlotStates(j, "B", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"));
+            await Wait("line/pallets", j => HasSlotStates(j, "A", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"));
+        }, start: false);
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+
+        await SendLot("LOT-PALLET-WAIT");
+        await WithFreshLine("camera-pallet-supply-wait", async dir =>
+        {
+            for (int i = 1; i <= 4; i++)
+                await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "OCCUPIED", palletPresent = true });
+
+            // 12-07 시험과 같이 A는 만재고 B는 관측이 없다. 주 벨트는 돌고 새 공급만 기다린다.
+            await Wait("line/state", j => Str(j, "run") == "RUNNING" && j.GetProperty("runHold").GetBoolean() &&
+                Str(j, "runHoldReason") == "새 원판 공급 대기 · A 만재 · B 인식 미확인");
+            Assert(R2CommandCount(dir, "FEED") == 0 && R2CommandCount(dir, "MAIN_STOP") == 0 &&
+                (await ReadRetained("line/alarm"))["line/alarm"].GetArrayLength() == 0,
+                "Full and unobserved pallets must hold new feed without stopping a running line or raising an alarm");
+
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "EMPTY", palletPresent = true });
+            await Fed(1, dir);
+            await Wait("line/state", j => Str(j, "run") == "RUNNING" && !j.GetProperty("runHold").GetBoolean() &&
+                Str(j, "runHoldReason") is null);
+            await Checkpoint("pallet-supply-resumed");
+            Assert(R2CommandCount(dir, "FEED") == 1 && R2CommandCount(dir, "MAIN_RUN") == 1,
+                "A fresh eligible empty slot must clear the wait and resume supply once under the same RUN");
+        });
+        await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+    }
+    finally
+    {
+        reportRobotPallets = true;
+    }
+    Console.WriteLine("PASS R1-37: current pallet occupancy is retained without inventing disc numbers and expires to UNKNOWN");
+    Console.WriteLine("PASS R1-44: a full/unconfirmed pallet holds only supply, sends the reason, and resumes with verified space");
 }
 
 async Task VerifyNgPickupClearance()
@@ -2727,7 +3094,8 @@ async Task VerifyUnavailableR2UsbAtStartup()
 async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurrent = false, bool start = true,
     string? auxLoadScenario = null, bool verifyActiveRecipe = false, string? ngExitFixture = null, bool feedFaultFixture = false,
     string? r2Port = null, bool slowFeedFixture = false, string? interruptedFeedFixture = null, string? clampFixture = null,
-    bool expectStartupAlarm = false, bool lcdDisplay = false)
+    bool expectStartupAlarm = false, bool lcdDisplay = false, bool manualSpeedUnsupported = false,
+    bool lcdInitializationReplyLost = false)
 {
     allowFeed = true;
     markingReady = true;
@@ -2779,11 +3147,19 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
         info.Environment.Remove("R1_TEST_AUX_CLAMP");
     else
         info.Environment["R1_TEST_AUX_CLAMP"] = clampFixture;
+    if (manualSpeedUnsupported)
+        info.Environment["R1_TEST_MANUAL_SPEED_UNSUPPORTED"] = "1";
+    else
+        info.Environment.Remove("R1_TEST_MANUAL_SPEED_UNSUPPORTED");
     // H-012: 이 R1 자식 프로세스에만 LCD 송신을 켠다. 기본은 변수를 지워 끈 상태로 시험한다.
     if (lcdDisplay)
         info.Environment["R1_ENABLE_LCD_DISPLAY"] = "true";
     else
         info.Environment.Remove("R1_ENABLE_LCD_DISPLAY");
+    if (lcdInitializationReplyLost)
+        info.Environment["R1_TEST_LCD_INITIAL_REPLY_LOST"] = "1";
+    else
+        info.Environment.Remove("R1_TEST_LCD_INITIAL_REPLY_LOST");
     if (r2Port is not null)
         info.ArgumentList.Add(r2Port);
     using var trial = Process.Start(info)!;
@@ -2968,16 +3344,31 @@ async Task React((string Topic, JsonElement Body) msg)
     {
         var cmdId = Str(body, "cmdId");
         if (topic == "line/r3/cmd" && cam1Responds)
-            await Send("line/r3/reply", new { cmdId, healthy = true, ready = !cam1Busy, zoneEmpty = allowFeed && !cam1Busy,
-                sessionId = cursor, lastPassSeq = pass, lotNo = recoveryInspectionLot, recipeId = 1, recipeVersion = 1 });
+        {
+            var r3Reply = new JsonObject
+            {
+                ["cmdId"] = cmdId, ["healthy"] = cam1Healthy, ["ready"] = cam1Healthy && !cam1Busy,
+                ["zoneEmpty"] = allowFeed && !cam1Busy, ["sessionId"] = cursor, ["lastPassSeq"] = pass,
+            };
+            if (cam1ReportsRecipe)
+            {
+                r3Reply["lotNo"] = recoveryInspectionLot;
+                r3Reply["recipeId"] = 1;
+                r3Reply["recipeVersion"] = 1;
+            }
+            await Send("line/r3/reply", r3Reply);
+        }
         if (topic == "line/r4/cmd" && robotResponds)
         {
             await Send("line/r4/reply", new { type = "STATE", cmdId, healthy = robotHealthy,
                 ready = robotReady && robotBusyId is null, busy = robotBusyId is not null,
                 atStandby = robotBusyId is null, gripperEmpty = robotHealthy && robotReady && robotBusyId is null,
                 activeCmdId = robotBusyId });
-            for (int i = pass + 1; i <= 4; i++) await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
-            await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
+            if (reportRobotPallets)
+            {
+                for (int i = pass + 1; i <= 4; i++) await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });
+                await Send("line/r4/event", new { type = "SLOT_STATE", slot = "B1", state = "EMPTY", palletPresent = true });
+            }
         }
         if (topic == "line/r5/cmd")
         {
@@ -4238,5 +4629,11 @@ static bool HasPallet(JsonElement snapshot, string dock, string state, params in
     return Str(pallet, "state") == state &&
         pallet.GetProperty("slots").EnumerateArray().Select(slot => slot.ValueKind == JsonValueKind.Null
             ? (int?)null : slot.GetInt32()).SequenceEqual(slots);
+}
+static bool HasSlotStates(JsonElement snapshot, string dock, params string[] states)
+{
+    var pallet = snapshot.GetProperty("pallets").EnumerateArray().Single(row => Str(row, "dock") == dock);
+    return pallet.TryGetProperty("slotStates", out var slots) &&
+        slots.EnumerateArray().Select(slot => slot.GetString()).SequenceEqual(states);
 }
 static void Assert(bool check, string message) { if (!check) throw new Exception(message); }

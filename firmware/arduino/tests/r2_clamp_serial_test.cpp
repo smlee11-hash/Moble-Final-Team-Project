@@ -51,7 +51,7 @@ void ngPass() {
 
 int main() {
   digitalWrite(EXIT_IR_PIN, HIGH); digitalWrite(AUX_LOAD_IR_PIN, HIGH);
-  digitalWrite(NG_EXIT_IR_PIN, HIGH); setup(); Serial.enableAsyncTransmit();
+  digitalWrite(NG_EXIT_IR_PIN, HIGH); setup(); hostConfirmBootStop(); Serial.enableAsyncTransmit();
   query(); expect("clampState", "UNKNOWN"); expect("clampBasis", "UNKNOWN");
   require(!clampServoStarted, "Startup must not automatically move a servo");
   command("boot-run", "AUX_RUN"); expect("reason", "CLAMP_NOT_OPEN");
@@ -140,7 +140,7 @@ int main() {
   digitalWrite(EXIT_IR_PIN, HIGH); tick(); tick(SENSOR_FILTER_MS);
   query(feed, std::string(MAX_ID_BYTES, 'q'));
   { StaticJsonDocument<4096> doc; last(doc);
-    require(doc.size() == 22 && doc["activeCmdId"] == feed && doc["clampActiveCmdId"] == "concurrent-open" &&
+    require(doc.size() == 23 && doc["stop"] == 0 && doc["activeCmdId"] == feed && doc["clampActiveCmdId"] == "concurrent-open" &&
         doc["targetStatus"] == "RUNNING" && doc["recipeId"] == 2147483647L &&
         doc["lotNo"] == "lot-\"\\\n\t\x01", "Largest STATE snapshot or escaped recipe string changed"); }
   const auto feedStarted = phaseStartedAt;
@@ -164,7 +164,8 @@ int main() {
   while (offset < all.size()) {
     const auto end = all.find('\n', offset); require(end != std::string::npos, "Truncated output");
     StaticJsonDocument<4096> doc;
-    require(!deserializeJson(doc, all.data() + offset, end - offset) && doc.containsKey("cmdId"),
+    require(!deserializeJson(doc, all.data() + offset, end - offset) &&
+        (doc.containsKey("cmdId") || (doc["type"] == "STOP_BUTTON" && doc["stopLocked"].is<bool>())),
         "Interleaved or invalid JSON under UART backpressure");
     offset = end + 1; ++replies;
   }

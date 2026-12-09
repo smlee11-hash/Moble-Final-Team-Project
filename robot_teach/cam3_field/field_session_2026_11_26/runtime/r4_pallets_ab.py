@@ -598,7 +598,8 @@ def camera_window(args):
             try:
                 from r4_station_clearance import StationClearance
                 station_clearance = None
-                clearance_path = Path(__file__).with_name('r4_station_clearance.npz')
+                clearance_path = (Path(args.station_clearance) if getattr(args,'station_clearance',None)
+                                  else Path(__file__).with_name('r4_station_clearance.npz'))
                 if clearance_path.is_file():
                     try:
                         station_clearance = StationClearance.load(
@@ -616,6 +617,11 @@ def camera_window(args):
                                  recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
                                  station_clearance=station_clearance, diagnostics=diagnostics, state_mirror=status_mirror,
                                  result_history=ResultHistory.for_line(args.config,args.mqtt_host,args.mqtt_port))
+                from r4_slot_recovery import RecoveryStore
+                stop_path=RecoveryStore.for_line(args.config,args.mqtt_host,args.mqtt_port).path
+                line.enable_remote_controls(stop_path.parent.parent/'r4_stop_latch'/stop_path.name)
+                broker.set_state_provider(lambda:dict(status_mirror.snapshot(broker.generation),
+                                                     **line.stop_control.snapshot()))
                 print('R1_EARLY_STATION_EMPTY: '+('ON' if line.early_station_empty else 'OFF')+' | O toggles at idle CENTER.', flush=True)
             except (OSError, ValueError):
                 broker.close()
@@ -716,7 +722,10 @@ def camera_window(args):
                     if frame is None:
                         import numpy as np
                         frame=np.zeros((frame_size[1],frame_size[0],3),dtype=np.uint8)
-                    shown=paint(cv2,frame,records,selected,line.message,'R1',alignment_marks,
+                    stop_message=('SOFTWARE STOP LOCKED | R: reconnect/status only; R1 must confirm reset.'
+                                  if line.motion_locked() else '')
+                    display_message = stop_message or line.pallet_warnings.text() or line.message
+                    shown=paint(cv2,frame,records,selected,display_message,'R1',alignment_marks,
                                 early_station_empty=line.early_station_empty)
                     cv2.imshow(title,shown)
                     code=cv2.waitKey(1)&255

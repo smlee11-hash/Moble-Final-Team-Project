@@ -2,8 +2,11 @@ namespace LineController;
 
 internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? auxLoadScenario = null,
     string? ngExitFixture = null, bool feedFaultFixture = false, bool slowFeedFixture = false,
-    string? interruptedFeedFixture = null, string? clampFixture = null) : IIntegratedR2
+    string? interruptedFeedFixture = null, string? clampFixture = null, bool manualSpeedUnsupported = false) : IIntegratedR2
 {
+    private const string MockLcdSessionId = "lcd-mock-1";
+    private readonly bool _dropInitialLcdReply = Environment.GetEnvironmentVariable("R1_TEST_LCD_INITIAL_REPLY_LOST") == "1";
+    private string? _lcdInitializationId;
     private bool _main;
     private bool _aux;
     private (string LotNo, int RecipeId, int Version)? _recipe;
@@ -146,17 +149,34 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     public R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (manualSpeedUnsupported)
+            throw new R2CommandRejectedException("MAIN_SET_SPEED", id, "UNSUPPORTED_COMMAND");
         if (!ready || _main)
             throw new InvalidOperationException("모의 R2에서 주 벨트 정지와 공급 준비를 확인하지 못했습니다.");
         _beltSpeed = speedMmPerSecond;
         return Snapshot() with { CmdId = id, Type = null, Status = "DONE", Belt = "MAIN", PulseOutput = false };
     }
 
-    public Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
-        CancellationToken token)
+    public Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        // 통합 시험의 LCD 완료 응답이다. 실물 LCD와 펌웨어는 사용하지 않는다.
+        return Task.FromResult(Snapshot() with { Type = "LCD_SESSION", LcdSessionId = MockLcdSessionId });
+    }
+
+    public Task<R2Reply> SetInspectionDisplayAsync(string id, string lcdSessionId, int displaySeq, string state,
+        long? usbSession, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // 모의 R2도 발급한 세션과 초기화 번호를 대조한다. 시험에서는 첫 초기화 DONE만 유실시킬 수 있다.
+        if (lcdSessionId != MockLcdSessionId ||
+            (displaySeq == 0 ? state != "CLEAR" || _lcdInitializationId is { } prior && prior != id : _lcdInitializationId is null))
+            return Task.FromException<R2Reply>(new R2CommandRejectedException("LCD_DISPLAY", id, "LCD_SESSION_UNCONFIRMED"));
+        if (displaySeq == 0 && _lcdInitializationId is null)
+        {
+            _lcdInitializationId = id;
+            if (_dropInitialLcdReply)
+                return Task.FromException<R2Reply>(new TimeoutException("모의 R2 LCD 초기화 응답 유실"));
+        }
         return Task.FromResult(Snapshot() with { CmdId = id, Type = null, Status = "DONE" });
     }
 
@@ -216,6 +236,13 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
 
     public async Task<R2Reply> ExecuteAsync(string id, string command, CancellationToken token)
     {
+        if (command is "PUSHER_EXTEND" or "PUSHER_RETRACT" && ready && !_main && !_aux && _feedFault is null)
+        {
+            // 수동 밀대 모의는 전진 뒤 공급을 금지하고 별도의 복귀에서만 대기를 복원한다.
+            _returnUnknown = command == "PUSHER_EXTEND";
+            return Snapshot() with { CmdId = id, Type = null, Status = "DONE",
+                PusherPosition = _returnUnknown ? "EXTENDED" : "RETRACTED", PositionBasis = "ESTIMATED" };
+        }
         if (command == "FEED" && interruptedFeedFixture is not null && !_feedFaultTested)
         {
             // R4 오류 때 R2가 전진·복귀 도중 공급을 끊는 상황을 모의한다.

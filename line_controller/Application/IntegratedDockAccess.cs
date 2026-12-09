@@ -18,7 +18,7 @@ internal sealed partial class IntegratedLine
     private bool _restoredSwapTimedOut;
     private string? _swapDelayDetail;
 
-    private sealed record DockReservation(string JobId, string Dock, string? GrantedRequestId);
+    private sealed record DockReservation(string JobId, string Dock, string? GrantedRequestId, string? ManualOperatorId = null);
     private sealed record RestoredSwapQuery(int Sent, long LastSentAt);
 
     public void RestoreDockReservation()
@@ -34,6 +34,8 @@ internal sealed partial class IntegratedLine
         _swapJobs[reservation.Dock] = reservation.JobId;
         _dockPaused = true;
         _restoredSwapQuery = new(0, 0);
+        if (reservation.ManualOperatorId is { } operatorId)
+            _replies[operatorId] = new(operatorId, AckStatus.Ack);
     }
 
     private void PollRestoredSwap()
@@ -53,7 +55,8 @@ internal sealed partial class IntegratedLine
 
         // R6 배차에 저장된 교체 상태만 다시 묻는다. 새 작업을 만들거나 차량을 움직이는 명령은 보내지 않는다.
         _restoredSwapQuery = new(query.Sent + 1, Stopwatch.GetTimestamp());
-        Send("line/mes/cmd", new { cmd = "SWAP_STATUS?", jobId = reservation.JobId, dock = reservation.Dock });
+        Send("line/mes/cmd", new { cmd = "SWAP_STATUS?", jobId = reservation.JobId, dock = reservation.Dock },
+            whileSoftwareStopped: true);
     }
 
     private void StopRestoredSwapQueries()
@@ -78,7 +81,7 @@ internal sealed partial class IntegratedLine
         bool resume = body.IsTrue("resume");
         string? reason = null;
         if (_dockReservation is not { } current || current.JobId != jobId || current.Dock != dock ||
-            !_blockedDocks.Contains(dock) || _state == RunState.EStop ||
+            !_blockedDocks.Contains(dock) || _state == RunState.EStop || CurrentSoftwareStop is not null ||
             (_state == RunState.Alarm && !CanResumeDockAfterReconnect(resume)) || _discHold is not null || _resumeAfterRecheck ||
             (_dockPaused && (!resume || current.GrantedRequestId == requestId)) ||
             (resume && body.Str("dockPosition") is not ("OUTSIDE" or "INSIDE")) ||
@@ -112,7 +115,45 @@ internal sealed partial class IntegratedLine
         _dockReservation is { GrantedRequestId: not null } reservation &&
         reservation.JobId == jobId && reservation.Dock == dock;
 
+    private string? BeginManualSwap(string operatorId, string dock, CancellationToken token)
+    {
+        if (_swapJobs.Count != 0 || !Ready("mes") || !_agvIdle || _unfinishedCycles.Count != 0)
+            return "AGV 대기, 교환 중인 도크와 시험 원판 정리를 먼저 확인하세요.";
+        if (StoppedDeviceHoldReason(token) is { } reason)
+            return reason;
+        if (_dockReservation is not null || _dockPaused || CurrentSoftwareStop is not null)
+            return "도크 예약과 라인 정지 상태를 확인하세요.";
+        // WPF 요청 번호를 그대로 교환 작업 ID에 사용한다. R1 재시작 뒤에도 같은 번호로 결과만 조회한다.
+        BeginDockSwap(new(operatorId, dock, null, operatorId), "SWAP_TEST");
+        return null;
+    }
+
+    private void BeginDockSwap(DockReservation reservation, string command)
+    {
+        SaveDockReservation(reservation);
+        _blockedDocks.Add(reservation.Dock);
+        _swapJobs[reservation.Dock] = reservation.JobId;
+        _swapStarted[reservation.Dock] = DateTimeOffset.UtcNow;
+        foreach (string slot in _slots.Keys.Where(name => name.StartsWith(reservation.Dock, StringComparison.Ordinal)))
+            _camSlots.Remove(slot);
+        Send("line/mes/cmd", new { cmd = command, jobId = reservation.JobId, dock = reservation.Dock });
+    }
+
+    private void CompleteManualSwap(string operatorId, string? reason, JsonElement? result = null)
+    {
+        if (_replies.GetValueOrDefault(operatorId)?.Status == AckStatus.Ack)
+            Reply(operatorId, reason is null ? AckStatus.Done : AckStatus.Err, reason, result);
+    }
+
     private void ConfirmSwap(string dock)
+    {
+        ReleaseDockSwap(dock);
+        foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)).ToArray())
+            _slots[slot] = new LoadingSlot(slot);
+        EmitEvent("AGV_SWAP", detail: "빈 팔레트 배치·차량 이탈 완료", to: dock);
+    }
+
+    private void ReleaseDockSwap(string dock)
     {
         pendingMes.ClearLineState("dock-reservation");
         _dockReservation = null;
@@ -123,8 +164,5 @@ internal sealed partial class IntegratedLine
         _swapJobs.Remove(dock);
         _swapStarted.Remove(dock);
         _blockedDocks.Remove(dock);
-        foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)).ToArray())
-            _slots[slot] = new LoadingSlot(slot);
-        EmitEvent("AGV_SWAP", detail: "빈 팔레트 배치·차량 이탈 완료", to: dock);
     }
 }

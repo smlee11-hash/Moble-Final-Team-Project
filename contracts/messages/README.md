@@ -60,6 +60,7 @@ WPF는 접수 3초와 `ACK` 수신 뒤 완료 30초를 대기합니다. 응답�
 - **고정부 열기 승인 · H-016-R7-1 R1 구현, R7 연동 대기.** `line/alarm`의 `AUX_CLAMP_UNCONFIRMED` 알람에 `AUX_CLAMP_OPEN_REQUIRED`가 있을 때 기존 [복구 확인]을 사용합니다. 확인창의 [예]로 `line/cmd`에 `CONFIRM_AUX_CLAMP_OPEN`과 현재 알람의 문자열 `args.alarmId`를 보냅니다. 응답은 같은 `cmdId`의 `ACK` 뒤 `DONE` 또는 사유가 있는 `ERR`입니다. `DONE`은 R2 열기 완료와 최신 `OPEN` 보고를 대조했다는 뜻입니다. 응답 유실 시 원래 ID를 기존 토픽으로 조회합니다. [토픽·대기 시간·완료 조건](../../docs/협의/2026-12-03_고정부_열기승인/요청.md#통신-규격--r1-확정) · [요청·응답·조회 예제](r1-r7-mqtt-examples.json)
 - `line/discs`는 현재 원판의 위치 배열입니다. 재검으로 보조 벨트 입구 정지가 확인되면 `location:"AUX_BELT"`, `pos:0`으로 표시합니다. [예제 JSON](r1-r7-mqtt-examples.json)의 `lineDiscs`를 확인합니다.
 - `line/counters`는 현재 회차의 `input`·`ok`·`ng`·`unknown`, `line/pallets`는 A/B 도크 상태 배열과 선택 `spare`를 보냅니다. `line/discs`·`line/counters`·`line/pallets`는 유지 메시지입니다. `spare:0`은 교체용 빈 팔레트가 없음을 확인한 값이며 필드 생략은 재고 미확인입니다.
+- **팔레트 칸 점유 · H-020-R7-1.** `line/pallets.pallets[].slotStates`는 선택 문자열 배열입니다. `slots`의 칸 순서와 길이를 따르며 각 값은 `EMPTY`·`OCCUPIED`·`UNKNOWN`입니다. `slots`는 R1이 기록한 원판 번호(정수) 또는 `null`입니다. 화면 적재 수는 최신 `slotStates`의 `OCCUPIED`를 셉니다. 필드가 생략되거나 `null`이면 기존 번호 기반 표시를 씁니다. [수신·표시 규격](../../docs/협의/2026-12-08_팔레트_칸점유_표시/요청.md) · [예제 JSON](r1-r7-mqtt-examples.json)의 `linePalletsWithSlotStates`.
 
 ## WPF CAM1 수동 촬영
 

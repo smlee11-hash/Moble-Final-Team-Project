@@ -10,6 +10,7 @@ internal sealed class R2SerialSession
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+    private static readonly TimeSpan LcdTimeout = TimeSpan.FromMilliseconds(1500);
     private readonly IR2SerialLink? _link;
     private readonly R2SerialDispatcher? _dispatcher;
     private readonly TimeSpan _timeout;
@@ -22,6 +23,14 @@ internal sealed class R2SerialSession
     public R2SerialSession(R2SerialDispatcher dispatcher, TimeSpan timeout) => (_dispatcher, _timeout) = (dispatcher, timeout);
 
     public bool? TransportConnected => _dispatcher?.Connected;
+    public void AddStopButtonHandler(Action<R2Reply>? handler)
+    {
+        if (_dispatcher is { } dispatcher) dispatcher.StopButtonChanged += handler;
+    }
+    public void RemoveStopButtonHandler(Action<R2Reply>? handler)
+    {
+        if (_dispatcher is { } dispatcher) dispatcher.StopButtonChanged -= handler;
+    }
 
     // R1을 다시 실행해도 이전 세션의 요청 ID와 충돌하지 않는다.
     public static string NewCommandId() => Guid.NewGuid().ToString("N").ToUpperInvariant();
@@ -63,15 +72,27 @@ internal sealed class R2SerialSession
     public R2Reply SetMainBeltSpeed(string cmdId, int speedMmPerSecond, CancellationToken cancellationToken) =>
         Exchange(new(cmdId, "MAIN_SET_SPEED", Params: new(speedMmPerSecond)), cancellationToken);
 
-    public Task<R2Reply> SetInspectionDisplayAsync(string cmdId, int displaySeq, string state, long? usbSession,
-        CancellationToken cancellationToken)
-    {
-        var request = new R2Request(cmdId, "LCD_DISPLAY", DisplaySeq: displaySeq, State: state);
-        var timeout = TimeSpan.FromMilliseconds(1500);
-        return _dispatcher is { } dispatcher
-            ? ExchangeDispatchedAsync(dispatcher, request, cancellationToken, timeout, usbSession: usbSession)
-            : Task.FromResult(Exchange(request, cancellationToken, timeout));
-    }
+    public Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token) =>
+        ExchangeInspectionDisplayAsync(new(NewCommandId(), "LCD_SESSION?"), usbSession, token);
+
+    public Task<R2Reply> SetInspectionDisplayAsync(string cmdId, string lcdSessionId, int displaySeq, string state,
+        long? usbSession, CancellationToken token) =>
+        ExchangeInspectionDisplayAsync(new(cmdId, "LCD_DISPLAY", DisplaySeq: displaySeq, State: state,
+            LcdSessionId: lcdSessionId), usbSession, token);
+
+    private Task<R2Reply> ExchangeInspectionDisplayAsync(R2Request request, long? usbSession, CancellationToken token) =>
+        _dispatcher is { } dispatcher
+            ? ExchangeDispatchedAsync(dispatcher, request, token, LcdTimeout, usbSession: usbSession)
+            : Task.FromResult(Exchange(request, token, LcdTimeout));
+
+    public Task<R2Reply> ResetSoftwareStopAsync(string cmdId, string stopToken, long? usbSession, CancellationToken token) =>
+        _dispatcher is { } dispatcher
+            ? ExchangeDispatchedAsync(dispatcher, new(cmdId, "SOFTWARE_STOP_RESET", StopToken: stopToken), token,
+                TimeSpan.FromSeconds(3), usbSession: usbSession)
+            : Task.FromException<R2Reply>(new InvalidOperationException("R2 통합 USB 연결이 필요합니다."));
+
+    public R2Reply SoftwareStopState(CancellationToken token) =>
+        Exchange(new(NewCommandId(), "SOFTWARE_STOP_STATE?"), token, TimeSpan.FromMilliseconds(500));
 
     public R2Reply ApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,
         CancellationToken cancellationToken, TimeSpan? responseTimeout = null) =>
@@ -130,18 +151,22 @@ internal sealed class R2SerialSession
         Console.WriteLine($"[R1 → R2] {request.Cmd} · {request.CmdId}" +
             (request.TargetCmdId is null ? "" : $" · 조회 대상 {request.TargetCmdId}"));
 
-    internal static InvalidOperationException CommandError(string command, string id, string? reason) =>
-        new($"R2 {command} 실패 · {reason ?? "사유 미보고"} · {id}");
+    internal static R2CommandRejectedException CommandError(string command, string id, string? reason) =>
+        new(command, id, reason);
 
-    internal static bool IsFinalReply(string command, R2Reply reply) => command == "STATE?"
-        ? reply.Type == "STATE" && reply.ExitBlocked.HasValue && reply.PusherOutput.HasValue &&
+    internal static bool IsFinalReply(string command, R2Reply reply) => command switch
+    {
+        "STATE?" => reply.Type == "STATE" && reply.ExitBlocked.HasValue && reply.PusherOutput.HasValue &&
             reply.MainPulseOutput.HasValue && reply.AuxPulseOutput.HasValue &&
-            reply.ReturnState is "CONFIRMED" or "ESTIMATED" or "UNKNOWN"
-        : reply.Status == "DONE";
+            reply.ReturnState is "CONFIRMED" or "ESTIMATED" or "UNKNOWN",
+        "LCD_SESSION?" => reply.Type == "LCD_SESSION",
+        "SOFTWARE_STOP_STATE?" => reply.Type == "STOP_STATE" && reply.StopPressed.HasValue && reply.StopLocked.HasValue,
+        _ => reply.Status == "DONE",
+    };
 
     private sealed record R2Request(string CmdId, string Cmd, string? TargetCmdId = null,
         string? LotNo = null, int? RecipeId = null, int? RecipeVersion = null, RecipeParameters? Params = null,
-        int? DisplaySeq = null, string? State = null);
+        int? DisplaySeq = null, string? State = null, string? StopToken = null, string? LcdSessionId = null);
     private sealed record RecipeParameters([property: JsonPropertyName("belt_speed_mm_s")] double BeltSpeedMmPerSecond);
 }
 
@@ -179,6 +204,9 @@ internal sealed class R2ReplyFramer
             JsonElement root = document.RootElement;
             var reply = root.Deserialize<R2Reply>(JsonOptions);
             if (reply?.Type == "STATE" && (!root.TryGetProperty("activeCmdId", out _) || !root.TryGetProperty("fault", out _)))
+                return null;
+            if (reply?.Type == "STOP_STATE" &&
+                (!root.TryGetProperty("activeCmdId", out _) || !root.TryGetProperty("clampActiveCmdId", out _)))
                 return null;
             if (reply?.Type == "STATE")
                 return reply with { RecipeStatusReported = root.TryGetProperty("lotNo", out _) &&
