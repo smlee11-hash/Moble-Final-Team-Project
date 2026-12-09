@@ -43,19 +43,6 @@ public sealed partial class FakeMesClient : IMesClient
                 _recipes.OrderBy(r => r.Name).ThenByDescending(r => r.Version).ToList());
     }
 
-    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note)
-    {
-        RecipeInfo saved;
-        lock (_gate)
-        {
-            var next = _recipes.Where(r => r.Name == name).Select(r => r.Version).DefaultIfEmpty(0).Max() + 1;
-            saved = new RecipeInfo(name, next, DateTime.Now, author, note, new Dictionary<string, string>(values));
-            _recipes.Add(saved);
-        }
-        Changed?.Invoke();
-        return Task.FromResult(saved);
-    }
-
     public event Action? Changed;
 
     // ---------- 조회 ----------

@@ -272,14 +272,6 @@ public class MesHttpTests
         Assert.False(status.Online);
     }
 
-    [Fact]
-    public async Task 레시피는_다음_단계라_NotYet()
-    {
-        var (client, status, _) = Make();
-        Assert.True((await Assert.ThrowsAsync<MesUnavailableException>(() => client.GetRecipesAsync())).NotYet);
-        Assert.Null(status.Online);                                              // MES 상태와 상관없음
-    }
-
     // ---------- 상태 확인 (MES ●○, 새 기록) ----------
 
     [Fact]
@@ -354,15 +346,6 @@ public class MesHttpTests
         mes.Down = false;
         await vm.ReloadAsync();
         Assert.Equal("", vm.MesNote);
-    }
-
-    [Fact]
-    public async Task 레시피_조회는_다음_단계_안내만()
-    {
-        var (client, status, _) = Make();
-        var ex = await Assert.ThrowsAsync<MesUnavailableException>(() => client.GetRecipeFieldsAsync());
-        Assert.Contains("8-3", ex.Message);
-        Assert.Null(status.Online);
     }
 
     [Fact]
