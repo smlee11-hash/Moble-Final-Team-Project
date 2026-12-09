@@ -196,8 +196,10 @@ internal sealed class MqttRunSession(RunSettings settings, RunController control
                     {
                         // 버튼 입력이 일반 동작을 계산하는 도중 도착해도 대기 중이던 이동 명령을 발행하지 않는다.
                         var stop = line.CurrentSoftwareStop;
-                        if ((stop is not null && entry.Topic.EndsWith("/cmd", StringComparison.Ordinal) &&
-                            !entry.WhileSoftwareStopped) || (entry.StopResetId is not null && entry.StopResetId != stop?.Id))
+                        if ((stop is not null && !entry.WhileSoftwareStopped &&
+                            (entry.Topic.EndsWith("/cmd", StringComparison.Ordinal) ||
+                                entry.Topic == IntegratedLine.DockAccessReplyTopic)) ||
+                            (entry.StopResetId is not null && entry.StopResetId != stop?.Id))
                             continue;
                         if (entry.Body is LineStateInfo state)
                             await PublishLineStateAsync(state);
