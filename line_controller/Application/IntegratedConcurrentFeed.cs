@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Moble.LineContracts;
 
 namespace LineController;
@@ -8,6 +9,22 @@ internal sealed partial class IntegratedLine
     private SingleWaferCycle? _palletWafer;
     private DateTimeOffset _palletProgress;
     private LoadingSlot? _nextSlotDuringTransfer;
+    private PickupClearance? _pickupClearance;
+    private DateTimeOffset? _stationArrivalSourceAt;
+    private string? _pickupFeedWait;
+
+    private sealed record RobotObservation(long ReceivedAt, DateTimeOffset? SourceAt);
+
+    private sealed class PickupClearance(string cycleId, string commandId, long sentAt, DateTimeOffset? arrivalSourceAt)
+    {
+        public string CycleId { get; } = cycleId;
+        public string CommandId { get; } = commandId;
+        public long SentAt { get; } = sentAt;
+        public DateTimeOffset? ArrivalSourceAt { get; } = arrivalSourceAt;
+        public RobotObservation? Empty { get; set; }
+        public RobotObservation? Busy { get; set; }
+        public RobotObservation? Done { get; set; }
+    }
 
     private static string? RobotCommandFor(SingleWaferCycle? wafer) =>
         wafer?.Pickup?.CmdId ?? wafer?.Reject?.Pickup.CmdId;
@@ -18,15 +35,90 @@ internal sealed partial class IntegratedLine
     private bool AvailableFeedSlot(LoadingSlot slot) =>
         slot.State == LoadingSlotState.Empty && !_blockedDocks.Contains(slot.SlotId[..1]);
 
-    private bool HasFreshPickupClearance =>
-        !_stationOccupied && _stationEmptyAt > _robotCommandChangedAt &&
-        _activeRobotBusyAt != 0 && _stationEmptyAt > _activeRobotBusyAt &&
-        Stopwatch.GetElapsedTime(_stationEmptyAt) < DeviceReplyLifetime;
+    private static RobotObservation ReadRobotObservation(JsonElement body, long receivedAt) =>
+        new(receivedAt, body.TryGetProperty("ts", out var value) && value.ValueKind == JsonValueKind.String &&
+            value.TryGetDateTimeOffset(out var sourceAt) ? sourceAt : null);
 
-    private bool CanFeedWhileRobotTransfers() =>
-        allowConcurrentFeed && _activeRobotCommand is { } id &&
-        WaferForRobotCommand(id) is { } transfer && (transfer == _palletWafer || transfer == _auxiliaryWafer) &&
-        _dockReservation?.GrantedRequestId is null && !_dockPaused && HasFreshPickupClearance;
+    private void ObservePickupClearance(string? type, JsonElement body, long receivedAt)
+    {
+        if (!allowConcurrentFeed)
+            return;
+        var observation = ReadRobotObservation(body, receivedAt);
+        if (type == "STATION_ARRIVED")
+        {
+            _stationArrivalSourceAt = observation.SourceAt;
+            if (_pickupClearance is { } previous)
+                previous.Empty = null;
+        }
+        else if (type == "STATION_EMPTY" && _state == RunState.Running &&
+            _pickupClearance is { } pickup && receivedAt > pickup.SentAt)
+        {
+            if (observation.SourceAt is { } source &&
+                ((pickup.ArrivalSourceAt is { } arrival && source <= arrival) ||
+                 (_stationArrivalSourceAt is { } latestArrival && source <= latestArrival) ||
+                 (pickup.Empty?.SourceAt is { } prior && source <= prior)))
+                return;
+
+            pickup.Empty = observation;
+            log.Write("pickup-clearance-observed", new { pickup.CycleId, cmdId = pickup.CommandId,
+                receivedAt, basis = PickupClearanceBasis() ?? "PENDING" });
+        }
+    }
+
+    private string? PickupClearanceBasis()
+    {
+        if (_pickupClearance is not { Empty: { } empty } pickup || _stationOccupied ||
+            Stopwatch.GetElapsedTime(empty.ReceivedAt) >= DeviceReplyLifetime)
+            return null;
+
+        if (pickup.Done is { } done && EmptyFollows(empty, done))
+            return "DONE";
+        if (pickup.Busy is { } busy && EmptyFollows(empty, busy) &&
+            (pickup.Done is not null || _activeRobotCommand == pickup.CommandId &&
+                _robotState is { Healthy: true, Busy: true } robot && robot.ActiveCmdId == pickup.CommandId))
+            return "BUSY";
+        return null;
+    }
+
+    // 도착 순서가 뒤집히면 같은 R4 PC가 발행한 시각끼리 비교한다. 시각이 없으면 다음 비움 보고를 기다린다.
+    private static bool EmptyFollows(RobotObservation empty, RobotObservation anchor) =>
+        empty.SourceAt is { } observed && anchor.SourceAt is { } baseline
+            ? observed > baseline
+            : empty.ReceivedAt > anchor.ReceivedAt;
+
+    private bool CanUsePickupSlotCandidate() =>
+        PickupClearanceBasis() is not null && _pickupClearance is { } pickup &&
+        (pickup.Done is { } done ? Stopwatch.GetElapsedTime(done.ReceivedAt) < DeviceReplyLifetime
+            : _activeRobotCommand == pickup.CommandId);
+
+    private bool CanSupplyAfterPickup() =>
+        _dockReservation?.GrantedRequestId is null && !_dockPaused &&
+        (_pickupClearance is not null ? PickupClearanceBasis() is not null : CanRequestRobotPickup);
+
+    private string? PickupSupplyWaitReason()
+    {
+        if (_dockReservation?.GrantedRequestId is not null || _dockPaused)
+            return "도크 작업 중";
+        if (_appliedLot is null || LotChangePending)
+            return "활성 로트 확인 또는 로트 전환 대기";
+        if (PickupClearanceBasis() is null)
+            return "현재 픽업과 대조한 CAM3 받침 비움 확인 대기";
+        if (Wafer is { Completed: false })
+            return "이송 중 원판을 별도로 추적할 구간 대기";
+        if (_pendingFeed is not null)
+            return "공급 응답 대기";
+        return !Ready("r3") || !_cam1ZoneEmpty || _cam1Session is null || _lastPassSeq < 0
+            ? "CAM1 준비·검사 구역 비움 확인 대기" : null;
+    }
+
+    private void LogPickupFeedWait(string? reason)
+    {
+        if (reason == _pickupFeedWait)
+            return;
+        _pickupFeedWait = reason;
+        if (reason is not null && _pickupClearance is { } pickup)
+            log.Write("pickup-supply-hold", new { pickup.CycleId, cmdId = pickup.CommandId, reason });
+    }
 
     private void TransferClearPickupForOverlap()
     {
@@ -34,12 +126,12 @@ internal sealed partial class IntegratedLine
             Wafer is not { Completed: false } wafer)
             return;
 
-        // R4가 이번 이송을 수행한다고 답한 뒤의 새 CAM3 비움만 다음 장의 근거로 사용한다.
-        bool pickupCleared = RobotCommandFor(wafer) is { } id && id == _activeRobotCommand && HasFreshPickupClearance;
-        bool legacyMarking = CanRequestRobotPickup && wafer.Reject?.IsMarking == true;
+        // 받침에서 분리한 원판은 계속 같은 명령 ID로 추적한다. 마킹 진입은 분리 근거로 사용하지 않는다.
+        if (_pickupClearance?.CycleId != wafer.CycleId || PickupClearanceBasis() is not { } basis)
+            return;
         if (wafer.Pickup is not null ? _palletWafer is not null : _auxiliaryWafer is not null)
             return;
-        if ((!pickupCleared && !legacyMarking) || _sequence?.DetachForOverlap(pickupCleared) != wafer)
+        if (_sequence?.DetachForOverlap() != wafer)
             return;
 
         if (wafer.Pickup is not null)
@@ -52,7 +144,7 @@ internal sealed partial class IntegratedLine
             _auxiliaryWafer = wafer;
             _auxiliaryProgress = _cycleProgress;
         }
-        log.Write(pickupCleared ? "overlap-pickup-clear" : "overlap-marking", new { wafer.CycleId });
+        log.Write("overlap-pickup-clear", new { wafer.CycleId, cmdId = RobotCommandFor(wafer), basis });
     }
 
     private bool WaitingForEarlierWafer(SingleWaferCycle wafer) =>

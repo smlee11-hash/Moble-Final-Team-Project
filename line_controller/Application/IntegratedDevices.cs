@@ -38,6 +38,8 @@ internal sealed partial class IntegratedLine
         if (!softwareStopped && ReportLotStart(topic, body))
             return;
         ReportClearanceObservation(topic, body, receivedAt);
+        if (!softwareStopped && topic == "line/r4/event")
+            ObservePickupClearance(body.Str("type"), body, receivedAt);
         if (StateReplyTopics.TryGetValue(topic, out string? device) && _polls.TryGetValue(device, out var poll)
             && poll.Id == body.Str("cmdId") && body.Str("status") != "ACK"
             && receivedAt >= poll.Sent && Stopwatch.GetElapsedTime(poll.Sent, receivedAt) < DeviceReplyLifetime
@@ -119,6 +121,8 @@ internal sealed partial class IntegratedLine
             }
             if (body.Str("status") == "DONE")
             {
+                if (_pickupClearance is { } pickup && pickup.CommandId == robotId)
+                    pickup.Done = ReadRobotObservation(body, receivedAt);
                 // #139 연동: 원 명령 DONE이 칸 검증보다 먼저 와도 이송 ID를 보관해 검증이 끝날 때까지 지켜본다.
                 if (WaferForRobotCommand(robotId) is { Pickup: { } placed } placedWafer && placed.CmdId == robotId &&
                     !placedWafer.LoadingCompleted)
