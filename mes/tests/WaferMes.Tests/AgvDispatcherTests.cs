@@ -250,6 +250,102 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         Assert.Equal(2, _bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRequest).Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Line_stop_finds_the_older_grant_using_only_actual_publish_attempts(bool secondWasSent)
+    {
+        _autoGrant = false;
+        var job = new { cmd = "SWAP_REQUEST", jobId = "lost-permit", dock = "A" };
+        await Send(Topics.LineMesCmd, job);
+        var first = Assert.Single(_bus.Guarded, x => x.Topic == Topics.AgvLineDockRequest);
+        Assert.True(await _disp.PublishIfAllowedAsync(first.Topic, first.Raw, first.IsCurrent, () => Task.CompletedTask));
+        var firstId = Assert.Single(DockReqs()).Str("requestId");
+
+        await Tick(10);
+        var second = _bus.Guarded.Last(x => x.Topic == Topics.AgvLineDockRequest);
+        var secondId = DockReqs()[^1].Str("requestId");
+        Assert.NotEqual(firstId, secondId);
+        if (secondWasSent)
+            Assert.True(await _disp.PublishIfAllowedAsync(second.Topic, second.Raw, second.IsCurrent, () => Task.CompletedTask));
+
+        await Send(Topics.LineRunState, new { run = "ESTOP" });
+        Assert.False(await _disp.PublishIfAllowedAsync(second.Topic, second.Raw, second.IsCurrent,
+            () => throw new InvalidOperationException("정지 뒤 차량 허가 요청 발행")));
+        var releases = _bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease);
+        Assert.Equal(secondWasSent ? secondId : firstId, Assert.Single(releases).Str("requestId"));
+        await Send(Topics.LineAgvDockReply, new { type = ReqNames.DockAccessReleaseResult, requestId = secondId,
+            jobId = job.jobId, dock = job.dock, status = "ERR", reason = "PERMIT_MISMATCH" });
+        releases = _bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease);
+        Assert.Equal(secondWasSent ? 2 : 1, releases.Count);
+        Assert.Equal(firstId, releases[^1].Str("requestId"));
+        Assert.Empty(AgvCmds());
+
+        await Send(Topics.LineAgvDockReply, new { type = ReqNames.DockAccessReleaseResult, requestId = firstId,
+            jobId = job.jobId, dock = job.dock, status = "DONE" });
+        await Send(Topics.LineRunState, new { run = "IDLE" });
+        await Send(Topics.LineMesCmd, job);
+        await Send(Topics.LineRunState, new { run = "RUNNING" });
+        Assert.Equal(2, _bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRequest).Count);
+        await Send(Topics.LineMesCmd, job); // 모의 R1: [운전] 및 CAM3 만재 확인을 마친 뒤 재통지
+        var requests = _bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRequest);
+        Assert.Equal(3, requests.Count);
+        Assert.Equal("dock-lost-permit-3", requests[^1].Str("requestId"));
+        Assert.Equal(job.jobId, requests[^1].Str("jobId"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Line_stop_resolves_uncertain_vehicle_publish_by_command_receipt(bool received)
+    {
+        const string jobId = "lost-publish";
+        await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId, dock = "A" });
+        var queued = Assert.Single(_bus.Guarded, m => m.Topic == Topics.AgvCmd);
+        var oldCmdId = Assert.Single(AgvCmds()).Str("id");
+        var oldPermitId = Assert.Single(DockReqs()).Str("requestId");
+        await Assert.ThrowsAsync<IOException>(() => _disp.PublishIfAllowedAsync(queued.Topic, queued.Raw, queued.IsCurrent,
+            () => Task.FromException(new IOException("차량 명령 송신 확인 실패"))));
+        await Send(Topics.LineRunState, new { run = "ESTOP" });
+        _autoGrant = false;
+        await Send(Topics.AgvDispatchCmd, new { cmd = "RESUME", cmdId = "operator-resume" });
+
+        var query = Assert.Single(_bus.On(Topics.AgvCmd), p => p.Str("cmd") == ReqNames.AgvReceiptQuery);
+        Assert.Equal(oldCmdId, query.Str("id"));
+        Assert.Equal(jobId, query.Str("jobId"));
+        var receipt = new { name = ReqNames.AgvReceiptResult, id = oldCmdId, jobId, dock = "A", requestId = query.Str("requestId"), status = "NOT_RECEIVED", fenced = true };
+        await _disp.HandleAsync(Topics.AgvEvent, JsonSerializer.Serialize(receipt), retained: true);
+        await Send(Topics.AgvEvent, receipt with { requestId = "old-query" });
+        await Send(Topics.AgvEvent, receipt with { fenced = false });
+        Assert.Empty(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease));
+        await Send(Topics.AgvEvent, receipt with { status = received ? "RECEIVED" : "NOT_RECEIVED", fenced = !received });
+        if (received)
+        {
+            Assert.Empty(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease));
+            using var t = T();
+            var existing = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE req_id=@jobId", new { jobId })!;
+            Assert.Equal("ACKED", existing.Status);
+            Assert.Equal("GRANTED", existing.Permit);
+            Assert.Equal("RESERVED", t.Scalar<string>("SELECT status FROM pallets WHERE code=@SparePallet", existing));
+            return;
+        }
+
+        var release = Assert.Single(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease));
+        Assert.Equal(oldPermitId, release.Str("requestId"));
+        Assert.Equal("NOT_DISPATCHED", release.Str("reason"));
+        await Send(Topics.LineAgvDockReply, new { type = ReqNames.DockAccessReleaseResult, requestId = oldPermitId, jobId, dock = "A", status = "DONE" });
+        await Send(Topics.LineRunState, new { run = "RUNNING" });
+        Assert.Single(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRequest));
+        await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId, dock = "A" }); // 모의 R1의 만재 재확인
+        var newPermit = _bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRequest)[^1];
+        Assert.NotEqual(oldPermitId, newPermit.Str("requestId"));
+        Assert.Equal(jobId, newPermit.Str("jobId"));
+        await Send(Topics.LineAgvDockReply, new { type = ReqNames.DockAccessResult, requestId = newPermit.Str("requestId"), jobId, dock = "A", granted = true });
+        Assert.Equal(2, AgvCmds().Count);
+        Assert.NotEqual(oldCmdId, AgvCmds()[^1].Str("id"));
+        Assert.Equal(jobId, AgvCmds()[^1].Str("jobId"));
+    }
+
     // ───────────── 만재 → MES가 배차 요청 → 배차 프로그램 (예전 자동 배차 방식) ─────────────
     [Fact]
     public async Task Auto_dispatch_retries_then_alarms()

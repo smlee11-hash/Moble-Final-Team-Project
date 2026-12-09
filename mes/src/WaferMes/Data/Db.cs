@@ -38,7 +38,7 @@ public sealed class Db
     /// <summary>쓰기용 트랜잭션 (SQLite: 처음부터 쓰기 잠금 → 중간에 잠금 다툼 없음)</summary>
     public Tx BeginWrite() => new(this, write: true);
 
-    // ───────────── 표 정의 (12개) ─────────────
+    // ───────────── 표 정의 ─────────────
     private sealed record Table(string Name, string Columns, string[] Indexes, string[] Uniques);
 
     private IEnumerable<Table> Tables()
@@ -98,6 +98,9 @@ public sealed class Db
           status VARCHAR(16) NOT NULL, step VARCHAR(20), retries INT NOT NULL DEFAULT 0, error VARCHAR(100),
           created_at {dt} NOT NULL, sent_at {dt}, acked_at {dt}, done_at {dt}, req_id VARCHAR(40), full_removed_at {dt}
         """, ["ix_agv_status(status)"], ["uq_agv_cmd(cmd_id)"]);
+        yield return new("agv_dock_requests", $"""
+          id {pk}, task_id {id} NOT NULL, request_id TEXT NOT NULL, mismatch {b} NOT NULL DEFAULT 0, granted {b} NOT NULL DEFAULT 0{fk("task_id", "agv_tasks")}
+        """, ["ix_agv_dock_task(task_id)"], ["uq_agv_dock_request(request_id)"]);
         yield return new("holds", $"""
           id {pk}, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id {id}, disc_ids {json}, detail VARCHAR(200),
           cmd_id VARCHAR(16), triggered_at {dt} NOT NULL, released_at {dt}, released_by VARCHAR(30), release_note VARCHAR(200),

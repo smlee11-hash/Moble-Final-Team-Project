@@ -57,23 +57,7 @@ public sealed partial class AgvDispatcher
                 continue;
             }
 
-            if (task.SparePallet != null)
-                t.Exec("UPDATE pallets SET status='SPARE' WHERE code=@SparePallet AND status='RESERVED'", task);
-
-            var hold = task.TriggerSrc == "R1" ? "HELD" : "CANCELLED";
-            t.Exec("""
-                UPDATE agv_tasks SET line_hold=@hold, status='QUEUED', sent_at=NULL, retries=0,
-                    dispatch_pending=NULL, spare_pallet=NULL, spare_dock=NULL WHERE id=@Id
-                """, new { hold, task.Id });
-            task.LineHold = hold;
-            if (task.PermitReq is { } requestId && task.Permit != "DENIED")
-            {
-                // 허가 응답이 유실됐을 수도 있다. R1이 같은 요청의 실제 허가만 해제한다.
-                StartDockRelease(t, task, requestId, confirmed: task.Permit == "GRANTED");
-            }
-            else if (hold == "CANCELLED")
-                EndUndispatchedSwap(t, task);
-            TaskEvent(task, "LINE_STOPPED", "라인 운전 정지 · 발행 대기 취소");
+            HoldUndispatchedSwap(t, task);
         }
 
         // 해제 응답을 기다리던 중 다시 정지하면 이전 회차의 재요청으로 출발할 수 없다.
@@ -82,9 +66,38 @@ public sealed partial class AgvDispatcher
         t.Commit();
     }
 
-    private static void RequeueHeldSwap(Tx t, AgvTask task) => t.Exec("""
-        UPDATE agv_tasks SET permit=NULL, permit_at=NULL, line_hold=NULL, release_req=NULL, release_at=NULL WHERE id=@Id
-        """, task); // permit_req를 보존하여 다음 허가 번호를 증가시킨다.
+    private void HoldUndispatchedSwap(Tx t, AgvTask task)
+    {
+        if (task.SparePallet != null)
+            t.Exec("UPDATE pallets SET status='SPARE' WHERE code=@SparePallet AND status='RESERVED'", task);
+
+        var hold = task.TriggerSrc == "R1" ? "HELD" : "CANCELLED";
+        t.Exec("""
+            UPDATE agv_tasks SET line_hold=@hold, status='QUEUED', sent_at=NULL, retries=0,
+                dispatch_pending=NULL, spare_pallet=NULL, spare_dock=NULL WHERE id=@Id
+            """, new { hold, task.Id });
+        task.LineHold = hold;
+        if (task.Permit == "GRANTED" && task.PermitReq is { } granted)
+        {
+            RememberDockRequest(t, task.Id, granted, granted: true);
+            StartDockRelease(t, task, granted, confirmed: true);
+        }
+        else if (NextDockReleaseCandidate(t, task) is { } attempted)
+            StartDockRelease(t, task, attempted, confirmed: false);
+        else if (hold == "CANCELLED")
+            EndUndispatchedSwap(t, task);
+        TaskEvent(task, "LINE_STOPPED", "라인 운전 정지 · 발행 대기 취소");
+    }
+
+    private void RequeueHeldSwap(Tx t, AgvTask task)
+    {
+        // 차량 미수신 확인 시 이전 차량 명령 번호는 폐기된다. R1 작업 번호·허가 요청 순번은 보존한다.
+        t.Exec("""
+            UPDATE agv_tasks SET cmd_id=@cmdId, permit=NULL, permit_at=NULL,
+                line_hold=NULL, release_req=NULL, release_at=NULL WHERE id=@Id
+            """, new { cmdId = NextCmdId(), task.Id });
+        t.Exec("DELETE FROM agv_dock_requests WHERE task_id=@Id", task);
+    }
 
     private void EndUndispatchedSwap(Tx t, AgvTask task)
     {
@@ -98,20 +111,37 @@ public sealed partial class AgvDispatcher
             task = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE dock=@dock AND (req_id=@job OR (req_id IS NULL AND cmd_id=@job)) AND line_hold IS NOT NULL ORDER BY id DESC LIMIT 1", new { job, dock });
         if (task == null || task.LineHold is null or "CHECK" || dock != task.Dock || job != JobOf(task)) return false;
 
-        if (granted && requestId != null && IsHeldPermitRequest(task, requestId)
-            && (task.ReleaseReq == null || task.Permit == "REL_CHECK"))
-            StartDockRelease(t, task, requestId, confirmed: true);
+        if (granted && requestId != null && (task.PermitReq == requestId || t.Scalar<bool>("""
+            SELECT EXISTS(SELECT 1 FROM agv_dock_requests WHERE task_id=@Id AND request_id=@requestId)
+            """, new { task.Id, requestId })) && task.Permit != "RELEASED")
+        {
+            RememberDockRequest(t, task.Id, requestId, granted: true);
+            if (task.ReleaseReq == null || task.Permit == "REL_CHECK")
+                StartDockRelease(t, task, requestId, confirmed: true);
+        }
         return true; // 정지 전 허가 결과는 차량 출발에 사용하지 않는다.
     }
 
-    private static bool IsHeldPermitRequest(AgvTask task, string requestId)
+    private bool RecordDockRequestPublishStart(long taskId, string requestId)
     {
-        var prefix = $"dock-{JobOf(task)}-";
-        return task.PermitReq is { } latest && latest.StartsWith(prefix, StringComparison.Ordinal)
-            && requestId.StartsWith(prefix, StringComparison.Ordinal)
-            && int.TryParse(latest.AsSpan(prefix.Length), out var last)
-            && int.TryParse(requestId.AsSpan(prefix.Length), out var previous) && previous > 0 && previous <= last;
+        using var t = Db.BeginWrite();
+        if (!t.Scalar<bool>("""
+            SELECT EXISTS(SELECT 1 FROM agv_tasks WHERE id=@taskId AND permit_req=@requestId AND permit='REQUESTED'
+                AND status IN ('QUEUED','WAIT_SPARE') AND line_hold IS NULL)
+            """, new { taskId, requestId })) return false;
+        RememberDockRequest(t, taskId, requestId);
+        t.Commit();
+        return true;
     }
+
+    private static void RememberDockRequest(Tx t, long taskId, string requestId, bool granted = false) => t.Exec("""
+        INSERT INTO agv_dock_requests(task_id, request_id, granted) VALUES(@taskId, @requestId, @granted)
+        ON CONFLICT(request_id) DO UPDATE SET granted=MAX(granted, excluded.granted)
+        """, new { taskId, requestId, granted });
+
+    private static string? NextDockReleaseCandidate(Tx t, AgvTask task) => t.Scalar<string>("""
+        SELECT request_id FROM agv_dock_requests WHERE task_id=@Id AND mismatch=0 ORDER BY id DESC LIMIT 1
+        """, task);
 
     private void StartDockRelease(Tx t, AgvTask task, string requestId, bool confirmed)
     {
@@ -146,22 +176,34 @@ public sealed partial class AgvDispatcher
         var task = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE release_req=@requestId AND permit IN ('RELEASING','REL_CHECK') ORDER BY id DESC LIMIT 1", new { requestId });
         if (task == null || p.Str("dock") != task.Dock || p.Str("jobId") != JobOf(task)) return;
 
-        if (status == "DONE" || (task.Permit == "REL_CHECK" && p.Str("reason") == "PERMIT_MISMATCH"))
+        if (status == "DONE")
+            FinishDockRelease(t, task, requestId);
+        else if (p.Str("reason") == "PERMIT_MISMATCH")
         {
-            // 미확정 요청의 불일치는 해당 번호의 허가가 없다는 뜻이다. 이미 받은 허가라면 불일치로 해제 상태를 지우지 않는다.
-            t.Exec("UPDATE agv_tasks SET permit=@permit, release_req=@request, release_at=NULL WHERE id=@Id",
-                new { permit = status == "DONE" ? "RELEASED" : null, request = status == "DONE" ? requestId : null, task.Id });
-            if (task.LineHold == "CANCELLED" && task.Status != "ERR") EndUndispatchedSwap(t, task);
-            else if (task.LineHold == "REOFFERED" && !LineStopActive)
-            {
-                RequeueHeldSwap(t, task);
-                PumpAgv(t);
-            }
+            t.Exec("UPDATE agv_dock_requests SET mismatch=1 WHERE task_id=@Id AND request_id=@requestId", new { task.Id, requestId });
+            if (NextDockReleaseCandidate(t, task) is { } previous)
+                StartDockRelease(t, task, previous, confirmed: false);
+            else if (task.Permit == "REL_CHECK" && !t.Scalar<bool>("SELECT EXISTS(SELECT 1 FROM agv_dock_requests WHERE task_id=@Id AND granted=1)", task))
+                FinishDockRelease(t, task, requestId: null); // 허가를 받은 증거가 없으면 R1의 별도 재요청까지 보류한다.
+            else
+                TaskEvent(task, "DOCK_RELEASE_ERR", "도크 허가 해제 미확인 (PERMIT_MISMATCH) · 예약 유지");
         }
         else
             TaskEvent(task, "DOCK_RELEASE_ERR", $"도크 허가 해제 미확인 ({p.Str("reason") ?? "ERR"}) · 같은 요청 번호로 재시도");
         _changed = true;
         t.Commit();
+    }
+
+    private void FinishDockRelease(Tx t, AgvTask task, string? requestId)
+    {
+        t.Exec("UPDATE agv_tasks SET permit=@permit, release_req=@requestId, release_at=NULL WHERE id=@Id",
+            new { permit = requestId != null ? "RELEASED" : null, requestId, task.Id });
+        if (task.LineHold == "CANCELLED" && task.Status != "ERR") EndUndispatchedSwap(t, task);
+        else if (task.LineHold == "REOFFERED" && !LineStopActive)
+        {
+            RequeueHeldSwap(t, task);
+            PumpAgv(t);
+        }
     }
 
     // PublishIfAllowedAsync와 라인 정지 처리는 같은 잠금에서 실행된다. 브로커 호출 전에 표식을 저장한다.

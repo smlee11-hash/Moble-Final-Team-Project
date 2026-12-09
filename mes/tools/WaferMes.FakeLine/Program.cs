@@ -109,7 +109,9 @@ sealed class FakeLine(Args a)
     readonly ConcurrentDictionary<string, int> _slots = new() { ["A"] = 0, ["B"] = 0 };
     string _dock = "A";
     readonly SemaphoreSlim _agvBusy = new(1, 1);
-    readonly ConcurrentDictionary<string, bool> _agvSeen = new();
+    readonly ConcurrentDictionary<string, (string JobId, string Dock, bool Received)> _agvSeen = new();
+    readonly Dictionary<(string JobId, string Dock), string> _dockPermits = new();
+    readonly HashSet<(string JobId, string Dock, string RequestId)> _releasedDockPermits = new();
     bool _ignoreFirstAgv = a.AgvDropAck;
     // R1 흉내: 이벤트 ID · 공정 건 ID · 저장 확인 대기 목록
     int _evSeq, _runSeq, _swapSeq, _reqSeq, _resent, _saved;
@@ -205,9 +207,35 @@ sealed class FakeLine(Args a)
         JsonObject p;
         try { p = JsonNode.Parse(body) as JsonObject ?? []; } catch { return; }
         if (topic == "agv/line/dock/request" && !a.AgvOnly)   // --agv-only = 진짜 라인(R1)이 허가함
-        {   // R1 도크 사용 허가 (R1 도크 허가 협의안 2026-11-19): 가짜 라인은 로봇이 늘 비켜 있다고 보고 바로 허가
-            Console.WriteLine($"  ⇄ 도크 {p["dock"]} 사용 허가 요청 {p["requestId"]} → 허가");
-            await Pub("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId = p["requestId"]?.ToString(), jobId = p["jobId"]?.ToString(), dock = p["dock"]?.ToString(), granted = true, ts = Ts() });
+        {
+            var jobId = p["jobId"]?.ToString();
+            var dock = p["dock"]?.ToString();
+            var requestId = p["requestId"]?.ToString();
+            if (jobId == null || dock == null || requestId == null) return;
+            var permit = (jobId, dock);
+            var request = (jobId, dock, requestId);
+            if (p["type"]?.ToString() == "DOCK_ACCESS_RELEASE")
+            {
+                bool done;
+                lock (_dockPermits)
+                {
+                    done = p["reason"]?.ToString() == "NOT_DISPATCHED" && (_releasedDockPermits.Contains(request)
+                        || _dockPermits.GetValueOrDefault(permit) == requestId && _dockPermits.Remove(permit));
+                    if (done) _releasedDockPermits.Add(request);
+                }
+                await Pub("line/agv/dock/reply", new { type = "DOCK_ACCESS_RELEASE_RESULT", requestId, jobId, dock,
+                    status = done ? "DONE" : "ERR", reason = done ? null : "PERMIT_MISMATCH" });
+            }
+            else if (p["type"]?.ToString() == "DOCK_ACCESS_REQUEST")
+            {
+                bool granted;
+                lock (_dockPermits)
+                {
+                    granted = !_releasedDockPermits.Contains(request);
+                    if (granted) _dockPermits[permit] = requestId;
+                }
+                await Pub("line/agv/dock/reply", new { type = "DOCK_ACCESS_RESULT", requestId, jobId, dock, granted, ts = Ts() });
+            }
             return;
         }
         if (topic is "mes/line/reply" or "mes/line/event/result" or "agv/line/reply")
@@ -280,20 +308,35 @@ sealed class FakeLine(Args a)
         if (topic == "agv/cmd" && !a.NoAgv)
         {
             var agvCmd = p["cmd"]?.ToString() ?? "SWAP";
+            var id = p["id"]?.ToString();
+            var jobId = p["jobId"]?.ToString() ?? "";
+            var dock = p["dock"]?.ToString() ?? "";
+            if (agvCmd == "SWAP_RECEIPT_QUERY")
+            {
+                var requestId = p["requestId"]?.ToString();
+                if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(requestId) || jobId == "" || dock == "") return;
+                var entry = _agvSeen.GetOrAdd(id, (jobId, dock, false));
+                var matched = entry.JobId == jobId && entry.Dock == dock;
+                await Pub("agv/event", new { id, jobId, dock, requestId, name = "SWAP_RECEIPT_RESULT",
+                    status = !matched ? "UNKNOWN" : entry.Received ? "RECEIVED" : "NOT_RECEIVED", fenced = matched && !entry.Received });
+                return;
+            }
             if (agvCmd != "SWAP") { Console.WriteLine($"  🚚 AGV {agvCmd} 받음 (가짜 AGV는 기록만)"); return; }   // 배차 프로그램의 PAUSE/RESUME
             if (_ignoreFirstAgv) { _ignoreFirstAgv = false; Console.WriteLine("  (시험) AGV가 첫 명령을 못 받은 척 → MES 재전송 확인"); return; }
-            _ = Task.Run(() => AgvSwap(p));
+            if (string.IsNullOrEmpty(id)) return;
+            var first = _agvSeen.TryAdd(id, (jobId, dock, true));
+            if (_agvSeen[id] == (jobId, dock, true)) _ = Task.Run(() => AgvSwap(p, first));
         }
     }
 
     // ── 가짜 AGV ──
-    async Task AgvSwap(JsonObject p)
+    async Task AgvSwap(JsonObject p, bool first)
     {
         string S(string k) => p[k]?.ToString() ?? "";
         var cid = S("id");
         var job = S("jobId");
         await Pub("agv/event", new { id = cid, name = "ACK", jobId = job, dock = S("dock"), ts = Ts() });
-        if (!_agvSeen.TryAdd(cid, true)) return;   // 같은 번호 재전송 → 다시 실행하지 않고 ACK만 (신호표 2절 규칙)
+        if (!first) return;   // 같은 번호 재전송 → 다시 실행하지 않고 ACK만 (신호표 2절 규칙)
         await _agvBusy.WaitAsync();                  // AGV 1대: 한 번에 한 작업
         try
         {

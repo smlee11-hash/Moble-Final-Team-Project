@@ -352,10 +352,11 @@ public sealed class MesServiceTests : IDisposable
     }
 
     [Fact]
-    public void Sqlite_schema_has_twelve_tables()
+    public void Sqlite_schema_includes_dock_request_history()
     {
         var sql = new Db(new DatabaseOptions()).SchemaSql();
-        Assert.Equal(12, sql.Split("CREATE TABLE").Length - 1);
+        Assert.Equal(13, sql.Split("CREATE TABLE").Length - 1);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS agv_dock_requests", sql);
         Assert.Contains("INTEGER PRIMARY KEY AUTOINCREMENT", sql);
         Assert.DoesNotContain("ENGINE=InnoDB", sql);
     }

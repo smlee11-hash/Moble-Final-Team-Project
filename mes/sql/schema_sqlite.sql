@@ -89,6 +89,13 @@ CREATE TABLE IF NOT EXISTS agv_tasks (
 CREATE INDEX IF NOT EXISTS ix_agv_status ON agv_tasks (status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_agv_cmd ON agv_tasks (cmd_id);
 
+CREATE TABLE IF NOT EXISTS agv_dock_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, request_id TEXT NOT NULL, mismatch INTEGER NOT NULL DEFAULT 0, granted INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (task_id) REFERENCES agv_tasks(id)
+);
+CREATE INDEX IF NOT EXISTS ix_agv_dock_task ON agv_dock_requests (task_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agv_dock_request ON agv_dock_requests (request_id);
+
 CREATE TABLE IF NOT EXISTS holds (
   id INTEGER PRIMARY KEY AUTOINCREMENT, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id INTEGER, disc_ids TEXT, detail VARCHAR(200),
   cmd_id VARCHAR(16), triggered_at TEXT NOT NULL, released_at TEXT, released_by VARCHAR(30), release_note VARCHAR(200),

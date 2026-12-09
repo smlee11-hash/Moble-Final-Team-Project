@@ -129,7 +129,11 @@ public sealed partial class AgvDispatcher
             _agvSeen = now;
             var name = (p.Str("name") ?? p.Str("event") ?? "").ToUpperInvariant();
             using var t = Db.BeginWrite();
-            if (Record(t, topic, "AGV_" + name, p, now)) OnAgvEvent(t, name, p, now);
+            if (name == ReqNames.AgvReceiptResult)
+            {
+                if (!retained) HandleVehicleReceipt(t, p, now);
+            }
+            else if (Record(t, topic, "AGV_" + name, p, now)) OnAgvEvent(t, name, p, now);
             t.Commit();
         }
         else if (topic == Topics.AgvState)
@@ -348,6 +352,13 @@ public sealed partial class AgvDispatcher
                 }
                 using (var t0 = Db.BeginWrite())
                 {   // R1 회신 (2026-11-19·20): 차량이 작업 중(ACK 뒤)이면 위치·마지막 단계를 확인하고 R1 새 허가를 받은 뒤에만 재개
+                    if (t0.One<AgvTask>("SELECT * FROM agv_tasks WHERE status='SENT' AND line_hold='CHECK' ORDER BY id LIMIT 1") is { } check)
+                    {
+                        StartVehicleReceiptCheck(check, now);
+                        t0.Commit();
+                        Ok($"차량 명령 {check.CmdId} 수신 확인 중 — 확인 전에는 도크 예약 유지");
+                        break;
+                    }
                     var busy = !Paused ? null : t0.One<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('ACKED','RUNNING') ORDER BY id LIMIT 1");
                     if (busy != null)
                     {
@@ -689,7 +700,8 @@ public sealed partial class AgvDispatcher
         if (resume != null) { req["resume"] = true; req["dockPosition"] = resume; }   // 작업 중 재개 (R1 회신안)
         req["ts"] = Fmt.IsoMs(now);
         var generation = _lineStopGeneration;
-        Later(Topics.AgvLineDockRequest, req, isCurrent: resume == null ? () => !LineStopActive && generation == _lineStopGeneration : null);
+        Later(Topics.AgvLineDockRequest, req, isCurrent: resume == null
+            ? () => !LineStopActive && generation == _lineStopGeneration && RecordDockRequestPublishStart(task.Id, rid) : null);
         if (first)
         {
             if (task.ReqId != null) Reply("SWAP_PROGRESS", ("swapId", task.ReqId), ("dock", task.Dock), ("step", "WAITING_DOCK_ACCESS"));
@@ -752,6 +764,7 @@ public sealed partial class AgvDispatcher
         }
         if (granted)
         {
+            RememberDockRequest(t, task.Id, rid!, granted: true);
             t.Exec("UPDATE agv_tasks SET permit='GRANTED', permit_at=@now WHERE id=@Id", new { now, task.Id });
             t.Exec("UPDATE alarms SET cleared_at=@now WHERE code='AGV_DOCK_WAIT' AND cleared_at IS NULL", new { now });
             TaskEvent(task, "DOCK_GRANTED", $"도크 {task.Dock} 사용 허가 ({rid})");
@@ -829,6 +842,10 @@ public sealed partial class AgvDispatcher
             Event("task", ("event", name), ("text", $"AGV 수동 교환 {task.CmdId} {name} 무시 (작업 번호·도크 허가·배차 또는 팔레트 교환 단계 미확인)"));
             return;
         }
+        if (task.LineHold is "HELD" or "REOFFERED" or "CANCELLED") return;
+        if (task.LineHold == "CHECK" && name is ("ACK" or "AT_DOCK" or "LIFTED" or "DROPPED" or "MOVING" or "AT_OUT" or "AT_SPARE" or "DONE"))
+            t.Exec("UPDATE agv_tasks SET line_hold=NULL WHERE id=@Id", task);
+        else if (task.LineHold == "CHECK") return; // 불확실한 작업은 차량의 수신 근거 없이 실패 처리하거나 예약을 풀지 않는다.
         switch (name)
         {
             case "ACK":
@@ -906,6 +923,7 @@ public sealed partial class AgvDispatcher
                 // 일시정지 중이거나 브로커에 안 붙어 있으면 재전송·시간 초과 판정을 하지 않음 (재개·재연결 확인 전에 이전 SWAP이 다시 나가지 않게)
                 var live = !Paused && MqttConnected;
                 RetryDockReleases(t, now);
+                RetryVehicleReceiptCheck(t, now);
                 if (live && !LineStopActive && t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') AND line_hold IS NULL AND permit IN ('REQUESTED','DENIED')")
                         .Any(x => x.PermitAt is not { } at || (now - at).TotalSeconds >= O.Agv.DockRetryS))
                     PumpAgv(t);   // 도크 허가 응답 없음 / 거절 → 다시 요청

@@ -65,6 +65,7 @@ public static class ReqNames
     /// <summary>배차 ↔ R1 도크 사용 허가</summary>
     public const string DockAccessRequest = "DOCK_ACCESS_REQUEST", DockAccessResult = "DOCK_ACCESS_RESULT";
     public const string DockAccessRelease = "DOCK_ACCESS_RELEASE", DockAccessReleaseResult = "DOCK_ACCESS_RELEASE_RESULT";
+    public const string AgvReceiptQuery = "SWAP_RECEIPT_QUERY", AgvReceiptResult = "SWAP_RECEIPT_RESULT";
     /// <summary>R1 → MES (line/mes/event): 실물 재검 분리 결과 이벤트 이름</summary>
     public const string DiscSeparated = "DISC_SEPARATED", SeparateFailed = "SEPARATE_FAILED";
 }

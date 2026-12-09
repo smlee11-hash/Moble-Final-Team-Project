@@ -31,6 +31,7 @@ R1 「역할 분담 v2 연동 협의안」(2026-11-18) 3절: MES 웹을 다시 �
 - 보내는 것: `mes/line/reply` (R1에 `SWAP_ACK/PROGRESS/DONE/ERR`, `agv/line/reply`에도 같이), `agv/line/dock/request` (R1에 `DOCK_ACCESS_REQUEST`), `agv/cmd` (AGV), `agv/dispatch/reply`·`agv/dispatch/event` (MES·WPF), `agv/dispatch/state` (유지, 5초마다 · 꺼지면 `online:false`)
 - 안전 (R7 PR #24 검토 2026-11-19): 일시정지 중에는 AGV에 명령을 보내지 않음(새 작업·재전송·도크 허가 요청). 다시 켰을 때나 브로커에 다시 붙었을 때 끝나지 않은 작업이 있으면 **일시정지로 시작** → 차량·팔레트를 확인하고 WPF에서 [재개]. 끊기기 직전 발행 대기열에 남은 SWAP도 재개 전에는 버리고, 재개 뒤 같은 번호로 다시 보냄
 - 작업 중 재개 (R1 2026-11-20): 작업자가 도크 안/밖을 고르고, 차량 `agv/state`(`jobId`·30초 이내·`lastStep`)가 기록과 맞으면 R1에 재개 허가(`resume:true`) → 허가 뒤 `agv/cmd` `RESUME`. 빈 팔레트를 놓은 뒤 20초(`ExitTimeoutS`) 안에 이탈선 `DONE`이 없으면 R1에 `DELAYED`(`AGV_EXIT_TIMEOUT`)
+- H-018 송신 불명확 복구: 배차 [재개]는 같은 차량 명령 번호의 `SWAP_RECEIPT_QUERY`를 보낸다. 모의 AGV가 응답하며, 미수신과 이전 번호의 실행 차단이 함께 확인될 때만 허가를 해제한다. 실물 차량 연동은 [R6 후속 회신](../docs/협의/2026-12-07_버튼_소프트웨어정지/회신_R6_2026-12-09.md)을 참고한다.
 - `dispatcher.json`: `DockPermitRequired`(R1 도크 허가, 기본 켬. 끄는 건 `TestMode`일 때만 통함) · `DockRetryS`(거절·무응답 뒤 같은 jobId·새 요청 ID로 다시 묻기, 5초 — R1 회신) · `TestMode`(MES 직접 교환 받기, 기본 끔) · `Compat.SwapOnMesTopic`(`mes/line/reply`로 답, R1이 쓰는 토픽이라 켜 둠)
 - `agv/dispatch/*` 토픽 이름과 AGV `PAUSE`/`RESUME` 명령은 R6 제안 — 미정 / 담당 R1·R7 확인
 - 시험: `mes/tests/WaferMes.Tests/AgvDispatcherTests.cs` (`mes/run_tests.bat`)
