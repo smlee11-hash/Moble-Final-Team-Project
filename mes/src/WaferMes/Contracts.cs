@@ -37,7 +37,7 @@ public static class Topics
     public static readonly string[] Subscriptions = [LineEvent, LineEventAny, LineMesEvent, LineState, LineRunState, LineLink, LineAlarm, LineCmdAck, LineMesCmdResult, LineReq, LineMesCmd, LineMesLotActivate, AgvState, AgvDispatchEvent, AgvDispatchState];
     /// <summary>배차 프로그램이 구독 (R1 교체 요청·도크 허가 · AGV 보고 · 배차 요청).
     /// R1 회신(2026-11-19 실물 재검·도크 허가): 교체는 기존 line/mes/cmd(요청) · mes/line/reply(응답)를 계속 씀. line/agv/cmd 도 받음</summary>
-    public static readonly string[] DispatcherSubscriptions = [LineAgvCmd, LineAgvDockReply, LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
+    public static readonly string[] DispatcherSubscriptions = [LineRunState, LineAgvCmd, LineAgvDockReply, LineReq, LineMesCmd, AgvEvent, AgvState, AgvDispatchCmd];
 
     // 발행 (MES → 라인·화면)
     public const string LineCmd = "line/cmd";          // (예전) MES → R1 명령 — Compat.LegacyTopics일 때 같이 보냄          // {"id":"M12","cmd":"HOLD_FEED"} · {"id":"M13","cmd":"HOLD_DISC","discNo":5,"runId":"run-018"}
@@ -64,6 +64,7 @@ public static class ReqNames
     public const string LotActivated = "LOT_ACTIVATED", LotErr = "LOT_ERR";
     /// <summary>배차 ↔ R1 도크 사용 허가</summary>
     public const string DockAccessRequest = "DOCK_ACCESS_REQUEST", DockAccessResult = "DOCK_ACCESS_RESULT";
+    public const string DockAccessRelease = "DOCK_ACCESS_RELEASE", DockAccessReleaseResult = "DOCK_ACCESS_RELEASE_RESULT";
     /// <summary>R1 → MES (line/mes/event): 실물 재검 분리 결과 이벤트 이름</summary>
     public const string DiscSeparated = "DISC_SEPARATED", SeparateFailed = "SEPARATE_FAILED";
 }

@@ -173,6 +173,8 @@ public sealed class Db
             ("holds", "separation", "VARCHAR(20)"), ("holds", "location", "VARCHAR(40)"), ("holds", "recovered_at", dt), ("holds", "recovered_by", "VARCHAR(30)"),
             // R1 도크 허가 협의안 (2026-11-19): 진입 전 R1 도크 사용 허가
             ("agv_tasks", "permit", "VARCHAR(12)"), ("agv_tasks", "permit_req", "VARCHAR(40)"), ("agv_tasks", "permit_at", dt),
+            ("agv_tasks", "dispatch_pending", b), ("agv_tasks", "line_hold", "VARCHAR(12)"),
+            ("agv_tasks", "release_req", "VARCHAR(40)"), ("agv_tasks", "release_at", dt),
             // R1 통합 확인 협의 (2026-11-20): 마킹 결과 구분(OK·MISSING·OUTSIDE·UNKNOWN), AGV 빈 팔레트 배치 뒤 이탈 지연
             ("marks", "result", "VARCHAR(12)"), ("agv_tasks", "empty_placed_at", dt), ("agv_tasks", "exit_late", $"{b} NOT NULL DEFAULT 0"),
             ("alarms", "line_alarm_id", "TEXT"),

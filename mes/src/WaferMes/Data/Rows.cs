@@ -164,6 +164,10 @@ public sealed class AgvTask
     public string? Permit { get; set; }               // R1 도크 허가: null(아직) / REQUESTED / GRANTED / DENIED
     public string? PermitReq { get; set; }            // 마지막 허가 요청 ID (dock-swap-009-1)
     public DateTime? PermitAt { get; set; }           // 마지막 허가 요청·응답 시각
+    public bool? DispatchPending { get; set; }        // true면 첫 차량 발행 호출 전. 예전 SENT 기록은 null(미확인)
+    public string? LineHold { get; set; }              // H-018 정지 후 R1 재요청, 수동 종료 또는 차량 상태 확인
+    public string? ReleaseReq { get; set; }            // 해제 중인 이전 도크 허가 요청 ID
+    public DateTime? ReleaseAt { get; set; }
     public string Status { get; set; } = "QUEUED";
     public string? Step { get; set; }
     public int Retries { get; set; }
