@@ -22,7 +22,8 @@ internal interface IIntegratedR2
         ExecuteAsync(id, command, token);
     Task<R2Reply> ResetSoftwareStopAsync(string id, string stopToken, long? usbSession, CancellationToken token) =>
         Task.FromException<R2Reply>(new InvalidOperationException("R2 소프트웨어 정지 해제를 지원하지 않습니다."));
-    Task<R2Reply> SetInspectionDisplayAsync(string id, int displaySeq, string state, long? usbSession,
+    Task<R2Reply> QueryInspectionDisplaySessionAsync(long? usbSession, CancellationToken token);
+    Task<R2Reply> SetInspectionDisplayAsync(string id, string lcdSessionId, int displaySeq, string state, long? usbSession,
         CancellationToken token);
     R2Reply SetMainBeltSpeed(string id, int speedMmPerSecond, CancellationToken token);
     bool TryApplyRecipe(string lotNo, int recipeId, int recipeVersion, double beltSpeedMmPerSecond,

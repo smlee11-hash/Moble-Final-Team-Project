@@ -171,6 +171,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                 CheckIdleClamp(token);
                 RenewClampAlarmAfterLoss();
                 CheckClampPenApproval();
+                AdvanceSoftwareStopRecovery();
                 TryClearOperatorAlarm(token);
             }
             PublishSoftwareStopAlarm();
@@ -190,6 +191,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         PublishCounters();
         PublishPallets();
         PublishEquipment();
+        FlushCounterCheckpoint();
         return _output.ToArray();
     }
 
@@ -361,8 +363,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             }
             RequireOpenClamp(LatestClampState);
             Belt("MAIN", true, NewId(), token);
-            _runId = _state == RunState.Paused && _runId is not null ? _runId : NewId();
-            StartCounterRun(_runId);
+            StartCounterRun();
             if (!_resumeAfterRecheck)
                 _sequence = new SequentialWaferController(NewId());
             else
@@ -416,14 +417,16 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
         }
 
+        // 재검 요청 중에도 두 카메라가 서로 다른 번호를 읽으면 우선 정지한다. 기존 검사·도착 시간 대기는 유지한다.
+        if (Wafer is { Completed: false } tracked && (_discHold is null || tracked.HasConflictingDiscNumbers) &&
+            CheckCameraProgress(tracked, Stopwatch.GetTimestamp(), token))
+            return;
+
         if (_discHold is { } hold)
         {
             AdvanceDiscRecheck(hold, token);
             return;
         }
-
-        if (Wafer is { Completed: false } tracked && CheckCameraProgress(tracked, Stopwatch.GetTimestamp(), token))
-            return;
 
         if (!AdvancePalletTransfer(token))
             return;
@@ -469,6 +472,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                     _nextPoll = DateTimeOffset.MinValue;
                     // WPF가 재접속해도 DRAIN 완료를 알 수 있도록 정지 상태와 함께 먼저 발행한다.
                     // PAUSE는 같은 정지 흐름을 사용하지만 비우기 완료로 표시하지 않는다.
+                    if (!_drainPaused)
+                        CloseCounterRun();
                     _drainCompleted = !_drainPaused;
                     SetState(_drainPaused ? RunState.Paused : RunState.Idle);
                     if (_pauseId is { } pause)
@@ -607,7 +612,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         }
         // R2에 FEED를 보내기 전에 이 원판의 로트와 레시피를 고정한다. MES가 이후 바뀌어도 같은 원판에는 기존 값을 쓴다.
         if (_sequence!.TryRequestNextFeed(r2State.MainPulseOutput == true, r2State.FeederReady,
-                session, _lastPassSeq, slot, new WaferLot(lot.Number, lot.RecipeVersion)) is not { } next)
+                session, _lastPassSeq, slot, new WaferLot(lot.Number, lot.RecipeVersion, lot.Recipe.Int("id"))) is not { } next)
             return;
 
         _cam1ZoneEmpty = false;
@@ -668,10 +673,10 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         if (result.ExitPassed == true)
         {
             next.ReportFeedExit(next.FeedCmdId, Stopwatch.GetTimestamp());
-            CountInput(next);
             log.Write("exit-ir", new { next.CycleId, next.FeedCmdId });
             // R2 출구 IR 통과 시점에는 원판 번호를 모른다. 투입 수를 먼저 기록하고 검사 결과를 같은 cycleId로 연결한다.
             RecordMes("EXIT_IR", next, new { equip = "feeder", value = 1 });
+            CountInput(next);
         }
         var returned = result.ReturnState switch
         {

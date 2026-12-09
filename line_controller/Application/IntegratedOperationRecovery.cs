@@ -7,6 +7,7 @@ internal sealed partial class IntegratedLine
 {
     private const string StationArrivalUnconfirmed = "STATION_ARRIVE_FAIL";
     private const string Cam1ResultUnconfirmed = "CAM1_RESULT_TIMEOUT";
+    private const string WaferIdentityMismatch = "WAFER_IDENTITY_MISMATCH";
     private const string AuxRecoveryRequired = "AUX_RECOVERY_REQUIRED";
     private const string AuxDischargeUnconfirmed = "AUX_DISCHARGE_UNCONFIRMED";
     private bool _r5RecoveryParked;
@@ -20,6 +21,13 @@ internal sealed partial class IntegratedLine
     {
         if (wafer.Completed || _state is not (RunState.Running or RunState.Draining))
             return false;
+        // CAM1의 검사 원판과 CAM3의 실제 픽업 원판이 다르면 어느 쪽 검사 결과로도 이송하지 않는다.
+        if (wafer.HasConflictingDiscNumbers)
+        {
+            Alarm($"원판 번호가 일치하지 않습니다. CAM1 검사 {wafer.Inspection?.DiscNo:00}번, CAM3 픽업 받침 {wafer.Arrival?.DiscNo:00}번을 보고했습니다. 받침의 원판을 확인하세요.",
+                token, WaferIdentityMismatch, affectedWafer: wafer);
+            return true;
+        }
         if (wafer.Inspection is null && wafer.ExitConfirmedAt != 0 &&
             Stopwatch.GetElapsedTime(wafer.ExitConfirmedAt, receivedAt) >= WaferProgressTimeout)
         {
@@ -39,7 +47,7 @@ internal sealed partial class IntegratedLine
 
     private string? CheckRecoveryRemoval(SingleWaferCycle wafer, bool hasCycleId, R2Reply supply)
     {
-        if (_activeAlarm?.Code is StationArrivalUnconfirmed or Cam1ResultUnconfirmed &&
+        if (_activeAlarm?.Code is StationArrivalUnconfirmed or Cam1ResultUnconfirmed or WaferIdentityMismatch &&
             (!hasCycleId || !RecoveryStationEmpty))
             return "제거한 처리 건 번호와 알람 이후 CAM3에서 확인한 받침 비움이 필요합니다.";
 

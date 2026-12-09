@@ -79,6 +79,7 @@ internal sealed partial class IntegratedLine
         }
 
         _activeAlarm = null;
+        _softwareStopFeedRecoveryCycle = null;
         _resumeAfterRecheck = false;
         Send(LineTopics.Alarms, ActiveAlarms, retain: true);
         EmitEvent("ALARM_CLEARED", alarm.Disc, "장비 상태와 미완료 원판을 확인해 알람을 해제했습니다.",
@@ -182,6 +183,8 @@ internal sealed partial class IntegratedLine
             return "제거한 원판에 해당하는 현재 처리 건을 한 건으로 확인할 수 없습니다.";
 
         var wafer = matches[0];
+        if (wafer.CycleId == _softwareStopFeedRecoveryCycle && _activeAlarm?.CycleId != wafer.CycleId)
+            return "마킹 위치 원판을 먼저 정리한 뒤 공급 중단 원판을 확인하세요.";
         if (wafer.OperatorDischargeRecorded)
             return "해당 원판은 수거함에서 확인한 건입니다. 수거 확인 처리를 마무리하세요.";
         if (_robotRecovery is { } unresolved && unresolved.Wafer != wafer && !RobotAtStandby)

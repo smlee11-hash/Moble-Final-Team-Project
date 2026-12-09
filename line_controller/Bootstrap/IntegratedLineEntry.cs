@@ -50,6 +50,7 @@ internal static class IntegratedLineEntry
             line.RestoreDockReservation();
             line.RestoreLotRecipeHold();
             line.RestoreLineClearance();
+            line.RestoreCounterCheckpoint();
             line.LoadManualBeltSpeedState();
             line.InitializeMesStorage();
             line.InitializeSoftwareStop();

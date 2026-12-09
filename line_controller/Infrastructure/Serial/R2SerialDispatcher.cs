@@ -121,11 +121,13 @@ internal sealed class R2SerialDispatcher : IDisposable
                     continue;
                 if (softwareStopLocked && request.Command is not ("STATE?" or "SOFTWARE_STOP_STATE?" or
                     "SOFTWARE_STOP" or "SOFTWARE_STOP_RESET" or
-                    "MAIN_STOP" or "AUX_STOP" or "AUX_CLAMP_STOP" or "LCD_DISPLAY"))
+                    "MAIN_STOP" or "AUX_STOP" or "AUX_CLAMP_STOP" or "LCD_SESSION?" or "LCD_DISPLAY"))
                 {
                     request.Response.TrySetException(R2SerialSession.CommandError(request.Command, request.Id, "STOP_LOCKED"));
                     continue;
                 }
+                if (waiting.TryGetValue(request.Id, out var prior) && prior.Response.Task.IsCompleted)
+                    waiting.Remove(request.Id);
                 if (!waiting.TryAdd(request.Id, request))
                 {
                     request.Response.TrySetException(new InvalidOperationException($"이미 응답을 기다리는 R2 명령입니다 · {request.Id}"));

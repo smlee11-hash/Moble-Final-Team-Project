@@ -11,7 +11,7 @@ internal sealed record R2Reply(
     [property: JsonPropertyName("belt_speed_mm_s")] double? BeltSpeedMmPerSecond = null,
     string? ClampState = null, string? ClampBasis = null, string? ClampActiveCmdId = null,
     bool? StopPressed = null, bool? StopLocked = null, string? StopToken = null, int? Stop = null,
-    string? PusherPosition = null, string? PositionBasis = null)
+    string? PusherPosition = null, string? PositionBasis = null, string? LcdSessionId = null)
 {
     [JsonIgnore]
     public bool RecipeStatusReported { get; init; }
