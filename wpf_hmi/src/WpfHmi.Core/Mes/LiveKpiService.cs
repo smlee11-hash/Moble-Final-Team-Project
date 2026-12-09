@@ -7,8 +7,7 @@ using WpfHmi.Core.Sources;
 namespace WpfHmi.Core.Mes;
 
 /// <summary>
-/// ① 운전 화면 KPI(수율·처리량·OEE)를 Mes:KpiPollSec(기본 5 s)마다 MES에서 조회 (R1-09: 로트 통계는 R6 MES HTTP).
-/// 투입·OK·NG·판정 불가는 여기서 다루지 않는다 — MQTT line/counters 그대로.
+/// ① 운전 화면 로트 누계·KPI를 Mes:KpiPollSec(기본 5 s)마다 MES에서 조회.
 /// - 실패·Mes:TimeoutSec 넘김·응답 없음 → Current = null ("미확인", 0 아님). UpdatedAt은 마지막 성공 시각 그대로.
 /// - 로트가 바뀌면(<see cref="LotChanged"/>) 앞 로트 값을 바로 지우고 다시 조회. 그 전에 보낸 조회의 늦은 응답은 버린다.
 /// - Changed는 UI 스레드(IUiDispatcher)에서.

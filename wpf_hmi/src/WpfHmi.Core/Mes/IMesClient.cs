@@ -73,7 +73,7 @@ public interface IMesClient
     /// <summary>⑤ 통계·OEE. lotKey = <see cref="LotSummary.Key"/>, null이면 이번 로트 (진행 중, 없으면 가장 최근).</summary>
     Task<KpiReport> GetKpiAsync(string? lotKey = null);
 
-    /// <summary>① 운전 화면 KPI (이번 로트의 수율·처리량·OEE). 진짜 MES는 /api/kpi 한 번만 조회. 주기 조회는 <see cref="LiveKpiService"/>.</summary>
+    /// <summary>① 운전 화면 로트 누계·수율·처리량·OEE. MES /api/kpi 주기 조회는 <see cref="LiveKpiService"/>.</summary>
     Task<LiveKpi> GetLiveKpiAsync();
 
     /// <summary>② 목록의 시각 열 이름 (가짜: 투입 시각, 진짜 MES: 검사 시각).</summary>

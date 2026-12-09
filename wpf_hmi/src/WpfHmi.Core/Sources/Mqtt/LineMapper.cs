@@ -116,17 +116,23 @@ public static class LineMapper
 
     /// <summary>
     /// line/pallets (v0.2 + H-020-R7-1 slotStates). slotStates가 없거나 null이면 null(기존 번호 기준).
-    /// 배열이 아니거나 slots와 길이가 다르거나 EMPTY·OCCUPIED·UNKNOWN이 아닌 값이 있으면 그 도크 전체 Unknown.
+    /// 배열 형식·값 오류는 그 도크 전체 Unknown. 정상 이송 중 UNKNOWN과 구분할 수 있도록 유효 여부도 넘긴다.
     /// </summary>
     private static PalletsInfo ToPallets(PalletsV02 p)
-        => new(p.Pallets?.Select(x => new PalletInfo(x.Dock ?? "-", x.Slots ?? [], x.State ?? "", ToSlotStates(x.SlotStates, (x.Slots ?? []).Count)))
-            .ToList() ?? [], p.Spare, p.Bin, p.BinMax);
+        => new(p.Pallets?.Select(ToPallet).ToList() ?? [], p.Spare, p.Bin, p.BinMax);
 
-    private static IReadOnlyList<SlotState>? ToSlotStates(JsonElement? raw, int length)
+    private static PalletInfo ToPallet(PalletV02 p)
     {
-        if (raw is not { } e || e.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
-        var all = Enumerable.Repeat(SlotState.Unknown, length).ToList();
-        if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() != length) return all;
+        var slots = p.Slots ?? [];
+        var (states, valid) = ToSlotStates(p.SlotStates, slots.Count);
+        return new(p.Dock ?? "-", slots, p.State ?? "", states, valid);
+    }
+
+    private static (IReadOnlyList<SlotState>? States, bool Valid) ToSlotStates(JsonElement? raw, int length)
+    {
+        if (raw is not { } e || e.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return (null, true);
+        (IReadOnlyList<SlotState> States, bool Valid) Invalid() => (Enumerable.Repeat(SlotState.Unknown, length).ToList(), false);
+        if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() != length) return Invalid();
         var list = new List<SlotState>(length);
         foreach (var v in e.EnumerateArray())
         {
@@ -137,10 +143,10 @@ public static class LineMapper
                 "UNKNOWN" => SlotState.Unknown,
                 _ => null,
             } : null;
-            if (s is null) return all;
+            if (s is null) return Invalid();
             list.Add(s.Value);
         }
-        return list;
+        return (list, true);
     }
 
     private sealed record PalletsV02(List<PalletV02>? Pallets, int? Spare, int? Bin, int? BinMax);

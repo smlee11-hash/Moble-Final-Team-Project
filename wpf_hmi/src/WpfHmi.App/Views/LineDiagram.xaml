@@ -80,11 +80,17 @@
             <TextBlock Canvas.Left="466" Canvas.Top="174" Text="CAM2 · 플로터" Style="{StaticResource Lbl}" />
 
             <!-- 팔레트 A·B (칸마다 원판 번호) -->
-            <TextBlock Canvas.Left="760" Canvas.Top="146" Text="{Binding PalletAText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" />
-            <TextBlock Canvas.Left="760" Canvas.Top="214" Text="{Binding PalletBText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" />
+            <StackPanel Canvas.Left="760" Canvas.Top="132" Width="178">
+                <TextBlock x:Name="PalletATitle" Text="{Binding PalletAText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" MinHeight="18" />
+                <TextBlock x:Name="PalletAStatus" Text="{Binding PalletAStatus}" Style="{StaticResource Lbl}" FontSize="11" MinHeight="16" />
+            </StackPanel>
+            <StackPanel Canvas.Left="760" Canvas.Top="205" Width="178">
+                <TextBlock x:Name="PalletBTitle" Text="{Binding PalletBText}" Style="{StaticResource Lbl}" Foreground="{StaticResource B.Text}" MinHeight="18" />
+                <TextBlock x:Name="PalletBStatus" Text="{Binding PalletBStatus}" Style="{StaticResource Lbl}" FontSize="11" MinHeight="16" />
+            </StackPanel>
             <!-- 교체용 빈 팔레트 (line/pallets.spare: 생략 = 미확인, 0 = 0개) -->
             <TextBlock Canvas.Left="560" Canvas.Top="268" Text="{Binding SpareText}" Style="{StaticResource Lbl}" FontSize="12" Foreground="{StaticResource B.Text}" />
-            <ItemsControl ItemsSource="{Binding Slots}">
+            <ItemsControl x:Name="PalletSlots" ItemsSource="{Binding Slots}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate><Canvas /></ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
@@ -110,6 +116,9 @@
                             <DataTrigger Binding="{Binding Unknown}" Value="True">
                                 <Setter TargetName="cell" Property="Background" Value="{StaticResource B.Bg}" />
                                 <Setter TargetName="cell" Property="BorderBrush" Value="{StaticResource B.SubText}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding RefreshPending}" Value="True">
+                                <Setter TargetName="cell" Property="BorderBrush" Value="{StaticResource B.WarnText}" />
                             </DataTrigger>
                         </DataTemplate.Triggers>
                     </DataTemplate>

@@ -198,6 +198,9 @@ public sealed partial class LineStore : ObservableObject
     /// <summary>활성 알람 목록을 다 바꾼 뒤 한 번 (목록을 비웠다 채우는 중간 상태는 알리지 않음).</summary>
     public event Action? AlarmsChanged;
 
+    /// <summary>R1이 도크 팔레트 교체를 보고함 (운전 화면의 직전 칸 관측을 지울 때 사용).</summary>
+    public event Action<string>? PalletSwapReported;
+
     /// <summary>명령 응답 (CommandService가 구독).</summary>
     public event Action<CommandAck>? AckReceived;
 
@@ -255,6 +258,8 @@ public sealed partial class LineStore : ObservableObject
                     if (insp.Result == InspectResult.Ng) LastNg = insp;
                 }
                 if (m.Event.Type == "DRAIN_DONE") DrainFinished = true;
+                if (m.Event is { Type: "AGV_SWAP", To: { } dock } && dock is "A" or "B")
+                    PalletSwapReported?.Invoke(dock);
                 var row = EventText.ToRow(m.Event);
                 if (m.Event.Type == "ALARM") _log.LogWarning("{Category} {Text}", row.Category, row.Text);
                 else if (m.Event.Type is "ALARM_CLEARED" or "RUN_STATE" or "DISC_REMOVED" or "OPERATOR") _log.LogInformation("{Category} {Text}", row.Category, row.Text);
