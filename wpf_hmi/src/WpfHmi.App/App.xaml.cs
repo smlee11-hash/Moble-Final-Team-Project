@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
 using WpfHmi.App.Shell;
 using WpfHmi.App.ViewModels;
+using WpfHmi.Core.Camera;
 using WpfHmi.Core.Fake;
 using WpfHmi.Core.Mes;
 using WpfHmi.Core.Mes.Http;
@@ -126,6 +127,9 @@ public partial class App : Application
         services.AddSingleton<StartLotService>();
         services.AddSingleton<LiveKpiService>();   // ① 운전 화면 수율·처리량·OEE (MES, Mes:KpiPollSec)
 
+        // ① 운전 화면 카메라 영상 (Camera:Cam1Url·Cam2Url·Cam3Url, 비면 "영상 연결 전")
+        services.Configure<CameraOptions>(builder.Configuration.GetSection(CameraOptions.Section));
+        services.AddSingleton<CameraFeed>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<WaferViewModel>();
         services.AddSingleton<AlarmViewModel>();

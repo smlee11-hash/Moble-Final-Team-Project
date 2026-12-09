@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
+using WpfHmi.Core.Camera;
 using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
@@ -20,8 +21,15 @@ public sealed partial class MainViewModel : PageViewModel
     private readonly WaferViewModel? _wafer;
 
     public MainViewModel(LineStore store, CommandService commands, IDialogService dialog, WaferViewModel? wafer = null,
-        StartLotService? startLot = null, IOptions<LineOptions>? lineOptions = null, LiveKpiService? liveKpi = null) : base("운전")
+        StartLotService? startLot = null, IOptions<LineOptions>? lineOptions = null, LiveKpiService? liveKpi = null,
+        CameraFeed? cameraFeed = null) : base("운전")
     {
+        _cameraFeed = cameraFeed;
+        if (_cameraFeed is not null)
+        {
+            _cameraFeed.Changed += OnCameraChanged;
+            _cameraFeed.FrameShown += OnCameraChanged;
+        }
         _liveKpi = liveKpi;
         if (_liveKpi is not null) _liveKpi.Changed += UpdateLiveKpi;
         R1Status = new R1StatusPanel(store, lineOptions?.Value.R1StateV2 == true);
@@ -101,6 +109,11 @@ public sealed partial class MainViewModel : PageViewModel
     [ObservableProperty] private string _lastNgText = "";
 
     // ---------- 카메라 ----------
+    // 각 카메라 프로그램이 --stream-port로 켠 MJPEG를 받음 (Camera:Cam1Url·Cam2Url·Cam3Url, CameraFeed).
+    // 고른 탭 하나만 연결, 다른 화면이거나 창을 내리면 끊음. 주소가 비면 "영상 연결 전".
+    private readonly CameraFeed? _cameraFeed;
+    private bool _windowShown = true;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraCaption), nameof(CameraTodo))]
     private string _camera = "CAM1";
@@ -113,15 +126,55 @@ public sealed partial class MainViewModel : PageViewModel
         _ => "받침·팔레트 · R4",
     };
 
-    public string CameraTodo => Camera switch
-    {
-        "CAM1" => "TODO(R3) 영상 주소 합의",
-        "CAM2" => "TODO(R5) 영상 주소 합의",
-        _ => "TODO(R4) 영상 주소 합의",
-    };
+    /// <summary>영상이 없을 때 가운데 작은 글 (주소가 없을 때 설정 안내).</summary>
+    public string CameraTodo => _cameraFeed?.State is CameraLinkState.Connecting or CameraLinkState.Live or CameraLinkState.Stale
+        ? ""
+        : $"주소 미정 / 담당 {CameraOwner} 확인 — Camera:{CameraKey}Url";
+
+    private string CameraKey => Camera switch { "CAM1" => "Cam1", "CAM2" => "Cam2", _ => "Cam3" };
+    private string CameraOwner => Camera switch { "CAM1" => "R3", "CAM2" => "R5", _ => "R4" };
+
+    /// <summary>오른쪽 아래 상태 ("● 영상 수신" / "영상 끊김 · 마지막 hh:mm:ss" / "영상 연결 전").</summary>
+    public string CameraStatus => _cameraFeed?.StatusText is { Length: > 0 } t ? t : "영상 연결 전";
+
+    /// <summary>보일 최신 JPEG (없으면 null → 카메라 모양 + 안내).</summary>
+    public byte[]? CameraJpeg => _cameraFeed?.Latest;
+
+    public bool CameraHasVideo => CameraJpeg is not null;
+    public bool CameraNoVideo => !CameraHasVideo;
+
+    /// <summary>영상 끊김이면 마지막 장면 위에 노란 띠.</summary>
+    public bool CameraStale => _cameraFeed?.State == CameraLinkState.Stale && CameraHasVideo;
 
     [RelayCommand]
     private void SelectCamera(string cam) => Camera = cam;
+
+    partial void OnCameraChanged(string value) => UpdateCameraLink();
+
+    protected override void OnSelectionChanged(bool selected) => UpdateCameraLink();
+
+    /// <summary>창이 보이는지 (내림·숨김이면 false → 영상 연결 끊음). ShellWindow가 부름.</summary>
+    public void SetWindowShown(bool shown)
+    {
+        _windowShown = shown;
+        UpdateCameraLink();
+    }
+
+    private void UpdateCameraLink()
+    {
+        _cameraFeed?.Show(IsSelected && _windowShown ? Camera : null);
+        OnCameraChanged();
+    }
+
+    private void OnCameraChanged()
+    {
+        OnPropertyChanged(nameof(CameraJpeg));
+        OnPropertyChanged(nameof(CameraHasVideo));
+        OnPropertyChanged(nameof(CameraNoVideo));
+        OnPropertyChanged(nameof(CameraStatus));
+        OnPropertyChanged(nameof(CameraStale));
+        OnPropertyChanged(nameof(CameraTodo));
+    }
 
     // ---------- 원판 이력 보기 (② 화면으로) ----------
     private bool CanShowHistory() => _wafer is not null && _store.LastInspection is not null;

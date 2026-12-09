@@ -46,6 +46,8 @@ def parser():
     result.add_argument("--host", help="local SSH alias or user@host")
     result.add_argument("--pi-folder")
     result.add_argument("--serial-device")
+    result.add_argument("--stream-port", type=int,
+                        help="--field-session only: WPF operator-screen CAM3 MJPEG port (default off; number chosen on site)")
     return result
 
 

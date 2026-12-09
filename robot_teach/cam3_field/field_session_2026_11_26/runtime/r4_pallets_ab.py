@@ -537,6 +537,21 @@ def load_records(args):
     return folder, frame_size, records
 
 
+def offer_stream(stream, frame):
+    """Hand an already-read frame to the optional WPF MJPEG stream; never raises.
+
+    The stream copies the frame only when a viewer is connected and its 5 fps gate
+    is open; resize/JPEG run on its own thread, so R1_TICK and PALLET_VISION timing
+    is unchanged. Off unless --stream-port is given.
+    """
+    if stream is None:
+        return
+    try:
+        stream.offer(frame)
+    except Exception:
+        pass
+
+
 def camera_window(args):
     import cv2
     from contextlib import nullcontext
@@ -567,7 +582,12 @@ def camera_window(args):
     diagnostics=None
     status_mirror=None
     last_good_frame=None
+    stream=None
     try:
+        if getattr(args,'stream_port',None) is not None:
+            from mjpeg_stream import from_args as stream_from_args
+            stream=stream_from_args(args.stream_port,'CAM3')
+            print('CAM3_STREAM: '+('port %d (WPF view, 640px 5 fps)'%stream.port if stream else 'off (could not start)'),flush=True)
         if r1_mode:
             from r4_session_trace import SessionTrace
             diagnostics=SessionTrace.start()
@@ -700,6 +720,7 @@ def camera_window(args):
                     with diagnostics.phase('R1_TICK') if diagnostics else nullcontext():
                         line.tick(frame,now,captured=captured)
                     valid=True
+                    offer_stream(stream,frame)
                     if hasattr(broker,'drain_state_logs'):broker.drain_state_logs()
                 except Exception as error:
                     reason='CAM3/control failure: '+str(error)
@@ -756,6 +777,7 @@ def camera_window(args):
             heartbeat_relay.frame_received()
             now=time.monotonic()
             for record in records.values():record.observe(frame,captured)
+            offer_stream(stream,frame)
             if reset_active:
                 ng.tick(records['A'].scene)
                 session.message=ng.message
@@ -826,6 +848,7 @@ def camera_window(args):
         raise
     finally:
         heartbeat_relay.close()
+        if stream is not None:stream.close()
         if camera_feed is not None:camera_feed.close()
         try:
             if line:
@@ -835,7 +858,7 @@ def camera_window(args):
             if diagnostics:diagnostics.close()
 
 
-def main(argv=None):
+def build_parser():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pallets',choices=('A','B','AB'),default='AB')
     parser.add_argument('--resume-pallet',choices=('B',),help='Operator-confirmed A completion; resume AB at B')
@@ -852,6 +875,13 @@ def main(argv=None):
     parser.add_argument('--mqtt-port', type=int, default=1883)
     parser.add_argument('--early-station-empty',action='store_true',help='Opt in to pre-CENTER empty reports; default OFF. O toggles at idle CENTER.')
     parser.add_argument('--sticker-config', type=Path)
+    parser.add_argument('--stream-port', type=int,
+                        help='WPF operator-screen CAM3 MJPEG port (default off; number chosen on site)')
+    return parser
+
+
+def main(argv=None):
+    parser=build_parser()
     args=parser.parse_args(argv)
     if args.mqtt_host and (not args.live or not args.sticker_config or not args.serial_device
                            or args.sequence or args.resume_pallet or args.pallets != "AB"):
