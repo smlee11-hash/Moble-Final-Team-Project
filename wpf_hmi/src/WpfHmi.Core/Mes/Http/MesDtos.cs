@@ -128,3 +128,7 @@ public sealed record MesHold(long Id, string? Rule, string? Die, string? Detail,
 
 /// <summary>GET /api/health. received = MES가 받은 메시지 수 (늘면 새 기록).</summary>
 public sealed record MesHealth(bool Mqtt, bool Db, long Received, string? Time);
+
+/// <summary>GET /api/recipes 한 줄 (이름 순, 새 버전이 위). params = JSON 객체 (inspect·marking·spc_n 등, 모르는 키도 있음).</summary>
+public sealed record MesRecipe(long Id, string Name, int Version, double BeltSpeedMmS, double IdealCycleS, JsonElement? Params,
+    string? Note, string? CreatedAt);
