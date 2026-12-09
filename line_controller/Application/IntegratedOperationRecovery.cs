@@ -86,8 +86,9 @@ internal sealed partial class IntegratedLine
             _ngExitWatch = null;
         if (_auxMarkArrivalWait?.CycleId == wafer.CycleId)
             _auxMarkArrivalWait = null;
-        if (wafer == _auxiliaryWafer)
-            _auxiliaryWafer = null;
+        ReleaseAuxiliaryHead(wafer);
+        if (wafer == _auxEntryWafer)
+            _auxEntryWafer = null;
         if (wafer == _palletWafer)
             _palletWafer = null;
         if (wafer == Wafer)

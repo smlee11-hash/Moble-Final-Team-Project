@@ -101,8 +101,9 @@ try
     bool palletStateOnly = args.Contains("--pallet-state-only");
     bool identityAndCountersOnly = args.Contains("--identity-and-counters-only");
     bool placementRecoveryOnly = args.Contains("--placement-recovery-only");
+    bool multiOnly = args.Contains("--multi-only");
     if (clampOnly || lcdOnly || removalOnly || manualOnly || activeRecipeOnly || palletStateOnly ||
-        identityAndCountersOnly || placementRecoveryOnly)
+        identityAndCountersOnly || placementRecoveryOnly || multiOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -126,6 +127,14 @@ try
         }
         if (placementRecoveryOnly)
             await VerifyPlacementRecoveryAfterRobotReturn();
+        if (multiOnly)
+        {
+            await SendReservation("LOT-MULTI", null);
+            await VerifyConcurrentNgQueue();
+            await VerifyThreeWaferOverlap();
+            await VerifyFourWaferOverlap(frontExitsFirst: false);
+            await VerifyFourWaferOverlap(frontExitsFirst: true);
+        }
         if (manualOnly)
         {
             await VerifyOperatorManual();
@@ -554,6 +563,8 @@ try
     await VerifyConcurrentMarking();
     await VerifyConcurrentNgQueue();
     await VerifyThreeWaferOverlap();
+    await VerifyFourWaferOverlap(frontExitsFirst: false);
+    await VerifyFourWaferOverlap(frontExitsFirst: true);
     await VerifyLotStartRestart();
     await VerifyLateLotOccupancy();
     await VerifyLostLotActivation();
@@ -1533,6 +1544,141 @@ Task VerifyThreeWaferOverlap() => WithFreshLine("three-wafer-pickup-clear", asyn
         await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId });
     }
 }, concurrent: true);
+
+Task VerifyFourWaferOverlap(bool frontExitsFirst) => WithFreshLine($"four-wafer-{frontExitsFirst}", async dir =>
+{
+    int historyStart = seen.Count;
+    await Fed(1, dir);
+    await Inspect(11, true, sequence: 1);
+    var front = await Pick("PICK_NG", 1);
+    string? frontId = Str(front, "cmdId");
+    robotBusyId = frontId;
+    await WaitRobotPoll("four-front-busy");
+    await Send("line/r4/event", new { type = "STATION_EMPTY" });
+    await Fed(2, dir);
+    await Release(frontId);
+    var mark1 = await Mark(11);
+    busyMarkId = mark1;
+    await Inspect(12, true, sequence: 2);
+    await WaitRobotPoll("four-rear-waiting");
+    Assert(R2CommandCount(dir, "AUX_RUN") == 1 &&
+        !seen.Skip(historyStart).Any(row => row.Topic == "line/r4/cmd" && Str(row.Body, "arrivalId") == "main-arrival-2"),
+        "The rear NG cannot be loaded while the first NG is marking");
+    await FinishMark(mark1);
+    var rear = await Pick("PICK_NG", 2);
+    string? rearId = Str(rear, "cmdId");
+    robotBusyId = rearId;
+    await WaitRobotPoll("four-rear-busy");
+    await Send("line/r4/event", new { type = "STATION_EMPTY" });
+    await Fed(3, dir);
+    await Release(rearId);
+    await WaitRobotPoll("four-rear-standby");
+    Assert(R2CommandCount(dir, "AUX_RUN") == 1, "R4 handoff alone must not start the shared belt");
+    SampleIr(occupied: true, count: 4);
+    await Inspect(13, false, sequence: 3);
+    await RefreshEmptySlots();
+    var third = await Pick("PICK_OK", 3);
+    string? thirdId = Str(third, "cmdId");
+    robotBusyId = thirdId;
+    await WaitRobotPoll("four-ok-busy");
+    await Send("line/r4/event", new { type = "STATION_EMPTY" });
+    await Fed(4, dir);
+    await Inspect(14, false, sequence: 4);
+    await Wait("line/discs", j => j.GetArrayLength() == 4 &&
+        HasDiscPosition(j, 11, "AUX_BELT", 0.5, "NG") && HasDiscPosition(j, 12, "AUX_BELT", 0, "NG") &&
+        HasDiscPosition(j, 13, "ROBOT", 0, "OK") && HasDiscPosition(j, 14, "STATION", 0, "OK"));
+    Assert(R2CommandCount(dir, "FEED") == 4, "Only four wafers can be active");
+    await Command("four-drain", "DRAIN");
+    await WaitAck("four-drain", "DONE");
+
+    if (frontExitsFirst)
+    {
+        SampleIr(occupied: false, count: 5);
+        await Wait("line/mes/event", j => IsEvent(j, "DISC_COMPLETED", 11));
+        Assert(R2CommandCount(dir, "AUX_STOP") == 1, "The front exit does not stop the rear on its way to CAM2");
+    }
+
+    var mark2 = await Mark(12);
+    Assert(R2CommandCount(dir, "AUX_STOP") == 2, "CAM2 must stop the shared belt for the rear wafer");
+    if (!frontExitsFirst)
+        Assert(!seen.Skip(historyStart).Any(row => row.Topic == "line/mes/event" && IsEvent(row.Body, "DISC_COMPLETED", 11)),
+            "Rear CAM2 arrival is not proof of front discharge");
+    Assert(!seen.Skip(historyStart).Any(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "AUX_EMPTY"),
+        "The auxiliary belt is occupied until the rear wafer exits");
+    await FinishMark(mark2);
+    while (R2CommandCount(dir, "AUX_RUN") < 3)
+        await Checkpoint("four-rear-discharge");
+    SampleIr(occupied: false, count: 6);
+    await Wait("line/mes/event", j => IsEvent(j, "DISC_COMPLETED", 12));
+    var trialHistory = seen.Skip(historyStart).Where(row => row.Topic == "line/mes/event").ToArray();
+    Assert(trialHistory.Count(row => IsEvent(row.Body, "AUX_DISCHARGED", 11)) == 1 &&
+        trialHistory.Count(row => IsEvent(row.Body, "AUX_DISCHARGED", 12)) == 1 &&
+        trialHistory.Count(row => Str(row.Body, "event") == "AUX_EMPTY") == 1,
+        "The IR count records one exit for each NG and only one final AUX_EMPTY");
+
+    await Place(third, 13);
+    await RefreshEmptySlots(exclude: Str(third, "slot"));
+    var fourth = await Pick("PICK_OK", 4);
+    await Place(fourth, 14);
+    await Wait("line/event", j => Str(j, "type") == "DRAIN_DONE");
+    Assert(R2CommandCount(dir, "FEED") == 4, "DRAIN must not add another wafer");
+    Console.WriteLine($"PASS four wafers, two auxiliary NGs, front exits first: {frontExitsFirst}");
+
+    Task<JsonElement> Pick(string command, int seq) => Wait("line/r4/cmd",
+        j => Str(j, "cmd") == command && Str(j, "arrivalId") == $"main-arrival-{seq}");
+
+    async Task Release(string? cmdId)
+    {
+        await Send("line/r4/event", new { type = "RELEASED", cmdId });
+        await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId });
+        robotBusyId = null;
+        await Send("line/r4/reply", new { cmdId, status = "DONE" });
+    }
+
+    async Task Place(JsonElement pick, int disc)
+    {
+        var cmdId = Str(pick, "cmdId");
+        var slot = Str(pick, "slot");
+        await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId, slot, state = "OCCUPIED", angleResult = "OK" });
+        robotBusyId = null;
+        await Send("line/r4/reply", new { cmdId, status = "DONE" });
+        await Wait("line/mes/event", j => IsEvent(j, "DISC_COMPLETED", disc));
+    }
+
+    async Task<string?> Mark(int disc)
+    {
+        string arrivalId = $"four-cam2-{disc}";
+        await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId, discNo = disc });
+        var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP" && Str(j, "arrivalId") == arrivalId);
+        await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });
+        return Str(await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK" && Str(j, "arrivalId") == arrivalId), "cmdId");
+    }
+
+    async Task FinishMark(string? cmdId)
+    {
+        busyMarkId = null;
+        await Send("line/r5/reply", new { cmdId, status = "DONE" });
+        await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId, results = new[] { new { die = "D2", result = "OK" } } });
+        await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId });
+    }
+
+    async Task RefreshEmptySlots(string? exclude = null)
+    {
+        foreach (string slot in new[] { "A1", "A2", "A3", "A4", "B1" }.Where(slot => slot != exclude))
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot, state = "EMPTY", palletPresent = true });
+    }
+
+    void SampleIr(bool occupied, int count)
+    {
+        string path = Path.Combine(dir, "shared-ir.txt");
+        File.WriteAllText(path + ".new", $"{(occupied ? 1 : 0)},{count}");
+        File.Move(path + ".new", path, overwrite: true);
+    }
+
+    static bool IsEvent(JsonElement json, string type, int disc) =>
+        Str(json, "event") == type && json.TryGetProperty("discNo", out var number) &&
+        number.ValueKind == JsonValueKind.Number && number.GetInt32() == disc;
+}, concurrent: true, ngExitFixture: "shared");
 
 Task VerifyRepeatedDiscHold() => WithFreshLine("same-number-hold", async dir =>
 {

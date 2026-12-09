@@ -93,6 +93,12 @@ internal sealed partial class IntegratedLine
             return;
         }
 
+        if (RearNg is not null)
+        {
+            ReplyMesDisc(id, "ERR", "보조 벨트에 두 원판이 처리 중입니다. 앞 원판 수거 뒤 재검을 요청하세요.");
+            return;
+        }
+
         var point = wafer.Reject is { } reject
             ? reject.AtAuxEntry ? RecheckPoint.AuxEntry
                 : reject.IsDischarging || reject.Outcome == MarkOutcome.Skipped ? RecheckPoint.Destination

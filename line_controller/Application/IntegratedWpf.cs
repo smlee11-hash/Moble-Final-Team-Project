@@ -212,7 +212,8 @@ internal sealed partial class IntegratedLine
         // CAM1과 CAM2가 원판을 본 지점은 각 벨트의 화면 중앙으로 표시한다.
         // 픽업 받침과 로봇은 고정 아이콘 위치를 쓰며 장비 신호 사이의 이동 좌표는 계산하지 않는다.
         if (wafer.Reject?.MarkArrivalId is not null)
-            return new(number, DiscLocation.AuxBelt, 0.5, result);
+            return new(number, DiscLocation.AuxBelt,
+                wafer == _auxiliaryWafer && wafer.Reject.IsDischarging && RearNg?.Reject?.MarkArrivalId is not null ? 1 : 0.5, result);
         // 재검 때는 로봇 이탈과 R2 시작 IR을 확인한 뒤 보조 벨트 입구에 원판을 세운다.
         if (wafer == _recheckAtAuxEntry || (allowConcurrentFeed && wafer.Reject?.RobotHandoffComplete == true))
             return new(number, DiscLocation.AuxBelt, 0, result);

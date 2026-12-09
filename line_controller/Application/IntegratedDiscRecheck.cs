@@ -98,7 +98,7 @@ internal sealed partial class IntegratedLine
         if (wafer == _auxiliaryWafer)
         {
             RecordWaferCompletion(wafer);
-            _auxiliaryWafer = null;
+            ReleaseAuxiliaryHead(wafer);
         }
         else if (_activeRecorded != wafer.CycleId)
         {
