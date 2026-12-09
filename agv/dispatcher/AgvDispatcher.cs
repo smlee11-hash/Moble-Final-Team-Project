@@ -144,6 +144,7 @@ public sealed partial class AgvDispatcher
                 _agvSeen = now;
                 _agvStateAt = now;
             }
+            else _agvStateAt = null;
         }
         else if (topic == Topics.LineRunState) OnLineRunState(p, retained);
         else if (topic == Topics.AgvDispatchCmd) OnCmd(p, now);
@@ -617,7 +618,20 @@ public sealed partial class AgvDispatcher
         if (t.Scalar<long?>("SELECT id FROM agv_tasks WHERE status IN @Active LIMIT 1", new { Active }) != null) return;
         var task = t.One<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') AND line_hold IS NULL ORDER BY id LIMIT 1");
         if (task == null) return;
-        var spare = AgvSpareInventory.Next(t, O.Line);
+        if (O.Agv.UseV4Docks && (AgvState.Str("state") != "IDLE" || VehicleEpoch(Now) == null)) return;
+        var outDock = OutDockFor(task.Dock);
+        if (O.Agv.UseV4Docks && (O.Line.Kind(outDock) != "OUT" || t.Scalar<bool>("SELECT EXISTS(SELECT 1 FROM pallets WHERE dock=@outDock)", new { outDock })))
+        {
+            if (task.Step != "WAIT_OUT")
+            {
+                t.Exec("UPDATE agv_tasks SET step='WAIT_OUT' WHERE id=@Id", task);
+                if (task.ReqId != null) Reply("SWAP_PROGRESS", ("swapId", task.ReqId), ("dock", task.Dock), ("step", "WAITING_OUT_SPACE"));
+                TaskEvent(task, "WAIT_OUT", $"반출 도크 {outDock} 설정 또는 빈 자리 확인 필요");
+                _changed = true;
+            }
+            return;
+        }
+        var spare = AgvSpareInventory.Next(t, O.Line, O.Agv.UseV4Docks ? (task.Dock == "A" ? "S1" : "S2") : null);
         if (spare == null)
         {
             if (task.Status != "WAIT_SPARE")
@@ -641,23 +655,33 @@ public sealed partial class AgvDispatcher
                 Reply("SWAP_PROGRESS", ("swapId", task.ReqId), ("dock", task.Dock), ("step", "DISPATCHED"),
                     ("fullPallet", task.FullPallet), ("emptyPallet", task.SparePallet), ("emptyFrom", task.SpareDock));
             task.Status = "SENT";
-            TaskEvent(task, "SENT", $"AGV {task.CmdId} 출발: {task.FullPallet}→OUT, {task.SparePallet}({task.SpareDock})→{task.Dock}");
+            TaskEvent(task, "SENT", $"AGV {task.CmdId} 출발: {task.FullPallet}→{outDock}, {task.SparePallet}({task.SpareDock})→{task.Dock}");
         }
         _changed = true;
     }
 
+    private string OutDockFor(string dock) => O.Agv.UseV4Docks ? (dock == "A" ? "OUT1" : "OUT2") : O.Line.OutDock;
+
+    private string? VehicleEpoch(DateTime now) =>
+        _agvStateAt is { } at && (now - at).TotalSeconds <= O.Agv.ResumeStateMaxAgeS
+        && AgvState.Str("receiptEpoch") is { Length: 32 } epoch && Guid.TryParseExact(epoch, "N", out _) ? epoch : null;
+
     private void SendAgv(Tx t, AgvTask task, DateTime now, bool first = false)
     {
         var generation = _lineStopGeneration;
-        Later(Topics.AgvCmd, new JsonObject   // JsonObject: 칸 이름을 그대로 (익명 객체는 jobId가 job_id로 바뀜)
+        var receiptEpoch = first ? VehicleEpoch(now) : task.ReceiptEpoch;
+        var command = new JsonObject   // JsonObject: 칸 이름을 그대로 (익명 객체는 jobId가 job_id로 바뀜)
         {
-            ["id"] = task.CmdId, ["cmd"] = task.Cmd, ["jobId"] = JobOf(task), ["dock"] = task.Dock, ["pallet"] = task.FullPallet, ["out"] = O.Line.OutDock,
+            ["id"] = task.CmdId, ["cmd"] = task.Cmd, ["jobId"] = JobOf(task), ["dock"] = task.Dock, ["pallet"] = task.FullPallet, ["out"] = OutDockFor(task.Dock),
             ["spare"] = task.SparePallet, ["spare_dock"] = task.SpareDock, ["ts"] = Fmt.IsoMs(now),
-        }, isCurrent: () => generation == _lineStopGeneration);
+        };
+        if (receiptEpoch != null) command["receiptEpoch"] = receiptEpoch;
+        Later(Topics.AgvCmd, command, isCurrent: () => generation == _lineStopGeneration);
         t.Exec("""
             UPDATE agv_tasks SET status='SENT', sent_at=@now, spare_pallet=@SparePallet,
-                spare_dock=@SpareDock, retries=@Retries, dispatch_pending=CASE WHEN @first=1 THEN 1 ELSE dispatch_pending END WHERE id=@Id
-            """, new { now, first, task.SparePallet, task.SpareDock, task.Retries, task.Id });
+                spare_dock=@SpareDock, retries=@Retries, receipt_epoch=@receiptEpoch, step=CASE WHEN @first=1 THEN NULL ELSE step END,
+                dispatch_pending=CASE WHEN @first=1 THEN 1 ELSE dispatch_pending END WHERE id=@Id
+            """, new { now, first, receiptEpoch, task.SparePallet, task.SpareDock, task.Retries, task.Id });
     }
 
     // ───────────────────────── 일시정지 · R1 도크 사용 허가 ─────────────────────────
@@ -843,6 +867,18 @@ public sealed partial class AgvDispatcher
             return;
         }
         if (task.LineHold is "HELD" or "REOFFERED" or "CANCELLED") return;
+        if (name == "SWAP_POSITION_UNCONFIRMED")
+        {
+            if (vJob != JobOf(task) || vDock != task.Dock || !Active.Contains(task.Status)) return;
+            t.Exec("""
+                UPDATE agv_tasks SET status=CASE WHEN status='SENT' THEN 'ACKED' ELSE status END,
+                    line_hold=NULL, error='차량 위치 미확인' WHERE id=@Id
+                """, task);
+            RaiseAlarm(t, "AGV_NEED_CHECK", "WARN", $"{task.CmdId} 차량 위치 미확인 — 도크 및 팔레트 예약 유지");
+            Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "DELAYED"), ("reason", "AGV_POSITION_UNCONFIRMED"));
+            _changed = true;
+            return;
+        }
         if (task.LineHold == "CHECK" && name is ("ACK" or "AT_DOCK" or "LIFTED" or "DROPPED" or "MOVING" or "AT_OUT" or "AT_SPARE" or "DONE"))
             t.Exec("UPDATE agv_tasks SET line_hold=NULL WHERE id=@Id", task);
         else if (task.LineHold == "CHECK") return; // 불확실한 작업은 차량의 수신 근거 없이 실패 처리하거나 예약을 풀지 않는다.
@@ -902,7 +938,7 @@ public sealed partial class AgvDispatcher
         if (task.FullPallet != null)
         {
             t.Exec("UPDATE pallets SET dock=@out, status='SHIPPED', trips=trips+1, updated_at=@now WHERE code=@c",
-                new { @out = O.Line.OutDock, now, c = task.FullPallet });
+                new { @out = OutDockFor(task.Dock), now, c = task.FullPallet });
             Event("shipped", ("pallet", task.FullPallet), ("cmd_id", task.CmdId), ("text", $"팔레트 {task.FullPallet} 반출"));
         }
         if (task.SparePallet != null)
@@ -924,8 +960,9 @@ public sealed partial class AgvDispatcher
                 var live = !Paused && MqttConnected;
                 RetryDockReleases(t, now);
                 RetryVehicleReceiptCheck(t, now);
-                if (live && !LineStopActive && t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') AND line_hold IS NULL AND permit IN ('REQUESTED','DENIED')")
-                        .Any(x => x.PermitAt is not { } at || (now - at).TotalSeconds >= O.Agv.DockRetryS))
+                if (live && !LineStopActive && (O.Agv.UseV4Docks
+                    || t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') AND line_hold IS NULL AND permit IN ('REQUESTED','DENIED')")
+                        .Any(x => x.PermitAt is not { } at || (now - at).TotalSeconds >= O.Agv.DockRetryS)))
                     PumpAgv(t);   // 도크 허가 응답 없음 / 거절 → 다시 요청
                 foreach (var task in live && !LineStopActive ? t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status='SENT' AND line_hold IS NULL") : Enumerable.Empty<AgvTask>())
                 {
@@ -935,6 +972,13 @@ public sealed partial class AgvDispatcher
                         task.Retries = 1;
                         SendAgv(t, task, now);
                         TaskEvent(task, "RESEND", $"AGV {task.CmdId} ACK 없음 → 재전송");
+                    }
+                    else if (task.ReceiptEpoch != null)
+                    {
+                        t.Exec("UPDATE agv_tasks SET line_hold='CHECK' WHERE id=@Id", task);
+                        RaiseAlarm(t, "AGV_NEED_CHECK", "WARN", $"{task.CmdId} 차량 수신 확인 필요 — 도크 및 팔레트 예약 유지");
+                        Reply("SWAP_PROGRESS", ("swapId", JobOf(task)), ("dock", task.Dock), ("step", "DELAYED"), ("reason", "AGV_ACK_UNCONFIRMED"));
+                        _changed = true;
                     }
                     else
                     {

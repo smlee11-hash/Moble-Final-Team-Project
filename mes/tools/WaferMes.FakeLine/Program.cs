@@ -110,6 +110,7 @@ sealed class FakeLine(Args a)
     string _dock = "A";
     readonly SemaphoreSlim _agvBusy = new(1, 1);
     readonly ConcurrentDictionary<string, (string JobId, string Dock, bool Received)> _agvSeen = new();
+    readonly string _receiptEpoch = Guid.NewGuid().ToString("N");
     readonly Dictionary<(string JobId, string Dock), string> _dockPermits = new();
     readonly HashSet<(string JobId, string Dock, string RequestId)> _releasedDockPermits = new();
     bool _ignoreFirstAgv = a.AgvDropAck;
@@ -315,13 +316,16 @@ sealed class FakeLine(Args a)
             {
                 var requestId = p["requestId"]?.ToString();
                 if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(requestId) || jobId == "" || dock == "") return;
-                var entry = _agvSeen.GetOrAdd(id, (jobId, dock, false));
+                var sameEpoch = p["receiptEpoch"]?.ToString() == _receiptEpoch;
+                var entry = sameEpoch ? _agvSeen.GetOrAdd(id, (jobId, dock, false)) : _agvSeen.GetValueOrDefault(id);
                 var matched = entry.JobId == jobId && entry.Dock == dock;
+                var fenced = matched && sameEpoch && !entry.Received;
                 await Pub("agv/event", new { id, jobId, dock, requestId, name = "SWAP_RECEIPT_RESULT",
-                    status = !matched ? "UNKNOWN" : entry.Received ? "RECEIVED" : "NOT_RECEIVED", fenced = matched && !entry.Received });
+                    status = matched && entry.Received ? "RECEIVED" : fenced ? "NOT_RECEIVED" : "UNKNOWN", fenced, receiptEpoch = _receiptEpoch });
                 return;
             }
             if (agvCmd != "SWAP") { Console.WriteLine($"  🚚 AGV {agvCmd} 받음 (가짜 AGV는 기록만)"); return; }   // 배차 프로그램의 PAUSE/RESUME
+            if (p["receiptEpoch"] is { } epoch && epoch.ToString() != _receiptEpoch) return;
             if (_ignoreFirstAgv) { _ignoreFirstAgv = false; Console.WriteLine("  (시험) AGV가 첫 명령을 못 받은 척 → MES 재전송 확인"); return; }
             if (string.IsNullOrEmpty(id)) return;
             var first = _agvSeen.TryAdd(id, (jobId, dock, true));
@@ -340,7 +344,7 @@ sealed class FakeLine(Args a)
         await _agvBusy.WaitAsync();                  // AGV 1대: 한 번에 한 작업
         try
         {
-            await Pub("agv/state", new { state = "BUSY", pos = "출발", battery = 87, ts = Ts() }, true);
+            await Pub("agv/state", new { state = "BUSY", pos = "출발", battery = 87, ts = Ts(), receiptEpoch = _receiptEpoch }, true);
             Console.WriteLine($"  🚚 AGV {cid} SWAP 도크 {S("dock")}: {S("pallet")} → OUT, {S("spare")}({S("spare_dock")}) → {S("dock")}");
             foreach (var (step, pos, s) in new[]
             {
@@ -350,10 +354,10 @@ sealed class FakeLine(Args a)
             {
                 await Sleep(s);
                 await Pub("agv/event", new { id = cid, name = step, jobId = job, dock = S("dock"), ts = Ts() });
-                await Pub("agv/state", new { state = "BUSY", id = cid, jobId = job, lastStep = step, pos, battery = 86, ts = Ts() }, true);
+                await Pub("agv/state", new { state = "BUSY", id = cid, jobId = job, lastStep = step, pos, battery = 86, ts = Ts(), receiptEpoch = _receiptEpoch }, true);
             }
             await Pub("agv/event", new { id = cid, name = "DONE", jobId = job, dock = S("dock"), ts = Ts() });
-            await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 85, ts = Ts() }, true);
+            await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 85, ts = Ts(), receiptEpoch = _receiptEpoch }, true);
         }
         finally { _agvBusy.Release(); }
         await Sleep(0.8);
@@ -547,17 +551,17 @@ sealed class FakeLine(Args a)
         _ = Task.Run(ResendLoop);
         if (!a.NoAgv) _ = Task.Run(async () =>   // 가짜 AGV 생존 신호 (MES가 UNKNOWN으로 보지 않게)
         {
-            while (true) { await Task.Delay(5000); if (_agvBusy.CurrentCount > 0) await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 85, ts = Ts() }, true); }
+            while (true) { await Task.Delay(5000); if (_agvBusy.CurrentCount > 0) await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 85, ts = Ts(), receiptEpoch = _receiptEpoch }, true); }
         });
 
         if (a.AgvOnly)
         {
             Console.WriteLine("AGV만 가짜로 대기 중 (Ctrl+C로 끝)");
-            await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 90, ts = Ts() }, true);
+            await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 90, ts = Ts(), receiptEpoch = _receiptEpoch }, true);
             await Task.Delay(Timeout.Infinite);
         }
         string[] equips = ["line", "feeder", "inspect", "gate", "robot", "marking"];
-        await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 90, ts = Ts() }, true);
+        await Pub("agv/state", new { state = "IDLE", pos = "대기", battery = 90, ts = Ts(), receiptEpoch = _receiptEpoch }, true);
         // 운전 시작 전 MES·DB·AGV 상태 확인 (STATE?)
         for (var tries = 1; ; tries++)
         {

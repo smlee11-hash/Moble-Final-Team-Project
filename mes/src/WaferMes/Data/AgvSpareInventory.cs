@@ -19,7 +19,7 @@ public static class AgvSpareInventory
     public static int Count(Tx t, LineOptions line) =>
         t.Scalar<int>("SELECT COUNT(*) " + Available, new { Docks = line.SpareDocks.ToArray() });
 
-    public static Pallet? Next(Tx t, LineOptions line) =>
+    public static Pallet? Next(Tx t, LineOptions line, string? dock = null) =>
         t.One<Pallet>("SELECT p.* " + Available + " ORDER BY p.updated_at, p.id LIMIT 1",
-            new { Docks = line.SpareDocks.ToArray() });
+            new { Docks = line.SpareDocks.Where(d => dock == null || d == dock).ToArray() });
 }

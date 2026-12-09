@@ -300,6 +300,8 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     public async Task Line_stop_resolves_uncertain_vehicle_publish_by_command_receipt(bool received)
     {
         const string jobId = "lost-publish";
+        var receiptEpoch = Guid.NewGuid().ToString("N");
+        await Send(Topics.AgvState, new { state = "IDLE", receiptEpoch });
         await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId, dock = "A" });
         var queued = Assert.Single(_bus.Guarded, m => m.Topic == Topics.AgvCmd);
         var oldCmdId = Assert.Single(AgvCmds()).Str("id");
@@ -313,10 +315,12 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         var query = Assert.Single(_bus.On(Topics.AgvCmd), p => p.Str("cmd") == ReqNames.AgvReceiptQuery);
         Assert.Equal(oldCmdId, query.Str("id"));
         Assert.Equal(jobId, query.Str("jobId"));
-        var receipt = new { name = ReqNames.AgvReceiptResult, id = oldCmdId, jobId, dock = "A", requestId = query.Str("requestId"), status = "NOT_RECEIVED", fenced = true };
+        Assert.Equal(receiptEpoch, query.Str("receiptEpoch"));
+        var receipt = new { name = ReqNames.AgvReceiptResult, id = oldCmdId, jobId, dock = "A", requestId = query.Str("requestId"), status = "NOT_RECEIVED", fenced = true, receiptEpoch };
         await _disp.HandleAsync(Topics.AgvEvent, JsonSerializer.Serialize(receipt), retained: true);
         await Send(Topics.AgvEvent, receipt with { requestId = "old-query" });
         await Send(Topics.AgvEvent, receipt with { fenced = false });
+        await Send(Topics.AgvEvent, receipt with { receiptEpoch = Guid.NewGuid().ToString("N") });
         Assert.Empty(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease));
         await Send(Topics.AgvEvent, receipt with { status = received ? "RECEIVED" : "NOT_RECEIVED", fenced = !received });
         if (received)
@@ -347,6 +351,54 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     }
 
     // ───────────── 만재 → MES가 배차 요청 → 배차 프로그램 (예전 자동 배차 방식) ─────────────
+    [Fact]
+    public async Task V4_uses_same_side_docks_and_waits_for_free_out_and_fresh_vehicle()
+    {
+        _o.Agv.UseV4Docks = true;
+        _o.Line.Docks["OUT2"] = "OUT";
+        var receiptEpoch = Guid.NewGuid().ToString("N");
+        using (var t = _db.BeginWrite())
+        {
+            t.Exec("INSERT INTO pallets(code,dock,status,updated_at) VALUES('P5','OUT2','SHIPPED',@now)", new { now = _t });
+            t.Commit();
+        }
+        await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId = "v4-B", dock = "B" });
+        Assert.Empty(DockReqs());
+        await Send(Topics.AgvState, new { state = "IDLE", receiptEpoch });
+        await Tick(0.5);
+        Assert.Empty(DockReqs());
+        Assert.Empty(AgvCmds());
+        using (var t = _db.BeginWrite())
+        {
+            t.Exec("UPDATE pallets SET dock=NULL WHERE code='P5'");
+            t.Commit();
+        }
+        await Tick(0.5);
+        Assert.Single(DockReqs());
+        var cmd = Assert.Single(AgvCmds());
+        Assert.Equal(("P4", "S2", "OUT2", receiptEpoch),
+            (cmd.Str("spare"), cmd.Str("spare_dock"), cmd.Str("out"), cmd.Str("receiptEpoch")));
+        await Agv(cmd.Str("id"), "DONE");
+        using var tx = T();
+        Assert.Equal("OUT2", tx.Scalar<string>("SELECT dock FROM pallets WHERE code='P2'"));
+    }
+
+    [Fact]
+    public async Task Vehicle_with_receipt_journal_keeps_permit_when_both_acks_are_lost()
+    {
+        var receiptEpoch = Guid.NewGuid().ToString("N");
+        await Send(Topics.AgvState, new { state = "IDLE", receiptEpoch });
+        await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId = "v4-ack", dock = "A" });
+        await Tick(4);
+        await Tick(4);
+        Assert.Equal(2, AgvCmds().Count);
+        Assert.Empty(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease));
+        using var t = T();
+        var task = t.One<AgvTask>("SELECT * FROM agv_tasks")!;
+        Assert.Equal(("SENT", "CHECK", "GRANTED"), (task.Status, task.LineHold, task.Permit));
+        Assert.Equal("RESERVED", t.Scalar<string>("SELECT status FROM pallets WHERE code=@SparePallet", task));
+    }
+
     [Fact]
     public async Task Auto_dispatch_retries_then_alarms()
     {
