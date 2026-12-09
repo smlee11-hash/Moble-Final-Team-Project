@@ -80,7 +80,8 @@ class MjpegStreamer:
         return f"http://{self.host}:{self.port}/stream"
 
     def start(self) -> bool:
-        """HTTP 서버와 인코딩 스레드 시작. 포트를 못 열면 로그 1줄 남기고 False (원래 프로그램은 계속)."""
+        """HTTP 서버와 인코딩 스레드 시작. 어떤 실패든(포트 사용 중·스레드 시작 실패 등) 이미 연 소켓·스레드만 정리하고
+        로그 1줄 남긴 뒤 False — 원래 프로그램은 영상 없이 계속."""
         try:
             streamer = self
 
@@ -90,17 +91,34 @@ class MjpegStreamer:
             self._server = ThreadingHTTPServer((self.host, self.port), Handler)
             self._server.daemon_threads = True
             self.port = self._server.server_address[1]
-        except OSError as exc:
+            for target, label in ((self._server.serve_forever, "http"), (self._encode_loop, "encode")):
+                t = threading.Thread(target=target, name=f"{self.name}-stream-{label}", daemon=True)
+                t.start()
+                self._threads.append(t)
+        except Exception as exc:  # noqa: BLE001 — 내보내기 시작 실패가 원래 프로그램을 멈추지 않음
             self._log_once("start", "%s 영상 내보내기 시작 실패 (포트 %s): %s — 영상 없이 계속", self.name, self.port, exc)
-            self._server = None
+            self._abort_start()
             return False
-        for target, label in ((self._server.serve_forever, "http"), (self._encode_loop, "encode")):
-            t = threading.Thread(target=target, name=f"{self.name}-stream-{label}", daemon=True)
-            t.start()
-            self._threads.append(t)
         log.info("%s 영상 내보내기 켬: 포트 %s · %dpx · 초당 %.0f장 · 품질 %d · 접속 %d개",
                  self.name, self.port, self.width, self.max_fps, self.quality, self.max_clients)
         return True
+
+    def _abort_start(self) -> None:
+        """시작 도중 실패: 띄운 스레드는 멈추고 연 소켓은 닫음 (예외는 밖으로 내지 않음)."""
+        try:
+            with self._cond:
+                self._closed = True
+                self._cond.notify_all()
+            server, self._server = self._server, None
+            if server is not None:
+                if any(t.name.endswith("-stream-http") for t in self._threads):
+                    server.shutdown()                # serve_forever가 돈 때만 (안 돌면 shutdown은 기다리기만 함)
+                server.server_close()
+            for t in self._threads:
+                t.join(timeout=2)
+            self._threads.clear()
+        except Exception:  # noqa: BLE001
+            pass
 
     def close(self) -> None:
         with self._cond:
@@ -260,12 +278,12 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def from_args(port: int | None, name: str, **kw) -> MjpegStreamer | None:
-    """--stream-port가 없으면 None (기본 꺼짐). 있으면 시작한 스트리머 (못 열면 None, 로그 1줄)."""
+    """--stream-port가 없으면 None (기본 꺼짐). 있으면 시작한 스트리머. 설정·시작이 실패하면 None (로그 1줄, 예외 없음)."""
     if port is None:
         return None
     try:
         streamer = MjpegStreamer(port, name=name, **kw)
-    except Exception as exc:  # noqa: BLE001
+        return streamer if streamer.start() else None
+    except Exception as exc:  # noqa: BLE001 — 설정·시작 어떤 오류도 원래 프로그램으로 올리지 않음
         log.warning("%s 영상 내보내기 설정 오류(영상 없이 계속): %s", name, exc)
         return None
-    return streamer if streamer.start() else None

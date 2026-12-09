@@ -154,6 +154,32 @@ def test_failures_never_reach_the_caller(caplog):
     assert sum("인코딩 오류" in r.getMessage() for r in caplog.records) == 1   # 로그 1줄
 
 
+@pytest.mark.parametrize("which", ["http", "encode"])
+def test_thread_start_failure_keeps_program_running(monkeypatch, caplog, which):
+    """서버·인코더 스레드 시작 실패를 넣어도 예외 없이 None(영상 없이 계속), 연 포트·스레드는 정리, 로그 1줄."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    real_start = threading.Thread.start
+    started = []
+
+    def start(self):
+        if self.name.endswith("-stream-" + which):
+            raise RuntimeError("can't start new thread")
+        started.append(self)
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    assert ms.from_args(port, "CAM3", host="127.0.0.1", encode=CountingEncoder()) is None
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    for t in started:
+        t.join(timeout=3)
+        assert not t.is_alive()                      # 먼저 띄운 스레드도 멈춤
+    with socket.socket() as again:
+        again.bind(("127.0.0.1", port))              # 포트가 풀렸음
+    assert sum("시작 실패" in r.getMessage() for r in caplog.records) == 1
+
+
 def test_port_in_use_keeps_program_running():
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
