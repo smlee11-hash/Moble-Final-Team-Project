@@ -6,6 +6,7 @@
 #include "../R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino"
 
 namespace {
+std::string testSession;
 void require(bool ok, const char* message) {
   if (!ok) { std::cerr << message << '\n'; std::exit(EXIT_FAILURE); }
 }
@@ -19,9 +20,9 @@ void command(const char* id, const char* cmd) {
 void reset(const char* id, const std::string& token) {
   send(std::string("{\"cmdId\":\"") + id + "\",\"cmd\":\"SOFTWARE_STOP_RESET\",\"stopToken\":\"" + token + "\"}");
 }
-void display(const char* id, long seq, const char* state) {
+void display(const char* id, long seq, const char* state, const std::string& session = testSession) {
   send(std::string("{\"cmdId\":\"") + id + "\",\"cmd\":\"LCD_DISPLAY\",\"displaySeq\":" +
-      std::to_string(seq) + ",\"state\":\"" + state + "\"}");
+      std::to_string(seq) + ",\"state\":\"" + state + "\",\"lcdSessionId\":\"" + session + "\"}");
 }
 std::vector<std::string> wires() {
   std::vector<std::string> lines;
@@ -45,7 +46,14 @@ void expect(const char* id, const char* status, const char* reason = nullptr) {
   }
   require(false, "Missing command response");
 }
-void settleLcd() { for (int i = 0; i < 25; ++i) tick(); }
+void settleLcd() { for (int i = 0; i < 120; ++i) tick(); }
+std::string issueSession(const char* id) {
+  command(id, "LCD_SESSION?");
+  StaticJsonDocument<512> doc;
+  require(!deserializeJson(doc, wires().back()), "Invalid LCD session reply");
+  require(doc["type"] == "LCD_SESSION" && doc["cmdId"] == id, "Missing session query response");
+  return doc["lcdSessionId"].as<std::string>();
+}
 void pressDuringLcd() {
   digitalWrite(STOP_BUTTON_PIN, HIGH);
   // Models the pin-change interrupt while foreground code is inside I2C.
@@ -125,8 +133,15 @@ int main() {
   expect("after-feed", "DONE");
 
   // LCD init/current receipts are separate; old CLEAR must never redraw.
+  testSession = issueSession("lcd-session-a");
+  send("{\"cmdId\":\"legacy-lcd\",\"cmd\":\"LCD_DISPLAY\",\"displaySeq\":0,\"state\":\"CLEAR\"}");
+  expect("legacy-lcd", "ERR", "INVALID_REQUEST");
   display("lcd-init", 0, "CLEAR"); settleLcd(); expect("lcd-init", "DONE");
   display("lcd-ng", 1, "NG"); settleLcd(); expect("lcd-ng", "DONE");
+  require(hostLcdWrites == 80 && hostLcdGlyphLoads == 8 && hostLcdCells[0][7] == ' ' &&
+      hostLcdCells[1][7] == 6 && hostLcdCells[2][11] == 5 &&
+      hostLcdCells[3][11] == ' ' && hostLcdGlyphs[3][3] == 0 && hostLcdGlyphs[5][0] == 31,
+      "NG was not centered with rounded two-row glyphs");
   const auto cleared = hostLcdClears, written = hostLcdWrites;
   display("lcd-ng", 1, "NG"); expect("lcd-ng", "DONE");
   display("lcd-init", 0, "CLEAR"); expect("lcd-init", "DONE");
@@ -136,6 +151,48 @@ int main() {
   display("lcd-ng", 1, "OK"); expect("lcd-ng", "ERR", "CMD_ID_CONFLICT");
   command("lcd-ng", "MAIN_RUN"); expect("lcd-ng", "ERR", "CMD_ID_CONFLICT");
   display("lcd-unknown", 2, "UNKNOWN"); settleLcd(); expect("lcd-unknown", "DONE");
+  require(hostLcdGlyphLoads == 16 && hostLcdGlyphs[4][0] == 19 && hostLcdGlyphs[7][4] == 10 &&
+      hostLcdCells[0][3] == ' ' && hostLcdCells[1][3] == 0 && hostLcdCells[1][7] == 5 &&
+      hostLcdCells[2][7] == 6 && hostLcdCells[1][13] == 0 && hostLcdCells[2][13] == 7 &&
+      hostLcdCells[1][15] == 3 && hostLcdCells[2][15] == 4 &&
+      hostLcdCells[1][16] == ' ' && hostLcdCells[3][15] == ' ',
+      "UNKNOWN did not use uniform centered capitals with complete N/K/W shapes");
+
+  // USB reconnect without reboot: issuance does not change the active display.
+  const std::string oldSession = testSession;
+  const auto visibleClears = hostLcdClears, visibleWrites = hostLcdWrites;
+  const std::string pendingSession = issueSession("lcd-session-b");
+  require(hostLcdClears == visibleClears && hostLcdWrites == visibleWrites && lcdVisible,
+      "Session issuance changed the screen");
+  display("pending-display", 1, "NG", pendingSession);
+  expect("pending-display", "ERR", "LCD_SESSION_UNCONFIRMED");
+  display("pending-init", 0, "CLEAR", pendingSession);
+  testSession = issueSession("lcd-session-c");
+  expect("pending-init", "ERR", "LCD_SUPERSEDED");
+  display("superseded-init", 0, "CLEAR", pendingSession);
+  expect("superseded-init", "ERR", "LCD_SESSION_UNCONFIRMED");
+  display("reconnect-init", 0, "CLEAR"); settleLcd(); expect("reconnect-init", "DONE");
+  command("reconnect-query", "STATE?");
+  display("reconnect-ng", 1, "NG"); settleLcd(); expect("reconnect-ng", "DONE");
+  const auto reconnectedClears = hostLcdClears, reconnectedWrites = hostLcdWrites;
+  display("reconnect-init", 0, "CLEAR"); expect("reconnect-init", "DONE");
+  display("lcd-init", 0, "CLEAR", oldSession); expect("lcd-init", "ERR", "LCD_SESSION_UNCONFIRMED");
+  display("old-result", 999, "OK", oldSession); expect("old-result", "ERR", "LCD_SESSION_UNCONFIRMED");
+  require(hostLcdClears == reconnectedClears && hostLcdWrites == reconnectedWrites && lcdVisible,
+      "Old session or initialization replay changed NG display");
+  display("reconnect-ng", 1, "OK"); expect("reconnect-ng", "ERR", "CMD_ID_CONFLICT");
+  display("dedicated-ok", 2, "OK"); settleLcd(); expect("dedicated-ok", "DONE");
+  require(hostLcdCells[1][10] == 0 && hostLcdCells[1][11] == 1 &&
+      hostLcdCells[2][10] == 6 && hostLcdCells[2][11] == 7 &&
+      hostLcdGlyphs[1][4] == 16 && hostLcdGlyphs[7][3] == 16,
+      "OK K used an unrelated ROM or shared glyph fragment");
+  display("bad-session", 2, "NG", std::string(33, 'x')); expect("bad-session", "ERR", "INVALID_REQUEST");
+  display("bad-session-char", 2, "NG", "lcd_bad"); expect("bad-session-char", "ERR", "INVALID_REQUEST");
+  display("negative-sequence", -1, "NG"); expect("negative-sequence", "ERR", "INVALID_REQUEST");
+  for (const char* invalid : {"lcd-0-1", "lcd-0001-1", "lcd-4294967296-1", "lcd-1-65537", "lcd-1-3-1"}) {
+    display("unissued-session", 2, "NG", invalid);
+    expect("unissued-session", "ERR", "LCD_SESSION_UNCONFIRMED");
+  }
   command("query-heartbeat", "STATE?");
   tick(6999 - (millis() - lcdLastQueryAt)); require(lcdVisible, "LCD expired before seven seconds");
   tick(1); require(!lcdVisible, "LCD did not clear after query expiry");
@@ -175,13 +232,39 @@ int main() {
   expect("new-receipt-write-fails", "ERR", "MARKER_WRITE_FAILED");
   hostReceiptWriteFails = false;
 
+  // Maximum fields fit the existing line limit; failed init cannot activate.
+  const std::string maxId(64, 'm');
+  const std::string maxSession(32, 's');
+  const std::string maxWire = "{\"cmdId\":\"" + maxId + "\",\"cmd\":\"LCD_DISPLAY\",\"lcdSessionId\":\"" +
+      maxSession + "\",\"displaySeq\":2147483647,\"state\":\"UNKNOWN\"}";
+  require(maxWire.size() + 1 == 189 && maxWire.size() < INPUT_LINE_BYTES, "LCD maximum request exceeded RX limit");
+  send(maxWire); expect(maxId.c_str(), "ERR", "LCD_SESSION_UNCONFIRMED");
+  command("max-sequence-query", "STATE?");
+  display("max-sequence", 2147483647L, "CLEAR"); settleLcd(); expect("max-sequence", "DONE");
+  const auto activeBeforeFailure = lcdActiveSession;
+  testSession = issueSession("failing-init-session");
+  hostReceiptWriteFails = true;
+  display("failing-init", 0, "CLEAR"); settleLcd(); expect("failing-init", "ERR", "LCD_IO_ERROR");
+  require(lcdActiveSession == activeBeforeFailure, "Failed init activated a new session");
+  hostReceiptWriteFails = false;
+  testSession = issueSession("restart-session");
+  display("restart-init", 0, "CLEAR"); settleLcd(); expect("restart-init", "DONE");
+
   // Reboot changes token and remains locked; interrupted EEPROM writes fail closed.
   std::string priorBoot = stopToken;
   setup(); tick(); require(softwareStopLocked && priorBoot != stopToken, "Reboot reused a reset token");
+  display("previous-boot-init", 0, "CLEAR"); expect("previous-boot-init", "ERR", "LCD_SESSION_UNCONFIRMED");
+  const std::string newBootSession = issueSession("new-boot-session");
+  require(newBootSession != testSession, "Reboot reused an LCD session");
+  display("locked-init", 0, "CLEAR", newBootSession); settleLcd(); expect("locked-init", "DONE");
+  require(softwareStopLocked && !mainPulseOutput(), "LCD initialization unlocked or moved outputs");
+  lcdIssuedSession = 0xFFFF;
+  command("exhausted-session", "LCD_SESSION?"); expect("exhausted-session", "ERR", "LCD_SESSION_UNCONFIRMED");
   reset("old-boot-reset", priorBoot); expect("old-boot-reset", "ERR", "STOP_TOKEN_MISMATCH");
   hostStopStoreFails = true; setup(); tick();
   reset("bad-store-reset", stopToken); expect("bad-store-reset", "ERR", "STOP_RECORD_UNCONFIRMED");
   require(softwareStopLocked, "Failed EEPROM verification unlocked outputs");
+  command("bad-store-session", "LCD_SESSION?"); expect("bad-store-session", "ERR", "LCD_SESSION_UNCONFIRMED");
   const std::string failedToken = stopToken;
   hostStopStoreFails = false;
   digitalWrite(STOP_BUTTON_PIN, HIGH); setup(); tick();

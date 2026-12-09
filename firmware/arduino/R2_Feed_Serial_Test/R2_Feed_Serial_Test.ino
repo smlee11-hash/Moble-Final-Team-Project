@@ -649,13 +649,20 @@ void parseRequest(R2UsbRequest& parsed) {
   }
   parsed.id = id.c_str();
   parsed.command = command.c_str();
+  if (COMMAND_EQUALS(parsed.command, "LCD_SESSION?")) {
+    if (request.size() != 2) parsed.error = R2_TEXT("INVALID_REQUEST");
+    return;
+  }
   if (COMMAND_EQUALS(parsed.command, "LCD_DISPLAY")) {
-    const JsonVariantConst sequence = request["displaySeq"];
-    const JsonString state = request["state"].as<JsonString>();
-    if (request.size() != 4 || !sequence.is<long>() || sequence.as<long>() < 0 ||
+    const JsonVariantConst sequence = request[R2_TEXT("displaySeq")];
+    const JsonString state = request[R2_TEXT("state")].as<JsonString>();
+    const JsonString session = request[R2_TEXT("lcdSessionId")].as<JsonString>();
+    if (request.size() != 5 || !validLcdSessionText(session.c_str()) ||
+        !sequence.is<long>() || sequence.as<long>() < 0 ||
         !validText(state, 7)) { parsed.error = R2_TEXT("INVALID_REQUEST"); return; }
     parsed.number = sequence.as<long>();
     parsed.text = state.c_str();
+    parsed.target = session.c_str();
     if (lcdStateFromText(parsed.text) == LcdState::Invalid)
       parsed.error = R2_TEXT("INVALID_REQUEST");
     return;
@@ -780,7 +787,8 @@ void handleRequest() {
   if (COMMAND_EQUALS(command, "SOFTWARE_STOP_STATE?")) { replySoftwareStop(request.id, true); return; }
   if (COMMAND_EQUALS(command, "SOFTWARE_STOP")) { handleSoftwareStop(request.id); return; }
   if (COMMAND_EQUALS(command, "SOFTWARE_STOP_RESET")) { handleSoftwareStopReset(request.id, request.text); return; }
-  if (COMMAND_EQUALS(command, "LCD_DISPLAY")) { handleLcd(request.id, request.number, request.text); return; }
+  if (COMMAND_EQUALS(command, "LCD_SESSION?")) { handleLcdSession(request.id); return; }
+  if (COMMAND_EQUALS(command, "LCD_DISPLAY")) { handleLcd(request.id, request.number, request.text, request.target); return; }
   if (COMMAND_EQUALS(command, "STATE?")) { noteLcdQuery(); replyState(request.id, request.target); return; }
   if (motionStopRequested() && !COMMAND_EQUALS(command, "MAIN_STOP") &&
       !COMMAND_EQUALS(command, "AUX_STOP") && !COMMAND_EQUALS(command, "AUX_CLAMP_STOP")) {
