@@ -400,6 +400,81 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task V4_wpf_pause_holds_dock_until_verified_manual_completion_of_same_swap()
+    {
+        _o.Agv.UseV4Docks = true;
+        _o.Line.Docks["OUT1"] = "OUT";
+        var receiptEpoch = Guid.NewGuid().ToString("N");
+        const string jobId = "interrupted-A";
+        const string dock = "A";
+        await Send(Topics.AgvState, new { state = "IDLE", receiptEpoch });
+        await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId, dock });
+        var id = Assert.Single(AgvCmds()).Str("id");
+        await Agv(id, "ACK");
+        await Agv(id, "AT_DOCK");
+        await Agv(id, "LIFTED");
+        await Send(Topics.AgvDispatchCmd, new { cmd = "PAUSE", cmdId = "pause-while-lifted" });
+        Assert.Contains(_bus.On(Topics.AgvCmd), m => m.Str("cmd") == "PAUSE");
+        await Agv(id, "SWAP_POSITION_UNCONFIRMED", new { jobId, dock });
+        var parked = new { state = "ERROR", pos = "XB", id, jobId, dock, lastStep = "LIFTED",
+            receiptEpoch, interrupted = true, recoveryReady = true };
+        await Send(Topics.AgvState, parked with { pos = "", recoveryReady = false });
+        await Send(Topics.AgvDispatchCmd, new { cmd = "RESUME", dockPosition = "OUTSIDE", cmdId = "ordinary-resume" });
+        Assert.Equal("VEHICLE_RECOVERY_REQUIRED", DispReply().Str("reason"));
+        var request = new { cmd = "SWAP_CONFIRM_COMPLETE", pos = "XB", vehicleCmdId = id,
+            fullPallet = "P1", sparePallet = "P3", confirmed = true };
+        await Send(Topics.AgvDispatchCmd, request);
+        Assert.False(DispReply().Bool("ok"));
+        await Send(Topics.AgvState, parked);
+        await Send(Topics.AgvDispatchCmd, request with { fullPallet = "P2" });
+        Assert.False(DispReply().Bool("ok"));
+        await Send(Topics.AgvDispatchCmd, request with { confirmed = false });
+        Assert.False(DispReply().Bool("ok"));
+        _mes.MqttConnected = true;
+        Assert.True((await _mes.ConfirmAgvCompleteAsync(id, "XB", "P1", "P3", confirmed: true)).Ok);
+        await Pump();
+        var command = Assert.Single(_bus.On(Topics.AgvCmd), p => p.Str("cmd") == "SWAP_CONFIRM_COMPLETE");
+        Assert.True(command.Bool("confirm"));
+        Assert.Empty(R1("SWAP_DONE"));
+        Assert.Empty(_bus.On(Topics.AgvLineDockRequest, ReqNames.DockAccessRelease));
+        using (var t = T())
+        {
+            var task = t.One<AgvTask>("SELECT * FROM agv_tasks")!;
+            Assert.Equal("GRANTED", task.Permit);
+            Assert.Equal("RESERVED", t.Scalar<string>("SELECT status FROM pallets WHERE code='P3'"));
+            Assert.Equal("MOVING", t.Scalar<string>("SELECT status FROM pallets WHERE code='P1'"));
+        }
+
+        _disp = new AgvDispatcher(_o, _db, _bus, () => _t);
+        await _disp.OnConnectedAsync();
+        await Tick(6);
+        var query = _bus.On(Topics.AgvCmd)[^1];
+        Assert.Equal(command.Str("requestId"), query.Str("requestId"));
+        Assert.False(query.Bool("confirm"));
+        var result = new { name = "SWAP_MANUAL_DONE", id, jobId, dock, receiptEpoch,
+            requestId = query.Str("requestId"), pos = "XB" };
+        await _disp.HandleAsync(Topics.AgvEvent, JsonSerializer.Serialize(result), retained: true);
+        await Send(Topics.AgvEvent, result with { requestId = Guid.NewGuid().ToString("N") });
+        Assert.Empty(R1("SWAP_DONE"));
+        await Send(Topics.AgvEvent, result);
+        var done = Assert.Single(R1("SWAP_DONE"));
+        Assert.Equal((jobId, dock, "P3"), (done.Str("jobId"), done.Str("dock"), done.Str("newPallet")));
+        Assert.True(done.Bool("fullRemoved"));
+        Assert.True(done.Bool("emptyPlaced"));
+        Assert.True(_disp.Paused);
+        Assert.Empty(GuardedResumes());
+        await Send(Topics.AgvEvent, result);
+        await Send(Topics.AgvDispatchCmd, new { cmd = "RESUME", cmdId = "resume-after-close" });
+        Assert.False(_disp.Paused);
+        Assert.Null(JsonNode.Parse(Assert.Single(GuardedResumes()).Raw)!.AsObject().Str("jobId"));
+        using var tx = T();
+        Assert.Equal("DONE", tx.Scalar<string>("SELECT status FROM agv_tasks"));
+        Assert.Equal("A", tx.Scalar<string>("SELECT dock FROM pallets WHERE code='P3'"));
+        Assert.Equal("OUT1", tx.Scalar<string>("SELECT dock FROM pallets WHERE code='P1'"));
+        Assert.Equal(1, tx.Scalar<int>("SELECT trips FROM pallets WHERE code='P1'"));
+    }
+
+    [Fact]
     public async Task Auto_dispatch_retries_then_alarms()
     {
         _o.Agv.AutoDispatch = true; _o.TestMode = true;   // MES 직접 배차는 가짜 장치 시험에서만

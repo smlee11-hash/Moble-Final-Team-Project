@@ -179,6 +179,8 @@ public sealed class Db
             ("agv_tasks", "dispatch_pending", b), ("agv_tasks", "line_hold", "VARCHAR(12)"),
             ("agv_tasks", "release_req", "VARCHAR(40)"), ("agv_tasks", "release_at", dt),
             ("agv_tasks", "receipt_epoch", "VARCHAR(64)"),
+            ("agv_tasks", "recovery_req", "VARCHAR(64)"),
+            ("agv_tasks", "recovery_pos", "VARCHAR(8)"),
             // R1 통합 확인 협의 (2026-11-20): 마킹 결과 구분(OK·MISSING·OUTSIDE·UNKNOWN), AGV 빈 팔레트 배치 뒤 이탈 지연
             ("marks", "result", "VARCHAR(12)"), ("agv_tasks", "empty_placed_at", dt), ("agv_tasks", "exit_late", $"{b} NOT NULL DEFAULT 0"),
             ("alarms", "line_alarm_id", "TEXT"),

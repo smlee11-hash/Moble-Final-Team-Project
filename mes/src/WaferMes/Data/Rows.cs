@@ -169,6 +169,8 @@ public sealed class AgvTask
     public string? ReleaseReq { get; set; }            // 해제 중인 이전 도크 허가 요청 ID
     public DateTime? ReleaseAt { get; set; }
     public string? ReceiptEpoch { get; set; }           // 차량이 발행 시점에 광고한 영속 수신 장부 ID
+    public string? RecoveryReq { get; set; }            // 작업자가 확인한 같은 교체의 차량 확인 번호
+    public string? RecoveryPos { get; set; }
     public string Status { get; set; } = "QUEUED";
     public string? Step { get; set; }
     public int Retries { get; set; }

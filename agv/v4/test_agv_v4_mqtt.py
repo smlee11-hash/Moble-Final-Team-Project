@@ -103,6 +103,48 @@ class VehicleReceiptTests(unittest.TestCase):
         self.command(id="A2")
         self.assertFalse(self.runner.active)
 
+    def test_wpf_pause_preserves_identity_and_manual_completion_requires_verified_park(self):
+        self.line("RUNNING")
+        self.command()
+        self.assertTrue(self.runner.active)
+        self.receiver.progress("LIFTED")
+        self.command(cmd="PAUSE")
+        self.assertFalse(self.runner.active)
+        self.receiver.publish_state()
+        topic, state = self.sent[-1]
+        self.assertEqual("agv/state", topic)
+        self.assertEqual(("A1", "line-A", "A", "LIFTED", True),
+                         tuple(state[key] for key in ("id", "jobId", "dock", "lastStep", "interrupted")))
+        self.assertFalse(state["recoveryReady"])
+
+        confirm = dict(cmd="SWAP_CONFIRM_COMPLETE", requestId="a" * 32, pos="XB", confirm=True)
+        self.command(**confirm)
+        self.assertEqual([], [body for _, body in self.sent if body.get("name") == "SWAP_MANUAL_DONE"])
+        self.reopen()
+        self.receiver.publish_state()
+        self.assertEqual("LIFTED", self.sent[-1][1]["lastStep"])
+        self.line("RUNNING")
+        self.command(id="A2")
+        self.assertFalse(self.runner.active)
+
+        self.runner.set_state({"pos": "XB", "OUT1": True, "S1": False})
+        self.command(**(confirm | {"confirm": False}))
+        self.assertEqual([], [body for _, body in self.sent if body.get("name") == "SWAP_MANUAL_DONE"])
+        self.command(**confirm)
+        self.assertEqual(("A1", "line-A", "XB", "a" * 32), tuple(
+            self.latest("SWAP_MANUAL_DONE")[key] for key in ("id", "jobId", "pos", "requestId")))
+        self.assertFalse(self.runner.active)
+        self.assertFalse(self.journal.unresolved())
+        self.command(id="A2")
+        self.assertFalse(self.runner.active)
+
+        self.reopen()
+        self.command(**(confirm | {"confirm": False}))
+        self.assertEqual(2, sum(body.get("name") == "SWAP_MANUAL_DONE" for _, body in self.sent))
+        self.line("RUNNING")
+        self.command()
+        self.assertFalse(self.runner.active)
+
 
 if __name__ == "__main__":
     unittest.main()

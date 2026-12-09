@@ -133,6 +133,10 @@ public sealed partial class AgvDispatcher
             {
                 if (!retained) HandleVehicleReceipt(t, p, now);
             }
+            else if (name == ManualDone)
+            {
+                if (!retained) FinishVehicleRecovery(t, p, now);
+            }
             else if (Record(t, topic, "AGV_" + name, p, now)) OnAgvEvent(t, name, p, now);
             t.Commit();
         }
@@ -147,7 +151,7 @@ public sealed partial class AgvDispatcher
             else _agvStateAt = null;
         }
         else if (topic == Topics.LineRunState) OnLineRunState(p, retained);
-        else if (topic == Topics.AgvDispatchCmd) OnCmd(p, now);
+        else if (topic == Topics.AgvDispatchCmd && !retained) OnCmd(p, now);
         else if (topic == Topics.LineAgvDockReply && !retained) OnDockReply(p, now);
         PublishState(force: false);
     }
@@ -363,6 +367,11 @@ public sealed partial class AgvDispatcher
                     var busy = !Paused ? null : t0.One<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('ACKED','RUNNING') ORDER BY id LIMIT 1");
                     if (busy != null)
                     {
+                        if (O.Agv.UseV4Docks && busy.ReceiptEpoch != null)
+                        {
+                            Fail("VEHICLE_RECOVERY_REQUIRED", "v4에서 위치를 확인하고 MES 팔레트 화면에서 수동 교체 완료를 확인하세요.");
+                            break;
+                        }
                         var res = ResumeInFlight(t0, busy, p.Str("dockPosition")?.ToUpperInvariant(), now);
                         t0.Commit();
                         if (res.Ok) Ok(res.Msg); else Fail(res.Reason!, res.Msg);
@@ -373,7 +382,7 @@ public sealed partial class AgvDispatcher
                 var why = PauseReason;
                 Paused = false;
                 PauseReason = null;
-                if (why == "WPF" && MqttConnected) SendPauseResume("RESUME", by);
+                if ((why == "WPF" || O.Agv.UseV4Docks) && MqttConnected) SendPauseResume("RESUME", by);
                 using var t = Db.BeginWrite();
                 ClearPermits(t);   // 재개 뒤 도크에 들어갈 때는 새 허가
                 // 보내 놓고 ACK를 못 받은 작업은 지금부터 다시 ACK를 기다림 (재전송은 그 뒤 1회)
@@ -385,6 +394,10 @@ public sealed partial class AgvDispatcher
                 Event("task", ("text", $"AGV 배차 다시 시작 ({by})"));
                 break;
             }
+            case ConfirmComplete:
+                var recovery = ConfirmVehicleRecovery(p, now);
+                if (recovery.Ok) Ok(recovery.Msg!); else Fail("RECOVERY_UNCONFIRMED", recovery.Msg!);
+                break;
             case "STATUS?" or "STATUS":
                 r["state"] = StateBody();
                 Ok("배차 프로그램 상태");
@@ -874,6 +887,7 @@ public sealed partial class AgvDispatcher
                 UPDATE agv_tasks SET status=CASE WHEN status='SENT' THEN 'ACKED' ELSE status END,
                     line_hold=NULL, error='차량 위치 미확인' WHERE id=@Id
                 """, task);
+            if (O.Agv.UseV4Docks && task.ReceiptEpoch != null && !Paused) Pause(t, "VEHICLE_CHECK");
             RaiseAlarm(t, "AGV_NEED_CHECK", "WARN", $"{task.CmdId} 차량 위치 미확인 — 도크 및 팔레트 예약 유지");
             Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "DELAYED"), ("reason", "AGV_POSITION_UNCONFIRMED"));
             _changed = true;
@@ -960,6 +974,7 @@ public sealed partial class AgvDispatcher
                 var live = !Paused && MqttConnected;
                 RetryDockReleases(t, now);
                 RetryVehicleReceiptCheck(t, now);
+                RetryVehicleRecovery(t, now);
                 if (live && !LineStopActive && (O.Agv.UseV4Docks
                     || t.Q<AgvTask>("SELECT * FROM agv_tasks WHERE status IN ('QUEUED','WAIT_SPARE') AND line_hold IS NULL AND permit IN ('REQUESTED','DENIED')")
                         .Any(x => x.PermitAt is not { } at || (now - at).TotalSeconds >= O.Agv.DockRetryS)))

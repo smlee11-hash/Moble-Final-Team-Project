@@ -14,6 +14,7 @@ public static class Api
     private sealed record HoldReq(string? CycleId, string? By, string? Note);
     private sealed record DockReq(string? Dock);
     private sealed record PalletReq(string? Pallet);
+    private sealed record AgvRecoveryReq(string? VehicleCmdId, string? Pos, string? FullPallet, string? SparePallet, bool Confirmed);
     private sealed record AssignReq(string? LotNo, string? By);
 
     public static void Map(WebApplication app)
@@ -223,6 +224,8 @@ public static class Api
             return Results.Json(await mes.ManualDispatchAsync(b!.Dock!), Json.Opts);
         });
         app.MapPost("/api/pallets/return", async (PalletReq? b) => Results.Json(await mes.ManualReturnAsync(b?.Pallet), Json.Opts));
+        app.MapPost("/api/agv/confirm-complete", async (AgvRecoveryReq? b) =>
+            Results.Json(await mes.ConfirmAgvCompleteAsync(b?.VehicleCmdId, b?.Pos, b?.FullPallet, b?.SparePallet, b?.Confirmed == true), Json.Opts));
 
         // ─────────────── 이벤트·실시간 ───────────────
         app.MapGet("/api/events", (int? limit, int? disc) =>

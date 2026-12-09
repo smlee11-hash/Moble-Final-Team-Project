@@ -41,6 +41,10 @@ class ReceiptJournal:
             self.db.execute("INSERT OR IGNORE INTO epoch VALUES(1, ?)", (uuid.uuid4().hex,))
             self.db.execute("""CREATE TABLE IF NOT EXISTS receipt(
                 id TEXT PRIMARY KEY, job TEXT NOT NULL, dock TEXT NOT NULL, phase TEXT NOT NULL, reason TEXT)""")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(receipt)")}
+            for column in ("last_step", "recovery_req", "recovery_pos"):
+                if column not in columns:
+                    self.db.execute(f"ALTER TABLE receipt ADD COLUMN {column} TEXT")
         self.epoch = self.db.execute("SELECT value FROM epoch WHERE id=1").fetchone()[0]
 
     def get(self, swap):
@@ -51,12 +55,13 @@ class ReceiptJournal:
 
     def add(self, swap, phase, reason=None):
         with self.db:
-            self.db.execute("INSERT INTO receipt VALUES(?,?,?,?,?)", (swap.id, swap.job_id, swap.dock, phase, reason))
+            self.db.execute("INSERT INTO receipt(id,job,dock,phase,reason) VALUES(?,?,?,?,?)",
+                            (swap.id, swap.job_id, swap.dock, phase, reason))
 
     def claim(self, swap):
         with self.db:
-            return self.db.execute("""INSERT OR IGNORE INTO receipt
-                SELECT ?, ?, ?, 'STARTED', NULL WHERE NOT EXISTS
+            return self.db.execute("""INSERT OR IGNORE INTO receipt(id,job,dock,phase,last_step)
+                SELECT ?, ?, ?, 'STARTED', 'ACK' WHERE NOT EXISTS
                 (SELECT 1 FROM receipt WHERE phase IN ('STARTED','UNCONFIRMED'))""",
                 (swap.id, swap.job_id, swap.dock)).rowcount == 1
 
@@ -65,7 +70,24 @@ class ReceiptJournal:
             self.db.execute("UPDATE receipt SET phase=? WHERE id=? AND phase='STARTED'", (phase, swap.id))
 
     def unresolved(self):
-        return self.db.execute("SELECT 1 FROM receipt WHERE phase IN ('STARTED','UNCONFIRMED') LIMIT 1").fetchone() is not None
+        return self.interrupted() is not None
+
+    def interrupted(self):
+        row = self.db.execute("""SELECT id,job,dock,last_step FROM receipt
+            WHERE phase IN ('STARTED','UNCONFIRMED') LIMIT 1""").fetchone()
+        return (Swap(*row[:3]), row[3]) if row else None
+
+    def record_step(self, swap, name):
+        with self.db:
+            self.db.execute("UPDATE receipt SET last_step=? WHERE id=? AND phase='STARTED'", (name, swap.id))
+
+    def recovered(self, swap, request, pos):
+        with self.db:
+            return self.db.execute("""UPDATE receipt SET phase='MANUAL_DONE', recovery_req=?, recovery_pos=?
+                WHERE id=? AND phase IN ('STARTED','UNCONFIRMED')""", (request, pos, swap.id)).rowcount == 1
+
+    def recovery_result(self, swap):
+        return self.db.execute("SELECT recovery_req,recovery_pos FROM receipt WHERE id=?", (swap.id,)).fetchone()
 
 
 class VehicleReceiver:
@@ -112,7 +134,7 @@ class VehicleReceiver:
                     phase = "FENCED"
                 fenced = phase == "FENCED" and same_epoch
                 status = "NOT_RECEIVED" if fenced else (
-                    "RECEIVED" if phase in ("STARTED", "DONE", "REJECTED", "UNCONFIRMED") else "UNKNOWN")
+                    "RECEIVED" if phase in ("STARTED", "DONE", "MANUAL_DONE", "REJECTED", "UNCONFIRMED") else "UNKNOWN")
                 self.event(swap, "SWAP_RECEIPT_RESULT", requestId=request_id, status=status,
                            fenced=fenced, receiptEpoch=self.journal.epoch)
                 if phase == "DONE":
@@ -121,10 +143,39 @@ class VehicleReceiver:
                     self.event(swap, "SWAP_POSITION_UNCONFIRMED")
             elif command == "SWAP" and same_epoch:
                 self.swap(swap, message, phase, reason)
+            elif command == "SWAP_CONFIRM_COMPLETE" and same_epoch:
+                self.confirm_complete(swap, message, phase)
+
+    def recovery_position(self, swap):
+        lane = self.lanes[swap.dock]
+        pos = self.runner.state.get("pos")
+        if (self.current is not None or self.runner.active or self.runner.manual is not None
+                or self.runner._blocked() or pos not in self.wait_positions
+                or self.runner.state.get(lane["out"]) is not True
+                or self.runner.state.get(lane["sp"]) is not False):
+            return None
+        return pos
+
+    def confirm_complete(self, swap, message, phase):
+        request = message.get("requestId")
+        pos = message.get("pos")
+        if not isinstance(request, str) or len(request) != 32 or pos not in self.wait_positions:
+            return
+        if phase == "MANUAL_DONE":
+            if self.journal.recovery_result(swap) != (request, pos):
+                return
+        elif (message.get("confirm") is not True or phase not in ("STARTED", "UNCONFIRMED")
+              or self.recovery_position(swap) != pos
+              or not self.journal.recovered(swap, request, pos)):
+            return
+        else:
+            self.paused = True
+            self.runner.clear_fail()
+        self.event(swap, "SWAP_MANUAL_DONE", requestId=request, pos=pos, receiptEpoch=self.journal.epoch)
 
     def swap(self, swap, message, phase, reason):
         # 지연·중복 명령은 실제 경로를 두 번 시작할 수 없다.
-        if phase in ("FENCED", "CONFLICT"):
+        if phase in ("FENCED", "CONFLICT", "MANUAL_DONE"):
             return
         if phase == "REJECTED":
             self.event(swap, "ERR", reason=reason)
@@ -171,6 +222,7 @@ class VehicleReceiver:
 
     def flush_progress(self):
         for name in self.pending:
+            self.journal.record_step(self.current, name)
             self.event(self.current, name)
             self.last_step = name
         self.pending.clear()
@@ -179,8 +231,8 @@ class VehicleReceiver:
         if self.current is None:
             return
         swap = self.current
-        self.journal.finish(swap, "DONE" if success else "UNCONFIRMED")
         self.flush_progress()
+        self.journal.finish(swap, "DONE" if success else "UNCONFIRMED")
         self.current = None
         if success:
             self.event(swap, "DONE")
@@ -203,6 +255,10 @@ class VehicleReceiver:
             payload = {"state": state, "pos": pos, "receiptEpoch": self.journal.epoch}
             if self.current:
                 payload.update(self.current.payload(), lastStep=self.last_step)
+            elif interrupted := self.journal.interrupted():
+                swap, last_step = interrupted
+                payload.update(swap.payload(), lastStep=last_step, interrupted=True,
+                               recoveryReady=self.recovery_position(swap) is not None)
             self.publish("agv/state", payload)
 
 
