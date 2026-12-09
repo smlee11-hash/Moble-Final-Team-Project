@@ -112,14 +112,17 @@ public class StoreTests
 
 public class CommandServiceTests
 {
-    private static (StubSource, CommandService) Make(double ackSec, double doneSec = 5)
+    /// <param name="clock">대기 시간을 가상 시계로 (Advance로만 흐름 — CI 부하·벽시계와 상관없음). 없으면 실제 시간.</param>
+    private static (StubSource, CommandService) Make(double ackSec, double doneSec = 5, StartLotTests.VirtualDelay? clock = null)
     {
+        // 가상 시계: 대기 뒤 이어지는 일이 xUnit 동기화 컨텍스트로 미뤄지지 않게 비움 → Advance 안에서 바로 실행 (순서 고정)
+        if (clock is not null) SynchronizationContext.SetSynchronizationContext(null);
         var src = new StubSource();
         var store = new LineStore(src, new ImmediateDispatcher());
         var svc = new CommandService(src, store, new ImmediateDispatcher(), Options.Create(new LineOptions
         {
             AckTimeoutSec = ackSec, DoneTimeoutSec = new() { ["Default"] = doneSec }, Operator = "테스트",
-        }));
+        }), delay: clock is null ? null : clock.Delay);
         return (src, svc);
     }
 
@@ -135,12 +138,15 @@ public class CommandServiceTests
     }
 
     [Fact]
-    public async Task 받음_뒤_완료가_늦으면_조회하고_답이_없으면_결과_미확인_늦게_온_완료는_반영한다()
+    public void 받음_뒤_완료가_늦으면_조회하고_답이_없으면_결과_미확인_늦게_온_완료는_반영한다()
     {
-        var (src, svc) = Make(0.1, 0.3);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, svc) = Make(0.1, 0.3, clock);
         var sent = svc.Send(Cmds.Run);
         src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
-        await Task.Delay(700);
+        clock.Advance(0.29);
+        Assert.Empty(src.Queried);                                             // 완료 대기 0.3 s 전에는 조회 안 함
+        clock.Advance(0.7);                                                    // 0.3 s 완료 대기 → 조회 → 0.1 s 조회 대기
         Assert.Equal([sent.CmdId], src.Queried);                               // 시간 초과 조회 1번
         Assert.True(sent.Unconfirmed);
         Assert.False(sent.Failed);
@@ -155,11 +161,12 @@ public class CommandServiceTests
     }
 
     [Fact]
-    public async Task 응답_없음_뒤에_늦게_온_받음과_완료도_반영한다()
+    public void 응답_없음_뒤에_늦게_온_받음과_완료도_반영한다()
     {
-        var (src, svc) = Make(0.1, 5);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, svc) = Make(0.1, 5, clock);
         var sent = svc.Send(Cmds.Run);
-        await Task.Delay(400);
+        clock.Advance(0.4);
         Assert.True(sent.Failed);
         src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
         Assert.False(sent.Failed);
@@ -241,11 +248,14 @@ public class CommandServiceTests
     }
 
     [Fact]
-    public async Task 응답이_없으면_응답_없음_경고()
+    public void 응답이_없으면_응답_없음_경고()
     {
-        var (_, svc) = Make(0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (_, svc) = Make(0.2, clock: clock);
         var sent = svc.Send(Cmds.Pause);
-        await Task.Delay(600);
+        clock.Advance(0.19);
+        Assert.False(sent.Failed);                                              // 0.2 s 전에는 아직 기다림
+        clock.Advance(0.6);
         Assert.True(sent.Failed);
         Assert.StartsWith("일시정지 · 응답 없음", sent.Text);
         Assert.False(svc.PauseInProgress);

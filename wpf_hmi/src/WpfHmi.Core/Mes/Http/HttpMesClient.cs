@@ -13,7 +13,7 @@ namespace WpfHmi.Core.Mes.Http;
 /// - 응답 → 화면 모델 변환은 MesMapper 한 곳
 /// - 실패(꺼짐·시간 초과·오류 응답·깨진 JSON)는 MesUnavailableException 하나로 → 화면은 마지막 값 + "오래됨"
 /// - Start() 뒤 Mes:PollSec마다 /api/health → 위쪽 띠 MES ●○, 받은 메시지 수가 늘면 Changed
-/// - 8-1: 원판·알람, 8-2: ⑤ KPI(로트별). ⑥ 레시피는 8-3 (그 전엔 NotYet 예외)
+/// - 8-1: 원판·알람, 8-2: ⑤ KPI(로트별), 8-3: ⑥ 레시피 보기 (GET /api/recipes)
 /// </summary>
 public sealed class HttpMesClient : IMesClient, IDisposable
 {
@@ -134,16 +134,17 @@ public sealed class HttpMesClient : IMesClient, IDisposable
     /// <summary>① 운전 화면 KPI: /api/kpi (진행 중 로트) 한 번만 — 보류·로트 목록은 안 부름.</summary>
     public async Task<LiveKpi> GetLiveKpiAsync() => MesMapper.LiveKpi(await GetAsync<MesKpi>("api/kpi"));
 
-    // ===================== 아직 (8-3) =====================
+    // ===================== ⑥ 레시피 (8-3) =====================
 
-    public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
-        => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+    /// <summary>칸 = RecipeFormat (MES 행 형식). 마킹 방식 선택지는 지금 MES 레시피에 있는 값.</summary>
+    public async Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
+        => RecipeFormat.Fields(MesRecipeMapper.Markings(await GetRecipesAsync()));
 
-    public Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync()
-        => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+    /// <summary>GET /api/recipes (이름 순, 새 버전이 위). 보기 전용 — 수정·새 버전은 MES 웹 (11-18·12-09 결정).</summary>
+    public async Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync()
+        => (await GetAsync<List<MesRecipe>>("api/recipes")).Select(MesRecipeMapper.Recipe).ToList();
 
-    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note)
-        => throw new MesUnavailableException("레시피 저장은 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+
 
     // ===================== 상태 (MES ●○, 새 기록) =====================
 

@@ -69,20 +69,18 @@
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <ToggleButton Content="{Binding CompareLabel}" IsChecked="{Binding Comparing}" IsEnabled="{Binding CanCompare}"
-                                          MinHeight="40" Padding="12,0" Margin="0,0,8,0" FontSize="14" />
-                            <Button Content="되돌리기" Style="{StaticResource Btn}" Margin="0,0,8,0" Command="{Binding ResetEditsCommand}" />
-                            <Button Content="새 버전으로 저장" Style="{StaticResource Btn.Primary}" Command="{Binding SaveNewVersionCommand}"
-                                    ToolTip="기존 버전은 고치지 않고 다음 버전으로 저장 (확인 창)" ToolTipService.ShowOnDisabled="True" />
+                                          MinHeight="40" Padding="12,0" FontSize="14" />
                         </StackPanel>
                         <TextBlock Text="{Binding SelectedTitle}" Style="{StaticResource T.PageTitle}" />
                     </DockPanel>
 
-                    <!-- 상태 줄 -->
+                    <!-- 안내 줄 (보기 전용) + 칸에 없는 params -->
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <TextBlock Text="{Binding EditState}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.WarnText}"
-                                   Visibility="{Binding EditState, Converter={StaticResource NotEmptyToVis}}" />
-                        <TextBlock Text="{Binding SaveResult}" Style="{StaticResource T.Base}" FontSize="13" Foreground="{StaticResource B.Ok}"
-                                   Visibility="{Binding SaveResult, Converter={StaticResource NotEmptyToVis}}" />
+                        <TextBlock Text="{Binding EditNote}" Style="{StaticResource T.Sub}" FontSize="13" />
+                        <TextBlock Style="{StaticResource T.Sub}" FontSize="12" TextWrapping="Wrap"
+                                   Visibility="{Binding ExtraParams, Converter={StaticResource NotEmptyToVis}}">
+                            <Run Text="그 밖 params:" /> <Run Text="{Binding ExtraParams, Mode=OneWay}" FontFamily="Consolas" />
+                        </TextBlock>
                     </StackPanel>
 
                     <!-- 묶음(이송·검사·로봇·마킹·자동 보류) -->
@@ -112,16 +110,9 @@
                                                                 <Run Text="이전:" /> <Run Text="{Binding CompareValue, Mode=OneWay}" />
                                                             </TextBlock>
                                                         </StackPanel>
-                                                        <!-- 숫자 칸 -->
-                                                        <TextBox Grid.Column="1" Style="{StaticResource Input}" Width="90" FontWeight="Normal"
-                                                                 Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
-                                                                 Background="{Binding Tone, Converter={StaticResource BgBrush}}"
-                                                                 BorderBrush="{Binding Tone, Converter={StaticResource BorderBrush}}"
-                                                                 Visibility="{Binding IsNumber, Converter={StaticResource BoolToVis}}" />
-                                                        <!-- 고르기 칸 -->
-                                                        <ComboBox Grid.Column="1" Width="160" Height="34" FontWeight="Normal" VerticalContentAlignment="Center"
-                                                                  ItemsSource="{Binding Choices}" SelectedItem="{Binding Value}"
-                                                                  Visibility="{Binding IsChoice, Converter={StaticResource BoolToVis}}" />
+                                                        <!-- 값 (읽기 전용) -->
+                                                        <TextBlock Grid.Column="1" Text="{Binding Display}" Style="{StaticResource T.Base}" FontWeight="Normal"
+                                                                   FontFamily="Consolas" MinWidth="90" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
                                                         <TextBlock Grid.Column="2" Text="{Binding Unit}" Style="{StaticResource T.Unit}" FontWeight="Normal" />
                                                     </Grid>
                                                     <DataTemplate.Triggers>

@@ -33,7 +33,6 @@ internal sealed class ListMes(params DiscRecord[] discs) : IMesClient
     public Task<IReadOnlyList<AlarmHistoryRow>> GetAlarmsAsync(DateTime from) => Task.FromResult<IReadOnlyList<AlarmHistoryRow>>([]);
     public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync() => throw new NotSupportedException();
     public Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync() => throw new NotSupportedException();
-    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note) => throw new NotSupportedException();
     public Task<KpiReport> GetKpiAsync(string? lotKey = null) => throw new NotSupportedException();
     public Task<LiveKpi> GetLiveKpiAsync() => throw new NotSupportedException();
     public event Action? Changed { add { } remove { } }
