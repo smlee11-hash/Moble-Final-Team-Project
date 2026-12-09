@@ -107,6 +107,9 @@ internal sealed partial class IntegratedLine
             reason = "DOCK_STATE_UNCONFIRMED";
         else if (current.WasReleased(requestId))
             reason = "PERMIT_MISMATCH";
+        // 버튼 복구로 라인 잠금만 풀렸다. 이전 허가는 미발행 해제·최종 이탈 또는 기존 AGV 재개 절차까지 보존한다.
+        else if (current.WaitForRun && current.GrantedRequestId is not null && (!resume || !_dockPaused))
+            reason = "DOCK_STATE_UNCONFIRMED";
         else if (current.HeldBeforeDispatch && (resume || !CanReofferHeldSwap(dock)))
             reason = "DOCK_STATE_UNCONFIRMED";
         else if (!RobotAtStandby)
@@ -172,10 +175,16 @@ internal sealed partial class IntegratedLine
             status = reason is null ? "DONE" : "ERR", reason }, whileSoftwareStopped: true);
     }
 
-    private void HoldUndispatchedSwapBeforeStopReset()
+    private void HoldDockSwapBeforeStopReset()
     {
-        if (_dockReservation is not { GrantedRequestId: null } current)
+        if (_dockReservation is not { } current)
             return;
+        if (current.GrantedRequestId is not null)
+        {
+            if (!current.WaitForRun)
+                SaveDockReservation(current with { WaitForRun = true });
+            return;
+        }
         if (current.ManualOperatorId is { } operatorId)
         {
             ReleaseDockSwap(current.Dock);

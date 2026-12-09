@@ -71,7 +71,12 @@ internal static class R2SerialDemo
         {
             storage.SaveLineState("dock-reservation", JsonSerializer.SerializeToElement(
                 new { jobId = "swap-A", dock = "A",
-                    grantedRequestId = dockDuringStop == "manual" ? null : "permit-before-stop",
+                    grantedRequestId = dockDuringStop switch
+                    {
+                        "manual" => null,
+                        "unused" => "permit-fixture",
+                        _ => "permit-before-stop",
+                    },
                     manualOperatorId = dockDuringStop == "manual" ? "swap-A" : null }));
             line.RestoreDockReservation();
         }
@@ -186,7 +191,20 @@ internal static class R2SerialDemo
             }
         }
         else
+        {
+            if (dockDuringStop == "unused")
+            {
+                ReportDevicesReady();
+                var grant = Receive("agv/line/dock/request", new
+                {
+                    type = "DOCK_ACCESS_REQUEST", jobId = "swap-A", dock = "A", requestId = "permit-before-stop",
+                    resume = true, dockPosition = "OUTSIDE",
+                }).Single(item => item.Topic == "line/agv/dock/reply");
+                WaferCycleDemo.Check(JsonSerializer.SerializeToElement(grant.Body).IsTrue("granted"),
+                    "라인 버튼 정지 전 발급된 허가를 실제로 저장해야 합니다.");
+            }
             feed = r2.ExecuteAsync("active-feed", "FEED", token);
+        }
         await signal.Task.WaitAsync(token);
         var stop = line.CurrentSoftwareStop!;
         var requests = IntegratedLine.SoftwareStopRequests(stop, mqttLossBeforeButton ? "mqtt-a-reconnected" : "mqtt-a");
@@ -224,12 +242,8 @@ internal static class R2SerialDemo
             }
             else if (dockDuringStop == "unused")
             {
-                WaferCycleDemo.Check(DockReply("DOCK_ACCESS_RELEASE", "wrong-permit", "NOT_DISPATCHED").Str("status") == "ERR" &&
-                    DockReply("DOCK_ACCESS_RELEASE", "permit-before-stop", "NOT_DISPATCHED").Str("status") == "DONE" &&
-                    storage.ReadLineState("dock-reservation") is { } held && held.Str("jobId") == "swap-A" &&
-                    held.Str("grantedRequestId") is null,
-                    "미발행 건은 일치한 허가만 해제하고 같은 작업을 한 건 유지해야 합니다.");
-                Receive("mes/line/reply", new { type = "SWAP_PROGRESS", jobId = "swap-A", dock = "A", stage = "PAUSED" });
+                WaferCycleDemo.Check(DockReply("DOCK_ACCESS_RELEASE", "wrong-permit", "NOT_DISPATCHED").Str("status") == "ERR",
+                    "다른 요청 번호로 기존 허가를 해제할 수 없습니다.");
             }
         }
         RequireReply(Command("confirm-pressed", "CONFIRM_SOFTWARE_STOP", new { alarmId = stop.Id }), "confirm-pressed", AckStatus.Ack);
@@ -359,9 +373,20 @@ internal static class R2SerialDemo
             try { await feed; } catch (InvalidOperationException) { }
             if (dockDuringStop == "unused")
             {
-                WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-after-clear").IsTrue("granted"),
-                    "정지 해제만으로 도크 허가를 발급하면 안 됩니다.");
                 Receive("mes/lot", new { lot_no = "LOT-STOP", status = "RUN", recipe = new { name = "STD", version = 1 } });
+                ReportDevicesReady();
+                // 기존 허가가 남고 R4는 준비됨. 이때 늦은 새 요청이 원래 해제 대상을 바꾸면 안 된다.
+                WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-late-before-release").IsTrue("granted") &&
+                    storage.ReadLineState("dock-reservation") is { } pendingGrant &&
+                    pendingGrant.Str("grantedRequestId") == "permit-before-stop" && pendingGrant.IsTrue("waitForRun"),
+                    "정지 해제 뒤 늦은 요청이 미확인 기존 허가를 덮어쓰면 안 됩니다.");
+                WaferCycleDemo.Check(DockReply("DOCK_ACCESS_RELEASE", "permit-before-stop", "NOT_DISPATCHED").Str("status") == "DONE" &&
+                    storage.ReadLineState("dock-reservation") is { } held && held.Str("jobId") == "swap-A" &&
+                    held.Str("grantedRequestId") is null,
+                    "원래 허가의 미발행 확인은 저장 후 해제하고 같은 교체 작업을 유지해야 합니다.");
+                Receive("mes/line/reply", new { type = "SWAP_PROGRESS", jobId = "swap-A", dock = "A", stage = "PAUSED" });
+                WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-after-clear").IsTrue("granted"),
+                    "정지 해제와 미발행 확인만으로 도크 허가를 발급하면 안 됩니다.");
                 ReportDevicesReady();
                 Command("run-for-dock-retry", "RUN");
                 RequireReply(line.Tick(token), "run-for-dock-retry", AckStatus.Done);

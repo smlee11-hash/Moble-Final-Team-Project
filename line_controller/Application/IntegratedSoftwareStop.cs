@@ -442,7 +442,7 @@ internal sealed partial class IntegratedLine
             {
                 if (_softwareStop?.Id != reset.StopId)
                     return;
-                HoldUndispatchedSwapBeforeStopReset();
+                HoldDockSwapBeforeStopReset();
                 pendingMes.ClearLineState(SoftwareStopRecord);
                 _stopClearedAt = Stopwatch.GetTimestamp();
                 Volatile.Write(ref _softwareStop, null);
