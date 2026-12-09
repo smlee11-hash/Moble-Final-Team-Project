@@ -80,43 +80,50 @@ class MjpegStreamer:
         return f"http://{self.host}:{self.port}/stream"
 
     def start(self) -> bool:
-        """HTTP 서버와 인코딩 스레드 시작. 어떤 실패든(포트 사용 중·스레드 시작 실패 등) 이미 연 소켓·스레드만 정리하고
-        로그 1줄 남긴 뒤 False — 원래 프로그램은 영상 없이 계속."""
+        """HTTP 서버와 인코딩 스레드 시작. 이미 돌고 있으면 아무것도 안 하고 True (with 문과 함께 불러도 안전).
+        어떤 실패든(포트 사용 중·스레드 시작 실패 등) 이번 호출에서 만든 소켓·스레드만 정리하고 로그 1줄 뒤 False
+        — 원래 프로그램은 영상 없이 계속."""
+        with self._lock:
+            if self._server is not None and not self._closed:
+                return True
+            self._closed = False
+        server = None
+        threads: list[threading.Thread] = []
         try:
             streamer = self
 
             class Handler(_Handler):
                 owner = streamer
 
-            self._server = ThreadingHTTPServer((self.host, self.port), Handler)
-            self._server.daemon_threads = True
-            self.port = self._server.server_address[1]
-            for target, label in ((self._server.serve_forever, "http"), (self._encode_loop, "encode")):
+            server = ThreadingHTTPServer((self.host, self.port), Handler)
+            server.daemon_threads = True
+            port = server.server_address[1]
+            for target, label in ((server.serve_forever, "http"), (self._encode_loop, "encode")):
                 t = threading.Thread(target=target, name=f"{self.name}-stream-{label}", daemon=True)
                 t.start()
-                self._threads.append(t)
+                threads.append(t)
         except Exception as exc:  # noqa: BLE001 — 내보내기 시작 실패가 원래 프로그램을 멈추지 않음
             self._log_once("start", "%s 영상 내보내기 시작 실패 (포트 %s): %s — 영상 없이 계속", self.name, self.port, exc)
-            self._abort_start()
+            self._abort_start(server, threads)
             return False
+        self._server, self.port = server, port
+        self._threads.extend(threads)
         log.info("%s 영상 내보내기 켬: 포트 %s · %dpx · 초당 %.0f장 · 품질 %d · 접속 %d개",
                  self.name, self.port, self.width, self.max_fps, self.quality, self.max_clients)
         return True
 
-    def _abort_start(self) -> None:
-        """시작 도중 실패: 띄운 스레드는 멈추고 연 소켓은 닫음 (예외는 밖으로 내지 않음)."""
+    def _abort_start(self, server, threads) -> None:
+        """이번 start() 호출에서 만든 서버·스레드만 정리 (self에 넣기 전 것 — 이미 돌던 자원은 없음). 예외는 내지 않음."""
         try:
             with self._cond:
-                self._closed = True
+                self._closed = True                  # 이번에 띄운 인코딩 스레드 멈춤
                 self._cond.notify_all()
-            server, self._server = self._server, None
             if server is not None:
-                if any(t.name.endswith("-stream-http") for t in self._threads):
+                if any(t.name.endswith("-stream-http") for t in threads):
                     server.shutdown()                # serve_forever가 돈 때만 (안 돌면 shutdown은 기다리기만 함)
                 server.server_close()
-            for t in self._threads:
+            for t in threads:
                 t.join(timeout=2)
-            self._threads.clear()
         except Exception:  # noqa: BLE001
             pass
 

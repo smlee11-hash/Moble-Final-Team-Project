@@ -149,6 +149,51 @@ def test_failures_never_reach_the_caller(caplog):
     assert sum("인코딩 오류" in r.getMessage() for r in caplog.records) == 1   # 로그 1줄
 
 
+def _fail_bind_after(monkeypatch, ok_count):
+    """ok_count번째 뒤의 HTTP 서버 만들기는 '주소 사용 중'으로 실패 (Linux처럼, Windows에서도 재현)."""
+    real = ms.ThreadingHTTPServer
+    made = [0]
+
+    def make(*args, **kwargs):
+        made[0] += 1
+        if made[0] > ok_count:
+            raise OSError(98, "Address already in use")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ms, "ThreadingHTTPServer", make)
+
+
+def test_start_twice_keeps_serving(monkeypatch):
+    """start()를 두 번 불러도(예: start 뒤 with) 첫 서버가 그대로 접속을 받는다."""
+    _fail_bind_after(monkeypatch, 1)
+    enc = CountingEncoder()
+    s = ms.MjpegStreamer(0, host="127.0.0.1", encode=enc, name="CAM1")
+    assert s.start()
+    with s:                                          # __enter__가 start()를 또 부름
+        assert s.start()
+        conn, resp = _open(s)
+        assert resp.status == 200
+        assert _wait(lambda: s.clients == 1)
+        assert s.offer(_frame())
+        assert _read_part(resp)[1] == b"JPEG001"
+        resp.close(); conn.close()
+
+
+def test_failed_streamer_leaves_running_one_alone(monkeypatch):
+    """같은 포트를 다른 스트리머가 잡고 있을 때: 실패한 쪽만 정리, 기존 스트리머는 계속 접속을 받음."""
+    _fail_bind_after(monkeypatch, 1)
+    with _streamer(CountingEncoder()) as running:
+        other = ms.MjpegStreamer(running.port, host="127.0.0.1", encode=CountingEncoder(), name="CAM1")
+        assert not other.start()
+        assert ms.from_args(running.port, "CAM1", host="127.0.0.1", encode=CountingEncoder()) is None
+        conn, resp = _open(running)
+        assert resp.status == 200
+        assert _wait(lambda: running.clients == 1)
+        assert running.offer(_frame())
+        assert _read_part(resp)[1] == b"JPEG001"
+        resp.close(); conn.close()
+
+
 @pytest.mark.parametrize("which", ["http", "encode"])
 def test_thread_start_failure_keeps_program_running(monkeypatch, caplog, which):
     """서버·인코더 스레드 시작 실패를 넣어도 예외 없이 None(영상 없이 계속), 연 포트·스레드는 정리, 로그 1줄."""
