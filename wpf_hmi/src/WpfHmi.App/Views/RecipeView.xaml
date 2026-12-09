@@ -117,6 +117,7 @@
                                                                  Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
                                                                  Background="{Binding Tone, Converter={StaticResource BgBrush}}"
                                                                  BorderBrush="{Binding Tone, Converter={StaticResource BorderBrush}}"
+                                                                 ToolTip="{Binding Error}" ToolTipService.ShowOnDisabled="True"
                                                                  Visibility="{Binding IsNumber, Converter={StaticResource BoolToVis}}" />
                                                         <!-- 고르기 칸 -->
                                                         <ComboBox Grid.Column="1" Width="160" Height="34" FontWeight="Normal" VerticalContentAlignment="Center"

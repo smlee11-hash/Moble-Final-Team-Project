@@ -43,7 +43,7 @@ public sealed partial class FakeMesClient : IMesClient
                 _recipes.OrderBy(r => r.Name).ThenByDescending(r => r.Version).ToList());
     }
 
-    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note)
+    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note, int? baseVersion = null)
     {
         RecipeInfo saved;
         lock (_gate)

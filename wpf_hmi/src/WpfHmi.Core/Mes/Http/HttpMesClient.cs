@@ -13,7 +13,7 @@ namespace WpfHmi.Core.Mes.Http;
 /// - 응답 → 화면 모델 변환은 MesMapper 한 곳
 /// - 실패(꺼짐·시간 초과·오류 응답·깨진 JSON)는 MesUnavailableException 하나로 → 화면은 마지막 값 + "오래됨"
 /// - Start() 뒤 Mes:PollSec마다 /api/health → 위쪽 띠 MES ●○, 받은 메시지 수가 늘면 Changed
-/// - 8-1: 원판·알람, 8-2: ⑤ KPI(로트별). ⑥ 레시피는 8-3 (그 전엔 NotYet 예외)
+/// - 8-1: 원판·알람, 8-2: ⑤ KPI(로트별), 8-3: ⑥ 레시피 (GET·POST /api/recipes)
 /// </summary>
 public sealed class HttpMesClient : IMesClient, IDisposable
 {
@@ -22,6 +22,7 @@ public sealed class HttpMesClient : IMesClient, IDisposable
     private readonly ILogger _log;
     private readonly Func<DateTime> _clock;
     private readonly Dictionary<long, (string LotNo, string Recipe)> _lots = [];
+    private List<RecipeInfo> _recipes = [];
     private readonly object _gate = new();
     private CancellationTokenSource? _poll;
     private long? _received;
@@ -134,16 +135,78 @@ public sealed class HttpMesClient : IMesClient, IDisposable
     /// <summary>① 운전 화면 KPI: /api/kpi (진행 중 로트) 한 번만 — 보류·로트 목록은 안 부름.</summary>
     public async Task<LiveKpi> GetLiveKpiAsync() => MesMapper.LiveKpi(await GetAsync<MesKpi>("api/kpi"));
 
-    // ===================== 아직 (8-3) =====================
+    // ===================== ⑥ 레시피 (8-3) =====================
 
-    public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
-        => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+    /// <summary>칸 = RecipeFormat (MES 행 형식). 마킹 방식 선택지는 지금 MES 레시피에 있는 값.</summary>
+    public async Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync()
+        => RecipeFormat.Fields(MesRecipeMapper.Markings(await GetRecipesAsync()));
 
-    public Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync()
-        => throw new MesUnavailableException("레시피는 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+    /// <summary>GET /api/recipes (이름 순, 새 버전이 위). 저장 때 params 원문을 쓰려고 마지막 목록을 보관.</summary>
+    public async Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync()
+    {
+        var rows = await GetAsync<List<MesRecipe>>("api/recipes");
+        var list = rows.Select(MesRecipeMapper.Recipe).ToList();
+        lock (_gate) _recipes = list;
+        return list;
+    }
 
-    public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note)
-        => throw new MesUnavailableException("레시피 저장은 MES 연결 다음 단계(W-8 8-3)에서 연결합니다", notYet: true);
+    /// <summary>
+    /// POST /api/recipes → 같은 이름의 새 버전 (MES가 버전 +1). baseVersion(고친 버전)의 params 전체에서 아는 칸만 바꿔 보냄 → 모르는 키 보존.
+    /// 범위 밖 값은 보내지 않고 거부. MES 거부(400 등)는 사유를 담아 실패 (MES 연결은 그대로), 응답 없음은 MES 끊김.
+    /// 저장 뒤 목록을 다시 읽어 저장된 버전을 돌려줌. MES엔 작성자 칸이 없어 메모 뒤에 붙임.
+    /// </summary>
+    public async Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note,
+        int? baseVersion = null)
+    {
+        List<RecipeInfo> known;
+        lock (_gate) known = _recipes;
+        if (!known.Any(r => r.Name == name)) known = [.. await GetRecipesAsync()];
+        var fields = RecipeFormat.Fields(MesRecipeMapper.Markings(known));
+        var errors = fields.Select(f => f.Check(values.GetValueOrDefault(f.Key))).OfType<string>().ToList();
+        if (errors.Count > 0)
+            throw new MesUnavailableException($"저장 안 함 (MES에 보내지 않음): {string.Join(", ", errors)}", notYet: true);
+
+        var basis = known.Where(r => r.Name == name).OrderByDescending(r => r.Version)
+            .FirstOrDefault(r => baseVersion is null || r.Version == baseVersion);
+        var memo = author is "" or "-" ? note : string.IsNullOrWhiteSpace(note) ? $"작성 {author}" : $"{note} · 작성 {author}";
+        var body = MesRecipeMapper.SaveBody(name, values, fields, basis?.ParamsJson, memo);
+
+        MesSaveResult result;
+        try
+        {
+            using var content = new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
+            using var res = await _http.PostAsync("api/recipes", content);
+            result = await ReadSaveAsync(res);
+            Ok();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            Status.ReportFail();
+            var why = ex is TaskCanceledException ? $"{_o.TimeoutSec:0.#} s 안에 응답 없음" : ex.Message;
+            _log.LogWarning("MES 레시피 저장 실패 {Name}: {Why}", name, why);
+            throw new MesUnavailableException($"MES 저장 실패: {why}", ex);
+        }
+        if (!result.Ok)
+        {
+            _log.LogWarning("MES가 레시피 저장 거부 {Name}: {Msg}", name, result.Msg);
+            throw new MesUnavailableException($"MES가 저장을 거부함: {result.Msg ?? "사유 없음"}", notYet: true);
+        }
+        _log.LogInformation("레시피 저장 {Name} v{Version}", name, result.Version);
+        var after = await GetRecipesAsync();
+        return after.FirstOrDefault(r => r.Name == name && r.Version == result.Version)
+            ?? after.Where(r => r.Name == name).OrderByDescending(r => r.Version).First();
+    }
+
+    /// <summary>POST 응답 읽기: 성공 {ok,id,version} / 거부 {ok:false,msg} (400 등). 본문이 깨졌으면 상태 코드로.</summary>
+    private static async Task<MesSaveResult> ReadSaveAsync(HttpResponseMessage res)
+    {
+        MesSaveResult? r = null;
+        try { r = await res.Content.ReadFromJsonAsync<MesSaveResult>(MesMapper.Json); }
+        catch (JsonException) { }
+        catch (NotSupportedException) { }
+        if (res.IsSuccessStatusCode) return r is { Ok: true } ? r : new MesSaveResult(false, Msg: r?.Msg ?? "응답에 ok 없음");
+        return new MesSaveResult(false, Msg: r?.Msg ?? $"MES 응답 {(int)res.StatusCode}");
+    }
 
     // ===================== 상태 (MES ●○, 새 기록) =====================
 

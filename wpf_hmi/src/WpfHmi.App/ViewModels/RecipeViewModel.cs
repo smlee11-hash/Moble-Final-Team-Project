@@ -29,7 +29,7 @@ public sealed partial class RecipeCard(RecipeInfo info) : ObservableObject
     public override string ToString() => $"{Title} {Sub}";
 }
 
-/// <summary>레시피 값 한 칸 (편집 가능). 바뀌면 노랑, 숫자가 아니면 빨강 테두리.</summary>
+/// <summary>레시피 값 한 칸 (편집 가능). 바뀌면 노랑, 값이 틀리면(숫자 아님·범위 밖) 빨강 테두리 — 검사는 RecipeField.Check.</summary>
 public sealed partial class RecipeFieldVm(RecipeField field, string original) : ObservableObject
 {
     public RecipeField Field { get; } = field;
@@ -41,7 +41,7 @@ public sealed partial class RecipeFieldVm(RecipeField field, string original) : 
     public string Original { get; } = original;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Changed), nameof(Invalid), nameof(Tone))]
+    [NotifyPropertyChangedFor(nameof(Changed), nameof(Invalid), nameof(Error), nameof(Tone))]
     private string _value = original;
 
     /// <summary>비교할 이전 버전 값 (비교 켰을 때만).</summary>
@@ -50,7 +50,9 @@ public sealed partial class RecipeFieldVm(RecipeField field, string original) : 
     private string? _compareValue;
 
     public bool Changed => Value.Trim() != Original;
-    public bool Invalid => IsNumber && !double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+    /// <summary>틀린 이유 (맞으면 null). 예: "벨트 속도: 10~60 정수 mm/s".</summary>
+    public string? Error => Field.Check(Value);
+    public bool Invalid => Error is not null;
     public Tone Tone => Invalid ? Tone.Alarm : Changed ? Tone.Warn : Tone.Neutral;
     public bool HasCompare => CompareValue is not null;
     public bool CompareDiffers => CompareValue is not null && CompareValue != Original;
@@ -154,8 +156,8 @@ public sealed partial class RecipeViewModel : PageViewModel
     private void RefreshEdit()
     {
         var changed = AllFields.Count(f => f.Changed);
-        var bad = AllFields.Count(f => f.Invalid);
-        EditState = bad > 0 ? $"숫자가 아닌 값 {bad}개 — 고쳐야 저장할 수 있습니다"
+        var bad = AllFields.Where(f => f.Invalid).ToList();
+        EditState = bad.Count > 0 ? $"잘못된 값 {bad.Count}개 ({string.Join(", ", bad.Select(f => f.Error))}) — 고쳐야 저장할 수 있습니다"
                   : changed > 0 ? $"바뀐 값 {changed}개 — [새 버전으로 저장]을 누르면 v{NextVersion}이 됩니다 (기존 버전은 그대로)"
                   : "";
         SaveNewVersionCommand.NotifyCanExecuteChanged();
@@ -174,12 +176,27 @@ public sealed partial class RecipeViewModel : PageViewModel
         if (!_dialog.Confirm("레시피 새 버전 저장", $"{name} v{NextVersion}으로 저장합니다 (MES에 기록).\n\n{diff}\n\n저장할까요?"))
             return;
         var values = AllFields.ToDictionary(f => f.Field.Key, f => f.Value.Trim());
-        var saved = await _mes.SaveRecipeAsync(name, values, _operator, $"v{Selected.Info.Version}에서 {AllFields.Count(f => f.Changed)}개 변경");
-        _all = await _mes.GetRecipesAsync();
-        Recipes.Clear();
-        foreach (var r in _all) Recipes.Add(new RecipeCard(r));
-        MarkInUse();
-        Selected = Recipes.First(c => c.Info.Name == saved.Name && c.Info.Version == saved.Version);
+        RecipeInfo saved;
+        try
+        {
+            saved = await _mes.SaveRecipeAsync(name, values, _operator, $"v{Selected.Info.Version}에서 {AllFields.Count(f => f.Changed)}개 변경",
+                Selected.Info.Version);
+        }
+        catch (MesUnavailableException ex)
+        {
+            // MES 거부·응답 없음: 사유만 보이고 화면(고친 값)은 그대로 → 다시 누르면 다시 저장
+            SaveResult = $"■ 저장 못 함 — {ex.Message} (고친 값은 그대로)";
+            return;
+        }
+        SaveResult = "";
+        await TryMesAsync(async () =>
+        {
+            _all = await _mes.GetRecipesAsync();
+            Recipes.Clear();
+            foreach (var r in _all) Recipes.Add(new RecipeCard(r));
+            MarkInUse();
+        });
+        Selected = Recipes.FirstOrDefault(c => c.Info.Name == saved.Name && c.Info.Version == saved.Version) ?? Selected;
         SaveResult = $"{saved.Name} v{saved.Version} 저장됨 — 로트에 쓰는 레시피는 MES 웹에서 로트를 만들 때 고름";
     }
 
