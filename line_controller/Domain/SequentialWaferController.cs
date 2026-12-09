@@ -47,10 +47,9 @@ internal sealed class SequentialWaferController(string runId)
         return candidate;
     }
 
-    public SingleWaferCycle? DetachForOverlap(bool pickupCleared)
+    public SingleWaferCycle? DetachForOverlap()
     {
-        if (State != RunState.Running || _activeCycle is not { Completed: false } cycle ||
-            (!pickupCleared && cycle.Reject?.IsMarking != true))
+        if (State != RunState.Running || _activeCycle is not { Completed: false } cycle)
             return null;
 
         // 로봇이나 보조 벨트로 넘긴 원판의 늦은 CAM1·CAM3 보고를 뒤 원판에 연결하지 않는다.
