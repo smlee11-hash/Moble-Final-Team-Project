@@ -26,7 +26,7 @@ public sealed record PalletDto(string Code, string? Dock, string Status, int Tri
 public sealed record DockDto(string Dock, string Kind, PalletDto? Pallet);
 public sealed record AgvTaskDto(
     string CmdId, string Dock, string? Full, string? Spare, string Status, string? Step, string Trigger, int Retries,
-    string? Error, string CreatedAt, string? DoneAt);
+    string? Error, string CreatedAt, string? DoneAt, bool RecoveryPending);
 public sealed record PalletMapDto(List<DockDto> Docks, List<PalletDto> Moving, List<AgvTaskDto> Tasks, int SlotsPerPallet);
 
 public sealed record OpResult(bool Ok, string? Msg = null)

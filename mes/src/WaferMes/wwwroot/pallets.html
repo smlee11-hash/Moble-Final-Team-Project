@@ -47,7 +47,12 @@
     <p class="muted" style="font-size:12.5px;line-height:1.6">팔레트가 4칸 차면 라인 컨트롤러가 <span class="mono">PALLET_FULL</span>(도크 예약)을 보내고,
       MES가 예비 빈 팔레트를 골라 <span class="mono">agv/cmd SWAP</span>을 보냄. ACK가 3초 안에 없으면 같은 번호로 1회 재전송 → 또 없으면 알람.</p>
   </div>
-  <div class="panel"><h3>배차 기록</h3><table id="tasks"></table></div>
+  <div class="panel"><h3>배차 기록</h3><table id="tasks"></table>
+    <div id="swap-recovery" class="mt" hidden>
+      <p id="swap-recovery-status"></p>
+      <button class="btn" id="swap-recovery-confirm" type="button">수동 교체 완료 확인</button>
+    </div>
+  </div>
 </div>
 <script>
 const KIND = { LINE: "라인", SPARE: "예비", OUT: "반출" };
@@ -60,6 +65,7 @@ function palletCard(p, n) {
     <div class="slots">${slots}</div><div class="pstat muted mt">${p.filled}/${n} · 반출 ${p.trips}회</div></div>`;
 }
 let TEST = false;   // 시험 설정(TestMode)일 때만 MES에서 A/B 도크 교환 버튼 (R7 PR #24 검토)
+let recovery = null;
 async function draw() {
   const [m, h] = await Promise.all([api("/api/pallets"), api("/api/health")]), n = m.slots_per_pallet;
   TEST = !!h.test_mode;
@@ -71,7 +77,15 @@ async function draw() {
   $("#tasks").innerHTML = `<tr><th>번호</th><th>도크</th><th>가득 찬</th><th>예비</th><th>상태</th><th>단계</th><th>방식</th><th>시각</th></tr>` +
     (m.tasks.map((t) => `<tr><td class="mono">${t.cmd_id}</td><td>${t.dock}</td><td class="mono">${t.full || "–"}</td><td class="mono">${t.spare || "–"}</td>
        <td><span class="tag ${t.status === "ERR" ? "ALARM" : t.status === "DONE" ? "OK" : "WARN"}">${TST[t.status] || t.status}</span>${t.retries ? " ↻" : ""}</td>
-       <td class="mono">${t.step || "–"}</td><td>${{ AUTO: "자동(시험)", MANUAL: "버튼(시험)", R1: "R1 요청" }[t.trigger] || t.trigger}</td><td class="mono">${hms(t.created_at)}${t.done_at ? " → " + hms(t.done_at) : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">배차 기록 없음</td></tr>`);
+       <td class="mono">${t.recovery_pending ? "차량 확인 중" : t.step || "–"}</td><td>${{ AUTO: "자동(시험)", MANUAL: "버튼(시험)", R1: "R1 요청" }[t.trigger] || t.trigger}</td><td class="mono">${hms(t.created_at)}${t.done_at ? " → " + hms(t.done_at) : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">배차 기록 없음</td></tr>`);
+  const car = h.agv || {};
+  const task = m.tasks.find(t => t.cmd_id === car.id && ["SENT", "ACKED", "RUNNING"].includes(t.status));
+  recovery = h.dispatcher_online && h.dispatcher?.paused && car.interrupted && task ? { car, task } : null;
+  $("#swap-recovery").hidden = !recovery;
+  $("#swap-recovery-confirm").disabled = !recovery || !car.recoveryReady;
+  if (recovery) $("#swap-recovery-status").textContent = task.recovery_pending
+    ? `${task.cmd_id} 차량 확인 중 · 도크 예약 유지`
+    : `${task.cmd_id} 교체 중단 · v4 화면에서 대기 위치와 반출·예비 팔레트 상태를 확인하세요.`;
 }
 async function agv() {
   const h = await api("/api/health"); const s = h.agv || {};
@@ -83,6 +97,17 @@ async function agv() {
 // 역할 분담 v2: 교환·반납은 배차 프로그램(agv/dispatcher)에 요청 → 결과는 실시간 알림(agv_task)으로 표에 반영
 async function swap(dock) { const r = await post("/api/agv/dispatch", { dock }); toast(r.msg || (r.ok ? `배차 요청 ${r.cmd_id}` : "실패")); draw(); }
 async function ret(code) { const r = await post("/api/pallets/return", { pallet: code }); toast(r.msg || (r.ok ? "반납 요청" : "실패")); draw(); }
+$("#swap-recovery-confirm").onclick = async () => {
+  if (!recovery) return;
+  const { car, task } = recovery;
+  const out = task.dock === "A" ? "OUT1" : "OUT2";
+  if (!confirm(`${task.full} → ${out}, 빈 ${task.spare} → ${task.dock} 배치와 AGV의 ${car.pos} 정차·포크 비움을 현장에서 확인했나요?`)) return;
+  const r = await post("/api/agv/confirm-complete", {
+    vehicleCmdId: task.cmd_id, pos: car.pos, fullPallet: task.full, sparePallet: task.spare, confirmed: true,
+  });
+  toast(r.msg || "확인 결과를 다시 조회하세요.");
+  draw();
+};
 window.onLive = (m) => { if (["agv_task", "disc", "event", "agv", "dispatcher"].includes(m.type)) { draw(); agv(); } };
 draw(); agv(); setInterval(agv, 3000);
 </script>

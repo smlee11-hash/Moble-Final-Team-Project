@@ -1,11 +1,11 @@
 # MES DB 설계 (SQLite)
 
-> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-11-20
+> 상태: 기준 · 담당: R6 조민경 · 최종 수정: 2026-12-09
 
 DB는 **SQLite 파일 하나**(`src/WaferMes/mes_dev.db`)입니다. 설치·계정이 필요 없고, MES와 AGV 배차 프로그램이 같은 파일을 씁니다 (WAL 모드라 한쪽이 읽는 중에도 다른 쪽이 기록 가능).
 2026-11-20부터 MySQL 지원은 뺐습니다.
 
-표 12개. 정의는 `src/WaferMes/Data/Db.cs`(CREATE TABLE)와 `Data/Rows.cs`(C# 클래스), 같은 내용의 SQL은 `sql/schema_sqlite.sql`.
+표 13개. 정의는 `src/WaferMes/Data/Db.cs`(CREATE TABLE)와 `Data/Rows.cs`(C# 클래스), 같은 내용의 SQL은 `sql/schema_sqlite.sql`.
 날짜는 글자(TEXT), JSON도 글자(TEXT), 참·거짓은 0/1(INTEGER)로 저장합니다.
 
 열 이름은 `snake_case`(disc_no), C# 속성은 `PascalCase`(DiscNo) — Dapper가 자동으로 연결합니다.
@@ -22,6 +22,7 @@ erDiagram
     lots ||--o{ alarms : ""
     lots ||--o{ holds : "SPC 보류"
     pallets ||--o{ agv_tasks : "교환"
+    agv_tasks ||--o{ agv_dock_requests : "허가 요청 발행"
     equipment_states }o--|| lots : "시간대로 연결"
 ```
 
@@ -38,6 +39,7 @@ erDiagram
 | `pallets` | 팔레트 | code, dock, status, trips | 도크 맵 |
 | `pallet_slots` | 칸 적재 이력 | pallet_id, slot_no, disc_id, placed_at, emptied_at | `emptied_at IS NULL` = 지금 그 칸에 있음 |
 | `agv_tasks` | AGV 배차 (배차 프로그램이 기록) | **cmd_id(UNIQUE, A7)**, dock, full/spare, trigger_src, status, retries, req_id, permit·permit_req·permit_at | 명령 번호로 ACK·재전송·중복 실행 방지, R1 도크 사용 허가(마지막 요청 ID) |
+| `agv_dock_requests` | 도크 허가 발행 이력 | task_id, **request_id(UNIQUE)**, mismatch, granted | 허가 응답을 못 받았을 때 발행을 시도한 번호만 대조하고, 새 허가 주기가 시작되면 이전 이력을 정리 |
 | `holds` | SPC 보류 · 원판 보류 | rule_name, die, disc_ids, triggered_at, released_by, separation, location, recovered_at/by | 누가 왜 풀었는지, 실물 재검 분리·회수까지 남김 |
 
 ## 자주 쓰는 SQL

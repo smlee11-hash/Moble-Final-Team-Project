@@ -1692,6 +1692,25 @@ public sealed partial class MesService
         return r;
     }
 
+    public async Task<OpResult> ConfirmAgvCompleteAsync(string? vehicleCmdId, string? pos, string? full, string? spare, bool confirmed)
+    {
+        if (!O.Agv.UseV4Docks || !confirmed || string.IsNullOrWhiteSpace(vehicleCmdId) ||
+            string.IsNullOrWhiteSpace(full) || string.IsNullOrWhiteSpace(spare) || pos is not ("XA" or "XB"))
+            return OpResult.Fail("차량 대기 위치와 두 팔레트의 실제 배치를 확인하세요.");
+        var result = await Locked(() =>
+        {
+            if (!MqttConnected || !DispatcherOnline()) return OpResult.Fail("AGV 배차와 브로커 연결을 확인하세요.");
+            RequestDispatch(new JsonObject
+            {
+                ["cmd"] = "SWAP_CONFIRM_COMPLETE", ["vehicleCmdId"] = vehicleCmdId, ["pos"] = pos, ["by"] = "web",
+                ["fullPallet"] = full, ["sparePallet"] = spare, ["confirmed"] = confirmed,
+            });
+            return new OpResult(true, "차량 확인 요청을 보냈습니다. 배차 기록에서 완료를 확인하세요.");
+        });
+        await FlushAsync();
+        return result;
+    }
+
     // ───────────────────────── 주기 작업 ─────────────────────────
     /// <summary>0.5 s마다: (시작·재연결 뒤 한 번) 반출된 팔레트의 원판 상태 맞춤, KPI 발행. AGV 재전송·시간 초과는 배차 프로그램</summary>
     public async Task TickAsync()
@@ -1826,7 +1845,7 @@ public sealed partial class MesService
         var moving = pallets.Where(p => p.Dock == null).Select(Dto).ToList();
         var tasks = t.Q<AgvTask>("SELECT * FROM agv_tasks ORDER BY id DESC LIMIT 15").Select(x => new AgvTaskDto(
             x.CmdId, x.Dock, x.FullPallet, x.SparePallet, x.Status, x.Step, x.TriggerSrc, x.Retries, x.Error,
-            Fmt.Iso(x.CreatedAt), Fmt.Iso(x.DoneAt))).ToList();
+            Fmt.Iso(x.CreatedAt), Fmt.Iso(x.DoneAt), x.RecoveryReq != null && x.Status != "DONE")).ToList();
         return new PalletMapDto(docks, moving, tasks, n);
     }
 

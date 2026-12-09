@@ -94,4 +94,6 @@ public sealed class AgvOptions
     public double ExitTimeoutS { get; set; } = 20.0;
     /// <summary>작업 중 재개: agv/state가 이 시간(s) 안에 받은 것이어야 차량 jobId·lastStep 대조를 믿음</summary>
     public double ResumeStateMaxAgeS { get; set; } = 30.0;
+    /// <summary>H자 AGV 시험판의 같은 쪽 도크 사용. A=OUT1/S1, B=OUT2/S2.</summary>
+    public bool UseV4Docks { get; set; }
 }

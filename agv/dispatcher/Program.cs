@@ -30,7 +30,7 @@ catch (Exception ex)
 
 var outbox = new MqttOutbox();
 var disp = new AgvDispatcher(opt, db, outbox);
-var inbox = Channel.CreateUnbounded<(string Topic, string Payload, bool Retained)>();
+var inbox = Channel.CreateUnbounded<(string Topic, string Payload, bool Retained, bool LineStopNotice)>();
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 var ct = cts.Token;
@@ -51,7 +51,11 @@ var options = builder.Build();
 
 client.ApplicationMessageReceivedAsync += e =>
 {
-    inbox.Writer.TryWrite((e.ApplicationMessage.Topic, e.ApplicationMessage.ConvertPayloadToString() ?? "", e.ApplicationMessage.Retain));
+    var topic = e.ApplicationMessage.Topic;
+    var payload = e.ApplicationMessage.ConvertPayloadToString() ?? "";
+    var lineStopNotice = disp.QueueLineStopNotice(topic, payload);
+    if (!inbox.Writer.TryWrite((topic, payload, e.ApplicationMessage.Retain, lineStopNotice)) && lineStopNotice)
+        disp.FinishLineStopNotice();
     return Task.CompletedTask;
 };
 client.DisconnectedAsync += _ =>
@@ -124,8 +128,9 @@ while (!ct.IsCancellationRequested)
         wait.CancelAfter(200);
         try
         {
-            var (topic, payload, retained) = await inbox.Reader.ReadAsync(wait.Token);
-            await disp.HandleAsync(topic, payload, retained);
+            var (topic, payload, retained, lineStopNotice) = await inbox.Reader.ReadAsync(wait.Token);
+            try { await disp.HandleAsync(topic, payload, retained); }
+            finally { if (lineStopNotice) disp.FinishLineStopNotice(); }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* 0.2 s 동안 메시지 없음 */ }
 

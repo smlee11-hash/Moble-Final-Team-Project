@@ -38,7 +38,7 @@ public sealed class Db
     /// <summary>쓰기용 트랜잭션 (SQLite: 처음부터 쓰기 잠금 → 중간에 잠금 다툼 없음)</summary>
     public Tx BeginWrite() => new(this, write: true);
 
-    // ───────────── 표 정의 (12개) ─────────────
+    // ───────────── 표 정의 ─────────────
     private sealed record Table(string Name, string Columns, string[] Indexes, string[] Uniques);
 
     private IEnumerable<Table> Tables()
@@ -98,6 +98,9 @@ public sealed class Db
           status VARCHAR(16) NOT NULL, step VARCHAR(20), retries INT NOT NULL DEFAULT 0, error VARCHAR(100),
           created_at {dt} NOT NULL, sent_at {dt}, acked_at {dt}, done_at {dt}, req_id VARCHAR(40), full_removed_at {dt}
         """, ["ix_agv_status(status)"], ["uq_agv_cmd(cmd_id)"]);
+        yield return new("agv_dock_requests", $"""
+          id {pk}, task_id {id} NOT NULL, request_id TEXT NOT NULL, mismatch {b} NOT NULL DEFAULT 0, granted {b} NOT NULL DEFAULT 0{fk("task_id", "agv_tasks")}
+        """, ["ix_agv_dock_task(task_id)"], ["uq_agv_dock_request(request_id)"]);
         yield return new("holds", $"""
           id {pk}, rule_name VARCHAR(40) NOT NULL, die VARCHAR(4), lot_id {id}, disc_ids {json}, detail VARCHAR(200),
           cmd_id VARCHAR(16), triggered_at {dt} NOT NULL, released_at {dt}, released_by VARCHAR(30), release_note VARCHAR(200),
@@ -173,6 +176,11 @@ public sealed class Db
             ("holds", "separation", "VARCHAR(20)"), ("holds", "location", "VARCHAR(40)"), ("holds", "recovered_at", dt), ("holds", "recovered_by", "VARCHAR(30)"),
             // R1 도크 허가 협의안 (2026-11-19): 진입 전 R1 도크 사용 허가
             ("agv_tasks", "permit", "VARCHAR(12)"), ("agv_tasks", "permit_req", "VARCHAR(40)"), ("agv_tasks", "permit_at", dt),
+            ("agv_tasks", "dispatch_pending", b), ("agv_tasks", "line_hold", "VARCHAR(12)"),
+            ("agv_tasks", "release_req", "VARCHAR(40)"), ("agv_tasks", "release_at", dt),
+            ("agv_tasks", "receipt_epoch", "VARCHAR(64)"),
+            ("agv_tasks", "recovery_req", "VARCHAR(64)"),
+            ("agv_tasks", "recovery_pos", "VARCHAR(8)"),
             // R1 통합 확인 협의 (2026-11-20): 마킹 결과 구분(OK·MISSING·OUTSIDE·UNKNOWN), AGV 빈 팔레트 배치 뒤 이탈 지연
             ("marks", "result", "VARCHAR(12)"), ("agv_tasks", "empty_placed_at", dt), ("agv_tasks", "exit_late", $"{b} NOT NULL DEFAULT 0"),
             ("alarms", "line_alarm_id", "TEXT"),
