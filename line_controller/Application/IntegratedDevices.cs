@@ -75,7 +75,9 @@ internal sealed partial class IntegratedLine
             if (body.Str("slot") is { } slot && _slots.ContainsKey(slot))
             {
                 _camSlots.Remove(slot);
-                if (!_blockedDocks.Contains(slot[..1]) && body.IsTrue("palletPresent"))
+                if ((!_blockedDocks.Contains(slot[..1]) ||
+                    _dockReservation is { HeldBeforeDispatch: true } held && held.Dock == slot[..1]) &&
+                    body.IsTrue("palletPresent"))
                 {
                     // CAM3의 같은 칸 관측을 화면에 쓰고, 신선한 EMPTY만 실제 적재 후보로 사용한다.
                     var state = body.Str("state") switch
@@ -92,7 +94,8 @@ internal sealed partial class IntegratedLine
                         present.ValueKind == JsonValueKind.False))
                     _nextSlotDuringTransfer = null;
                 if (Wafer is { } candidate)
-                    candidate.ReportSlotState(slot, IsCamSlotEmpty(slot) ? SlotObservation.Empty : SlotObservation.Unknown,
+                    candidate.ReportSlotState(slot, !_blockedDocks.Contains(slot[..1]) && IsCamSlotEmpty(slot)
+                        ? SlotObservation.Empty : SlotObservation.Unknown,
                         body.IsTrue("palletPresent"));
                 ObserveRecoverySlot(slot, body, receivedAt);
             }
@@ -571,6 +574,16 @@ internal sealed partial class IntegratedLine
 
     private void RequestSwaps()
     {
+        if (_dockReservation is { HeldBeforeDispatch: true } held)
+        {
+            // 정지 직전 첫 발행이 차단됐어도 같은 작업을 다시 알린다. 배차는 같은 jobId를 한 건으로 관리한다.
+            if (!_heldSwapOffered && Ready("mes") && _agvIdle && CanReofferHeldSwap(held.Dock))
+            {
+                Send("line/mes/cmd", new { cmd = "SWAP_REQUEST", jobId = held.JobId, dock = held.Dock });
+                _heldSwapOffered = true;
+            }
+            return;
+        }
         if (!Ready("mes") || !_agvIdle || _swapJobs.Count != 0 || HasActiveWafer)
             return;
         foreach (string dock in new[] { "A", "B" })
@@ -589,6 +602,9 @@ internal sealed partial class IntegratedLine
             id != (body.Str("jobId") ?? body.Str("swapId")))
             return;
 
+        // 차량이 출발하지 않은 보류 건의 늦은 이전 작업 보고는 도크를 다시 점유시키지 않는다.
+        if (_dockReservation is { HeldBeforeDispatch: true })
+            return;
         string? type = body.Str("type");
         string? manualOperator = _dockReservation?.ManualOperatorId;
         if (type == "SWAP_PROGRESS")

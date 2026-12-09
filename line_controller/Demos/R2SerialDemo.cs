@@ -38,7 +38,10 @@ internal static class R2SerialDemo
             VerifySoftwareStopAsync(resetInterruption: "device-state").GetAwaiter().GetResult();
             VerifyRestoredSoftwareStopAsync(unoAlreadyUnlocked: false).GetAwaiter().GetResult();
             VerifyRestoredSoftwareStopAsync(unoAlreadyUnlocked: true).GetAwaiter().GetResult();
-            Console.WriteLine("R2 시리얼 모의 시험 27건 통과");
+            VerifySoftwareStopAsync(dockDuringStop: "unused").GetAwaiter().GetResult();
+            VerifySoftwareStopAsync(dockDuringStop: "dispatched").GetAwaiter().GetResult();
+            VerifySoftwareStopAsync(dockDuringStop: "manual").GetAwaiter().GetResult();
+            Console.WriteLine("R2 시리얼 모의 시험 30건 통과");
             return 0;
         }
         catch (Exception error)
@@ -49,7 +52,7 @@ internal static class R2SerialDemo
     }
 
     private static async Task VerifySoftwareStopAsync(bool trackSupply = false, bool twoWafers = false,
-        string? resetInterruption = null, bool mqttLossBeforeButton = false, bool withClamp = false)
+        string? resetInterruption = null, bool mqttLossBeforeButton = false, bool withClamp = false, string? dockDuringStop = null)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
@@ -63,7 +66,15 @@ internal static class R2SerialDemo
         var settings = new RunSettings("localhost", 1883, false, true, true);
         using var storage = new MesPendingStore(testPath, settings);
         var line = new IntegratedLine(r2, new LineJournal(testPath), "모의 USB", storage, Stopwatch.StartNew(),
-            allowConcurrentFeed: twoWafers, verifyActiveRecipes: !trackSupply);
+            allowConcurrentFeed: twoWafers, verifyActiveRecipes: !trackSupply && dockDuringStop is null);
+        if (dockDuringStop is not null)
+        {
+            storage.SaveLineState("dock-reservation", JsonSerializer.SerializeToElement(
+                new { jobId = "swap-A", dock = "A",
+                    grantedRequestId = dockDuringStop == "manual" ? null : "permit-before-stop",
+                    manualOperatorId = dockDuringStop == "manual" ? "swap-A" : null }));
+            line.RestoreDockReservation();
+        }
         line.InitializeSoftwareStop();
         line.OpenMqttConnection("mqtt-a");
         var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -97,6 +108,8 @@ internal static class R2SerialDemo
                     {
                         cmdId, ready = true, healthy = true, penClear = true, activeCmdId = (string?)null, auxOccupied = false,
                     }));
+                else if (output.Topic == "line/mes/cmd" && dockDuringStop is not null)
+                    Receive("mes/line/reply", new { cmdId, mesOnline = true, dbWritable = true, agvState = "IDLE" });
             }
         }
 
@@ -190,7 +203,35 @@ internal static class R2SerialDemo
         }
         catch (InvalidOperationException error) when (error.Message.Contains("STOP_LOCKED", StringComparison.Ordinal)) { }
 
+        JsonElement DockReply(string type, string requestId, string? reason = null) =>
+            Receive("agv/line/dock/request", new { type, jobId = "swap-A", dock = "A", requestId, reason })
+                .Where(item => item.Topic == "line/agv/dock/reply")
+                .Select(item => JsonSerializer.SerializeToElement(item.Body, LineMessageJson.Options)).Single();
+
         RequireReply(Command("run-locked", "RUN"), "run-locked", AckStatus.Err);
+        if (dockDuringStop is not null)
+        {
+            WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-during-stop").IsTrue("granted"),
+                "잠금 중에는 같은 작업에도 새 도크 허가를 내면 안 됩니다.");
+            if (dockDuringStop == "dispatched")
+            {
+                WaferCycleDemo.Check(DockReply("DOCK_ACCESS_RELEASE", "permit-before-stop", "DISPATCHED").Str("status") == "ERR" &&
+                    storage.ReadLineState("dock-reservation")?.Str("grantedRequestId") == "permit-before-stop",
+                    "발행한 차량 명령의 기존 허가와 예약을 유지해야 합니다.");
+                Receive("mes/line/reply", new { type = "SWAP_DONE", jobId = "swap-A", dock = "A", fullRemoved = true, emptyPlaced = true });
+                WaferCycleDemo.Check(storage.ReadLineState("dock-reservation") is null,
+                    "이미 출발한 AGV는 라인 잠금 중에도 최종 이탈 보고로 기존 작업을 마칠 수 있어야 합니다.");
+            }
+            else if (dockDuringStop == "unused")
+            {
+                WaferCycleDemo.Check(DockReply("DOCK_ACCESS_RELEASE", "wrong-permit", "NOT_DISPATCHED").Str("status") == "ERR" &&
+                    DockReply("DOCK_ACCESS_RELEASE", "permit-before-stop", "NOT_DISPATCHED").Str("status") == "DONE" &&
+                    storage.ReadLineState("dock-reservation") is { } held && held.Str("jobId") == "swap-A" &&
+                    held.Str("grantedRequestId") is null,
+                    "미발행 건은 일치한 허가만 해제하고 같은 작업을 한 건 유지해야 합니다.");
+                Receive("mes/line/reply", new { type = "SWAP_PROGRESS", jobId = "swap-A", dock = "A", stage = "PAUSED" });
+            }
+        }
         RequireReply(Command("confirm-pressed", "CONFIRM_SOFTWARE_STOP", new { alarmId = stop.Id }), "confirm-pressed", AckStatus.Ack);
         RequireReply(line.Tick(token), "confirm-pressed", AckStatus.Err);
         link.ReleaseStopButton();
@@ -205,7 +246,7 @@ internal static class R2SerialDemo
 
         // 재시작 뒤에도 잠금을 읽고, 이전 MQTT 연결의 정지 응답은 새 연결의 근거로 쓰지 않는다.
         IReadOnlyList<LineOutput> stopPoll = stopped;
-        if (!trackSupply)
+        if (!trackSupply && dockDuringStop is null)
         {
             line = new IntegratedLine(r2, new LineJournal(testPath), "모의 USB", storage, Stopwatch.StartNew());
             line.InitializeSoftwareStop();
@@ -316,7 +357,41 @@ internal static class R2SerialDemo
         if (feed is not null)
         {
             try { await feed; } catch (InvalidOperationException) { }
-            Console.WriteLine("H-018 · 공급 응답 대기 중 버튼 알림, 장치 정지 확인, 재시작 잠금 유지, 별도 운전 시작 검증");
+            if (dockDuringStop == "unused")
+            {
+                WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-after-clear").IsTrue("granted"),
+                    "정지 해제만으로 도크 허가를 발급하면 안 됩니다.");
+                Receive("mes/lot", new { lot_no = "LOT-STOP", status = "RUN", recipe = new { name = "STD", version = 1 } });
+                ReportDevicesReady();
+                Command("run-for-dock-retry", "RUN");
+                RequireReply(line.Tick(token), "run-for-dock-retry", AckStatus.Done);
+                WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-with-no-pallet-observation").IsTrue("granted"),
+                    "교체 필요가 다시 확인되기 전에는 새 허가를 내면 안 됩니다.");
+                var reoffers = new List<JsonElement>();
+                for (int i = 1; i <= 4; i++)
+                    reoffers.AddRange(Receive("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "OCCUPIED", palletPresent = true })
+                        .Where(item => item.Topic == "line/mes/cmd")
+                        .Select(item => JsonSerializer.SerializeToElement(item.Body, LineMessageJson.Options))
+                        .Where(body => body.Str("cmd") == "SWAP_REQUEST"));
+                WaferCycleDemo.Check(reoffers.Count == 1 && reoffers[0].Str("jobId") == "swap-A",
+                    "만재를 다시 확인하면 처음 교체 요청이 유실됐어도 같은 작업 번호로 한 건만 알려야 합니다.");
+                WaferCycleDemo.Check(!DockReply("DOCK_ACCESS_REQUEST", "permit-before-stop").IsTrue("granted") &&
+                    DockReply("DOCK_ACCESS_REQUEST", "permit-after-run").IsTrue("granted"),
+                    "별도 RUN과 만재 재확인 뒤에는 새 요청 번호만 허가해야 합니다.");
+                WaferCycleDemo.Check(DockReply("DOCK_ACCESS_RELEASE", "permit-before-stop", "NOT_DISPATCHED").Str("status") == "DONE" &&
+                    storage.ReadLineState("dock-reservation")?.Str("grantedRequestId") == "permit-after-run",
+                    "이전 해제 요청의 중복 수신으로 새 허가를 취소하면 안 됩니다.");
+            }
+            if (dockDuringStop == "manual")
+            {
+                RequireReply(final, "swap-A", AckStatus.Err);
+                WaferCycleDemo.Check(storage.ReadLineState("dock-reservation") is null &&
+                    !DockReply("DOCK_ACCESS_REQUEST", "stale-manual-permit").IsTrue("granted"),
+                    "출발 전 수동 교체는 종료하고 기존 도크 요청을 거절해야 합니다.");
+            }
+            Console.WriteLine(dockDuringStop is null
+                ? "H-018 · 공급 응답 대기 중 버튼 알림, 장치 정지 확인, 재시작 잠금 유지, 별도 운전 시작 검증"
+                : $"H-018-R6-1 · 도크 허가 미사용 해제와 진행 중 교체 유지 ({dockDuringStop})");
             return;
         }
 

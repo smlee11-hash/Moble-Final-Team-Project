@@ -63,7 +63,8 @@ internal sealed partial class IntegratedLine
         }
         if (_lotStart is not null)
             FailLotStart("MQTT 연결이 끊겨 착수 결과가 미확인입니다. 로트와 레시피를 다시 확인합니다.");
-        if (_dockReservation is not null)
+        _heldSwapOffered = false;
+        if (_dockReservation is { HeldBeforeDispatch: false })
         {
             _dockPaused = true;
             _dockReconnectAt = _alarmRaisedAt;
