@@ -48,7 +48,7 @@ internal sealed class Rig
     /// <param name="commandOptions">명령 대기 시간 (없으면 ACK·완료 60 s — 시간 초과가 시험 중에 안 나게).</param>
     /// <param name="delay">명령 대기 시간 기다리기 (가상 시계 <see cref="StartLotTests.VirtualDelay"/>). 없으면 실제 시간.</param>
     public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true, bool r1StateV2 = false,
-        LineOptions? commandOptions = null, Func<TimeSpan, Task>? delay = null)
+        LineOptions? commandOptions = null, Func<TimeSpan, Task>? delay = null, WpfHmi.Core.Camera.CameraFeed? camera = null)
     {
         _r1StateV2 = r1StateV2;
         var lineOpts = Options.Create(new LineOptions { Operator = "테스트", R1StateV2 = r1StateV2 });
@@ -66,7 +66,7 @@ internal sealed class Rig
         Dialog = new FakeDialog(dialogAnswer);
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
         AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer, lineOpts);
-        Main = new MainViewModel(Store, Commands, Dialog, Wafer, lineOptions: lineOpts);
+        Main = new MainViewModel(Store, Commands, Dialog, Wafer, lineOptions: lineOpts, cameraFeed: camera);
         var opts = Options.Create(new LineOptions { Operator = "테스트", RobotPoses = ["대기자세", "받침_위"] });
         Manual = new ManualViewModel(Store, Commands, Dialog, opts);
         Recipe = new RecipeViewModel(Mes, Store, Commands, Dialog, opts);

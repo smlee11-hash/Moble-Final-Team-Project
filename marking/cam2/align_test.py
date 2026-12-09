@@ -120,8 +120,10 @@ class AlignmentWindow(QMainWindow):
     completed = Signal(object, object)
     progress = Signal(str)
 
-    def __init__(self, settings_path):
+    def __init__(self, settings_path, stream=None):
         super().__init__()
+        self.stream = stream            # WPF 운전 화면용 영상 내보내기 (기본 None = 꺼짐, --stream-port)
+        self.streamed_stamp = None
         self.settings = CameraSettings.load(settings_path)
         self.settings_folder = settings_path.parent
         self.plotter_port_path = self.settings_folder / 'plotter_port.txt'
@@ -1296,6 +1298,7 @@ class AlignmentWindow(QMainWindow):
                 self.video.setText(message)
             self.preview_key = None
             return
+        self.offer_stream(frame, stamp)
         height, width = frame.shape[:2]
         valid = self.reference is not None and self.reference.binding == self.camera.binding()
         zoom = self.zoom.currentData()
@@ -1338,6 +1341,16 @@ class AlignmentWindow(QMainWindow):
         if self.image_size.text() != size_text:
             self.image_size.setText(size_text)
 
+    def offer_stream(self, frame, stamp):
+        """이미 받은 CAM2 프레임을 영상 내보내기에 넘기기만 함 (새 프레임만, 복사·인코딩은 내보내기 쪽, 실패해도 화면은 계속)."""
+        if self.stream is None or stamp == self.streamed_stamp:
+            return
+        self.streamed_stamp = stamp
+        try:
+            self.stream.offer(frame)
+        except Exception:  # noqa: BLE001
+            pass
+
     def closeEvent(self,event):
         if self.busy or self.r1.armed:
             self.status.setText('진행 중인 작업을 마치거나 정지한 뒤 닫으세요.')
@@ -1350,14 +1363,22 @@ class AlignmentWindow(QMainWindow):
             self.plotter.close()
         if self.camera is not None:
             self.camera.close()
+        if self.stream is not None:
+            self.stream.close()
         event.accept()
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('--self-test', type=Path)
     parser.add_argument('--r1-self-test', type=Path, nargs=2, metavar=('OUTPUT', 'LOOPBACK_BROKER'))
-    args = parser.parse_args()
+    parser.add_argument('--stream-port', type=int,
+                        help='WPF 운전 화면용 CAM2 영상 내보내기 포트 (생략 = 꺼짐, 번호는 현장에서 정함)')
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
     if args.self_test is not None or args.r1_self_test is not None:
         os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     app = QApplication([sys.argv[0]])
@@ -1374,7 +1395,8 @@ def main():
         return run(app, *args.r1_self_test)
     app.setApplicationName('CAM2 Auto Marker')
     settings = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
-    window = AlignmentWindow(settings/'camera_settings.json')
+    from mjpeg_stream import from_args as stream_from_args
+    window = AlignmentWindow(settings/'camera_settings.json', stream=stream_from_args(args.stream_port, 'CAM2'))
     window.show()
     return app.exec()
 

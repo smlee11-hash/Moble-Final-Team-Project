@@ -15,6 +15,7 @@ from ..settings import load_config
 from ..sources.base import Frame, SourceError, make_source
 from .audit import append_capture_log
 from .camera_run import CameraInspection
+from .mjpeg_stream import from_args as stream_from_args
 from .service import R3Coordinator
 
 COMMAND_TOPIC = "line/r3/cmd"
@@ -58,8 +59,9 @@ def _inspect_recipe(payload: dict, defaults: dict) -> tuple[dict, dict]:
 
 
 class R3Mqtt:
-    def __init__(self, client, cfg: dict, *, cpp_pass: bool = False):
+    def __init__(self, client, cfg: dict, *, cpp_pass: bool = False, stream=None):
         self.client = client
+        self.stream = stream          # 영상 내보내기 (기본 None = 꺼짐, --stream-port)
         self.incoming: Queue[bytes] = Queue(maxsize=128)
         self.coordinator = R3Coordinator(cfg, on_final_event=self.publish_event)
         self.camera = CameraInspection(cfg, self.coordinator, cpp_pass=cpp_pass)
@@ -217,6 +219,12 @@ class R3Mqtt:
             or self.coordinator.zone_occupied or self._snap_holds_zone
         ))
         if frame is not None:
+            if self.stream is not None:
+                # 이미 읽은 프레임을 넘기기만 함 (복사·인코딩은 내보내기 쪽, 실패해도 검사는 계속)
+                try:
+                    self.stream.offer(frame.image)
+                except Exception:  # noqa: BLE001
+                    pass
             if self._snap_test is not None:
                 self._on_snap_frame(frame, self._snap_test)
             else:
@@ -236,7 +244,7 @@ class R3Mqtt:
         self.drain()
 
 
-def main(argv=None) -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="CAM1 자동 원판 검사 서비스")
     ap.add_argument("--config")
     ap.add_argument("--camera", type=int, help="CAM1 번호. 생략하면 camera.index 사용")
@@ -244,7 +252,13 @@ def main(argv=None) -> int:
     ap.add_argument("--mqtt-host", required=True, help="R1과 합의한 MQTT 브로커 주소")
     ap.add_argument("--mqtt-port", type=int, default=1883)
     ap.add_argument("--mqtt-tls", action="store_true")
-    args = ap.parse_args(argv)
+    ap.add_argument("--stream-port", type=int,
+                    help="WPF 운전 화면용 CAM1 영상 내보내기 포트 (생략 = 꺼짐, 번호는 현장에서 정함)")
+    return ap
+
+
+def main(argv=None) -> int:
+    args = parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         from paho.mqtt.client import CallbackAPIVersion, Client
@@ -258,7 +272,8 @@ def main(argv=None) -> int:
             client.tls_set()
         if user := os.environ.get("R3_MQTT_USER"):
             client.username_pw_set(user, os.environ.get("R3_MQTT_PASSWORD"))
-        service = R3Mqtt(client, cfg, cpp_pass=args.cpp_pass)
+        stream = stream_from_args(args.stream_port, "CAM1")
+        service = R3Mqtt(client, cfg, cpp_pass=args.cpp_pass, stream=stream)
         with make_source(cfg, "camera", index=args.camera, pass_buffer=True, track_frames=True) as source:
             client.connect(args.mqtt_host, args.mqtt_port, keepalive=30)
             client.loop_start()
@@ -270,6 +285,8 @@ def main(argv=None) -> int:
             finally:
                 client.disconnect()
                 client.loop_stop()
+                if stream is not None:
+                    stream.close()
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError, SourceError) as exc:

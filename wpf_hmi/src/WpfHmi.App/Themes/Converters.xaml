@@ -3,6 +3,7 @@
                     xmlns:shell="clr-namespace:WpfHmi.App.Shell">
     <!-- 화면 전체에서 같이 쓰는 변환기 -->
     <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    <shell:JpegImageConverter x:Key="JpegImage" />
     <shell:ToneBrushConverter x:Key="ChipBrush" Part="chip" />
     <shell:ToneBrushConverter x:Key="BgBrush" Part="bg" />
     <shell:ToneBrushConverter x:Key="BorderBrush" Part="border" />

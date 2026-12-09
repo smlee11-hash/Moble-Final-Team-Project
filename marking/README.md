@@ -43,6 +43,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe cam2\align_test.py
 ```
 
+WPF 운전 화면에 CAM2 영상을 보내려면 `cam2lign_test.py --stream-port <포트>`로 실행한다(기본 꺼짐, 포트는 단톡에서 정함, [현장 절차](../wpf_hmi/docs/카메라_영상_현장절차.md)).
+
 1. **실제 장치** 모드에서 CAM2를 연결한다. Windows 장치 관리자에서 확인한 번호를 **플로터 포트**에 입력하고 **플로터 연결**을 누른다. 연결에 성공하면 해당 Windows 계정의 `%LOCALAPPDATA%\CAM2 Auto Marker\plotter_port.txt`에 저장되어 다음 실행에 자동으로 채워진다.
 2. 바깥 모서리 4점과 중앙 확인점에 G54 X/Y를 기록한다. 펜 올림·접촉 높이와 대기 XY를 기록하고 **마킹 설정 저장**을 누른다.
 3. 다시 실행한 뒤 같은 장치와 원점 기준을 확인하고 **저장한 설정 불러오기**를 누른다. 빈 벨트에서도 불러올 수 있다. 실물 설정 파일은 `%LOCALAPPDATA%\CAM2 Auto Marker\alignment.json`에 저장된다.

@@ -14,6 +14,8 @@ cd runtime
 py -3.11 r4_auto_cycle_pallet.py --pallets AB --live --host r4-pi --camera 1 --backend DSHOW --brightness 85
 ```
 
+WPF 운전 화면에 CAM3 영상을 보내려면 실행 명령(`r1_trial --field-session --live …` 포함) 뒤에 `--stream-port <포트>`를 붙입니다(기본 꺼짐, 포트는 단톡에서 정함, [현장 절차](../../../wpf_hmi/docs/카메라_영상_현장절차.md)). 인코딩은 별도 스레드라 R1_TICK·PALLET_VISION 주기는 그대로입니다(`tests/test_r4_stream.py`).
+
 실행하면 대기 상태이며 자동으로 움직이지 않습니다. A ONLY/B ONLY/A→B를 선택하고 N/NEXT로 한 장씩 실행합니다. Q로 중단합니다. NG는 한 번 눌러 감지부터 배출·복귀까지 수행합니다. RESET은 진행만 초기화하며 저장된 티칭은 유지합니다.
 
 단일 칸 시험은 runtime과 같은 SSH 환경을 준비한 뒤 `py -3.11 tools/show_one_pallet_cycle.py A1`처럼 실행합니다. A1~A4/B1~B4를 지정할 수 있습니다. 빈 대상 칸과 받침의 웨이퍼·홈이 안정적으로 검출되면 실제로 움직이며 CENTER 복귀 후 종료합니다. 티칭값은 현재 설비 전용이므로 다른 설비에서 바로 실행하지 않습니다.

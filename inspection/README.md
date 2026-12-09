@@ -102,6 +102,8 @@ inspection\.venv\Scripts\python.exe -m pip install paho-mqtt==2.1.0
 inspection\.venv\Scripts\python.exe -m inspection.r3.mqtt_service --camera 0 --cpp-pass --mqtt-host "브로커주소"
 ```
 
+WPF 운전 화면에 CAM1 영상을 보내려면 `--stream-port <포트>`를 붙인다(기본 꺼짐, 포트는 단톡에서 정함, [현장 절차](../wpf_hmi/docs/카메라_영상_현장절차.md)).
+
 `--cpp-pass`를 쓰면 카메라 시험 화면과 같은 전체 영상 판정과 C++ 검사 순서를 사용한다. 시작 로그에서 `검사 순서 cpp`를 확인한다. DLL 설치는 [C++ 빌드](#c-검사-순서-재생-시험)를 참고한다.
 
 CAM1 화면에 원판을 한 장씩 통과시킨다. 첫 7장의 합의가 부족하면 같은 원판에서 최대 7장을 더 받는다. 기본 촬영 제한은 2초이며 `r3.capture_timeout_s`로 조정할 수 있다. 원판이 이탈하거나 제한에 도달하면 수집한 영상으로 판정한다. 7장을 채우기 전에도 서로 다른 실제 프레임 최소 3장에서 번호와 다이 판정이 합의되면 확정한다. 합의에 필요한 장수를 확보하지 못하면 보류한다. 번호가 연속으로 읽혔지만 스티커가 잘려 판정할 수 없으면 `STICKER_CLIPPED`로 기록한다. 영상 수신이 중단되면 `CAM1_STALE`로 보류한다.

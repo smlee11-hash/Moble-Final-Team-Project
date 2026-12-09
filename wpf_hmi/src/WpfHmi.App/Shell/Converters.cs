@@ -6,6 +6,33 @@ using WpfHmi.Core.Models;
 namespace WpfHmi.App.Shell;
 
 /// <summary>Tone → 브러시. 칩·칸 바탕·테두리마다 쓰는 색 키가 다르다. 평소엔 회색, 이상할 때만 색.</summary>
+/// <summary>카메라 JPEG 바이트 → 화면 그림 (UI 스레드, 최신 1장만 오므로 매번 새로). 깨진 장면은 null(안 보임).</summary>
+public sealed class JpegImageConverter : IValueConverter
+{
+    public object? Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture)
+    {
+        if (value is not byte[] { Length: > 0 } bytes) return null;
+        try
+        {
+            var image = new System.Windows.Media.Imaging.BitmapImage();
+            using var ms = new System.IO.MemoryStream(bytes);
+            image.BeginInit();
+            image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            image.StreamSource = ms;
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or System.IO.IOException or ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
 public sealed class ToneBrushConverter : IValueConverter
 {
     /// <summary>"chip" = 위쪽 띠 칩, "bg" = 흐름 칸·알람 요약 바탕, "border" = 테두리.</summary>
