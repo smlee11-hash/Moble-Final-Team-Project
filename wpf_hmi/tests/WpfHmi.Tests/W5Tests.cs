@@ -229,36 +229,18 @@ public class RecipeViewModelTests
     }
 
     [Fact]
-    public async Task 값을_바꾸면_표시되고_숫자가_아니면_저장이_막힌다()
+    public async Task 값은_읽기_전용이고_저장_편집_수단이_없다()
     {
         var rig = await Open();
-        var exposure = rig.Recipe.Groups.SelectMany(g => g.Fields).Single(f => f.Label == "노출");
-        exposure.Value = "6";
-        Assert.True(exposure.Changed);
-        Assert.Equal(Tone.Warn, exposure.Tone);
-        Assert.True(rig.Recipe.SaveNewVersionCommand.CanExecute(null));
-        Assert.Contains("v4", rig.Recipe.EditState);
-
-        exposure.Value = "빠름";
-        Assert.True(exposure.Invalid);
-        Assert.False(rig.Recipe.SaveNewVersionCommand.CanExecute(null));
-
-        rig.Recipe.ResetEditsCommand.Execute(null);
-        Assert.False(exposure.Changed);
-        Assert.Equal("", rig.Recipe.EditState);
-    }
-
-    [Fact]
-    public async Task 새_버전으로_저장하면_v4가_생기고_골라진다()
-    {
-        var rig = await Open();
-        rig.Recipe.Groups.SelectMany(g => g.Fields).Single(f => f.Label == "노출").Value = "6";
-        await rig.Recipe.SaveNewVersionCommand.ExecuteAsync(null);
-        Assert.Equal(1, rig.Dialog.Asked);
-        Assert.Equal("WAFER-8MM v4", rig.Recipe.SelectedTitle);
-        Assert.Equal("6", rig.Recipe.Selected!.Info.Values["exposure"]);
-        Assert.Contains(rig.Recipe.Recipes, c => c.Title == "WAFER-8MM v3");   // 옛 버전은 그대로
-        Assert.Equal("테스트", rig.Recipe.Selected.Info.Author);
+        // 12-09 팀장 결정 (11-18 결정 유지): 레시피 수정·새 버전은 MES 웹, WPF는 보기·비교만
+        var vm = typeof(RecipeViewModel);
+        Assert.Null(vm.GetProperty("SaveNewVersionCommand"));
+        Assert.Null(vm.GetProperty("ResetEditsCommand"));
+        Assert.Null(vm.GetProperty("EditState"));
+        Assert.Null(typeof(RecipeFieldVm).GetProperty(nameof(RecipeFieldVm.Value))!.SetMethod);
+        Assert.Null(typeof(IMesClient).GetMethod("SaveRecipeAsync"));
+        Assert.Equal("레시피 수정·새 버전은 MES 웹 「로트 · 레시피」에서", rig.Recipe.EditNote);
+        Assert.Equal("5", rig.Recipe.Groups.SelectMany(g => g.Fields).Single(f => f.Label == "노출").Value);
     }
 
     [Fact]

@@ -15,58 +15,60 @@ namespace WpfHmi.Tests;
 /// </summary>
 public class ResultQueryTests
 {
+    /// <param name="clock">대기 시간을 가상 시계로 (Advance로만 흐름 — CI 부하·벽시계와 상관없음). 없으면 실제 시간.</param>
     private static (StubSource Src, LineStore Store, CommandService Svc) Make(
-        double ackSec, double doneSec, ConnectionState initial = ConnectionState.Connected)
+        double ackSec, double doneSec, ConnectionState initial = ConnectionState.Connected, StartLotTests.VirtualDelay? clock = null)
     {
+        // 가상 시계: 대기 뒤 이어지는 일이 xUnit 동기화 컨텍스트로 미뤄지지 않게 비움 → Advance 안에서 바로 실행 (순서 고정)
+        if (clock is not null) SynchronizationContext.SetSynchronizationContext(null);
         var src = new StubSource(initial);
         var store = new LineStore(src, new ImmediateDispatcher());
         var svc = new CommandService(src, store, new ImmediateDispatcher(), Options.Create(new LineOptions
         {
             AckTimeoutSec = ackSec, DoneTimeoutSec = new() { ["Default"] = doneSec }, Operator = "테스트",
-        }));
+        }), delay: clock is null ? null : clock.Delay);
         return (src, store, svc);
     }
 
     private static LineStateInfo State(RunState run) => new(run, ControlMode.Auto, "기본", 1, "LOT-01", 0);
 
-    private static async Task Until(Func<bool> cond, double sec = 5)
-    {
-        var end = DateTime.UtcNow.AddSeconds(sec);
-        while (!cond() && DateTime.UtcNow < end) await Task.Delay(20);
-        Assert.True(cond(), "시간 안에 조건이 되지 않음");
-    }
-
     [Fact]
-    public async Task 시간_초과_조회_답이_완료면_완료로_반영()
+    public void 시간_초과_조회_답이_완료면_완료로_반영()
     {
-        var (src, _, svc) = Make(0.1, 0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.2, clock: clock);
         src.Answer = id => new CommandResult(id, true, AckStatus.Done);
         var sent = svc.Send(Cmds.Run);
         src.Push(new AckMessage(new CommandAck(sent.CmdId, AckStatus.Ack)));
-        await Until(() => sent.Done);
+        clock.Advance(1);                                                       // 완료 대기 0.2 s → 조회
+        Assert.True(sent.Done);
         Assert.Equal([sent.CmdId], src.Queried);
         Assert.Equal("운전 · 완료", sent.Text);
         Assert.Single(src.Sent);                                                // 명령은 한 번만 보냄
     }
 
     [Fact]
-    public async Task 조회_답이_거부면_사유를_보여_준다()
+    public void 조회_답이_거부면_사유를_보여_준다()
     {
-        var (src, _, svc) = Make(0.1, 0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.2, clock: clock);
         src.Answer = id => new CommandResult(id, true, AckStatus.Err, "R2 공급·컨베이어가 준비되지 않았습니다.");
         var sent = svc.Send(Cmds.Run);
-        await Until(() => sent.Failed && sent.Status == "거부");
+        clock.Advance(1);
+        Assert.True(sent.Failed && sent.Status == "거부");
         Assert.Equal("운전 · 거부: R2 공급·컨베이어가 준비되지 않았습니다.", sent.Text);
     }
 
     [Fact]
-    public async Task 기록이_없으면_결과_미확인과_지금_라인_상태()
+    public void 기록이_없으면_결과_미확인과_지금_라인_상태()
     {
-        var (src, _, svc) = Make(0.1, 0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.2, clock: clock);
         src.Push(new StateMessage(State(RunState.Idle)));
         src.Answer = id => new CommandResult(id, false);
         var sent = svc.Send(Cmds.Run);
-        await Until(() => sent.Status == "결과 미확인");
+        clock.Advance(1);                                                       // 조회 → 기록 없음
+        Assert.Equal("결과 미확인", sent.Status);
         Assert.True(sent.Unconfirmed);
         Assert.True(sent.IsFinal);
         Assert.Equal(Tone.Warn, sent.Tone);
@@ -75,12 +77,14 @@ public class ResultQueryTests
     }
 
     [Fact]
-    public async Task 조회_답이_받음이면_아직_처리_중이고_늦게_온_완료는_반영()
+    public void 조회_답이_받음이면_아직_처리_중이고_늦게_온_완료는_반영()
     {
-        var (src, _, svc) = Make(0.1, 0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.2, clock: clock);
         src.Answer = id => new CommandResult(id, true, AckStatus.Ack);
         var sent = svc.Send(Cmds.Pause);
-        await Until(() => src.Queried.Count == 1);
+        clock.Advance(1);
+        Assert.Single(src.Queried);
         Assert.Equal("일시정지 · 받음 · 라인 컨트롤러가 아직 처리 중", sent.Text);
         Assert.True(sent.Unconfirmed);
         Assert.Equal(Tone.Warn, sent.Tone);
@@ -92,13 +96,16 @@ public class ResultQueryTests
     }
 
     [Fact]
-    public async Task 받음이_없던_명령도_시간_초과에_조회한다()
+    public void 받음이_없던_명령도_시간_초과에_조회한다()
     {
-        var (src, _, svc) = Make(0.1, 0.3);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.3, clock: clock);
         var sent = svc.Send(Cmds.Run);
-        await Until(() => sent.Status == "응답 없음");
+        clock.Advance(0.15);                                                    // 받음 대기 0.1 s 지남, 완료 대기 0.3 s 전
+        Assert.Equal("응답 없음", sent.Status);
         src.Answer = id => new CommandResult(id, true, AckStatus.Done);
-        await Until(() => sent.Done);
+        clock.Advance(1);
+        Assert.True(sent.Done);
         Assert.Equal([sent.CmdId], src.Queried);
     }
 
@@ -120,33 +127,38 @@ public class ResultQueryTests
     }
 
     [Fact]
-    public async Task 같은_명령은_시간_초과_1번_재연결_1번까지만_조회하고_명령은_다시_보내지_않는다()
+    public void 같은_명령은_시간_초과_1번_재연결_1번까지만_조회하고_명령은_다시_보내지_않는다()
     {
-        var (src, _, svc) = Make(0.1, 0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.2, clock: clock);
         var sent = svc.Send(Cmds.Run);
-        await Until(() => sent.Status == "결과 미확인");                         // 시간 초과 조회 → 답 없음
+        clock.Advance(1);                                                       // 시간 초과 조회 → 답 없음
+        Assert.Equal("결과 미확인", sent.Status);
         Assert.Single(src.Queried);
 
         src.SetConnection(ConnectionState.Disconnected);
         src.SetConnection(ConnectionState.Connected);                           // 재연결 조회
         Assert.Equal(2, src.Queried.Count);
-        await Until(() => sent.Status == "결과 미확인" && sent.Reason!.StartsWith("다시 연결됨"));
+        clock.Advance(2);
+        Assert.True(sent.Status == "결과 미확인" && sent.Reason!.StartsWith("다시 연결됨"));
 
         src.SetConnection(ConnectionState.Disconnected);
         src.SetConnection(ConnectionState.Connected);                           // 세 번째는 묻지 않음
-        await Task.Delay(300);
+        clock.Advance(3);
         Assert.Equal(2, src.Queried.Count);
         Assert.Single(src.Sent);
     }
 
     [Fact]
-    public async Task 끊긴_채_시간이_지나면_바로_결과_미확인이고_다시_붙으면_한_번_묻는다()
+    public void 끊긴_채_시간이_지나면_바로_결과_미확인이고_다시_붙으면_한_번_묻는다()
     {
-        var (src, _, svc) = Make(0.1, 0.2);
+        var clock = new StartLotTests.VirtualDelay();
+        var (src, _, svc) = Make(0.1, 0.2, clock: clock);
         src.Push(new StateMessage(State(RunState.Running)));
         var sent = svc.Send(Cmds.Run);
         src.SetConnection(ConnectionState.Disconnected);
-        await Until(() => sent.Status == "결과 미확인");
+        clock.Advance(1);
+        Assert.Equal("결과 미확인", sent.Status);
         Assert.Empty(src.Queried);
         Assert.StartsWith("운전 · 결과 미확인: 0.2 s 안에 완료가 오지 않음 · 연결 끊김 · 지금 라인:", sent.Text);
 

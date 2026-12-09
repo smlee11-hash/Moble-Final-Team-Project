@@ -67,7 +67,7 @@ public class StartLotTests
     }
 
     private static Kit Make(double ackSec = 60, double doneAfterAckSec = 60, double defaultDoneSec = 60, StubSource? src = null,
-        VirtualDelay? clock = null)
+        VirtualDelay? clock = null, bool clockCommands = false)
     {
         src ??= new StubSource();
         var ui = new ImmediateDispatcher();
@@ -78,7 +78,9 @@ public class StartLotTests
             AckTimeoutSec = ackSec, StartLotDoneAfterAckSec = doneAfterAckSec,
             DoneTimeoutSec = new() { ["Default"] = defaultDoneSec }, Operator = "테스트",
         });
-        var cmds = new CommandService(src, store, ui, opts);
+        // 명령 대기도 가상 시계면: 이어지는 일이 xUnit 동기화 컨텍스트로 미뤄지지 않게 비움 (CommandService는 ConfigureAwait 없음)
+        if (clockCommands && clock is not null) SynchronizationContext.SetSynchronizationContext(null);
+        var cmds = new CommandService(src, store, ui, opts, delay: clockCommands && clock is not null ? clock.Delay : null);
         var lot = new StartLotService(src, store, cmds, ui, opts, delay: clock is null ? null : clock.Delay);
         var main = new MainViewModel(store, cmds, new FakeDialog(true), null, lot);
         return new Kit(src, store, cmds, lot, main);
@@ -325,7 +327,7 @@ public class StartLotTests
     }
 
     [Fact]
-    public async Task 착수에는_기존_명령_대기_시간이_조회나_결과_미확인을_띄우지_않는다()
+    public void 착수에는_기존_명령_대기_시간이_조회나_결과_미확인을_띄우지_않는다()
     {
         // 가짜 라인 AckLate 모드: ACK를 (가짜 시각) 6 s 뒤에. 결과 조회는 기록(ACK)을 바로 답함.
         var o = Pipe.Quiet();
@@ -337,11 +339,12 @@ public class StartLotTests
         void Push(IEnumerable<LineMessage> ms) { foreach (var m in ms) src.Push(m); }
         src.OnSend = c => { lock (gate) Push(line.Handle(c).ToList()); };
         src.Answer = id => { lock (gate) return line.QueryResult(id).OfType<ResultMessage>().Single().Result; };
-        var k = Make(ackSec: 0.1, doneAfterAckSec: 30, defaultDoneSec: 0.3, src: src);
+        var clock = new VirtualDelay();                                                  // 착수·명령 대기 모두 가상 시계 (CI 부하와 상관없음)
+        var k = Make(ackSec: 0.1, doneAfterAckSec: 30, defaultDoneSec: 0.3, src: src, clock: clock, clockCommands: true);
         k.State(RunState.Idle, "L-FAKE-01", "L-FAKE-02");
 
         var sent = k.Lot.Start()!;
-        await Task.Delay(800);                                                           // 기본 완료 대기(0.3 s)를 넘김
+        clock.Advance(0.8);                                                              // 기본 완료 대기(0.3 s)를 넘김
         Assert.Single(src.Queried);                                                      // 착수 쪽 ACK 대기 조회 1번뿐
         Assert.Equal(StartLotPhase.Acked, k.Lot.Phase);                                  // 조회 답(ACK) → 완료 대기 30 s
         Assert.NotEqual("결과 미확인", sent.Status);
