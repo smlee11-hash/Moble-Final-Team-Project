@@ -11,7 +11,6 @@ internal sealed partial class IntegratedLine
     private RobotState? _robotState;
     private string? _activeRobotCommand;
     private long _robotCommandChangedAt;
-    private long _activeRobotBusyAt;
 
     // 실물에서 로봇 경로가 도크별로 분리되는지 검증하기 전에는 AGV 진입 허가 중에 새 로봇 이송을 지시하지 않는다.
     private bool CanRequestRobotPickup => _dockReservation?.GrantedRequestId is null && !_dockPaused && RobotAtStandby;
@@ -45,8 +44,8 @@ internal sealed partial class IntegratedLine
         if (_robotState is { Healthy: true, Busy: true, ActiveCmdId: { } runningCommand } &&
             runningCommand == _activeRobotCommand)
         {
-            if (_activeRobotBusyAt == 0)
-                _activeRobotBusyAt = receivedTimestamp;
+            if (_pickupClearance is { Busy: null } pickup && pickup.CommandId == runningCommand)
+                pickup.Busy = ReadRobotObservation(body, receivedTimestamp);
             WaferForRobotCommand(runningCommand)?.ReportRobotTransfer(runningCommand);
         }
     }
@@ -72,11 +71,21 @@ internal sealed partial class IntegratedLine
     {
         _activeRobotCommand = id;
         _robotCommandChangedAt = Stopwatch.GetTimestamp();
-        _activeRobotBusyAt = 0;
+        if (id is not null)
+        {
+            _pickupClearance = allowConcurrentFeed && WaferForRobotCommand(id) is { } wafer
+                ? new(wafer.CycleId, id, _robotCommandChangedAt, _stationArrivalSourceAt) : null;
+            _pickupFeedWait = null;
+        }
+        else if (_pickupClearance is { Done: null })
+            _pickupClearance = null;
         // 이송 중 CAM3가 팔레트 가림을 보고할 수 있다. 공급용 후보를 기억하고 실제 적재 직전에는 새 빈칸 보고를 확인한다.
-        _nextSlotDuringTransfer = allowConcurrentFeed && id is not null
-            ? _slots.Values.FirstOrDefault(slot => AvailableFeedSlot(slot) && IsCamSlotEmpty(slot.SlotId))
-            : null;
+        if (id is not null)
+            _nextSlotDuringTransfer = allowConcurrentFeed
+                ? _slots.Values.FirstOrDefault(slot => AvailableFeedSlot(slot) && IsCamSlotEmpty(slot.SlotId))
+                : null;
+        else if (_pickupClearance is null)
+            _nextSlotDuringTransfer = null;
     }
 
     private (string Code, string Reason)? RobotFault()

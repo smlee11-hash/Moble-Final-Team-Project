@@ -45,6 +45,7 @@ string? recoveryInspectionLot = null;
 string? recoveryMarkingLot = null;
 bool expectRobotAlarm = false;
 string? robotBusyId = null;
+DateTimeOffset? robotStateSourceAt = null;
 string? unconfirmedEventId = null;
 string? conflictEventId = null;
 bool storageMesWritable = true;
@@ -101,8 +102,9 @@ try
     bool palletStateOnly = args.Contains("--pallet-state-only");
     bool identityAndCountersOnly = args.Contains("--identity-and-counters-only");
     bool placementRecoveryOnly = args.Contains("--placement-recovery-only");
+    bool pickupClearanceOnly = args.Contains("--pickup-clearance-only");
     if (clampOnly || lcdOnly || removalOnly || manualOnly || activeRecipeOnly || palletStateOnly ||
-        identityAndCountersOnly || placementRecoveryOnly)
+        identityAndCountersOnly || placementRecoveryOnly || pickupClearanceOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -126,6 +128,14 @@ try
         }
         if (placementRecoveryOnly)
             await VerifyPlacementRecoveryAfterRobotReturn();
+        if (pickupClearanceOnly)
+        {
+            await SendReservation("LOT-PICKUP-CLEARANCE", null);
+            await VerifyConcurrentMarking();
+            await VerifyConcurrentNgQueue();
+            await VerifyThreeWaferOverlap();
+            await VerifyPickupClearanceOrder();
+        }
         if (manualOnly)
         {
             await VerifyOperatorManual();
@@ -554,6 +564,7 @@ try
     await VerifyConcurrentMarking();
     await VerifyConcurrentNgQueue();
     await VerifyThreeWaferOverlap();
+    await VerifyPickupClearanceOrder();
     await VerifyLotStartRestart();
     await VerifyLateLotOccupancy();
     await VerifyLostLotActivation();
@@ -1344,6 +1355,9 @@ Task VerifyConcurrentMarking() => WithFreshLine("two-wafer", async dir =>
     await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId, stopped = true });
     var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
     busyMarkId = Str(mark, "cmdId");
+    await WaitRobotPoll("concurrent-marking-without-clearance");
+    Assert(R2CommandCount(dir, "FEED") == 1, "Entering MARK cannot replace CAM3 pickup clearance");
+    await Send("line/r4/event", new { type = "STATION_EMPTY" });
     await Fed(2, dir);
     await WaitRobotPoll("concurrent-r5-busy");
     await Arrive(1);
@@ -1389,6 +1403,7 @@ Task VerifyConcurrentNgQueue() => WithFreshLine("two-ng-wafers", async dir =>
     await Fed(1, dir);
     await Inspect(1, true);
     var firstMark = await StartNgMark(1);
+    await Send("line/r4/event", new { type = "STATION_EMPTY" });
     await Fed(2, dir);
     await Inspect(2, true);
     await Checkpoint("second-ng-waits-for-auxiliary");
@@ -1533,6 +1548,55 @@ Task VerifyThreeWaferOverlap() => WithFreshLine("three-wafer-pickup-clear", asyn
         await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId });
     }
 }, concurrent: true);
+
+async Task VerifyPickupClearanceOrder()
+{
+    foreach (string order in new[] { "done-before-empty", "empty-before-busy" })
+        await WithFreshLine($"pickup-clearance-{order}", async dir =>
+        {
+            await Fed(1, dir);
+            var first = order == "done-before-empty";
+            await Inspect(11, first, sequence: 1);
+            var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == (first ? "PICK_NG" : "PICK_OK"));
+            var cmdId = Str(pick, "cmdId");
+
+            if (first)
+            {
+                await Send("line/r4/event", new { type = "RELEASED", cmdId });
+                await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId });
+                var doneAt = DateTimeOffset.UtcNow;
+                await Send("line/r4/reply", new { cmdId, status = "DONE", ts = doneAt });
+                await Checkpoint("pickup-done-without-empty");
+                Assert(R2CommandCount(dir, "FEED") == 1, "DONE alone must not allow feed");
+                // 늦게 도착했어도 발행 시각이 이송 완료보다 앞선 비움은 새 증거가 아니다.
+                await Send("line/r4/event", new { type = "STATION_EMPTY", ts = doneAt.AddSeconds(-20) });
+                await Checkpoint("pickup-stale-empty-after-done");
+                Assert(R2CommandCount(dir, "FEED") == 1, "A delayed older empty must not satisfy the DONE path");
+                await Send("line/r4/event", new { type = "STATION_EMPTY", ts = doneAt.AddMilliseconds(100) });
+            }
+            else
+            {
+                // R4에서 busy가 먼저 생성됐지만 MQTT 비움이 R1에 먼저 도착하는 경우다.
+                var sourceAt = DateTimeOffset.UtcNow;
+                robotStateSourceAt = sourceAt;
+                await Send("line/r4/event", new { type = "STATION_EMPTY", ts = sourceAt.AddMilliseconds(100) });
+                await Checkpoint("pickup-empty-without-busy");
+                Assert(R2CommandCount(dir, "FEED") == 1, "Uncorroborated early empty must not allow feed");
+                robotBusyId = cmdId;
+            }
+
+            await Fed(2, dir);
+            await Send("line/r4/event", new { type = "STATION_EMPTY" });
+            await Checkpoint("pickup-no-repeat-feed");
+            Assert(R2CommandCount(dir, "FEED") == 2 &&
+                (first ? R2CommandCount(dir, "AUX_STOP") == 0 : robotBusyId == cmdId),
+                "A corroborated empty releases one feed before marking or robot return, even if the empty is repeated");
+            string expected = first ? "DONE" : "BUSY";
+            Assert(LogOccurrenceCount(dir, "\"kind\":\"pickup-supply-request\"") == 1 &&
+                LogOccurrenceCount(dir, "\"basis\":\"" + expected + "\"") >= 1, "Pickup supply must log the correlated basis");
+            Console.WriteLine($"PASS CAM3 pickup clearance: {order}");
+        }, concurrent: true);
+}
 
 Task VerifyRepeatedDiscHold() => WithFreshLine("same-number-hold", async dir =>
 {
@@ -3110,6 +3174,7 @@ async Task WithFreshLine(string name, Func<string, Task> exercise, bool concurre
     robotHealthy = true;
     robotReady = true;
     robotBusyId = null;
+    robotStateSourceAt = null;
     r5AuxReported = false;
     r5AuxOccupied = null;
     r5AuxArrival = null;
@@ -3363,7 +3428,7 @@ async Task React((string Topic, JsonElement Body) msg)
             await Send("line/r4/reply", new { type = "STATE", cmdId, healthy = robotHealthy,
                 ready = robotReady && robotBusyId is null, busy = robotBusyId is not null,
                 atStandby = robotBusyId is null, gripperEmpty = robotHealthy && robotReady && robotBusyId is null,
-                activeCmdId = robotBusyId });
+                activeCmdId = robotBusyId, ts = robotStateSourceAt });
             if (reportRobotPallets)
             {
                 for (int i = pass + 1; i <= 4; i++) await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"A{i}", state = "EMPTY", palletPresent = true });

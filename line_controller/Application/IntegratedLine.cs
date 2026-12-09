@@ -365,7 +365,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             Belt("MAIN", true, NewId(), token);
             StartCounterRun();
             if (!_resumeAfterRecheck)
+            {
                 _sequence = new SequentialWaferController(NewId());
+                _pickupClearance = null;
+                _pickupFeedWait = null;
+            }
             else
                 _cycleProgress = _auxiliaryProgress = _palletProgress = DateTimeOffset.UtcNow;
             _resumeAfterRecheck = false;
@@ -564,13 +568,13 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private bool CanCheckSupplySlot =>
         _state == RunState.Running && Wafer is not { Completed: false } &&
-        (CanRequestRobotPickup || CanFeedWhileRobotTransfers()) &&
+        CanSupplyAfterPickup() &&
         _pendingFeed is null && _appliedLot is not null && !LotChangePending &&
         Ready("r3") && _cam1ZoneEmpty && _cam1Session is not null && _lastPassSeq >= 0;
 
     private LoadingSlot? FindFeedSlot()
     {
-        var allowedDuringTransfer = CanFeedWhileRobotTransfers() ? _nextSlotDuringTransfer : null;
+        var allowedDuringTransfer = CanUsePickupSlotCandidate() ? _nextSlotDuringTransfer : null;
         return _slots.Values.FirstOrDefault(candidate => AvailableFeedSlot(candidate) &&
             (IsCamSlotEmpty(candidate.SlotId) || candidate == allowedDuringTransfer));
     }
@@ -597,17 +601,38 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private void TryFeed(CancellationToken token)
     {
-        if (!CanCheckSupplySlot || _appliedLot is not { } lot || _cam1Session is not { } session ||
-            FindFeedSlot() is not { } slot)
+        if (!CanCheckSupplySlot || _appliedLot is not { } lot || _cam1Session is not { } session)
+        {
+            if (_pickupClearance is not null && _state == RunState.Running)
+                LogPickupFeedWait(PickupSupplyWaitReason());
             return;
+        }
+        if (FindFeedSlot() is not { } slot)
+        {
+            LogPickupFeedWait("사용 가능한 적재칸 없음");
+            return;
+        }
         ObserveStorageVolume();
         UpdateMesStorageFlags(DateTimeOffset.UtcNow);
-        if (StorageFeedHoldReason is not null)
+        if (StorageFeedHoldReason is { } storageHold)
+        {
+            LogPickupFeedWait(storageHold);
             return;
+        }
         var r2State = ObserveR2(token);
         if (ActiveRecipeHoldReason() is { } recipeReason)
         {
             Alarm(recipeReason, token, "ACTIVE_RECIPE_UNCONFIRMED");
+            return;
+        }
+        if (_pickupClearance is not null && PickupClearanceBasis() is null)
+        {
+            LogPickupFeedWait("CAM3 받침 비움 확인 대기");
+            return;
+        }
+        if (r2State.MainPulseOutput != true || !r2State.FeederReady)
+        {
+            LogPickupFeedWait("주 벨트 구동 또는 공급기 대기 미확인");
             return;
         }
         // R2에 FEED를 보내기 전에 이 원판의 로트와 레시피를 고정한다. MES가 이후 바뀌어도 같은 원판에는 기존 값을 쓴다.
@@ -620,6 +645,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         BeforeWaferMotion(next.CycleId, lot.Number);
         try
         {
+            if (_pickupClearance is { Empty: { } empty } pickup)
+                log.Write("pickup-supply-request", new { pickup.CycleId, cmdId = pickup.CommandId, feedId = next.FeedCmdId,
+                    basis = PickupClearanceBasis(), elapsedMs = Stopwatch.GetElapsedTime(empty.ReceivedAt).TotalMilliseconds });
+            _pickupClearance = null;
+            _pickupFeedWait = null;
             log.Write("r2-request", new { id = next.FeedCmdId, command = "FEED" });
             // 실물 FEED의 복귀 대기 중에도 R3·R5 상태와 WPF 명령을 기존 처리 루프에서 받는다.
             _pendingFeed = new(next, r2.ExecuteAsync(next.FeedCmdId, "FEED", token));

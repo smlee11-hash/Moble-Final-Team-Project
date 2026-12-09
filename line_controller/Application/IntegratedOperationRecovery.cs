@@ -77,6 +77,8 @@ internal sealed partial class IntegratedLine
 
     private void FinishOperatorRemoval(SingleWaferCycle wafer)
     {
+        if (_pickupClearance?.CycleId == wafer.CycleId)
+            _pickupClearance = null;
         if (_robotRecovery?.Wafer == wafer)
         {
             SetRobotCommand(null);
