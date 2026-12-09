@@ -64,11 +64,8 @@ public interface IMesClient
     /// <summary>레시피 항목 정의 (화면 칸 구성).</summary>
     Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync();
 
-    /// <summary>레시피 모든 버전 (이름 순, 새 버전이 위).</summary>
+    /// <summary>레시피 모든 버전 (이름 순, 새 버전이 위). 보기 전용 — 수정·새 버전은 MES 웹 (11-18·12-09 결정).</summary>
     Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync();
-
-    /// <summary>새 버전으로 저장 (기존 버전은 고치지 않음). 저장된 레시피를 돌려준다.</summary>
-    Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note);
 
     /// <summary>⑤ 로트 목록 (최근이 위).</summary>
     Task<IReadOnlyList<LotSummary>> GetLotsAsync();
