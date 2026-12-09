@@ -42,7 +42,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - R1 실제 프로그램과 첫 시험 3가지 통과 (11-17, 팀 브로커): 정상 시작 · 같은 번호 다시 보내기 · 준비 부족 거부
 - R6 MES REST로 ② 원판 목록·상세(한 문장 답·재투입 통과·이력)와 ③ 알람 이력 조회 (`Mes:Mode=http`, W-8 8-1). MES가 꺼지면 위쪽 "MES ○"와 "오래됨" 띠, 화면은 마지막 값 유지
 - ④ 수동 주 벨트 속도: 10~60 mm/s 정수만 [적용] ([결정사항](../docs/결정사항.md) 11-25, `Line:MainBeltSpeedMin/Max`)
-- R6 MES REST로 ⑥ 레시피 (W-8 8-3): `/api/recipes` 목록·값 보기, 새 버전 저장(POST, 고친 버전의 `params` 전체를 복사해 아는 칸만 바꿈 → 모르는 키 보존). 칸 = 벨트 속도(10~60 mm/s 정수)·이상 사이클·최소 불량 면적·open_px·마킹 방식(MES에 있는 값)·SPC n, 빈 칸은 `params`에서 뺌. 범위 밖 값은 보내지 않음, MES 거부·응답 없음은 사유 표시하고 고친 값 유지. "사용 중" = R1 `line/state` recipe·recipeVersion
+- R6 MES REST로 ⑥ 레시피 보기 (W-8 8-3, 보기 전용): `/api/recipes` 목록·값(벨트 속도·이상 사이클·최소 불량 면적·open_px·마킹 방식·SPC n, 값별 담당)·칸에 없는 params·이전 버전 비교. "사용 중" = R1 `line/state` recipe·recipeVersion. 레시피 수정·새 버전은 MES 웹 「로트 · 레시피」 ([결정사항](../docs/결정사항.md) 11-18, 12-09 팀장 결정)
 - R6 MES REST로 ⑤ 통계·OEE (W-8 8-2): 이번 로트 / 지난 로트, OEE 3요소·불량 종류·다이 위치별·구간 수율·설비 시간(로트 전체)·SPC, 지표(수율·UPH·택트·리드·정지·MTTR·MTBF·마킹 점 다이 안·노치 오차). 계산은 MES
 
 ## 아직 안 되는 것 · 남은 일
@@ -51,7 +51,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - RUN·PAUSE 대기 시간은 실물 R2 연결 뒤 다시 잼
 - R1이 멈췄지만 연결은 살아 있을 때의 라인 컨트롤러 표시 — `line/link` 주기 재발행 여부 / 담당 R1 확인
 - 데이터 목록 v0.3 정리
-- ⑥ 레시피: 진짜 MES로 저장한 새 버전을 MES 웹·R1 착수에서 확인하는 실물 시험 (가짜 MES 시험만 함). 로트에 쓸 레시피 고르기는 MES 웹 ([결정사항](../docs/결정사항.md) 11-18)
+- ⑥ 레시피: 진짜 MES로 보기 실물 시험 (가짜 MES 시험만 함). 레시피 적용 확인 표시(장비별 실제 적용) `R7-34`
 - 원판 보류 상태 표시 방법 / 담당 R1 확인 (보류·해제 버튼은 MES 웹 전용), 작업자 신호 `PALLET_RETURNED` 정리 / 담당 R1 확인 (빈 팔레트 반납은 MES 웹)
 - 엑셀·마킹 점(8-4) — [W-8 계획](docs/WPF_W8_계획.md). 팀 MES 주소는 미정 / 담당 R6 확인
 - 카메라 영상: 전달 방식은 미정 / 담당 R3·R4·R5 확인

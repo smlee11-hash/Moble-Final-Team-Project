@@ -39,7 +39,7 @@ public sealed record DiscQuery(int? No = null, bool OnlyNg = false, string? Lot 
 
 /// <summary>
 /// MES 조회 실패 (꺼짐·시간 초과·오류 응답·깨진 JSON). 화면은 마지막 값을 그대로 두고 "MES 연결 안 됨 · 오래됨"을 보여 준다.
-/// NotYet이면 MES 연결 상태와 상관없는 안내 (아직 연결하지 않은 기능, 저장 전 값 거부·MES의 저장 거부) — 오래됨 표시를 붙이지 않음.
+/// NotYet이면 아직 연결하지 않은 기능 (W-8 다음 단계) — MES 상태와 상관없음.
 /// </summary>
 public sealed class MesUnavailableException(string message, Exception? inner = null, bool notYet = false)
     : Exception(message, inner)
@@ -64,14 +64,8 @@ public interface IMesClient
     /// <summary>레시피 항목 정의 (화면 칸 구성).</summary>
     Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync();
 
-    /// <summary>레시피 모든 버전 (이름 순, 새 버전이 위).</summary>
+    /// <summary>레시피 모든 버전 (이름 순, 새 버전이 위). 보기 전용 — 수정·새 버전은 MES 웹 (11-18·12-09 결정).</summary>
     Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync();
-
-    /// <summary>
-    /// 새 버전으로 저장 (기존 버전은 고치지 않음). 저장된 레시피를 돌려준다. baseVersion = 고친 버전 (진짜 MES: 그 버전의 params에서 시작).
-    /// 실패(범위 밖 값·MES 거부·응답 없음)는 <see cref="MesUnavailableException"/> — 메시지에 사유.
-    /// </summary>
-    Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note, int? baseVersion = null);
 
     /// <summary>⑤ 로트 목록 (최근이 위).</summary>
     Task<IReadOnlyList<LotSummary>> GetLotsAsync();

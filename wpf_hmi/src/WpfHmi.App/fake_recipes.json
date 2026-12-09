@@ -1,12 +1,12 @@
 {
-  "_설명": "가짜 MES 레시피. 칸은 진짜 MES 레시피 행 형식(RecipeFormat, mes/src/WaferMes/Api.cs /api/recipes)과 같고, 값은 MES 기본 레시피(Data/Db.cs)·README CIRCLE 예시를 옮긴 것이며 실물값이 아님. 벨트 속도 10~60 mm/s 정수 = R2 펌웨어 범위, 나머지 범위는 미정",
+  "_설명": "가짜 MES 레시피. 칸은 진짜 MES 레시피 행 형식(RecipeFormat, mes/src/WaferMes/Api.cs /api/recipes)과 같고, 값은 MES 기본 레시피(Data/Db.cs)·README CIRCLE 예시를 옮긴 것이며 실물값이 아님.. 보기 전용 — 수정·새 버전은 MES 웹",
   "fields": [
-    { "key": "belt_speed_mm_s", "group": "이송", "owner": "R2", "label": "벨트 속도", "unit": "mm/s", "kind": "number", "min": 10, "max": 60, "integer": true },
-    { "key": "ideal_cycle_s", "group": "OEE", "owner": "R6 MES", "label": "이상 사이클", "unit": "s", "kind": "number", "min": 0 },
-    { "key": "inspect.min_defect_mm2", "group": "검사", "owner": "R3", "label": "최소 불량 면적", "unit": "mm²", "kind": "number", "min": 0, "optional": true },
-    { "key": "inspect.open_px", "group": "검사", "owner": "R3", "label": "open_px", "unit": "px", "kind": "number", "min": 0, "integer": true, "optional": true },
-    { "key": "marking", "group": "마킹", "owner": "R5", "label": "마킹 방식", "unit": "", "kind": "choice", "choices": [ "CIRCLE", "DOT" ], "optional": true },
-    { "key": "spc_n", "group": "SPC", "owner": "R6 MES", "label": "SPC n", "unit": "장", "kind": "number", "min": 1, "integer": true, "optional": true }
+    { "key": "belt_speed_mm_s", "group": "이송", "owner": "R2", "label": "벨트 속도", "unit": "mm/s", "kind": "number" },
+    { "key": "ideal_cycle_s", "group": "OEE", "owner": "R6 MES", "label": "이상 사이클", "unit": "s", "kind": "number" },
+    { "key": "inspect.min_defect_mm2", "group": "검사", "owner": "R3", "label": "최소 불량 면적", "unit": "mm²", "kind": "number" },
+    { "key": "inspect.open_px", "group": "검사", "owner": "R3", "label": "open_px", "unit": "px", "kind": "number" },
+    { "key": "marking", "group": "마킹", "owner": "R5", "label": "마킹 방식", "unit": "", "kind": "choice", "choices": [ "CIRCLE", "DOT" ] },
+    { "key": "spc_n", "group": "SPC", "owner": "R6 MES", "label": "SPC n", "unit": "장", "kind": "number" }
   ],
   "recipes": [
     {

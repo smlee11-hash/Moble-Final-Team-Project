@@ -132,6 +132,3 @@ public sealed record MesHealth(bool Mqtt, bool Db, long Received, string? Time);
 /// <summary>GET /api/recipes 한 줄 (이름 순, 새 버전이 위). params = JSON 객체 (inspect·marking·spc_n 등, 모르는 키도 있음).</summary>
 public sealed record MesRecipe(long Id, string Name, int Version, double BeltSpeedMmS, double IdealCycleS, JsonElement? Params,
     string? Note, string? CreatedAt);
-
-/// <summary>POST /api/recipes 응답: 성공 {ok, id, version} / 거부 400 {ok:false, msg}.</summary>
-public sealed record MesSaveResult(bool Ok, long? Id = null, int? Version = null, string? Msg = null);

@@ -1,8 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
 using WpfHmi.Core.Mes;
@@ -29,33 +27,25 @@ public sealed partial class RecipeCard(RecipeInfo info) : ObservableObject
     public override string ToString() => $"{Title} {Sub}";
 }
 
-/// <summary>레시피 값 한 칸 (편집 가능). 바뀌면 노랑, 값이 틀리면(숫자 아님·범위 밖) 빨강 테두리 — 검사는 RecipeField.Check.</summary>
-public sealed partial class RecipeFieldVm(RecipeField field, string original) : ObservableObject
+/// <summary>레시피 값 한 칸 (읽기 전용). 비교를 켜면 이전 버전 값, 다르면 굵게.</summary>
+public sealed partial class RecipeFieldVm(RecipeField field, string value) : ObservableObject
 {
     public RecipeField Field { get; } = field;
     public string Label => Field.Label;
     public string Unit => Field.Unit;
-    public bool IsChoice => Field.Kind == "choice";
-    public bool IsNumber => !IsChoice;
-    public IReadOnlyList<string> Choices => Field.Choices ?? [];
-    public string Original { get; } = original;
+    public string Owner => Field.Owner;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Changed), nameof(Invalid), nameof(Error), nameof(Tone))]
-    private string _value = original;
+    /// <summary>MES 값 (빈 값 = params에 없음 → "-").</summary>
+    public string Value { get; } = value;
+    public string Display => Value.Length == 0 ? "-" : Value;
 
     /// <summary>비교할 이전 버전 값 (비교 켰을 때만).</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCompare), nameof(CompareDiffers))]
     private string? _compareValue;
 
-    public bool Changed => Value.Trim() != Original;
-    /// <summary>틀린 이유 (맞으면 null). 예: "벨트 속도: 10~60 정수 mm/s".</summary>
-    public string? Error => Field.Check(Value);
-    public bool Invalid => Error is not null;
-    public Tone Tone => Invalid ? Tone.Alarm : Changed ? Tone.Warn : Tone.Neutral;
     public bool HasCompare => CompareValue is not null;
-    public bool CompareDiffers => CompareValue is not null && CompareValue != Original;
+    public bool CompareDiffers => CompareValue is not null && CompareValue != Display;
 }
 
 public sealed record RecipeGroupVm(string Title, IReadOnlyList<RecipeFieldVm> Fields);
@@ -73,15 +63,13 @@ public sealed record LinkRow(LinkStatus Link)
 }
 
 /// <summary>
-/// ⑥ 레시피·설비: 레시피 목록·값 편집·새 버전 저장 + 설비 연결 표.
-/// 로트에 쓸 레시피 고르기(RECIPE_SELECT)는 없앰 — 로트·레시피는 MES가 정하고 WPF는 표시만 (11-18 결정).
+/// ⑥ 레시피·설비: 레시피 목록·값 보기·이전 버전 비교 + 설비 연결 표. 읽기 전용.
+/// 레시피 원본 관리(새 버전·값 편집·버전 이력)는 R6 MES 웹 「로트 · 레시피」 — WPF는 현재 적용 레시피 보기·비교만 (11-18 결정 유지, 12-09 팀장 결정).
 /// </summary>
 public sealed partial class RecipeViewModel : PageViewModel
 {
     private readonly IMesClient _mes;
     private readonly LineStore _store;
-    private readonly IDialogService _dialog;
-    private readonly string _operator;
     private IReadOnlyList<RecipeField> _fields = [];
     private IReadOnlyList<RecipeInfo> _all = [];
 
@@ -90,8 +78,6 @@ public sealed partial class RecipeViewModel : PageViewModel
     {
         _mes = mes;
         _store = store;
-        _dialog = dialog;
-        _operator = string.IsNullOrWhiteSpace(options.Value.Operator) ? "-" : options.Value.Operator;
         _store.PropertyChanged += OnStoreChanged;
     }
 
@@ -137,78 +123,19 @@ public sealed partial class RecipeViewModel : PageViewModel
         Groups = value is null ? [] : _fields
             .GroupBy(f => (f.Group, f.Owner))
             .Select(g => new RecipeGroupVm($"{g.Key.Group} ({g.Key.Owner})",
-                g.Select(f => Watch(new RecipeFieldVm(f, value.Info.Values.GetValueOrDefault(f.Key, "")))).ToList()))
+                g.Select(f => new RecipeFieldVm(f, value.Info.Values.GetValueOrDefault(f.Key, ""))).ToList()))
             .ToList();
-        RefreshEdit();
+        ExtraParams = value is null ? "" : RecipeFormat.Extras(value.Info.ParamsJson);
     }
 
-    private RecipeFieldVm Watch(RecipeFieldVm f)
-    {
-        f.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(RecipeFieldVm.Value)) RefreshEdit(); };
-        return f;
-    }
-
-    // ---------- 값 편집 ----------
+    // ---------- 값 보기 ----------
     [ObservableProperty] private IReadOnlyList<RecipeGroupVm> _groups = [];
-    [ObservableProperty] private string _editState = "";
     private IEnumerable<RecipeFieldVm> AllFields => Groups.SelectMany(g => g.Fields);
 
-    private void RefreshEdit()
-    {
-        var changed = AllFields.Count(f => f.Changed);
-        var bad = AllFields.Where(f => f.Invalid).ToList();
-        EditState = bad.Count > 0 ? $"잘못된 값 {bad.Count}개 ({string.Join(", ", bad.Select(f => f.Error))}) — 고쳐야 저장할 수 있습니다"
-                  : changed > 0 ? $"바뀐 값 {changed}개 — [새 버전으로 저장]을 누르면 v{NextVersion}이 됩니다 (기존 버전은 그대로)"
-                  : "";
-        SaveNewVersionCommand.NotifyCanExecuteChanged();
-        ResetEditsCommand.NotifyCanExecuteChanged();
-    }
+    /// <summary>칸에 없는 params 값 ("inspect.blur = 3"). 없으면 "".</summary>
+    [ObservableProperty] private string _extraParams = "";
 
-    private int NextVersion => Selected is null ? 1 : _all.Where(r => r.Name == Selected.Info.Name).Select(r => r.Version).DefaultIfEmpty(0).Max() + 1;
-
-    private bool CanSave() => Selected is not null && AllFields.Any(f => f.Changed) && !AllFields.Any(f => f.Invalid);
-
-    [RelayCommand(CanExecute = nameof(CanSave))]
-    private async Task SaveNewVersion()
-    {
-        var name = Selected!.Info.Name;
-        var diff = string.Join("\n", AllFields.Where(f => f.Changed).Select(f => $"· {f.Label}: {f.Original} → {f.Value.Trim()} {f.Unit}"));
-        if (!_dialog.Confirm("레시피 새 버전 저장", $"{name} v{NextVersion}으로 저장합니다 (MES에 기록).\n\n{diff}\n\n저장할까요?"))
-            return;
-        var values = AllFields.ToDictionary(f => f.Field.Key, f => f.Value.Trim());
-        RecipeInfo saved;
-        try
-        {
-            saved = await _mes.SaveRecipeAsync(name, values, _operator, $"v{Selected.Info.Version}에서 {AllFields.Count(f => f.Changed)}개 변경",
-                Selected.Info.Version);
-        }
-        catch (MesUnavailableException ex)
-        {
-            // MES 거부·응답 없음: 사유만 보이고 화면(고친 값)은 그대로 → 다시 누르면 다시 저장
-            SaveResult = $"■ 저장 못 함 — {ex.Message} (고친 값은 그대로)";
-            return;
-        }
-        SaveResult = "";
-        await TryMesAsync(async () =>
-        {
-            _all = await _mes.GetRecipesAsync();
-            Recipes.Clear();
-            foreach (var r in _all) Recipes.Add(new RecipeCard(r));
-            MarkInUse();
-        });
-        Selected = Recipes.FirstOrDefault(c => c.Info.Name == saved.Name && c.Info.Version == saved.Version) ?? Selected;
-        SaveResult = $"{saved.Name} v{saved.Version} 저장됨 — 로트에 쓰는 레시피는 MES 웹에서 로트를 만들 때 고름";
-    }
-
-    [ObservableProperty] private string _saveResult = "";
-
-    private bool CanReset() => AllFields.Any(f => f.Changed);
-
-    [RelayCommand(CanExecute = nameof(CanReset))]
-    private void ResetEdits()
-    {
-        foreach (var f in AllFields) f.Value = f.Original;
-    }
+    public string EditNote => "레시피 수정·새 버전은 MES 웹 「로트 · 레시피」에서";
 
     // ---------- 이전 버전과 비교 ----------
     private RecipeInfo? Previous => Selected is null ? null
@@ -222,7 +149,8 @@ public sealed partial class RecipeViewModel : PageViewModel
     partial void OnComparingChanged(bool value)
     {
         var prev = value ? Previous : null;
-        foreach (var f in AllFields) f.CompareValue = prev?.Values.GetValueOrDefault(f.Field.Key, "-");
+        foreach (var f in AllFields)
+            f.CompareValue = prev is null ? null : prev.Values.GetValueOrDefault(f.Field.Key, "") is { Length: > 0 } v ? v : "-";
     }
 
     // ---------- 설비 연결 ----------

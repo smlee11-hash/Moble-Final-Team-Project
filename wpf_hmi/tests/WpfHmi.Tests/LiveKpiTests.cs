@@ -380,8 +380,6 @@ public class LiveKpiTests
         public Task<IReadOnlyList<AlarmHistoryRow>> GetAlarmsAsync(DateTime from) => throw new NotSupportedException();
         public Task<IReadOnlyList<RecipeField>> GetRecipeFieldsAsync() => throw new NotSupportedException();
         public Task<IReadOnlyList<RecipeInfo>> GetRecipesAsync() => throw new NotSupportedException();
-        public Task<RecipeInfo> SaveRecipeAsync(string name, IReadOnlyDictionary<string, string> values, string author, string note, int? baseVersion = null)
-            => throw new NotSupportedException();
         public Task<IReadOnlyList<LotSummary>> GetLotsAsync() => throw new NotSupportedException();
         public Task<KpiReport> GetKpiAsync(string? lotKey = null) => throw new NotSupportedException();
         public event Action? Changed { add { } remove { } }
