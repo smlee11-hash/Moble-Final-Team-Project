@@ -17,8 +17,8 @@ public sealed partial class MainViewModel
 
     // 칸의 마지막 CAM3 실측은 상태도에만 쓴다. R1에서 받은 모델이나 명령 판단에는 반영하지 않는다.
     private readonly Dictionary<string, SlotCell?[]> _lastObservedSlots = [];
-    // line/pallets에는 연결 복귀·교체 뒤에 얻은 실측인지 판별할 정보가 없다.
-    private readonly HashSet<string> _unverifiedPalletDocks = [];
+    private readonly Dictionary<string, PalletInfo> _palletsBeforeSwap = [];
+    private PalletsInfo? _palletsWhileR4Unavailable;
 
     private void OnPalletEquipmentChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -28,7 +28,9 @@ public sealed partial class MainViewModel
 
     private void OnPalletSwap(string dock)
     {
-        _unverifiedPalletDocks.Add(dock);
+        _lastObservedSlots.Remove(dock);
+        if (_store.Pallets?.Pallets.FirstOrDefault(p => p.Dock == dock) is { } previous)
+            _palletsBeforeSwap.TryAdd(dock, previous);
         UpdatePallets();
     }
 
@@ -36,19 +38,17 @@ public sealed partial class MainViewModel
     {
         var r4Unavailable = _store.Links.Any(l => l.Owner == "R4" && l.Connected == false)
             || _store.Equip["cam3"] is { Received: true, State: EquipState.Down };
-        if (r4Unavailable)
-        {
-            _unverifiedPalletDocks.Add("A");
-            _unverifiedPalletDocks.Add("B");
-        }
+        if (r4Unavailable) _palletsWhileR4Unavailable = _store.Pallets;
         if (_store.Pallets is not { } pallets) return;
 
-        var known = _store.PalletsKnown && !r4Unavailable;
+        // 연결 상태가 복귀해도 끊긴 동안 저장된 보고는 그대로 미확인이다.
+        var known = _store.PalletsKnown && !r4Unavailable && !ReferenceEquals(pallets, _palletsWhileR4Unavailable);
         if (!known) _lastObservedSlots.Clear();
-        var transferring = known && IsNormalPalletTransfer();
+        var canWait = known && CanWaitForPalletObservation();
+        var transferring = canWait && IsRobotTransferring();
         var cells = new List<SlotCell>();
-        (PalletAText, PalletAStatus) = AddPalletRow(pallets, "A", known, transferring, cells);
-        (PalletBText, PalletBStatus) = AddPalletRow(pallets, "B", known, transferring, cells);
+        (PalletAText, PalletAStatus) = AddPalletRow(pallets, "A", known, canWait, transferring, cells);
+        (PalletBText, PalletBStatus) = AddPalletRow(pallets, "B", known, canWait, transferring, cells);
         if (!Slots.SequenceEqual(cells)) Slots = cells;
 
         BinText = pallets.Bin is int bin && pallets.BinMax is int max ? $"{bin} / {max}" : DisplayText.UnknownText;
@@ -56,23 +56,38 @@ public sealed partial class MainViewModel
             ? $"교체용 빈 팔레트 {spare}개" : $"교체용 빈 팔레트 {DisplayText.UnknownText}";
     }
 
-    private bool IsNormalPalletTransfer()
+    private bool CanWaitForPalletObservation()
     {
         if (!_store.R1ExtrasKnown || _store.State is not { Mode: ControlMode.Auto, Run: RunState.Running or RunState.Draining })
             return false;
 
         var robot = _store.Equip["robot"];
-        if (robot is { Received: true, State: EquipState.Down or EquipState.Warn }
-            or { Received: true, Status: "로봇 수동 점검 중" })
-            return false;
+        return robot is not { Received: true, State: EquipState.Down or EquipState.Warn }
+            and not { Received: true, Status: "로봇 수동 점검 중" };
+    }
 
+    private bool IsRobotTransferring()
+    {
+        var robot = _store.Equip["robot"];
         // R1은 같은 주기에 line/discs → line/pallets → line/equip을 발행한다.
         return robot is { Received: true, State: EquipState.Run, Status: "이송 작업 중" }
             || (_store.DiscsReceived && _store.Discs.Any(d => d.Location == DiscLocation.Robot));
     }
 
-    private (string Title, string Status) AddPalletRow(PalletsInfo pallets, string dock, bool known, bool transferring,
-        List<SlotCell> cells)
+    private bool WaitingForReplacement(PalletInfo pallet)
+    {
+        if (!_palletsBeforeSwap.TryGetValue(pallet.Dock, out var previous)) return false;
+
+        // R1은 교체가 끝난 도크의 적재 번호를 비운다. 기존 번호가 그대로인 보고는 계속 대기한다.
+        if (ReferenceEquals(previous, pallet) || (previous.Slots.Any(n => n is not null) && previous.Slots.SequenceEqual(pallet.Slots)))
+            return true;
+        if (pallet.SlotStates is { } states && states.All(s => s == SlotState.Unknown)) return true;
+        _palletsBeforeSwap.Remove(pallet.Dock);
+        return false;
+    }
+
+    private (string Title, string Status) AddPalletRow(PalletsInfo pallets, string dock, bool known, bool canWait,
+        bool transferring, List<SlotCell> cells)
     {
         var title = $"팔레트 {dock}";
         var pallet = pallets.Pallets.FirstOrDefault(x => x.Dock == dock);
@@ -85,9 +100,9 @@ public sealed partial class MainViewModel
         var count = pallet.Slots.Count;
         var states = pallet.SlotStates;
         var swapping = pallet.State == "SWAPPING";
-        if (swapping) _unverifiedPalletDocks.Add(dock);
-        var visible = known && !_unverifiedPalletDocks.Contains(dock)
-            && pallet.SlotStatesValid && (states is null || states.Count == count);
+        if (swapping) _palletsBeforeSwap.TryAdd(dock, pallet);
+        var visible = known && !swapping && pallet.SlotStatesValid && (states is null || states.Count == count)
+            && !WaitingForReplacement(pallet);
         SlotCell?[]? observed = null;
         if (visible && states is not null)
         {
@@ -97,14 +112,16 @@ public sealed partial class MainViewModel
         else
             _lastObservedSlots.Remove(dock);
 
-        var keepLast = transferring && pallet.State is "LOADING" or "FULL";
+        var keepLast = canWait && pallet.State is "LOADING" or "FULL";
+        // 팔레트 보고가 로봇 복귀보다 먼저 도착해도 이송 중에는 기존 실측을 표시한다.
+        var showMeasurement = visible && !(keepLast && transferring && observed is not null);
         var top = dock == "A" ? DiagramLayout.SlotAY : DiagramLayout.SlotBY;
         var row = new SlotCell[count];
         for (var i = 0; i < count; i++)
         {
             var x = DiagramLayout.SlotX + i * DiagramLayout.SlotPitch;
             var no = pallet.Slots[i];
-            var state = visible ? states?[i] ?? (no is null ? SlotState.Empty : SlotState.Occupied) : SlotState.Unknown;
+            var state = showMeasurement ? states?[i] ?? (no is null ? SlotState.Empty : SlotState.Occupied) : SlotState.Unknown;
             var cell = state switch
             {
                 SlotState.Occupied => new SlotCell(no is int n ? $"{n:00}" : "", true, x, top,
@@ -115,8 +132,12 @@ public sealed partial class MainViewModel
             if (observed is not null)
             {
                 if (!cell.Unknown) observed[i] = cell;
-                else if (keepLast && observed[i] is { } last)
-                    cell = last with { RefreshPending = true, TipText = $"{last.Tip} · 갱신 대기" };
+                else if (keepLast && observed[i] is { } last && (transferring || last.RefreshPending))
+                {
+                    // 정상 이송 중 관측이 끊긴 칸은 복귀 뒤 새 CAM3 보고가 올 때까지 보관한다.
+                    cell = last.RefreshPending ? last : last with { RefreshPending = true, TipText = $"{last.Tip} · 갱신 대기" };
+                    observed[i] = cell;
+                }
                 else observed[i] = null;
             }
             row[i] = cell;

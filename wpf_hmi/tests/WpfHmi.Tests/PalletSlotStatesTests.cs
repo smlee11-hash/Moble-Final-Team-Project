@@ -128,6 +128,63 @@ public class PalletSlotStatesTests
         Assert.Equal("적재 미확인", rig.Main.PalletAStatus);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OK_두_장은_NG와_다음_OK_이송을_지나_세번째_칸의_실측이_올_때_세_장으로_바뀐다(bool reportBeforeIdle)
+    {
+        const string twoPlaced = """{"pallets":[{"dock":"A","slots":[7,8,null,null],"state":"LOADING","slotStates":["OCCUPIED","OCCUPIED","EMPTY","EMPTY"]}]}""";
+        const string thirdUnconfirmed = """{"pallets":[{"dock":"A","slots":[7,8,9,null],"state":"LOADING","slotStates":["UNKNOWN","UNKNOWN","UNKNOWN","UNKNOWN"]}]}""";
+        const string threeMeasured = """{"pallets":[{"dock":"A","slots":[7,8,9,null],"state":"LOADING","slotStates":["OCCUPIED","OCCUPIED","OCCUPIED","EMPTY"]}]}""";
+        var rig = Rig(twoPlaced);
+        rig.State(RunState.Running);
+        AssertTwoPlaced();
+
+        rig.Source.Push(new DiscsMessage([new DiscPosition(22, DiscLocation.Robot, 0, InspectResult.Ng)]));
+        rig.Json("line/pallets", Unknown);
+        Robot(rig, EquipState.Run, "이송 작업 중");
+        AssertTwoPlaced();
+        Assert.Contains("갱신 대기", rig.Main.PalletAStatus);
+
+        rig.Source.Push(new DiscsMessage([new DiscPosition(22, DiscLocation.AuxBelt, 0, InspectResult.Ng)]));
+        Robot(rig, EquipState.Idle, "이송 대기");
+        AssertTwoPlaced();                     // 복귀 뒤 첫 실제 보고까지 유지
+        rig.Json("line/pallets", twoPlaced);
+        AssertTwoPlaced();
+        Assert.DoesNotContain("갱신 대기", rig.Main.PalletAStatus);
+
+        rig.Source.Push(new DiscsMessage([new DiscPosition(9, DiscLocation.Robot, 0, InspectResult.Ok)]));
+        rig.Json("line/pallets", thirdUnconfirmed);
+        Robot(rig, EquipState.Run, "이송 작업 중");
+        AssertTwoPlaced();
+        Assert.False(rig.Main.Slots[2].Filled);
+        rig.Source.Push(new DiscsMessage([]));
+
+        if (reportBeforeIdle)
+        {
+            // R1은 팔레트 보고를 로봇 IDLE 상태보다 먼저 발행할 수 있다.
+            rig.Json("line/pallets", threeMeasured);
+            AssertTwoPlaced();
+            Robot(rig, EquipState.Idle, "이송 대기");
+        }
+        else
+        {
+            Robot(rig, EquipState.Idle, "이송 대기");
+            AssertTwoPlaced();                 // R1 번호만 받아서는 점유가 늘지 않음
+            Assert.False(rig.Main.Slots[2].Filled);
+            rig.Json("line/pallets", threeMeasured);
+        }
+        Assert.Equal("팔레트 A 3/4", rig.Main.PalletAText);
+        Assert.Equal("09", rig.Main.Slots[2].Text);
+        Assert.DoesNotContain(rig.Main.Slots, c => c.RefreshPending);
+
+        void AssertTwoPlaced()
+        {
+            Assert.Equal("팔레트 A 2/4", rig.Main.PalletAText);
+            Assert.Equal(["07", "08"], rig.Main.Slots.Take(2).Select(c => c.Text));
+        }
+    }
+
     [Fact]
     public void 이송으로_미확인이_되어도_실측한_칸만_갱신_대기이고_새_실측을_즉시_반영한다()
     {
@@ -153,9 +210,9 @@ public class PalletSlotStatesTests
         rig.Source.Push(new DiscsMessage([]));
         rig.Json("line/pallets", Measured);
         Assert.Equal("07", rig.Main.Slots[0].Text);
+        Robot(rig, EquipState.Idle, "이송 대기");
         Assert.False(rig.Main.Slots[0].RefreshPending);
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        Robot(rig, EquipState.Idle, "이송 대기");
         Assert.Equal("팔레트 A 1/4", rig.Main.PalletAText);
         Assert.Equal("팔레트 B 0/4", rig.Main.PalletBText);
         Assert.Equal("09", rig.Main.Slots[1].Text);
@@ -187,20 +244,14 @@ public class PalletSlotStatesTests
         rig.Json("line/pallets", Unknown);
         Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
 
+        Robot(rig, EquipState.Idle, "이송 대기");
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        if (link == "R4")
-        {
-            Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
-        }
-        else
-        {
-            Assert.Equal("09", rig.Main.Slots[1].Text);
-            Assert.DoesNotContain(rig.Main.Slots, c => c.RefreshPending || c.Unknown);
-        }
+        Assert.Equal("09", rig.Main.Slots[1].Text);
+        Assert.DoesNotContain(rig.Main.Slots, c => c.RefreshPending || c.Unknown);
     }
 
     [Fact]
-    public void R4가_끊긴_동안과_복귀_뒤_다시_온_이전_JSON은_두_도크에서_미확인이다()
+    public void R4가_끊긴_동안_받은_보고는_연결이_돌아와도_미확인이고_다음_정상_보고로_복구한다()
     {
         var rig = Rig(Measured);
         R4Link(rig, true);
@@ -214,7 +265,8 @@ public class PalletSlotStatesTests
 
         Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
         rig.Json("line/pallets", Measured);
-        Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
+        Assert.Equal("07", rig.Main.Slots[0].Text);
+        Assert.Equal("08", rig.Main.Slots[4].Text);
     }
 
     [Fact]
@@ -229,6 +281,14 @@ public class PalletSlotStatesTests
 
         Assert.All(rig.Main.Slots.Take(4), c => Assert.True(c.Unknown));
         Assert.Equal("08", rig.Main.Slots[4].Text);
+        rig.Json("line/pallets", """
+            {"pallets":[
+              {"dock":"A","slots":[null,null,null,null],"state":"LOADING","slotStates":["EMPTY","EMPTY","EMPTY","EMPTY"]},
+              {"dock":"B","slots":[8,null,null,null],"state":"LOADING","slotStates":["OCCUPIED","EMPTY","EMPTY","EMPTY"]}
+            ]}
+            """);
+        Assert.Equal("팔레트 A 0/4", rig.Main.PalletAText);
+        Assert.Equal("08", rig.Main.Slots[4].Text);
     }
 
     [Fact]
@@ -240,7 +300,7 @@ public class PalletSlotStatesTests
         rig.Source.Push(new EquipMessage(new EquipStatus("cam3", EquipState.Idle, "관측 대기")));
         Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
+        Assert.Equal("09", rig.Main.Slots[1].Text);
     }
 
     [Theory]
@@ -263,8 +323,9 @@ public class PalletSlotStatesTests
         Assert.All(rig.Main.Slots.Skip(4), c => Assert.True(c.RefreshPending));
         rig.Json("line/pallets", Unknown);           // 교체 뒤 새 실측 오기 전
         Assert.All(rig.Main.Slots.Take(4), c => Assert.True(c.Unknown));
+        Robot(rig, EquipState.Idle, "이송 대기");
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        Assert.All(rig.Main.Slots.Take(4), c => Assert.True(c.Unknown));
+        Assert.Equal("09", rig.Main.Slots[1].Text);
         Assert.All(rig.Main.Slots.Skip(4), c => Assert.False(c.Unknown || c.RefreshPending || c.Filled));
     }
 
