@@ -151,6 +151,9 @@ public class PalletSlotStatesTests
         Assert.All(rig.Store.Pallets!.Pallets[0].SlotStates!, s => Assert.Equal(SlotState.Unknown, s));
 
         rig.Source.Push(new DiscsMessage([]));
+        rig.Json("line/pallets", Measured);
+        Assert.Equal("07", rig.Main.Slots[0].Text);
+        Assert.False(rig.Main.Slots[0].RefreshPending);
         rig.Json("line/pallets", MeasuredAfterTransfer);
         Robot(rig, EquipState.Idle, "이송 대기");
         Assert.Equal("팔레트 A 1/4", rig.Main.PalletAText);
@@ -163,7 +166,7 @@ public class PalletSlotStatesTests
     [InlineData("R1")]
     [InlineData("MQTT")]
     [InlineData("R4")]
-    public void 연결이_끊기면_두_도크_실측을_지우고_재접속_후_새_실측만_반영한다(string link)
+    public void 연결_끊김_뒤_실측_근거로_표시를_다시_판단한다(string link)
     {
         var rig = Rig(Measured);
         rig.State(RunState.Running);
@@ -185,8 +188,47 @@ public class PalletSlotStatesTests
         Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
 
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        Assert.Equal("09", rig.Main.Slots[1].Text);
-        Assert.DoesNotContain(rig.Main.Slots, c => c.RefreshPending || c.Unknown);
+        if (link == "R4")
+        {
+            Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
+        }
+        else
+        {
+            Assert.Equal("09", rig.Main.Slots[1].Text);
+            Assert.DoesNotContain(rig.Main.Slots, c => c.RefreshPending || c.Unknown);
+        }
+    }
+
+    [Fact]
+    public void R4가_끊긴_동안과_복귀_뒤_다시_온_이전_JSON은_두_도크에서_미확인이다()
+    {
+        var rig = Rig(Measured);
+        R4Link(rig, true);
+        Assert.Equal("07", rig.Main.Slots[0].Text);
+        Assert.Equal("08", rig.Main.Slots[4].Text);
+
+        R4Link(rig, false);
+        rig.Json("line/pallets", Measured);
+        Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
+        R4Link(rig, true);
+
+        Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
+        rig.Json("line/pallets", Measured);
+        Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
+    }
+
+    [Fact]
+    public void A_도크_교체_뒤_다시_온_이전_JSON은_A만_미확인이다()
+    {
+        var rig = Rig(Measured);
+        Assert.Equal("07", rig.Main.Slots[0].Text);
+        Assert.Equal("08", rig.Main.Slots[4].Text);
+
+        rig.Source.Push(new EventMessage(new LineEvent(1, DateTime.Today, "AGV_SWAP", To: "A")));
+        rig.Json("line/pallets", Measured);
+
+        Assert.All(rig.Main.Slots.Take(4), c => Assert.True(c.Unknown));
+        Assert.Equal("08", rig.Main.Slots[4].Text);
     }
 
     [Fact]
@@ -198,7 +240,7 @@ public class PalletSlotStatesTests
         rig.Source.Push(new EquipMessage(new EquipStatus("cam3", EquipState.Idle, "관측 대기")));
         Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        Assert.Equal("09", rig.Main.Slots[1].Text);
+        Assert.All(rig.Main.Slots, c => Assert.True(c.Unknown));
     }
 
     [Theory]
@@ -222,7 +264,8 @@ public class PalletSlotStatesTests
         rig.Json("line/pallets", Unknown);           // 교체 뒤 새 실측 오기 전
         Assert.All(rig.Main.Slots.Take(4), c => Assert.True(c.Unknown));
         rig.Json("line/pallets", MeasuredAfterTransfer);
-        Assert.Equal("09", rig.Main.Slots[1].Text);
+        Assert.All(rig.Main.Slots.Take(4), c => Assert.True(c.Unknown));
+        Assert.All(rig.Main.Slots.Skip(4), c => Assert.False(c.Unknown || c.RefreshPending || c.Filled));
     }
 
     [Theory]
@@ -254,5 +297,9 @@ public class PalletSlotStatesTests
         => rig.Source.Push(new EquipMessage(new EquipStatus("robot", state, status)));
 
     private static void R4Link(Rig rig, bool connected)
-        => rig.Source.Push(new LinksMessage([new LinkStatus("로봇 서비스", "R4", "-", connected, null, DateTime.Today)]));
+        => rig.Source.Push(new LinksMessage(
+        [
+            new LinkStatus("라인 컨트롤러 (C#)", "R1", "-", true, null, DateTime.Today),
+            new LinkStatus("로봇 서비스", "R4", "-", connected, null, DateTime.Today),
+        ]));
 }

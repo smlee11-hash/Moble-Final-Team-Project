@@ -17,9 +17,8 @@ public sealed partial class MainViewModel
 
     // 칸의 마지막 CAM3 실측은 상태도에만 쓴다. R1에서 받은 모델이나 명령 판단에는 반영하지 않는다.
     private readonly Dictionary<string, SlotCell?[]> _lastObservedSlots = [];
-    private readonly Dictionary<string, PalletInfo> _beforeSwap = [];
-    private PalletsInfo? _palletsAtR4Loss;
-    private bool _r4Unavailable;
+    // line/pallets에는 연결 복귀·교체 뒤에 얻은 실측인지 판별할 정보가 없다.
+    private readonly HashSet<string> _unverifiedPalletDocks = [];
 
     private void OnPalletEquipmentChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -29,22 +28,22 @@ public sealed partial class MainViewModel
 
     private void OnPalletSwap(string dock)
     {
-        _lastObservedSlots.Remove(dock);
-        if (_store.Pallets?.Pallets.FirstOrDefault(x => x.Dock == dock) is { } previous)
-            _beforeSwap[dock] = previous;
+        _unverifiedPalletDocks.Add(dock);
         UpdatePallets();
     }
 
     private void UpdatePallets()
     {
-        if (_store.Pallets is not { } pallets) return;
-
         var r4Unavailable = _store.Links.Any(l => l.Owner == "R4" && l.Connected == false)
             || _store.Equip["cam3"] is { Received: true, State: EquipState.Down };
-        if (r4Unavailable && !_r4Unavailable) _palletsAtR4Loss = pallets;
-        _r4Unavailable = r4Unavailable;
+        if (r4Unavailable)
+        {
+            _unverifiedPalletDocks.Add("A");
+            _unverifiedPalletDocks.Add("B");
+        }
+        if (_store.Pallets is not { } pallets) return;
 
-        var known = _store.PalletsKnown && !r4Unavailable && !ReferenceEquals(pallets, _palletsAtR4Loss);
+        var known = _store.PalletsKnown && !r4Unavailable;
         if (!known) _lastObservedSlots.Clear();
         var transferring = known && IsNormalPalletTransfer();
         var cells = new List<SlotCell>();
@@ -86,7 +85,8 @@ public sealed partial class MainViewModel
         var count = pallet.Slots.Count;
         var states = pallet.SlotStates;
         var swapping = pallet.State == "SWAPPING";
-        var visible = known && !swapping && !ReferenceEquals(pallet, _beforeSwap.GetValueOrDefault(dock))
+        if (swapping) _unverifiedPalletDocks.Add(dock);
+        var visible = known && !_unverifiedPalletDocks.Contains(dock)
             && pallet.SlotStatesValid && (states is null || states.Count == count);
         SlotCell?[]? observed = null;
         if (visible && states is not null)
