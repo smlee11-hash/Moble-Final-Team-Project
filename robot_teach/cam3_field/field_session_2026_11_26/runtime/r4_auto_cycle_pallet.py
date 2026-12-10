@@ -22,6 +22,7 @@ from types import SimpleNamespace
 EMPTY, OCCUPIED, UNKNOWN = "EMPTY", "OCCUPIED", "UNKNOWN"
 PI_FOLDER = "./test/field_p1_retry_RXDa2t"
 SLOTS = ("1", "2", "3", "4")
+GRIPPER_FEEDBACK_MAX = 110  # Measured feedback only; SDK command limits stay unchanged.
 
 
 def vector(values, size):
@@ -183,7 +184,7 @@ class Field:
 
 
 def validate_jaw_references(closed, opened):
-    if not 0 <= closed < opened <= 100 or opened - closed <= 10:
+    if not 0 <= closed < opened <= GRIPPER_FEEDBACK_MAX or opened - closed <= 10:
         raise ValueError("Invalid measured empty-closed and open gripper references.")
 
 
@@ -429,7 +430,7 @@ class PiRobot:
             samples.append(self.robot.get_gripper_value())
             if index < 2:
                 self.cancelled.wait(0.03 if self.field.fast_transitions else 0.15)
-        if any(type(v) is not int or not 0 <= v <= 100 for v in samples) or max(samples) - min(samples) > 2:
+        if any(type(v) is not int or not 0 <= v <= GRIPPER_FEEDBACK_MAX for v in samples) or max(samples) - min(samples) > 2:
             raise RuntimeError("Gripper feedback unconfirmed.")
         return statistics.median(samples)
 
@@ -461,7 +462,7 @@ class PiRobot:
             self.bench.error_check()
             value = self.robot.get_gripper_value()
             moving = self.robot.is_gripper_moving()
-            if type(value) is not int or not 0 <= value <= 100 or moving not in (0, 1):
+            if type(value) is not int or not 0 <= value <= GRIPPER_FEEDBACK_MAX or moving not in (0, 1):
                 self.gripper_diagnostic(phase='AFTER_CLOSE' if close else 'AFTER_OPEN',
                     returned=repr(value)[:128],moving=repr(moving)[:64],commandSent=True)
                 previous,stable,stopped=None,0,0
@@ -518,7 +519,7 @@ class PiRobot:
             finally:
                 if callable(original):self.robot._read=original
             self.check_cancel()
-            good=type(last) is int and 0<=last<=100 and time.monotonic()<=deadline
+            good=type(last) is int and 0<=last<=GRIPPER_FEEDBACK_MAX and time.monotonic()<=deadline
             self.gripper_diagnostic(phase=phase,attempt=attempt,returned=repr(last)[:128],
                 returnedType=type(last).__name__,valid=good,error=error,
                 queryMs=round((time.monotonic()-started)*1000,2),packets=packets,commandSent=False)

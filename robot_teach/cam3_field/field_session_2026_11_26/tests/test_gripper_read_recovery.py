@@ -16,12 +16,12 @@ def fixture(monkeypatch,values,*,ack=1):
     r=core.PiRobot.__new__(core.PiRobot)
     r.robot=SimpleNamespace(get_gripper_value=get,set_gripper_state=send,is_gripper_moving=lambda:0)
     r.check_cancel=check;r.bench=SimpleNamespace(error_check=check,commanded=False)
-    r.cancelled=SimpleNamespace(wait=wait);r.field=SimpleNamespace(gripper_speed=40);r.jaw_references=(5,97)
+    r.cancelled=SimpleNamespace(wait=wait);r.field=SimpleNamespace(gripper_speed=40,fast_transitions=True);r.jaw_references=(5,97)
     r.diagnostic=lambda event,**fields:rows.append(dict(event=event,**fields))
     return r,clock,cancelled,calls,rows
 
 
-@pytest.mark.parametrize('bad',[-1,None,[],True,101])
+@pytest.mark.parametrize('bad',[-1,None,[],True,111])
 def test_transient_invalid_read_needs_two_fresh_consistent_values_before_command(monkeypatch,bad):
     r,_,_,calls,rows=fixture(monkeypatch,[bad,98,98]+[50]*20)
     assert r.fast_gripper(True,contact=True)==50
@@ -33,6 +33,33 @@ def test_transient_invalid_read_needs_two_fresh_consistent_values_before_command
 def test_normal_valid_read_has_no_added_recovery_wait(monkeypatch):
     r,clock,_,calls,_=fixture(monkeypatch,[98])
     assert r.initial_gripper_value(False)==98 and clock[0]==0 and calls==['read']
+
+
+@pytest.mark.parametrize('value',[101,103,105,110])
+def test_feedback_above_100_allows_one_close_without_clamping(monkeypatch,value):
+    r,_,_,calls,rows=fixture(monkeypatch,[value]+[50]*20)
+    assert r.fast_gripper(True,contact=True)==50
+    assert calls[:2]==['read','COMMAND'] and calls.count('COMMAND')==1
+    assert rows[0]['valid'] and rows[0]['returned']==str(value)
+    r,_,_,_,_=fixture(monkeypatch,[value]*3)
+    assert r.jaw_value()==value
+
+
+def test_feedback_111_is_rejected_without_gripper_command(monkeypatch):
+    r,_,_,calls,_=fixture(monkeypatch,[111]*3)
+    with pytest.raises(RuntimeError,match='no gripper command sent'):r.fast_gripper(True)
+    assert 'COMMAND' not in calls
+    r,_,_,_,_=fixture(monkeypatch,[111]*3)
+    with pytest.raises(RuntimeError,match='Gripper feedback unconfirmed'):r.jaw_value()
+    core.validate_jaw_references(5,110)
+    with pytest.raises(ValueError):core.validate_jaw_references(5,111)
+
+
+def test_feedback_upper_bound_does_not_relax_measured_open_position(monkeypatch):
+    r,_,_,calls,_=fixture(monkeypatch,[98]+[110]*30)
+    r.field.fast_transitions=True;r.robot.is_paused=lambda:0
+    with pytest.raises(RuntimeError,match='measured open position'):r.gripper(False)
+    assert calls.count('COMMAND')==1
 
 
 def test_open_at_center_recovers_before_sending_one_open_command(monkeypatch):
