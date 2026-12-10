@@ -100,18 +100,22 @@ public sealed partial class FakeMesClient
     }
 
     /// <summary>
-    /// ① 운전 화면 KPI. 수율 = 이번 로트 OK ÷ 판정(판정 불가 포함), 처리량·OEE = 가짜 라인의 최근 지표 (가짜 라인만 보냄).
+    /// ① 운전 화면 로트 누계·KPI. 수량은 이번 로트의 원판 기록, 처리량·OEE는 가짜 라인의 최근 지표.
     /// 로트가 없거나 판정 0장이면 수율 null.
     /// </summary>
     public Task<LiveKpi> GetLiveKpiAsync()
     {
         lock (_gate)
         {
-            if (_lot == "-") return Task.FromResult(new LiveKpi(null, null, null, null, null));
-            var judged = _discs.Values.Where(d => d.Lot == _lot && d.Result is not null && d.Inspection is not null).ToList();
-            double? yield = judged.Count == 0 ? null : Math.Round(100.0 * judged.Count(d => d.Result == InspectResult.Ok) / judged.Count, 1);
+            if (LineStateInfo.LotOrNull(_lot) is null || _lot == "-") return Task.FromResult(new LiveKpi(null, null, null, null, null));
+            var discs = _discs.Values.Where(d => d.Lot == _lot).ToList();
+            var judged = discs.Where(d => d.Result is not null && d.Inspection is not null).ToList();
+            var ok = judged.Count(d => d.Result == InspectResult.Ok);
+            var counts = new LotKpiCounts(discs.Count, ok, judged.Count(d => d.Result == InspectResult.Ng),
+                judged.Count(d => d.Result == InspectResult.Unknown));
+            double? yield = judged.Count == 0 ? null : Math.Round(100.0 * ok / judged.Count, 1);
             var c = _lastCounters;
-            return Task.FromResult(new LiveKpi(_lot, _lot, yield, c?.ThroughputPerMin, c?.OeePct, "RUN"));   // 가짜: 라인 로트 = 진행 중
+            return Task.FromResult(new LiveKpi(_lot, _lot, yield, c?.ThroughputPerMin, c?.OeePct, "RUN", counts));
         }
     }
 

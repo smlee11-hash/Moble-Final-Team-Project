@@ -146,15 +146,17 @@ public static class MesMapper
     /// - SPC: holds 중 이 로트 기간에 걸린 것 (MES holds는 로트 구분이 없음) + 알람 SPC_WARN 수
     /// </summary>
     /// <summary>
-    /// ① 운전 화면 KPI. yield·oee.oee는 0~1 → %, uph(장/시간) → 장/분. lot이 없으면(진행 중 로트 없음) 모두 null.
+    /// ① 운전 화면 로트 누계·KPI. yield·oee.oee는 0~1 → %, uph(장/시간) → 장/분. lot이 없으면 모두 null.
     /// 값이 없으면 0이 아니라 null (화면 "미확인").
     /// </summary>
     public static LiveKpi LiveKpi(MesKpi k)
     {
         if (k.Lot is null) return new LiveKpi(null, null, null, null, null);
         static double? Pct(double? v) => v is double x ? Math.Round(x * 100, 1) : null;
+        var counts = k.Counts is { Fed: int fed, Ok: int ok, Ng: int ng, Unknown: int unknown }
+            ? new LotKpiCounts(fed, ok, ng, unknown) : null;
         return new LiveKpi(k.Lot.Id.ToString(), k.Lot.LotNo, Pct(k.Yield),
-            k.Uph is double uph ? Math.Round(uph / 60, 1) : null, Pct(k.Oee?.Oee), k.Lot.Status);
+            k.Uph is double uph ? Math.Round(uph / 60, 1) : null, Pct(k.Oee?.Oee), k.Lot.Status, counts);
     }
 
     public static KpiReport Kpi(MesKpi k, IReadOnlyList<MesHold> holds, LotSummary? lot)
@@ -210,8 +212,8 @@ public static class MesMapper
             o.Basis, o.IdealCycleS);
 
         return new KpiReport(k.Lot is null ? null : lot ?? new LotSummary(k.Lot.Id.ToString(), k.Lot.LotNo, k.Lot.Recipe ?? "-",
-                string.Equals(k.Lot.Status, "RUN", StringComparison.OrdinalIgnoreCase), Time(k.Lot.StartedAt), null, c.Inspected, c.Ok),
-            c.Inspected, c.Ok, c.Ng, c.Unknown,
+                string.Equals(k.Lot.Status, "RUN", StringComparison.OrdinalIgnoreCase), Time(k.Lot.StartedAt), null, c.Inspected, c.Ok ?? 0),
+            c.Inspected, c.Ok ?? 0, c.Ng ?? 0, c.Unknown ?? 0,
             P(o.Oee), P(o.Availability), P(o.Performance), P(o.Quality),
             defects, byDie, buckets, bucketSec, equips, elapsed, true, spc, extra);
     }

@@ -34,14 +34,15 @@ public class R1StateV2Tests
     // ===================== 1부: 스위치와 상관없이 (v0.2 토픽 보정) =====================
 
     [Fact]
-    public void 지표는_input_ok_ng_unknown만_받고_없는_KPI는_0이_아니라_미확인()
+    public void R1_회차_수량은_저장하되_MES_조회_전의_운전_지표는_미확인()
     {
         var rig = new Rig();
         rig.Json("line/counters", Counters);
-        Assert.Equal(["3", "1", "1", "0", "미확인", "미확인", "미확인"], rig.Main.Kpis.Take(7).Select(k => k.Value));
-        Assert.Equal(Tone.Alarm, rig.Main.Kpis[2].Tone);                                  // NG 1
+        Assert.Equal(new LineCounters(3, 1, 1, 0), rig.Store.Counters);
+        Assert.All(rig.Main.Kpis.Take(7), k => Assert.Equal(DisplayText.UnknownText, k.Value));
         rig.Json("line/counters", """{"input":4}""");
-        Assert.Equal(["4", "미확인", "미확인", "미확인"], rig.Main.Kpis.Take(4).Select(k => k.Value));
+        Assert.Equal(new LineCounters(4, null, null, null), rig.Store.Counters);
+        Assert.Equal(DisplayText.UnknownText, rig.Main.Kpis[0].Value);
     }
 
     [Theory]
@@ -63,15 +64,18 @@ public class R1StateV2Tests
         Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);                      // 받기 전
         rig.Json("line/pallets", Pallets);
         Assert.Equal("교체용 빈 팔레트 2개", rig.Main.SpareText);
-        Assert.Equal("팔레트 A 2/4 · 적재 중", rig.Main.PalletAText);
-        Assert.Equal("팔레트 B · 교환 중", rig.Main.PalletBText);
+        Assert.Equal("팔레트 A 2/4", rig.Main.PalletAText);
+        Assert.Equal("적재 중", rig.Main.PalletAStatus);
+        Assert.Equal("팔레트 B", rig.Main.PalletBText);
+        Assert.Equal("교환 중 · 미확인", rig.Main.PalletBStatus);
         var a = rig.Main.Slots.Take(4).ToList();
         Assert.Equal(["07", "08", "", ""], a.Select(s => s.Text));
         Assert.Equal(["#07 적재", "#08 적재", "확인된 번호 없음", "확인된 번호 없음"], a.Select(s => s.Tip));
         Assert.Equal("미확인", rig.Main.BinText);                                         // bin·binMax 생략
         rig.Json("line/pallets", """{"pallets":[{"dock":"A","slots":[1,2,3,4],"state":"FULL"}],"spare":1,"bin":3,"binMax":16}""");
         Assert.Equal("3 / 16", rig.Main.BinText);
-        Assert.Equal("팔레트 A 4/4 가득", rig.Main.PalletAText);
+        Assert.Equal("팔레트 A 4/4", rig.Main.PalletAText);
+        Assert.Equal("가득", rig.Main.PalletAStatus);
     }
 
     [Fact]
@@ -233,7 +237,8 @@ public class R1StateV2Tests
         rig.Source.R1Link(false);                                                         // R1 끊김 (LWT)
         Assert.Equal("교체용 빈 팔레트 미확인", rig.Main.SpareText);
         Assert.False(Card(rig).IsAcknowledged);
-        Assert.Equal("팔레트 A 2/4 · 적재 중", rig.Main.PalletAText);                     // 다른 팔레트 표시는 그대로 (범위 밖)
+        Assert.Equal("팔레트 A", rig.Main.PalletAText);
+        Assert.Equal("적재 미확인", rig.Main.PalletAStatus);
     }
 
     [Fact]

@@ -69,7 +69,9 @@ public sealed record DiscDot(int No, double X, double Y, InspectResult? Result)
 /// <summary>팔레트 칸 하나 (상태도). 번호가 없는 칸 = R1이 확인한 적재 번호 없음.</summary>
 /// <param name="Unknown">H-020-R7-1: CAM3 칸 점유 미확인 (빈 칸과 구분, "?" 표시).</param>
 /// <param name="TipText">칸 설명 (slotStates가 있을 때). 없으면 예전 번호 기준 설명.</param>
-public sealed record SlotCell(string Text, bool Filled, double X, double Y, bool Unknown = false, string? TipText = null)
+/// <param name="RefreshPending">정상 이송 중 새 실측을 기다리는 칸.</param>
+public sealed record SlotCell(string Text, bool Filled, double X, double Y, bool Unknown = false, string? TipText = null,
+    bool RefreshPending = false)
 {
     public string Tip => TipText ?? (Filled ? $"#{Text} 적재" : "확인된 번호 없음");
 }
@@ -84,7 +86,7 @@ public static class DiagramLayout
     public const double BeltStartX = 118, GateWaitX = 636, GateX = 658, StationX = 790;
     public const double AuxStartX = 740, AuxEndX = 290;
     public const double RobotX = 880, RobotY = 74;
-    public const double SlotX = 760, SlotPitch = 42, SlotAY = 168, SlotBY = 236;
+    public const double SlotX = 760, SlotPitch = 42, SlotAY = 168, SlotBY = 242;
 
     public static (double X, double Y) Of(DiscPosition d) => d.Location switch
     {
