@@ -1,0 +1,15 @@
+# (12-06) AGV v4 서버 · pi 사용자 systemd 서비스 (~/.config/systemd/user/agv-v4.service)
+# 부팅 자동 시작(loginctl enable-linger pi) · 실패해도 자동 재시작 안 함 · 127.0.0.1:8004만 엶(노트북은 연결.cmd ssh 터널)
+[Unit]
+Description=AGV v4 H자 서버 (127.0.0.1:8004)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/agv-v4
+ExecStart=/usr/bin/python3 %h/agv-v4/agv_v4.py --port 8004
+Environment=PYTHONUNBUFFERED=1
+Restart=no
+
+[Install]
+WantedBy=default.target

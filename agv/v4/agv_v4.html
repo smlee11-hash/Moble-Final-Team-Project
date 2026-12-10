@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGV v4 H자 시험</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--mut:#6b7280;--line:#d9dde3;--acc:#2563eb;--ok:#16a34a;--bad:#dc2626;--warn:#d97706}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,"Malgun Gothic",sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:#111827;color:#fff;position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0}#conn{font-size:12px;opacity:.8}
+#stopBig{margin-left:auto;background:var(--bad);color:#fff;border:0;border-radius:8px;padding:10px 26px;font-size:16px;font-weight:700;cursor:pointer}
+main{display:grid;grid-template-columns:minmax(340px,1.1fr) minmax(320px,1fr);gap:12px;padding:12px;max-width:1400px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.card h2{font-size:14px;margin:0 0 8px}
+button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 11px;cursor:pointer}
+button:hover{border-color:var(--acc)}button:disabled{opacity:.45;cursor:not-allowed}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.jobs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.jobs button{text-align:left}.jobs small{display:block;color:var(--mut);font-size:11px}
+.jobs h3{grid-column:1/-1;margin:6px 0 0;font-size:12px;color:var(--mut);font-weight:600}
+.jobs button.seg{background:#f8fafc}
+#status{font-size:15px;font-weight:600;margin:6px 0}#reason{color:var(--mut);font-family:ui-monospace,Consolas,monospace;font-size:12px;min-height:18px}
+.now{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px;margin:6px 0}.now b{color:var(--mut);font-weight:500}
+.now code{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+#pat{font-family:ui-monospace,Consolas,monospace;font-size:18px;font-weight:700;letter-spacing:2px}
+#report{margin-top:6px;padding:8px;border-radius:7px;display:none}
+#fail{display:none;margin:6px 0;padding:10px;border-radius:7px;background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}
+#fail .row{margin-top:8px}
+#hwErr,#geoErr{display:none;margin:0 0 8px;padding:8px;border-radius:7px;background:#fee2e2;color:#991b1b;font-weight:600}
+.steps{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.steps span{font-size:12px;padding:3px 7px;border-radius:5px;background:#eef0f3;color:var(--mut)}
+.steps span.done{background:#dcfce7;color:#166534}.steps span.cur{background:var(--acc);color:#fff}.steps span.bad{background:var(--bad);color:#fff}
+svg{width:100%;height:auto;max-height:520px;background:#fafafa;border-radius:8px}
+.sens{display:flex;gap:6px;margin:6px 0}.sens div{flex:1;height:40px;border-radius:6px;border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;color:var(--mut)}
+.sens div.on{background:#111;color:#fff}
+.lr{display:flex;gap:8px;margin:6px 0}.lr div{flex:1;border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center}
+.lr b{font-size:18px}.bar{height:8px;background:#eef0f3;border-radius:4px;position:relative;margin-top:4px}.bar i{position:absolute;top:0;bottom:0;background:var(--acc);border-radius:4px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.pad{display:grid;grid-template-columns:repeat(3,60px);gap:5px}.pad button{height:46px;font-size:18px;user-select:none;touch-action:none}
+.side{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}.side button{height:44px;user-select:none;touch-action:none}
+table{border-collapse:collapse;width:100%}td{padding:3px 4px;border-bottom:1px solid #f0f1f3;font-size:13px}td input{width:80px;padding:4px;border:1px solid var(--line);border-radius:5px}
+td.h{color:var(--mut);font-size:12px}
+.pal{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.pal button{padding:10px 4px}.pal button.full{background:#fde68a;border-color:#d97706}
+#pos{grid-template-columns:repeat(2,1fr)}
+#log{font-family:ui-monospace,Consolas,monospace;font-size:12px;max-height:260px;overflow:auto;background:#0f172a;color:#cbd5e1;padding:8px;border-radius:7px;white-space:pre-wrap}
+.err{color:var(--bad)}.mut{color:var(--mut);font-size:12px}.okc{color:var(--ok);font-weight:600}
+#summary{display:none;margin-top:6px;padding:8px;border-radius:7px;background:#f8fafc;border:1px solid var(--line);font-size:13px}
+.sum th{text-align:left;font-size:12px;color:var(--mut);border-bottom:1px solid var(--line);padding:3px 4px}.sum td{vertical-align:top;font-size:12px}
+#setT th{text-align:left;padding:10px 4px 4px;border-bottom:2px solid var(--line)}#setT th button{float:right;padding:3px 9px;font-size:12px;font-weight:400}
+#setHist{font-family:ui-monospace,Consolas,monospace;font-size:12px;max-height:220px;overflow:auto;background:#f8fafc;border:1px solid var(--line);padding:6px;border-radius:7px;white-space:pre-wrap;margin:4px 0}
+#logWarn{display:none;margin:6px 0;padding:6px 8px;border-radius:7px;background:#fef3c7;color:#92400e}
+</style>
+</head>
+<body>
+<header><h1>AGV v4 (H자) 시험</h1><span id="conn">연결 중…</span><button id="stopBig">정지</button></header>
+<main>
+<section style="display:grid;gap:12px;align-content:start">
+  <div class="card">
+    <div id="hwErr"></div>
+    <div id="geoErr"></div>
+    <h2>작업</h2>
+    <div class="jobs" id="jobs"></div>
+    <div id="status">대기</div>
+    <div class="now">
+      <b>현재 구간</b><span id="seg">-</span>
+      <b>마지막 패턴</b><span><span id="pat">-----</span> <span id="patKind" class="mut"></span> <span class="mut">(L s1 s2 s3 R · 01110 직선 · 11111 표식 · 10000/00001 바깥 센서 · 00000 놓침)</span></span>
+    </div>
+    <div id="reason"></div>
+    <div id="fail"></div>
+    <div id="report"></div>
+    <div id="logWarn"></div>
+    <div id="summary"></div>
+    <div class="steps" id="steps"></div>
+  </div>
+  <div class="card">
+    <h2>경로 v4 (H자) <span class="mut">(위 = A·B 정지선 · 파란 점 = 지금 구간 · 노랑 = 팔레트 있음 · 거리 cm는 임시)</span></h2>
+    <svg id="map"></svg>
+  </div>
+  <div class="card">
+    <h2>기록</h2>
+    <div id="log"></div>
+    <div class="row"><button id="dl">기록 내려받기 (JSON)</button></div>
+  </div>
+</section>
+<section style="display:grid;gap:12px;align-content:start">
+  <div class="card">
+    <h2>AGV 위치 <span class="mut">(대기 = 도크 앞 가로선 십자에 회전 중심, 북쪽을 봄 · 작업이 끝나면 자동으로 바뀜 · 도중에 멈추면 직접 고르기)</span></h2>
+    <div class="pal" id="pos"></div>
+    <h2 style="margin-top:12px">팔레트 상태 <span class="mut">(눌러서 바꿈 · 노랑 = 있음 · v4는 같은 쪽 OUT·S만 씀 · 화면 시험에서만 검사)</span></h2>
+    <div class="pal" id="pal"></div>
+  </div>
+  <div class="card">
+    <h2>좌·우 출력 <span class="mut" id="capInfo"></span></h2>
+    <div class="lr"><div>왼쪽<br><b id="mL">0</b>%<div class="bar"><i id="bL"></i></div></div><div>오른쪽<br><b id="mR">0</b>%<div class="bar"><i id="bR"></i></div></div></div>
+  </div>
+  <div class="card">
+    <h2>센서 5개 <span class="mut" id="sensInfo"></span></h2>
+    <div id="hwWarn" class="err" style="display:none"></div>
+    <div class="sens" id="sens"></div>
+    <div class="row"><button id="calib">바닥 확인 (밝은 바닥 위에서)</button></div>
+    <div class="mut">밝은 바닥에서 다섯 칸이 모두 흰색(00000)이어야 통과. 테이프 위에서는 해당 칸이 검게 바뀌어야 함(안 바뀌면 높이·가변저항, 반대면 '센서 검정 = LOW' 확인). 직선 가운데에서 01110, 십자·정지선·곁가지 교차점에서 11111이어야 함.</div>
+  </div>
+  <div class="card">
+    <h2>좌·우 한쪽씩 시험 <span class="mut">(100% 이하 · 바퀴 든 상태에서만 · 누르는 동안만)</span></h2>
+    <div class="row">출력 <input id="sPct" type="range" min="5" max="100" value="40"> <b id="sPctV">40</b>%</div>
+    <div class="side" id="sideT">
+      <button data-side="L" data-d="1">왼쪽 앞으로</button><button data-side="R" data-d="1">오른쪽 앞으로</button>
+      <button data-side="L" data-d="-1">왼쪽 뒤로</button><button data-side="R" data-d="-1">오른쪽 뒤로</button>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="invL"> 왼쪽 극성 뒤집기</label>
+      <label><input type="checkbox" id="invR"> 오른쪽 극성 뒤집기</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="ports"> <b>방향 확인 완료</b></label>
+      <span class="mut" id="portsInfo"></span>
+    </div>
+    <div class="mut">'앞으로'를 눌렀을 때 그쪽 두 바퀴가 모두 앞으로 돌면 맞음. 반대면 극성 뒤집기, 한 바퀴만 반대면 아래 '바퀴 하나씩 시험'에서 그 바퀴만 '반대로 돌기'. 극성을 바꾸면 '방향 확인 완료'가 꺼짐.</div>
+  </div>
+  <div class="card">
+    <h2>바퀴 하나씩 시험 <span class="mut">(위 출력 막대 사용 · 앞으로만 · 바퀴 든 상태에서만 · 누르는 동안만)</span></h2>
+    <div id="wheelT"></div>
+    <div class="mut">버튼을 누르는 동안 그 바퀴 하나만 앞으로 돎(그 쪽 극성 뒤집기 + 그 바퀴 '반대로 돌기' 적용). 뒤로 돌면 '반대로 돌기'를 체크하고 다시 눌러 앞으로 도는지 확인. 체크는 agv_v4_hw.json에 저장되고, 바꾸면 '방향 확인 완료'가 꺼짐.</div>
+  </div>
+  <div class="card">
+    <h2>손 조종 <span class="mut">(방향 확인 완료 뒤 · ⟲⟳ = 제자리 회전)</span></h2>
+    <div class="row" style="align-items:flex-start;gap:16px">
+      <div class="pad" id="pad">
+        <button data-p="1" data-s="-1">↖</button><button data-p="1" data-s="0">↑</button><button data-p="1" data-s="1">↗</button>
+        <button data-p="0" data-s="-1">⟲</button><button data-p="0" data-s="0">■</button><button data-p="0" data-s="1">⟳</button>
+        <button data-p="-1" data-s="-1">↙</button><button data-p="-1" data-s="0">↓</button><button data-p="-1" data-s="1">↘</button>
+      </div>
+      <div>
+        <div class="row">출력 <input id="mPct" type="range" min="10" max="50" value="30"> <b id="mPctV">30</b>%</div>
+        <div class="row">포크 <input id="forkA" type="number" min="0" max="180" value="80" style="width:70px"> <button id="forkGo">움직이기</button></div>
+        <div class="mut">누르고 있는 동안만 움직임. 키보드 W/A/S/D·방향키도 됨. 스페이스 = 정지. 실패 확인 전에는 포크가 막힘.</div>
+      </div>
+    </div>
+    <div class="row"><b id="spinMeas">마지막 제자리 회전: 없음</b> <span class="mut">(⟲⟳만 0.3초 이상 눌렀을 때 · 앞뒤·대각선이 섞이면 안 잼)</span></div>
+    <div class="row">실제로 돈 각도 <input id="spinDeg" type="number" min="1" max="720" step="any" value="90" style="width:70px"> ° ·
+      초당 각도 = 각도 ÷ 시간 = <b id="spinRate">-</b> °/s <button id="spinApply">이 값으로 적용</button> <span id="spinMsg" class="mut"></span></div>
+    <div class="mut">적용하면 잰 방향만 agv_v4_settings.json turn_deg_per_s_l(왼쪽)·turn_deg_per_s_r(오른쪽)에 저장(50~400°/s, 작업 중 불가) · 지금 <b id="rateNow">-</b>.
+      (12-03부터) 자동 회전 판정은 초당 각도를 쓰지 않음 — 첫 새 선을 세고, 상한 시간(주행 설정 turn_max_s_90/_180)을 넘으면 실패. 초당 각도는 기록(추정 각도)·좌우 찾기에만: <span id="rateWin">-</span></div>
+  </div>
+  <div class="card">
+    <h2>v4 거리·판정 값 <span class="mut">(지금 적용값 · 정지선 후진·OUT·SP·표식 허용 등은 아래 '주행 설정' 거리·판정에서 바꿈 · 바닥 치수·고정값은 agv_v4.py V4에서만)</span></h2>
+    <table id="geoT"></table>
+  </div>
+  <div class="card">
+    <h2>주행 설정 <span class="mut">(값은 모두 임시 · 저장하면 바로 다음 작업부터 적용 · 작업 중 저장 안 됨)</span></h2>
+    <table id="setT"></table>
+    <div class="row"><button class="pri" id="saveSet">설정 저장</button><span id="setMsg" class="mut"></span></div>
+    <div class="mut">설정 변경 기록 (최근 20줄 · Pi logs/settings_history.txt · 위가 최신)</div>
+    <div id="setHist">없음</div>
+  </div>
+  <div class="card">
+    <h2>하드웨어 <span class="mut">(채널·핀은 Pi의 agv_v4_hw.json에서만 바꿈)</span></h2>
+    <div class="mut" id="hwInfo"></div>
+    <div class="err" id="hwNote" style="display:none"></div>
+    <table id="hwT"></table>
+    <div class="row"><button class="pri" id="saveHw">하드웨어 값 저장</button><span id="hwMsg" class="mut"></span></div>
+  </div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const TOKEN=(crypto.randomUUID?crypto.randomUUID():Date.now().toString(16)+Math.random().toString(16).slice(2)+"abcdef").replace(/[^A-Za-z0-9-]/g,"").slice(0,40);
+let S=null,JOBS={},manual=null,side=null,hwLoaded=false,mapKey="",stopSeq=null;
+let startingJob=false;
+const SET_INFO=[
+  ["speed","주행 출력 %","10~50 · 기본 32% · 거리 추정에 씀"],["kp_diff","직진 좌우 차이","01100·00110은 평상시 처음 3틱 직진 후 약한 보정. 회전 직후나 안쪽 한 센서만 감지하면 즉시 보정"],["ki_diff","쌓인 보정","보통 0"],["kd_diff","비스듬함 보정(D)","0~50 · 기본 0(끔) · 선 위치 변화율(최근 약 0.1초) × 이 값. 평상시 따라가기만, 통과·회전 직후 저속·꺾기·좌우 찾기 중엔 끔"],
+ ["lost_stop_s","선 놓침 정지(초)","00000 허용 시간 (거리 상한과 함께)"],
+ ["turn_speed_left","제자리 왼쪽 회전 탐색 출력 %","47~회전 상한 · 자동 회전·맞춤·좌우 찾기 (출발 킥 없음)"],["turn_speed_right","제자리 오른쪽 회전 탐색 출력 %","47~회전 상한"],
+ ["turn_boost_pct","회전 시작 강화 %p","0 = 1단계 · 탐색 + 이 값 ≤ 회전 상한 · 벗어남까지 + 아래 시간, 새 선 후보가 보이면 바로 탐색 출력"],
+ ["turn_boost_s","강화 유지 (초)","0~1.0 · 벗어난 뒤 더 유지"],
+ ["turn_cap_pct","회전 출력 상한 %","47~잠금(agv_v4_hw.json turn_cap_limit, 기본 50·최대 70) · 손 조종·직진·따라가기는 50 그대로"],
+ ["turn_max_s_90","90° 상한 시간 (초)","0.6~2.0 · 첫 구동부터 · 넘으면 정지·실패"],["turn_max_s_180","180° 상한 시간 (초)","1.4~3.2"],
+ ["turn_align_s","회전 끝 맞춤 구동 (초)","0.1~0.4 · 단계 전체 0.6초 · 못 맞추면 정지·실패"],
+ ["direction_slow_s","방향 전환 뒤 감속 시간 (초)","0~5.0 · 기본 2.0 · 자동 회전이나 치우침 조향 뒤 최소 저속 시간"],
+ ["pass_corr_mode","통과 교차점 보정","hold = 들어가기 직전 보정 유지(기존) · bias = 통과 중 bias만(기본 0 = 직진)","sel"],
+ ["back_kp_diff","후진 좌우 차이",""],
+ ["fork_low","포크 아래 각도","기본 80° · 비우면 포크 생략"],["fork_high","포크 위 각도","기본 150°"],["fork_wait_s","포크 기다림(초)",""],
+ // (12-06) 거리 묶음: 저장 때 v4 거리 검사(r + 2d + 여유 < 가로선 등)를 통과해야 저장됨
+ ["r_cm","정지선에서 후진 r (cm)","3~30 · A·B·OUT 정지선에서 180° 전에 후진 · 속도표를 바꾸면 실제 길이도 바뀜"],
+ ["out_from_dock_cm","정지선~OUT 정지선 (cm)","100~300 · 12-06 실측 180"],["sp_branch_cm","세로선~SP 정지선 (cm)","15~100 · 12-06 실측 45"],
+ ["cm_per_sec_24","속도표 24% (cm/s)","5~60 · 12-06 실측 18.1 · 24 아래는 비례"],["cm_per_sec_26","속도표 26% (cm/s)","12-06 실측 19.2 · 24 ≤ 26 ≤ 32 값 순서"],
+ ["cm_per_sec_32","속도표 32% (cm/s)","12-06 실측 22.8 · 32 위는 이 값 그대로 · 속도표는 r·통과·00000 허용 거리의 실제 길이도 바꿈"],
+ ["align_dist_scale","정렬 전진 거리 배율","0.5~3.0 · 기본 2.0"],
+ ["b_last_align_cm","B 교체 마지막 우회전 전 전진 (cm)","0~20 · 0 = 바로 우회전(기본) · 11.5 = 예전 · 정렬 전진 거리 배율이 같이 적용됨"],
+ ["turn_end_align_follow","회전 뒤 따라가기 전 맞춤","켬 = 다음이 따라가기여도 회전 끝이 01110·00100·01100이 아니면 회전 끝 맞춤 · 기본 켬","onoff"],
+ ["steer_inner_ratio","꺾기 안쪽 바퀴 비율","0~0.9 · 꺾기 안쪽 바퀴 = 바깥 출력 × 이 값 · 0 = 안쪽 멈춤(기존)"],
+ ["start_lag_s","출발 직후 거리 늦춤 (초)","0~1.0 · 정지에서 출발 뒤 이 시간 동안 거리 적산 0→1 · 0 = 끔"],
+ // (12-06) 판정 묶음
+ ["mark_tol_cm","표식 늦음 허용 (cm)","5~60 · 예상 거리 + 이만큼 지나도 없으면 누락"],["lost_max_cm","00000 허용 (cm)","2~30 · 꺾기·후진 중 선 놓침 거리 한계"],
+ ["pass_cm","통과 교차점 무반응 거리 (cm)","0~20 · 센 뒤 이 거리 동안 들어가기 직전 보정 유지"],
+ ["turn_min_s_90_l","왼쪽 90° 이른 선 제외 (초)","0~1.2 · 이 시간 전 후보는 s2가 흰색으로 벗어난 뒤에만 다시 셈 · 90° 상한보다 작게"],
+ ["turn_min_s_90_r","오른쪽 90° 이른 선 제외 (초)","0~1.2"],["turn_min_s_180","180° 이른 선 제외 (초)","0~2.5 · 좌우 공통 · 180° 상한보다 작게"],
+ ["slow_corr_max","저속 따라가기 보정 한도 %p","0~20 · 회전 뒤·꺾기·좌우 찾기 뒤 저속: min(저속 출력/4, 이 값)"],
+ ["turn_recover_pct","저속 따라가기 출력 %","20~50 · 회전 뒤·방향 전환 뒤 출력 상한"],
+ ["search_sweep_deg","좌우 찾기 각도 (°)","10~120 · 마지막 선 쪽 → 반대쪽 각각"],["search_near_deg","교차점 근처 좌우 찾기 각도 (°)","5~60 · 통과 끝 뒤 가까이에서 놓쳤을 때"],
+ ["follow_pair_straight_n","01100·00110 직진 유지 (틱)","0~20 정수 · 처음 이만큼은 직진, 그 뒤 약한 보정"]];
+const SET_DESC=Object.fromEntries(SET_INFO.map(r=>[r[0],r]));
+let META=null,sumKey="";
+const HW_INFO=[["left_trim","왼쪽 출력 보정 %","−30~30 · 예: +5 = ×1.05","num"],["right_trim","오른쪽 출력 보정 %","","num"],
+ ["back_invert","후진 보정 부호 뒤집기","","bool"],["brake_on_stop","정지 때 제동(IN 둘 다 켬)","기본 끔","bool"],
+ ["sensor_active_low","센서 검정 = LOW","바꾸면 바닥 확인 다시","bool"]];
+const GEO_INFO=[["D_CM","d: 가운데 센서~회전 중심 (cm)","15 미만 · 조립 후 실측"],["R_CM","r: 정지선에서 후진 (cm)","도크 빠져나오기"],
+ ["LANE_GAP_CM","세로선 간격 (cm)","실측 11-28"],["CROSS_FROM_DOCK_CM","정지선~가로선 (cm)","실측 11-28 · r + 2d + 여유보다 커야 함"],
+ ["CROSS_TO_SP_CM","가로선~SP 곁가지 (cm)","실측 11-28"],["TAPE_WIDTH_CM","테이프 폭 (cm)","실측 11-28"],["OUT_FROM_DOCK_CM","정지선~OUT (cm)","바닥 실측 전"],
+ ["SP_BRANCH_CM","SP 곁가지 길이 (cm)","바닥 실측 전"],["TURN_DEG_PER_S_L","제자리 왼쪽 회전 추정 (°/초)","임시 · 기록(추정 각도)·좌우 찾기에만 씀, 회전 판정에는 안 씀 · 왼쪽 측정 '적용'으로 덮어씀"],["TURN_DEG_PER_S_R","제자리 오른쪽 회전 추정 (°/초)","12-02 실측(손 조종 출력 50%, 180° 1.50초 = 120) · 기록·좌우 찾기에만 · 오른쪽 측정 '적용'으로 덮어씀"],
+ ["TURN_N_LINE","회전 목표 = 몇 번째 새 선","고정 (12-03) · 지금 경로는 모두 첫 새 선"],["TURN_RUN_MAX_S","회전 1건 전체 한계 (초)","고정 · 첫 구동 직전에 정함 · 회전·정지 확인·맞춤 전부"],
+  ["TURN_STOP_WAIT_S","회전 끝 정지 뒤 기다림 (초)","고정"],["TURN_STOP_CHECK_S","정지 확인 유지 (초)","고정 · L/R 흰색과 원본 s2 검정 확인. 다음이 따라가기면 안쪽 한 센서만 검정인 경우도 받아 저속으로 선 감지를 확인"],
+ ["TURN_ALIGN_TOTAL_S","회전 끝 맞춤 단계 전체 (초)","고정 · 구동 누적은 주행 설정 turn_align_s"],
+  ["CLEAR_N","회전 벗어남 (틱)","s2 흰색 연속"],["FOUND_N","새 선 및 따라가기 전환 (틱)","새 선은 s2 검정·L/R 흰색 + 원본 s2 검정, 따라가기 전환은 유효한 안쪽 패턴이 원본과 일치한 채 연속"],["SETTLE_KP_MULT","회전 직후 kp 배율","회전 끝 0.5초 동안 따라가기 kp × 이 값"],
+ ["SEARCH_SWEEP_DEG","좌우 찾기 각도 (°)","따라가기 중 선 놓침: 마지막 선 쪽 → 반대쪽 각각 이만큼 제자리 회전 (후진은 안 함)"],["SEARCH_SWEEP_S","좌우 찾기 시간 (초)","안전 상한"],["SEARCH_TRIES","좌우 찾기 횟수","구간 하나에서 (먼저 꺾기: 00000이면 마지막 선 쪽으로 안쪽 바퀴 0·바깥쪽 주행 출력, 00000 허용 안)"],["SEARCH_RESET_CM","좌우 찾기 횟수 되돌림 (cm)","찾은 뒤 선을 놓치지 않고 이만큼 따라가면 0으로"],["SEARCH_NEAR_CM","교차점 근처 거리 (cm)","임시 (12-03) · 교차점 통과 끝 뒤 이 거리 안에서 놓치면 좌우 찾기 각도를 아래 값으로 줄임(가로선 안 잡게)"],["SEARCH_NEAR_DEG","교차점 근처 좌우 찾기 각도 (°)","임시 (12-03)"],["PATTERN_N","패턴 연속 확인 (틱)","1틱 = 0.01초"],["PASS_CM","통과 교차점 무반응 거리 (cm)","센 뒤 RELEASE_N틱 + 이 거리 동안 들어가기 직전 보정 유지 (J2·J3 등 통과)"],
+ ["MARK_TOL_CM","표식 늦음 허용 (cm)",""],["LOST_MAX_CM","00000 허용 (cm)",""]];
+async function api(p,b){
+  const o=b===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)};
+  const r=await fetch(p,o);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j;}
+function err(e){alert(e.message||e)}
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// ── 지도 (cm, x 오른쪽 · y 아래쪽, A·B 정지선 y = 0) ──
+function pts(g){const G=g.LANE_GAP_CM,C=g.CROSS_FROM_DOCK_CM,SP=g.SP_FROM_DOCK_CM,O=g.OUT_FROM_DOCK_CM,BR=g.SP_BRANCH_CM;
+  return {A:[0,0],B:[G,0],OUT1:[0,O],OUT2:[G,O],S1:[-BR,SP],S2:[G+BR,SP],XA:[0,C],XB:[G,C],JA:[0,SP],JB:[G,SP]};}
+function drawMap(){
+  const g=S.geo,P=pts(g),G=g.LANE_GAP_CM,O=g.OUT_FROM_DOCK_CM,BR=g.SP_BRANCH_CM,C=g.CROSS_FROM_DOCK_CM,SP=g.SP_FROM_DOCK_CM;
+  const x0=-BR-22,w=G+2*BR+44,y0=-16,h=O+30;
+  $("map").setAttribute("viewBox",`${x0} ${y0} ${w} ${h}`);
+  const L=(a,b,sw)=>`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#111" stroke-width="${sw||2.2}"/>`;
+  let s=L([0,0],[0,O])+L([G,0],[G,O])+L([0,C],[G,C])+L([0,SP],[-BR,SP])+L([G,SP],[G+BR,SP]);
+  for(const k of ["A","B","OUT1","OUT2"]){const [x,y]=P[k];s+=L([x-5,y],[x+5,y],4.5);}
+  for(const k of ["S1","S2"]){const [x,y]=P[k];s+=L([x,y-5],[x,y+5],4.5);}
+  s+=`<g id="mk"></g>`;
+  const T=(t,x,y,a)=>`<text x="${x}" y="${y}" font-size="6" fill="#374151" font-weight="700" text-anchor="${a||"middle"}">${t}</text>`;
+  s+=T("A",0,-7)+T("B",G,-7)+T("OUT1",0,O+11)+T("OUT2",G,O+11)+T("S1",-BR-7,SP+2,"end")+T("S2",G+BR+7,SP+2,"start");
+  s+=`<text x="${G/2}" y="${C-3}" font-size="4" fill="#6b7280" text-anchor="middle">가로선 ${C}</text>`;
+  s+=`<text x="${G/2}" y="${SP+1.5}" font-size="4" fill="#6b7280" text-anchor="middle">S ${SP}</text>`;
+  $("map").innerHTML=s;}
+function drawMarks(){
+  const g=S.geo,P=pts(g);let h="";
+  for(const k of ["OUT1","OUT2","S1","S2"]){if(S.state&&S.state[k]){const [x,y]=P[k];h+=`<rect x="${x-5}" y="${y-5}" width="10" height="10" fill="#fbbf24" opacity=".75"/>`;}}
+  if(S.state&&S.state.pos&&P[S.state.pos]){const [x,y]=P[S.state.pos];const dy=S.state.pos.startsWith("X")?-6:1;   // XA·XB: 회전 중심이 십자 위, 차체는 북쪽을 봄
+    h+=`<rect x="${x-4}" y="${y+dy}" width="8" height="10" rx="1.5" fill="none" stroke="#16a34a" stroke-width="1.2"/>`;}
+  const cur=(S.segs||[])[S.segIndex];
+  if(cur&&P[cur.pt]&&(S.active||S.fail)){const [x,y]=P[cur.pt];h+=`<circle cx="${x}" cy="${y}" r="3.5" fill="${S.fail&&!S.active?"#dc2626":"#2563eb"}" opacity=".85"/>`;}
+  $("mk").innerHTML=h;}
+// ── 화면 갱신 ──
+const KIND={fork:"포크",back_out:"후진",turn:"회전",follow:"따라가기",align:"d 전진",back_line:"표식까지 후진",wait:"대기"};
+function bar(el,v,cap){const w=Math.min(50,Math.abs(v)/Math.max(1,cap)*50);el.style.left=v>=0?"50%":(50-w)+"%";el.style.width=w+"%";el.style.background=v<0?"#d97706":"#2563eb";}
+function render(){
+  $("conn").textContent=S.sim?"가상 장치":"AGV 연결됨";
+  const hwBad=S.hwErrors&&S.hwErrors.length,setE=(S.setErrors||[]).concat(S.turnFloorErrors||[]);
+  const geoBad=(S.geoErrors&&S.geoErrors.length)||setE.length;
+  $("hwErr").style.display=hwBad?"block":"none";
+  $("hwErr").textContent=hwBad?"하드웨어 설정 오류 → 구동 안 함: "+S.hwErrors.join(" / "):"";
+  $("geoErr").style.display=geoBad?"block":"none";
+  $("geoErr").textContent=[(S.geoErrors||[]).length?"v4 거리 검사 실패 → 작업 시작 안 됨: "+S.geoErrors.join(" / "):"",
+    (S.setErrors||[]).length?"주행 설정 파일 문제 → 작업·손 조종 막힘 (아래 '주행 설정'에서 고쳐 저장): "+S.setErrors.join(" / "):"",
+    (S.turnFloorErrors||[]).length?"회전 최종 출력이 "+S.turnMinPct+"% 미만 → 작업 시작 안 됨 (트림·탐색 출력 확인): "+S.turnFloorErrors.join(" / "):""].filter(Boolean).join(" · ");
+  renderJobControls();
+  for(const b of document.querySelectorAll("#pad button"))b.disabled=S.active||hwBad||!S.portsConfirmed;
+  for(const b of document.querySelectorAll("#sideT button"))b.disabled=S.active||hwBad;
+  $("forkGo").disabled=S.active||!!S.fail||hwBad;
+  $("status").innerHTML=S.fault?`<span class="err">${esc(S.fault)}</span>`:S.active?`작업 중: ${esc(JOBS[S.job]||S.job)} · ${S.elapsed}초`:
+    S.fail?"<span class='err'>실패로 멈춤 → 아래 확인</span>":
+    (!S.portsConfirmed?"<span class='err'>좌·우 방향 확인 필요 ('좌·우 한쪽씩 시험')</span>":S.ready?"대기":"<span class='err'>바닥 확인 필요</span>");
+  const cur=(S.segs||[])[S.segIndex];
+  $("seg").innerHTML=S.active&&cur?`<b style="color:var(--ink)">${S.segIndex+1}/${S.segs.length} ${esc(cur.group)}</b> · <code>${esc(S.segLabel)}</code> · 추정 ${S.segCm} cm`:"-";
+  $("pat").textContent=S.lastPattern;$("patKind").textContent=S.patternKind?"= "+S.patternKind:"";
+  $("reason").textContent=S.reason||"";
+  const f=$("fail");
+  if(S.fail){f.style.display="block";
+    f.innerHTML=`<b>실패: ${esc(S.fail.cause)}</b><br>구간 ${S.fail.seg}/${S.fail.segs} · ${esc(S.fail.group)} · <code>${esc(S.fail.label)}</code><br>`+
+      `센서 패턴 <code>${esc(S.fail.pattern)}</code> (GPIO ${esc(JSON.stringify(S.fail.raw))}) · 구간 추정 ${S.fail.est_cm} cm · ${esc(S.fail.time)}`+
+      `<div class="row"><button class="pri" id="clearFail">실패 확인 (현장에서 자세·팔레트 확인함)</button><span class="mut">확인 뒤 'AGV 위치'·'팔레트 상태'를 실제와 맞추세요. 그전에는 새 작업·포크가 막힘.</span></div>`;
+    $("clearFail").onclick=()=>{if(confirm("AGV 자세와 팔레트를 현장에서 확인했나요?"))api("/api/clear_fail",{}).catch(err);};
+  }else f.style.display="none";
+  const rp=$("report");if(S.report&&!S.active&&!S.fail){rp.style.display="block";const ok=S.report.result==="완료";rp.style.background=ok?"#dcfce7":"#fee2e2";rp.textContent=`${S.report.result} · ${S.report.detail} · ${S.report.seconds}초 · 표식 ${S.report.marks}건 · 회전 ${S.report.turns}번`;}else rp.style.display="none";
+  const lw=$("logWarn");lw.style.display=S.logWarn?"block":"none";lw.textContent=S.logWarn?"기록 경고 (주행은 막지 않음): "+S.logWarn:"";
+  renderSummary();
+  $("setHist").textContent=(S.setHistory||[]).slice().reverse().join("\n")||"없음";
+  $("steps").innerHTML=(S.segs||[]).map((s,i)=>{const failed=S.fail&&!S.active&&i===S.fail.seg-1;
+    const c=failed?"bad":i<S.segIndex?"done":i===S.segIndex&&S.active?"cur":"";
+    return `<span class="${c}" title="${esc(s.label)}">${i+1}. ${esc(s.group)} · ${KIND[s.k]||s.k}</span>`;}).join("");
+   const nm=["L","s1","s2","s3","R"];
+  const hn=$("hwNote");hn.style.display=(S.hwNotes||[]).length?"block":"none";hn.textContent=(S.hwNotes||[]).join(" / ");
+  const hw=$("hwWarn");hw.style.display=(S.hwWarn||[]).length?"block":"none";hw.textContent=(S.hwWarn||[]).join(" / ");
+  $("sens").innerHTML=S.line.map((v,i)=>`<div class="${v?"on":""}"><b>${nm[i]}</b>${S.sensors[i]?"GPIO"+S.sensors[i].pin+" = "+(S.sensors[i].raw??"-"):""}</div>`).join("");
+  $("sensInfo").textContent=S.ready?"(바닥 확인됨)":"(바닥 확인 전)";
+  $("mL").textContent=S.motorL.toFixed(0);$("mR").textContent=S.motorR.toFixed(0);bar($("bL"),S.motorL,S.cap);bar($("bR"),S.motorR,S.cap);
+  $("capInfo").textContent=`(상한 ${S.cap}% · 자동 회전 상한 ${S.turnCap}%·잠금 ${S.turnCapLimit}${S.braking?" · 제동 중":""} · 포크 ${S.fork??"-"}° · 주행 출력 추정 ${S.speedCm} cm/s)`;
+  $("ports").checked=S.portsConfirmed;$("ports").disabled=S.active||hwBad;
+  $("invL").checked=!!S.hw.left_invert;$("invR").checked=!!S.hw.right_invert;$("invL").disabled=$("invR").disabled=S.active;
+  const ws=S.wheels||[],wk=JSON.stringify(ws);if(wk!==wheelKey){wheelKey=wk;
+    $("wheelT").innerHTML=["LF","RF","LR","RR"].map(w=>`<div class="row"><button data-w="${w}" style="min-width:9em">${WHEEL_NM[w]} (${w}) 앞으로</button><label><input type="checkbox" data-wi="${w}"> 반대로 돌기</label>${ws.includes(w)?"":"<span class='mut'>보드 2 없음 · 이 바퀴 없음</span>"}</div>`).join("");
+    for(const b of document.querySelectorAll("#wheelT button")){
+      b.addEventListener("pointerdown",e=>{e.preventDefault();b.setPointerCapture(e.pointerId);wheel=b.dataset.w;sendWheel();});
+      for(const ev of ["pointerup","pointercancel","lostpointercapture"])b.addEventListener(ev,stopWheel);}
+    for(const c of document.querySelectorAll("#wheelT input[data-wi]"))c.onchange=()=>api("/api/hw",{values:{wheel_invert:{[c.dataset.wi]:c.checked}}}).catch(err);}
+  for(const c of document.querySelectorAll("#wheelT input[data-wi]")){c.checked=!!(S.hw.wheel_invert||{})[c.dataset.wi];c.disabled=S.active||!ws.includes(c.dataset.wi);}
+  for(const b of document.querySelectorAll("#wheelT button"))b.disabled=S.active||!ws.includes(b.dataset.w);
+  $("portsInfo").innerHTML=S.portsConfirmed?"<span class='okc'>확인됨</span>":"<span class='err'>확인 전: 작업·손 조종 주행 막힘</span>";
+  $("hwInfo").textContent=`${(S.hw.l298_in_b||[]).length?(S.hw.l298_mode==="side"?(()=>{const a=S.hw.board1_side==="right"?"오른쪽":"왼쪽",b=a==="왼쪽"?"오른쪽":"왼쪽";return `모드 side · 보드 1 ${JSON.stringify(S.hw.l298_in)} = ${a} 두 바퀴, 보드 2 ${JSON.stringify(S.hw.l298_in_b)} = 반대쪽(${b}) 두 바퀴 (board1_side = "${S.hw.board1_side}", IN1·IN3 전진·IN2·IN4 후진)`})():`모드 ${S.hw.l298_mode||"mirror"} · 보드 1(앞) ${JSON.stringify(S.hw.l298_in)} / 보드 2(뒤) ${JSON.stringify(S.hw.l298_in_b)}: 각각 OUT1·2 = 왼쪽, OUT3·4 = 오른쪽 (두 보드 같은 값, IN1·IN2 왼 전진·후진, IN3·IN4 오른 전진·후진)`):`IN1~IN4 = PCA 채널 ${JSON.stringify(S.hw.l298_in)} (보드 1개, 왼 IN1·IN2·오른 IN3·IN4) · 보드 2 없음`} · 포크 채널 ${S.hw.fork_channel} · 센서 GPIO ${JSON.stringify(S.hw.sensor_pins)} · 출력 상한 ${S.hw.pwm_max_pct}%`;
+  if(!hwLoaded&&S.hw){hwLoaded=true;$("hwT").innerHTML=HW_INFO.map(([k,n,h,t])=>`<tr><td>${n}</td><td>${t==="bool"?`<input data-k="${k}" data-t="bool" type="checkbox" ${S.hw[k]?"checked":""} style="width:auto">`:`<input data-k="${k}" data-t="num" type="number" step="any" value="${S.hw[k]??""}">`}</td><td class="h">${h}</td></tr>`).join("");}
+  const TR=S.turnRate||{L:{value:S.geo.TURN_DEG_PER_S_L,source:"기본"},R:{value:S.geo.TURN_DEG_PER_S_R,source:"기본"}};
+  $("geoT").innerHTML=GEO_INFO.map(([k,n,h])=>{const sd=k==="TURN_DEG_PER_S_L"?"L":k==="TURN_DEG_PER_S_R"?"R":null;return `<tr><td>${n}</td><td><b>${S.geo[k]}</b>${sd?`<br><small>현재 적용값 ${TR[sd].value}°/s (${TR[sd].source})</small>`:""}</td><td class="h">${h}</td></tr>`}).join("");
+  renderSpin();
+  $("pal").innerHTML=["OUT1","OUT2","S1","S2"].map(k=>`<button data-k="${k}" class="${S.state[k]?"full":""}" ${S.active?"disabled":""}>${k.replace(/^S/,"SPARE S")}<br><small>${S.state[k]?"있음":"비었음"}</small></button>`).join("");
+  const P={XA:"A 앞 대기 XA (왼쪽 선 가로선 십자)",XB:"B 앞 대기 XB (오른쪽 선 가로선 십자)",A:"A 도크 안 (정지선)",B:"B 도크 안 (정지선)"};
+  $("pos").innerHTML=(S.state.pos?"":"<div class='err' style='grid-column:1/-1'>위치 모름 → AGV가 있는 곳을 누르세요</div>")+["XA","XB","A","B"].map(k=>`<button data-p="${k}" class="${S.state.pos===k?"full":""}" ${S.active?"disabled":""}>${P[k]}</button>`).join("");
+  $("log").textContent=(S.log||[]).map(l=>l[0]+"  "+l[1]).join("\n");
+  const key=JSON.stringify(S.geo);if(key!==mapKey){mapKey=key;drawMap();}
+  drawMarks();}
+async function poll(){
+  try{S=await api("/api/state");stopSeq=S.stopSeq;render();}catch(e){$("conn").textContent="연결 끊김";}
+  setTimeout(poll,S&&S.active?150:400);}
+setInterval(()=>{if(S&&S.active)api("/api/heartbeat",{token:TOKEN}).catch(()=>{});},400);
+// ── 작업 ──
+function renderJobControls(){
+  const locked=!S||S.active||startingJob;
+  const blocked=locked||!S.ready||!S.portsConfirmed||S.fault||S.fail||
+    ["hwErrors","geoErrors","setErrors","turnFloorErrors"].some(k=>S[k]?.length);
+  for(const b of document.querySelectorAll(".jobs button"))b.disabled=!!blocked;
+}
+async function startJob(job){
+  if(!job||!S||S.active||startingJob)return;
+  startingJob=true;renderJobControls();
+  try{S=await api("/api/start",{job,token:TOKEN});render();}
+  finally{startingJob=false;renderJobControls();}
+}
+async function initJobs(){
+  JOBS=await api("/api/jobs");
+  // (12-09) 구간 카드(segA1~segB4): 설명 = 놓기(위치·방향) · 포크 · 끝 위치. 손으로 놓고 누름
+  const head=k=>k==="segA1"?"<h3>A 교체 구간 (손으로 시작 자세에 놓고 누름)</h3>":k==="segB1"?"<h3>B 교체 구간 (손으로 시작 자세에 놓고 누름)</h3>":k==="testLine"?"<h3>짧은 시험</h3>":"";
+  const desc=(k,r)=>!r.length?"":k.startsWith("seg")?"<small>"+r.join(" (").replace(/\)$/,"").split(" · ").map(esc).join("<br>")+"</small>":"<small>("+esc(r.join(" ("))+"</small>";
+  $("jobs").innerHTML=Object.entries(JOBS).map(([k,v])=>{const [t,...r]=v.split(" (");return `${head(k)}<button data-job="${k}" class="${k.startsWith("swap")?"pri":k.startsWith("seg")?"seg":""}" disabled>${esc(t)}${desc(k,r)}</button>`;}).join("");
+  $("jobs").onclick=e=>{const b=e.target.closest("button");if(!b||b.disabled||S.active||startingJob)return;
+    startJob(b.dataset.job).catch(err);};
+  renderJobControls();}
+// 12-02 Codex ②: 정지(상단 버튼·스페이스)는 손 조종·한쪽·바퀴 시험 상태와 눌린 키를 모두 비우고, 서버 정지 번호(stopSeq)를 새로 받음.
+// 손 조종·시험 요청에는 마지막으로 본 stopSeq를 같이 보냄 → 정지 전에 만들어져 늦게 도착한 요청은 서버가 무시
+function clearHeld(){manual=null;side=null;wheel=null;keys.clear();}
+function allStop(){clearHeld();return api("/api/stop",{}).then(j=>{S=j;stopSeq=j.stopSeq;render();});}
+$("stopBig").onclick=()=>{allStop().catch(err);};
+$("calib").onclick=()=>{if(confirm("AGV가 테이프 없는 밝은 바닥 위에 있나요?"))api("/api/calibrate",{}).catch(err);};
+$("pos").onclick=e=>{const b=e.target.closest("button");if(!b)return;api("/api/pallets",{values:{pos:b.dataset.p}}).catch(err);};
+$("pal").onclick=e=>{const b=e.target.closest("button");if(!b||!S)return;api("/api/pallets",{values:{[b.dataset.k]:!S.state[b.dataset.k]}}).catch(err);};
+$("dl").onclick=async()=>{const j=await api("/api/report");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,1)],{type:"application/json"}));a.download="agv_v4_"+new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")+".json";a.click();};
+$("ports").onchange=()=>{const v=$("ports").checked;if(v&&!confirm("왼쪽·오른쪽 '앞으로'에서 그쪽 두 바퀴가 모두 앞으로 도는 것을 확인했나요?")){$("ports").checked=false;return;}api("/api/ports",{confirmed:v}).catch(err);};
+for(const [id,k] of [["invL","left_invert"],["invR","right_invert"]])$(id).onchange=()=>api("/api/hw",{values:{[k]:$(id).checked}}).catch(err);
+// ── 설정 ──
+// (12-06) 묶음(기본 주행·회전·거리·판정)별 표 · 묶음마다 '기본값으로'(바꿀 목록을 먼저 보여 주고 확인 뒤 저장, 기록에 남음)
+function setRow(k,s){const [_,n,h,t]=SET_DESC[k]||[k,k,""];
+  const slowRange=k==="direction_slow_s"?(META?.limits?.[k]||[0,5]):null;
+  return `<tr><td>${n}</td><td>${t==="sel"?`<select data-k="${k}">${["hold","bias"].map(o=>`<option ${s[k]===o?"selected":""}>${o}</option>`).join("")}</select>`
+    :t==="onoff"?`<select data-k="${k}" data-num="1">${[[0,"끔"],[1,"켬"]].map(([v,l])=>`<option value="${v}" ${Number(s[k])===v?"selected":""}>${l}</option>`).join("")}</select>`
+    :`<input data-k="${k}" type="number" step="any"${slowRange?` min="${slowRange[0]}" max="${slowRange[1]}"`:""} value="${s[k]??""}">`}</td><td class="h">${h}</td></tr>`;}
+async function initSettings(){
+  const [s,m]=await Promise.all([api("/api/settings"),api("/api/settings_meta")]);META=m;
+  $("setT").innerHTML=Object.entries(m.groups).map(([g,keys])=>`<tr><th colspan="3">${esc(g)}<button data-def="${esc(g)}">기본값으로</button></th></tr>`+keys.map(k=>setRow(k,s)).join("")).join("");}
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+$("setT").onclick=async e=>{const b=e.target.closest("button[data-def]");if(!b||!META)return;const g=b.dataset.def;
+  try{const cur=await api("/api/settings");const ch=META.groups[g].filter(k=>!same(cur[k],META.default[k]));
+    if(!ch.length){alert(`'${g}'은(는) 이미 모두 기본값입니다.`);return;}
+    if(!confirm(`'${g}' 묶음을 기본값으로 바꿉니다:\n\n`+ch.map(k=>`${(SET_DESC[k]||[k,k])[1]} (${k}): ${cur[k]} → ${META.default[k]}`).join("\n")+"\n\n저장할까요?"))return;
+    clearHeld();
+    await api("/api/settings",{values:Object.fromEntries(ch.map(k=>[k,META.default[k]])),note:`기본값으로(${g})`});
+    await initSettings();$("setMsg").textContent=`'${g}' 기본값으로 저장됨 `+new Date().toLocaleTimeString();}catch(e){err(e)}};
+function renderSummary(){const sm=S.summary,el=$("summary"),k=JSON.stringify(sm)+S.lastLogFile;if(k===sumKey)return;sumKey=k;
+  if(!sm){el.style.display="none";el.innerHTML="";return;}
+  el.style.display="block";const st=sm.settings||{},to=sm.totals||{};
+  let h=`<b>주행 요약 · ${esc(sm.result)}</b> · ${esc((JOBS[sm.job]||sm.job||"").split(" (")[0])} · ${sm.seconds}초 · 멈춘 구간 ${sm.stop_seg??"-"} ${esc(sm.stop_name||"")}<br>`+
+    `<span class="mut">${esc(sm.reason||"")}</span><br>적용 설정 speed ${st.speed} · kp ${st.kp_diff} · kd ${st.kd_diff} · 표식 ${to.marks} · 회전 ${to.turns} · 꺾기 ${to.steer} · 선 놓침 ${to.lost??"-"}회 · 짧은 탐색 ${to.quick??"-"}회 · 좌우 찾기 ${to.sweeps??"-"}회 (성공 ${to.sweep_ok}/실패 ${to.sweep_fail}) · 회전 직후 방향 보정 ${to.nudges}`;
+  h+=`<table class="sum"><tr><th>#</th><th>구간</th><th>종류</th><th>초</th><th>추정 cm</th><th>내용</th></tr>`+(sm.segments||[]).map(r=>{const d=[];
+    for(const m of r.marks||[])d.push(`표식 ${esc(m.name)} ${m.est_cm} / 예상 ${m.exp_cm??"-"} cm (${m.diff_cm==null?"-":(m.diff_cm>0?"+":"")+m.diff_cm})`);
+    if(r.kind==="follow")d.push(`꺾기 ${r.steer_n} · 짧은 탐색 ${r.quick_n??0} · 좌우 찾기 ${r.sweep_n??0} · 방향 보정 ${r.nudges??0}`);
+    if(["follow","back_out","back_line","align"].includes(r.kind))d.push(`선 놓침 ${r.lost_n??0}회 · 최대 ${r.lost_max_cm??0} cm`);
+    if(r.turn)d.push(`${r.turn.deg}° ${r.turn.side==="L"?"왼쪽":"오른쪽"} · ${r.turn.rot_s}초 (추정 ${r.turn.est_deg}°) · 끝 <code>${esc(r.turn.end_pat)}</code> · 맞춤 ${r.turn.align?"함":"안 함"} · ${esc(r.turn.result)}`);
+    const bad=r.no===sm.stop_seg&&sm.result!=="완료";
+    return `<tr${bad?' style="background:#fee2e2"':""}><td>${r.no}</td><td>${esc(r.name)}</td><td>${KIND[r.kind]||esc(r.kind)}</td><td>${r.s??"-"}</td><td>${r.cm??"-"}</td><td>${d.join("<br>")}</td></tr>`;}).join("")+"</table>";
+  if(S.lastLogFile)h+=`<div class="mut">Pi 기록 파일: logs/${esc(S.lastLogFile)}</div>`;
+  el.innerHTML=h;}
+// 12-03: 저장 = 서버가 검증 하나로 전체 검사(범위·탐색 ≤ 회전 상한·탐색 + 강화 ≤ 회전 상한·잠금) → 거부면 아무것도 안 바뀜. 저장 때 손 조종 정지
+$("saveSet").onclick=async()=>{const v={};for(const i of document.querySelectorAll("#setT input,#setT select")){const k=i.dataset.k;if(i.tagName==="SELECT"){v[k]=i.dataset.num?Number(i.value):i.value;continue;}if(i.value===""){if(k.startsWith("fork_")&&k!=="fork_wait_s")v[k]=null;continue;}v[k]=Number(i.value);}
+  const slowInput=document.querySelector('#setT input[data-k="direction_slow_s"]');if(slowInput&&!slowInput.reportValidity())return;
+  clearHeld();
+  try{await api("/api/settings",{values:v});await initSettings();$("setMsg").textContent="저장됨 "+new Date().toLocaleTimeString();}catch(e){err(e)}};
+$("saveHw").onclick=async()=>{const v={};for(const i of document.querySelectorAll("#hwT input")){const k=i.dataset.k;if(i.dataset.t==="bool")v[k]=i.checked;else v[k]=i.value===""?0:Number(i.value);}
+  try{await api("/api/hw",{values:v});$("hwMsg").textContent="저장됨 "+new Date().toLocaleTimeString();}catch(e){err(e)}};
+// ── 좌·우 한쪽씩 시험 (누르는 동안만) ──
+$("sPct").oninput=()=>$("sPctV").textContent=$("sPct").value;
+function sendSide(){if(!side)return;api("/api/side",{side:side.s,pct:side.d*Number($("sPct").value),seq:stopSeq}).catch(()=>{});}
+setInterval(sendSide,150);
+function stopSide(){if(!side)return;const s=side.s;side=null;api("/api/side",{side:s,pct:0}).catch(()=>{});}
+for(const b of document.querySelectorAll("#sideT button")){
+  b.addEventListener("pointerdown",e=>{e.preventDefault();b.setPointerCapture(e.pointerId);side={s:b.dataset.side,d:+b.dataset.d};sendSide();});
+  for(const ev of ["pointerup","pointercancel","lostpointercapture"])b.addEventListener(ev,stopSide);}
+// ── 바퀴 하나씩 시험 (누르는 동안만 · 앞으로만 · 출력은 '좌·우 한쪽씩 시험' 막대) ──
+const WHEEL_NM={LF:"왼앞",RF:"오앞",LR:"왼뒤",RR:"오뒤"};let wheel=null,wheelKey=null;
+function sendWheel(){if(!wheel)return;api("/api/wheel",{wheel,pct:Number($("sPct").value),seq:stopSeq}).catch(()=>{});}
+setInterval(sendWheel,150);
+function stopWheel(){if(!wheel)return;const w=wheel;wheel=null;api("/api/wheel",{wheel:w,pct:0}).catch(()=>{});}
+// ── 손 조종 제자리 회전 시간 → 초당 각도 (12-02) ──
+function spinRate(){const m=S&&S.turn_meas,d=Number($("spinDeg").value);return m&&m.sec>0&&d>0?d/m.sec:null;}
+function renderSpin(){if(!S)return;const m=S.turn_meas,r=spinRate(),[lo,hi]=S.turnRateRange||[50,400],TR=S.turnRate||{};
+  $("spinMeas").textContent=m?`마지막 제자리 회전: ${m.side==="L"?"왼쪽":"오른쪽"} ${m.sec.toFixed(2)}초 · 출력 ${m.pct}%`:"마지막 제자리 회전: 없음";
+  $("spinRate").textContent=r?r.toFixed(1):"-";
+  $("spinApply").textContent=m?`이 값으로 적용(${m.side==="L"?"왼쪽":"오른쪽"}만)`:"이 값으로 적용";
+  $("spinApply").disabled=S.active||!r||r<lo||r>hi;$("spinApply").title=r&&(r<lo||r>hi)?`${lo}~${hi}°/s만 적용`:"";
+  const one=s=>TR[s]?`${TR[s].value}°/s (${TR[s].source})`:"-";
+  $("rateNow").textContent=`왼쪽 ${one("L")} · 오른쪽 ${one("R")}`;
+  const w=(deg,v)=>`${deg}° 약 ${(deg/v).toFixed(2)}초`;
+  $("rateWin").textContent=["L","R"].map(s=>{const v=TR[s]&&TR[s].value;return v?`${s==="L"?"왼쪽":"오른쪽"} ${w(90,v)} · ${w(180,v)}`:"";}).filter(Boolean).join(" / ")||"-";}
+$("spinDeg").oninput=renderSpin;
+$("spinApply").onclick=async()=>{const r=spinRate(),m=S&&S.turn_meas;if(!r||!m)return;
+  try{await api("/api/turn_rate",{deg_per_s:Math.round(r*10)/10,side:m.side});$("spinMsg").textContent="적용됨("+(m.side==="L"?"왼쪽":"오른쪽")+") "+new Date().toLocaleTimeString();}catch(e){err(e)}};
+// ── 손 조종 (좌/우 = 제자리 회전) ──
+$("mPct").oninput=()=>$("mPctV").textContent=$("mPct").value;
+function sendManual(){if(!manual)return;api("/api/manual",{pct:Number($("mPct").value),fwd:manual.p,turn:manual.s,seq:stopSeq}).catch(()=>{});}
+setInterval(sendManual,150);
+function startM(p,s){manual={p,s};sendManual();}
+function stopM(){manual=null;api("/api/manual",{pct:0,fwd:0,turn:0}).catch(()=>{});}
+for(const b of document.querySelectorAll("#pad button")){
+  b.addEventListener("pointerdown",e=>{e.preventDefault();b.setPointerCapture(e.pointerId);startM(+b.dataset.p,+b.dataset.s);});
+  for(const ev of ["pointerup","pointercancel","lostpointercapture"])b.addEventListener(ev,stopM);}
+const keys=new Set();
+function keyM(){let p=0,s=0;if(keys.has("w")||keys.has("arrowup"))p=1;if(keys.has("s")||keys.has("arrowdown"))p=-1;if(keys.has("a")||keys.has("arrowleft"))s=-1;if(keys.has("d")||keys.has("arrowright"))s=1;if(p||s)startM(p,s);else stopM();}
+addEventListener("keydown",e=>{if(e.target.tagName==="INPUT")return;const k=e.key.toLowerCase();if(k===" "){e.preventDefault();allStop().catch(()=>{});return;}if(["w","a","s","d","arrowup","arrowdown","arrowleft","arrowright"].includes(k)){e.preventDefault();if(S&&S.portsConfirmed&&!keys.has(k)){keys.add(k);keyM();}}});
+addEventListener("keyup",e=>{const k=e.key.toLowerCase();if(keys.delete(k))keyM();});
+// 창 포커스 이탈(다른 창·탭): 눌린 키·손 조종·한쪽·바퀴 시험 상태를 모두 비우고 멈춤 요청 (12-02 Codex ②)
+function leaveStop(){keys.clear();if(manual)stopM();stopSide();stopWheel();clearHeld();}
+addEventListener("blur",leaveStop);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)leaveStop();});
+$("forkGo").onclick=()=>api("/api/fork",{angle:Number($("forkA").value)}).catch(err);
+initJobs().catch(err);initSettings().catch(err);poll();
+</script>
+</body>
+</html>

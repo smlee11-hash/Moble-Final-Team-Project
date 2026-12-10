@@ -1,8 +1,31 @@
 # v4 차량과 AGV 배차 연동
 
-> 상태: 시험 · 담당: R6 조민경 · 최종 수정: 2026-12-09
+> 상태: 시험 · 담당: R6 조민경 · 최종 수정: 2026-12-10
 
-`agv_v4_mqtt.py`를 Pi의 기존 `agv_v4.py` 옆에 둡니다. 기존 화면, 주행 설정, 경로, 포크 제어를 같은 v4 실행본에서 읽습니다. 실행 중인 v4 서비스를 정지하고 **한 프로세스만** 모터에 연결합니다. v4와 같은 Python 환경에 `requirements.txt`의 Paho MQTT를 설치하고, 기존 서비스의 실행 엔트리를 아래와 같이 바꿉니다.
+이 폴더의 `agv_v4.py`가 v4 주행 본체이고 `agv_v4.html`이 그 화면입니다. 경로·하드웨어 요약은 [AGV README](../README.md)를 봅니다.
+
+## v4 본체 실행
+
+Pi의 `~/agv-v4/`에 `agv_v4.py`·`agv_v4.html`·`agv-v4.service`를 복사합니다. 서버는 `127.0.0.1:8004`에서만 열리므로 노트북에서는 ssh 터널(`ssh -L 8004:127.0.0.1:8004 pi@<Pi 주소>`)로 `http://127.0.0.1:8004`를 엽니다.
+
+사용자 서비스로 한 번 등록하면 부팅 때 자동으로 시작합니다(`Restart=no`라 실패해도 다시 켜지지 않음).
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp ~/agv-v4/agv-v4.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now agv-v4
+sudo loginctl enable-linger pi      # 로그인하지 않아도 부팅 때 시작
+```
+
+- 상태·재시작: `systemctl --user status agv-v4` · `systemctl --user restart agv-v4` (AGV가 멈춰 있는지 눈으로 확인한 뒤)
+- 파일을 바꾼 뒤에는 서비스를 재시작해야 적용됩니다. 주행 값은 화면 '주행 설정'에서 바꾸며 Pi의 `agv_v4_settings.json`에 저장됩니다.
+- 주행 기록은 `~/agv-v4/logs/`에 자동 저장됩니다(최근 300개, `settings_history.txt`).
+- 하드웨어 없이 화면만: `python3 agv_v4.py --sim --port 8004`
+
+## MQTT 연동 실행
+
+`agv_v4_mqtt.py`를 Pi의 `agv_v4.py` 옆에 둡니다. 기존 화면, 주행 설정, 경로, 포크 제어를 같은 폴더의 `agv_v4.py`·`agv_v4.html`에서 읽습니다. 실행 중인 v4 서비스를 정지하고 **한 프로세스만** 모터에 연결합니다. v4와 같은 Python 환경에 `requirements.txt`의 Paho MQTT를 설치하고, 기존 서비스의 실행 엔트리를 아래와 같이 바꿉니다.
 
 ```sh
 python3 agv_v4_mqtt.py --port 8004 --mqtt-host <라인-브로커-주소> --mqtt-port 1883
@@ -30,4 +53,4 @@ MES `appsettings.json`과 배차 `dispatcher.json`에 `Mes:Agv:UseV4Docks=true`�
 
 확인하지 못한 팔레트나 차량 위치가 하나라도 있으면 완료 확인을 누르지 않습니다. 차량 응답 유실 시 배차는 동일 확인 번호로 기록만 다시 조회합니다. 차량이 최초 확인 요청을 못 받았다면 현장에서 다시 대조한 뒤 버튼을 누를 수 있습니다.
 
-보관된 v4 실행본의 가상 하드웨어로 수신부를 시험하려면 해당 폴더를 `PYTHONPATH`에 넣고 저장소에서 `python -m unittest discover -s agv/v4 -v`를 실행합니다.
+같은 폴더의 `agv_v4.py` 가상 하드웨어로 수신부를 시험하려면 `requirements.txt`를 설치하고 저장소에서 `python -m unittest discover -s agv/v4 -v`를 실행합니다.
