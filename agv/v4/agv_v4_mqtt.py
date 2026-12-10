@@ -91,9 +91,10 @@ class ReceiptJournal:
 
 
 class VehicleReceiver:
-    def __init__(self, runner, journal, lanes, wait_positions, publish):
+    def __init__(self, runner, journal, lanes, wait_positions, publish, line_check=True):
         self.runner, self.journal = runner, journal
         self.lanes, self.wait_positions, self.publish = lanes, wait_positions, publish
+        self.line_check = line_check  # False = line/state RUNNING 없이도 SWAP 받음 (AGV만 따로 시험·촬영)
         self.current = None
         self.last_step = None
         self.last_line_run = None
@@ -187,7 +188,9 @@ class VehicleReceiver:
             elif phase == "UNCONFIRMED" or self.current != swap:
                 self.event(swap, "SWAP_POSITION_UNCONFIRMED")
             return
-        if (self.last_line_run is None or time.monotonic() - self.last_line_run > 3
+        line_ok = not self.line_check or (
+            self.last_line_run is not None and time.monotonic() - self.last_line_run <= 3)
+        if (not line_ok
                 or self.paused or not self.link_fresh()
                 or self.runner.active or self.runner.manual is not None or self.journal.unresolved()
                 or self.runner.state.get("pos") not in self.wait_positions):
@@ -296,7 +299,11 @@ def main():
     parser.add_argument("--mqtt-host", required=True)
     parser.add_argument("--mqtt-port", type=int, default=1883)
     parser.add_argument("--fake", "--sim", dest="fake", action="store_true")
+    parser.add_argument("--no-line-check", dest="line_check", action="store_false",
+                        help="라인 line/state RUNNING 확인 없이 SWAP을 받음 (AGV만 따로 시험·촬영할 때)")
     args = parser.parse_args()
+    if not args.line_check:
+        print("[MQTT] 라인 RUNNING 확인 끔 (--no-line-check): 라인 상태와 상관없이 SWAP을 받습니다", flush=True)
     if args.fake and args.mqtt_host not in ("127.0.0.1", "localhost", "::1"):
         parser.error("가상 AGV는 로컬 시험 브로커에서만 실행합니다.")
 
@@ -320,7 +327,8 @@ def main():
         client.username_pw_set(os.environ["AGV_MQTT_USER"], os.getenv("AGV_MQTT_PASSWORD"))
     client.will_set("agv/state", '{"state":"OFFLINE"}', qos=1)
     receiver = VehicleReceiver(runner, journal, v4.LANES, v4.WAIT_POS,
-                               lambda topic, body: client.publish(topic, json.dumps(body), qos=1))
+                               lambda topic, body: client.publish(topic, json.dumps(body), qos=1),
+                               line_check=args.line_check)
     runner.receiver = receiver
     shutdown = threading.Event()
 
