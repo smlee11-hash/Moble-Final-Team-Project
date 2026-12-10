@@ -189,7 +189,9 @@ def test_center_recovery_keeps_reservation_and_never_reports_transfer_done(stati
     pending=PendingSlot('old-failed','A2')
     store.save(pending);session.recovery_store=store;session.set_recovery(pending)
     session.request_center()
-    assert session.link.sent[-1]=={'action':'center'}
+    assert session.center_confirm_until is not None
+    session.request_center()
+    assert session.link.sent[-1]=={'action':'center','nearCenterConfirmed':True}
     assert not session.snapshot(.5)['ready']
     event(session,.6,'CENTER_RECOVERED')
     assert not session.maintenance

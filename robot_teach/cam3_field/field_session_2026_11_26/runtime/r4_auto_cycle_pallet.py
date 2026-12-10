@@ -818,7 +818,8 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                             raise RuntimeError('CENTER recovery module unavailable')
                         extra = [('NG',ng_route[0],ng_route[1])] if ng_route is not None else []
                         with contextlib.redirect_stdout(sys.stderr):
-                            center_recovery['recover_center'](robot,fields,extra_routes=extra)
+                            center_recovery['recover_center'](robot,fields,extra_routes=extra,
+                                allow_near_center=cmd.get('nearCenterConfirmed') is True)
                         state,planned_slot='WAIT',None
                         emit('CENTER_RECOVERED',gripper='OPEN')
                     elif action == "status" and state == "WAIT" and line_routes is not None:

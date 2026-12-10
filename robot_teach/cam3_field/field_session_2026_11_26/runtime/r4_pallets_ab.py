@@ -446,7 +446,7 @@ def paint(cv2, frame, records, selected, message, order="AB", alignment_marks=()
     lines = [message, "SETUP %s | TAB select | A ROI | E empty | R reload" % selected,
              "1-4 occupied | G arm | N next | Q stop"]
     if order=='R1':
-        lines=[message,'G arm | C CENTER + OPEN | R rearm R1 | Q stop',
+        lines=[message,'G arm | C slow CENTER + OPEN (confirm) | R rearm R1 | Q stop',
                'O: early tray EMPTY '+('ON' if early_station_empty else 'OFF')+' | CENTER idle only']
     for name, record in records.items():
         vision, scene = record.vision, record.scene
