@@ -64,6 +64,10 @@ public sealed partial class MainViewModel : PageViewModel
         if (_store.Equip.TryGetValue("feeder", out var feeder)) feeder.PropertyChanged += (_, _) => UpdateMagazine();
         UpdateMagazine();
         UpdateLiveKpi();
+        _store.Equip["robot"].PropertyChanged += OnPalletEquipmentChanged;
+        _store.Equip["cam3"].PropertyChanged += OnPalletEquipmentChanged;
+        _store.PalletSwapReported += OnPalletSwap;
+        UpdatePallets();
         EventsView = new ListCollectionView(_store.Events) { Filter = o => !OnlyAlarms || o is EventRow { Tone: not Tone.Neutral } };
     }
 
@@ -86,16 +90,16 @@ public sealed partial class MainViewModel : PageViewModel
     [ObservableProperty] private string _kpiNote = "";
     [ObservableProperty] private Tone _kpiNoteTone = Tone.Neutral;
 
+    [ObservableProperty] private string _lotCountsNote = "";
+    [ObservableProperty] private Tone _lotCountsNoteTone = Tone.Neutral;
+
     private readonly LiveKpiService? _liveKpi;
     private string? _kpiLot;
     private bool _kpiLotSeen;
+    private (string Lot, LotKpiCounts Counts, DateTime? At)? _lastLotCounts;
 
     // ---------- 상태도 ----------
     [ObservableProperty] private IReadOnlyList<DiscDot> _discDots = [];
-    [ObservableProperty] private IReadOnlyList<SlotCell> _slots = [];
-    [ObservableProperty] private string _palletAText = "팔레트 A";
-    [ObservableProperty] private string _palletBText = "팔레트 B";
-    [ObservableProperty] private string _binText = "-";
     [ObservableProperty] private string _magazineText = DisplayText.UnknownStateText;
     [ObservableProperty] private string _beltText = "주 벨트";
 
@@ -344,7 +348,7 @@ public sealed partial class MainViewModel : PageViewModel
     {
         switch (e.PropertyName)
         {
-            case nameof(LineStore.State): UpdateState(); NotifySoftwareStop(); NotifyRunButtons(); break;
+            case nameof(LineStore.State): UpdateState(); UpdatePallets(); NotifySoftwareStop(); NotifyRunButtons(); break;
             case nameof(LineStore.LineControllerOnline):
                 UpdateBelt();
                 StartRunCommand.NotifyCanExecuteChanged();   // R1 끊김·미확인·다시 붙음 → 바로 다시 판정
@@ -356,10 +360,14 @@ public sealed partial class MainViewModel : PageViewModel
                 BinEmptiedCommand.NotifyCanExecuteChanged();
                 PalletReturnedCommand.NotifyCanExecuteChanged();
                 break;
-            case nameof(LineStore.Counters): UpdateCounters(); break;
-            case nameof(LineStore.Discs): UpdateDiscs(); break;
-            case nameof(LineStore.Pallets): UpdatePallets(); break;
-            case nameof(LineStore.PalletsKnown): UpdatePallets(); UpdateSpare(); break;   // H-020: 끊기면 칸 점유 미확인
+            case nameof(LineStore.Discs): UpdateDiscs(); UpdatePallets(); break;
+            case nameof(LineStore.DiscsReceived):
+            case nameof(LineStore.Pallets):
+            case nameof(LineStore.PalletsKnown):
+            case nameof(LineStore.Links):
+            case nameof(LineStore.R1ExtrasKnown):
+                UpdatePallets();
+                break;
             case nameof(LineStore.LastInspection): UpdateInspection(); break;
             case nameof(LineStore.LastNg): UpdateLastNg(); break;
         }
@@ -379,6 +387,7 @@ public sealed partial class MainViewModel : PageViewModel
             OnPropertyChanged(nameof(StartLotText));   // 진행 중 로트·다음 로트 없음 = 보류 아님 (W2)
             OnPropertyChanged(nameof(StartLotTone));
         }
+        if (e.PropertyName == nameof(LineStore.R1ExtrasKnown)) UpdateLiveKpi();
         if (e.PropertyName is nameof(LineStore.State) or nameof(LineStore.Discs) or nameof(LineStore.DrainFinished)
             or nameof(LineStore.R1Extras) or nameof(LineStore.R1ExtrasKnown) or nameof(LineStore.DiscsReceived)
             or nameof(LineStore.Connection) or nameof(LineStore.LineControllerOnline))
@@ -444,36 +453,46 @@ public sealed partial class MainViewModel : PageViewModel
     }
 
     /// <summary>
-    /// 지표 8칸 중 투입·OK·NG·판정 불가 = R1 line/counters 그대로 (R1-09). 수율·처리량·OEE는 <see cref="UpdateLiveKpi"/> (MES HTTP).
-    /// 본문에 없는 값은 0이 아니라 "미확인".
-    /// </summary>
-    private void UpdateCounters()
-    {
-        var c = _store.Counters;
-        if (c is null) return;
-        static string N(int? v) => v?.ToString() ?? DisplayText.UnknownText;
-        _input.Value = N(c.Input);
-        _ok.Value = N(c.Ok);
-        _ng.Value = N(c.Ng);
-        _ng.Tone = c.Ng > 0 ? Tone.Alarm : Tone.Neutral;
-        _unknown.Value = N(c.Unknown);
-    }
-
-    /// <summary>
-    /// 수율·처리량·OEE = MES HTTP 이번 로트 (R1-09, Mes:KpiPollSec마다). line/counters의 같은 이름 값은 쓰지 않는다.
-    /// 아직 못 받음·실패·시간 초과·로트 바뀐 직후·MES가 값을 안 줌 → "미확인" (0 아님). 아래 줄에 마지막 갱신 시각.
+    /// 로트 누계·KPI는 같은 로트의 MES 응답으로 갱신. 누계는 조회가 지연되면 마지막 확인값을 오래됨으로 표시.
     /// </summary>
     private void UpdateLiveKpi()
     {
         var k = _liveKpi?.Current;
         var s = _store.State;
-        var match = LiveKpi.Match(k, s?.Run, s?.Lot);   // 라인이 RUN 계열이고 같은 로트일 때만 값 (종료 로트 KPI 다시 뜨지 않게)
+        var lot = LineStateInfo.LotOrNull(s?.Lot);
+        var updatedAt = _liveKpi?.UpdatedAt;
+        var match = LiveKpi.Match(k, s?.Run, lot);
         var shown = match == LiveKpiMatch.Shown ? k : null;
+        UpdateLotCounts(lot, s?.Run, shown?.Counts, updatedAt, match);
         static string D(double? v, string f) => v?.ToString(f) ?? DisplayText.UnknownText;
         _yield.Value = D(shown?.YieldPct, "0.0");
         _tput.Value = D(shown?.ThroughputPerMin, "0.0");
         _oee.Value = D(shown?.OeePct, "0");
-        (KpiNote, KpiNoteTone) = KpiNoteText(_liveKpi is not null, k, _liveKpi?.UpdatedAt, match, LineStateInfo.LotOrNull(s?.Lot));
+        (KpiNote, KpiNoteTone) = KpiNoteText(_liveKpi is not null, k, updatedAt, match, lot);
+    }
+
+    private void UpdateLotCounts(string? lot, RunState? run, LotKpiCounts? counts, DateTime? at, LiveKpiMatch match)
+    {
+        if ((lot is not null && _lastLotCounts is { Lot: var previous } && lot != previous)
+            || match is LiveKpiMatch.MesLotDone or LiveKpiMatch.MesLotPending or LiveKpiMatch.MesLotUnknown)
+            _lastLotCounts = null;
+
+        // R1 재시작 중에는 마지막 값을 보관하고, 로트 번호가 돌아왔을 때 같은 로트의 수량만 표시한다.
+        var fresh = _store.R1ExtrasKnown ? counts : null;
+        if (lot is not null && fresh is not null) _lastLotCounts = (lot, fresh, at);
+        var displayed = lot is not null && run is not (null or RunState.Booting) ? _lastLotCounts : null;
+        var values = displayed?.Counts;
+        static string N(int? v) => v?.ToString() ?? DisplayText.UnknownText;
+        _input.Value = N(values?.Fed);
+        _ok.Value = N(values?.Ok);
+        _ng.Value = N(values?.Ng);
+        _ng.Tone = values?.Ng > 0 ? Tone.Alarm : Tone.Neutral;
+        _unknown.Value = N(values?.Unknown);
+
+        var stale = displayed is not null && fresh is null;
+        LotCountsNoteTone = stale ? Tone.Warn : Tone.Neutral;
+        LotCountsNote = displayed is null ? "로트 누계 (MES) · 미확인"
+            : $"로트 누계 (MES){(stale ? " · 오래됨" : "")} · 마지막 갱신 {displayed.Value.At:HH:mm:ss}";
     }
 
     /// <summary>KPI 출처 줄 문구. match = <see cref="LiveKpi.Match"/> (생략하면 k만 보고 판단 — 라인 대조 없음).</summary>
@@ -496,80 +515,6 @@ public sealed partial class MainViewModel : PageViewModel
     /// <summary>상태도 원판 (R1-09): 받은 목록 그대로 (빈 배열이면 비움). result 생략 = 결과 미정.</summary>
     private void UpdateDiscs()
         => DiscDots = _store.Discs.Select(d => { var (x, y) = DiagramLayout.Of(d); return new DiscDot(d.Disc, x, y, d.Result); }).ToList();
-
-    /// <summary>
-    /// 팔레트·수거함 (R1 line/pallets). slots의 null = 확인된 번호 없음, state LOADING 적재 중 / FULL 가득 / SWAPPING 교환 중.
-    /// H-020-R7-1: slotStates가 있으면 칸마다 번호 · 번호 없는 점유 · 비움 · 미확인(?)으로, 없으면(null) 예전 번호 기준.
-    /// R1·MQTT가 끊겨 line/pallets를 다시 받기 전(PalletsKnown false)에는 slotStates가 있던 도크의 칸 점유를 미확인으로.
-    /// spare = 교체용 빈 팔레트 (생략 = 미확인, 0 = 0개). bin·binMax 생략 = 미확인.
-    /// </summary>
-    private void UpdatePallets()
-    {
-        var p = _store.Pallets;
-        if (p is null) return;
-        var known = _store.PalletsKnown;
-        var cells = new List<SlotCell>();
-        foreach (var (pallet, i) in p.Pallets.Select((x, i) => (x, i)))
-        {
-            var top = i == 0 ? DiagramLayout.SlotAY : DiagramLayout.SlotBY;
-            var states = SlotStatesOf(pallet, known);
-            for (var s = 0; s < pallet.Slots.Count; s++)
-            {
-                var x = DiagramLayout.SlotX + s * DiagramLayout.SlotPitch;
-                var no = pallet.Slots[s];
-                cells.Add(states is null
-                    ? new SlotCell(no is int n ? $"{n:00}" : "", no is not null, x, top)
-                    : states[s] switch
-                    {
-                        SlotState.Occupied => new SlotCell(no is int m ? $"{m:00}" : "", true, x, top,
-                            TipText: no is int k ? $"#{k:00} 적재 (CAM3 점유)" : "번호 없는 점유 (CAM3 점유 · R1 적재 기록 없음)"),
-                        SlotState.Empty => new SlotCell("", false, x, top, TipText: "비움 (CAM3)"),
-                        _ => new SlotCell("?", false, x, top, Unknown: true,
-                            TipText: "미확인 (CAM3 관측 만료·교환 중·R1 연결 확인 전)"),
-                    });
-            }
-        }
-        Slots = cells;
-        if (p.Pallets.Count > 0) PalletAText = PalletText(p.Pallets[0], known);
-        if (p.Pallets.Count > 1) PalletBText = PalletText(p.Pallets[1], known);
-        BinText = p.Bin is int bin && p.BinMax is int max ? $"{bin} / {max}" : DisplayText.UnknownText;
-        UpdateSpare();
-    }
-
-    /// <summary>화면에 쓸 칸 점유. slotStates 없음 = null(예전 번호 기준). 연결 확인 전이면 모두 미확인.</summary>
-    private static IReadOnlyList<SlotState>? SlotStatesOf(PalletInfo x, bool known)
-        => x.SlotStates is not { } s ? null : known ? s : Enumerable.Repeat(SlotState.Unknown, x.Slots.Count).ToList();
-
-    /// <summary>
-    /// 팔레트 한 줄. 교환 중(SWAPPING)이 우선. slotStates가 있으면 OCCUPIED 수/칸 수 + "N칸 미확인" + "번호 없는 점유 N칸",
-    /// 모든 칸이 미확인이면 "적재 미확인". 없으면 예전처럼 번호가 있는 칸 수.
-    /// </summary>
-    public static string PalletText(PalletInfo x, bool known = true)
-    {
-        if (x.State == "SWAPPING") return $"팔레트 {x.Dock} · 교환 중";
-        var suffix = x.State switch { "FULL" => " 가득", "LOADING" => " · 적재 중", _ => "" };
-        if (SlotStatesOf(x, known) is not { } states)
-            return $"팔레트 {x.Dock} {x.Slots.Count(s => s is not null)}/{x.Slots.Count}{suffix}";
-        var unknown = states.Count(s => s == SlotState.Unknown);
-        if (states.Count > 0 && unknown == states.Count) return $"팔레트 {x.Dock} 적재 미확인 · {unknown}칸 미확인";
-        var occupied = states.Count(s => s == SlotState.Occupied);
-        var noNumber = states.Select((s, i) => s == SlotState.Occupied && x.Slots[i] is null).Count(b => b);
-        var text = $"팔레트 {x.Dock} {occupied}/{states.Count}";
-        if (unknown > 0) text += $" · {unknown}칸 미확인";
-        if (noNumber > 0) text += $" · 번호 없는 점유 {noNumber}칸";
-        return text + suffix;
-    }
-
-    /// <summary>
-    /// 교체용 빈 팔레트. R1 끊김·MQTT 끊김 동안은 마지막 값 대신 미확인, 재접속 뒤 line/pallets를 다시 받으면 그 값 (Codex 점검 ④).
-    /// </summary>
-    private void UpdateSpare()
-        => SpareText = _store.PalletsKnown && _store.Pallets?.Spare is int spare
-            ? $"교체용 빈 팔레트 {spare}개"
-            : $"교체용 빈 팔레트 {DisplayText.UnknownText}";
-
-    /// <summary>교체용 빈 팔레트 (line/pallets.spare, R6 계산). 아직 못 받았으면 미확인.</summary>
-    [ObservableProperty] private string _spareText = $"교체용 빈 팔레트 {DisplayText.UnknownText}";
 
     // ---------- 재시작 복구 확인 (contracts/messages/README.md, Line:R1StateV2일 때만) ----------
     private readonly bool _r1StateV2;

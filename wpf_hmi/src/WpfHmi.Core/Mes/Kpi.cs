@@ -52,13 +52,16 @@ public sealed record KpiReport(
     IReadOnlyList<SpcRecord> Spc,
     KpiExtra? Extra = null);
 
+/// <summary>① 운전 화면에 표시할 MES 로트 누계 (R7-30).</summary>
+public sealed record LotKpiCounts(int Fed, int Ok, int Ng, int Unknown);
+
 /// <summary>
-/// ① 운전 화면 KPI 칸 (이번 로트). R1 line/counters에 없는 값만 MES에서 (R1-09: 로트 통계는 R6 MES HTTP).
-/// 진짜: GET /api/kpi (lot 생략 = 진행 중 로트) 한 번 — yield·uph·oee.oee. 가짜: FakeMesClient가 계산.
+/// ① 운전 화면 로트 누계·KPI. 진짜: GET /api/kpi (lot 생략 = 진행 중 로트) 한 번. 가짜: FakeMesClient가 계산.
 /// LotKey가 null이면 진행 중 로트 없음. 각 값이 null이면 MES가 안 줌(원판 0장 등) → 화면 "미확인".
 /// LotStatus = MES lot.status (RUN / DONE / PENDING …, 없으면 null).
 /// </summary>
-public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, double? ThroughputPerMin, double? OeePct, string? LotStatus = null)
+public sealed record LiveKpi(string? LotKey, string? LotNo, double? YieldPct, double? ThroughputPerMin, double? OeePct,
+    string? LotStatus = null, LotKpiCounts? Counts = null)
 {
     /// <summary>
     /// 운전 화면에 보여도 되는지 (#58 점검). MES /api/kpi는 진행 중 로트가 없으면 마지막 종료·대기 로트를 돌려줄 수 있고,

@@ -67,11 +67,11 @@ public sealed record MesKpiLot(long Id, string LotNo, string? Status, int? Plann
 
 public sealed class MesKpiCounts
 {
-    public int Fed { get; set; }
+    public int? Fed { get; set; }
     public int Inspected { get; set; }
-    public int Ok { get; set; }
-    public int Ng { get; set; }
-    public int Unknown { get; set; }
+    public int? Ok { get; set; }
+    public int? Ng { get; set; }
+    public int? Unknown { get; set; }
 }
 
 public sealed record MesPareto(string Type, int Count);
