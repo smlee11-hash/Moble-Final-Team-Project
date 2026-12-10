@@ -628,6 +628,10 @@ def camera_window(args):
                             print('R1_STATION_CLEARANCE: '+station_clearance.reason, flush=True)
                         else:
                             print('R1_STATION_CLEARANCE: reference ready; early reporting requires explicit opt-in.', flush=True)
+                        print('R1_STATION_CLEARANCE_SETTINGS: '+str(station_clearance.camera_settings)+
+                              ' | saved focus='+str(station_clearance.metadata['focus'])+
+                              ', hardwareBrightness='+str(station_clearance.metadata['hardwareBrightness'])+
+                              ' | O available; actual image checks retained.',flush=True)
                     except (OSError, ValueError, KeyError) as error:
                         station_clearance = None
                         print('R1_STATION_CLEARANCE disabled: '+str(error), flush=True)
@@ -637,6 +641,9 @@ def camera_window(args):
                                  recovery_store=recovery_store, recovery_pocket_empty=pocket_empty,
                                  station_clearance=station_clearance, diagnostics=diagnostics, state_mirror=status_mirror,
                                  result_history=ResultHistory.for_line(args.config,args.mqtt_host,args.mqtt_port))
+                line.trace('STATION_EMPTY_OPTION',enabled=line.early_station_empty,source='startup',
+                           cameraSettings=getattr(station_clearance,'camera_settings',None),
+                           cameraSettingsMatch=getattr(station_clearance,'camera_settings_match',None))
                 from r4_slot_recovery import RecoveryStore
                 stop_path=RecoveryStore.for_line(args.config,args.mqtt_host,args.mqtt_port).path
                 line.enable_remote_controls(stop_path.parent.parent/'r4_stop_latch'/stop_path.name)

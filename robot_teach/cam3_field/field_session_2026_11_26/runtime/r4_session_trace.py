@@ -2,9 +2,21 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import time
 from uuid import uuid4
+
+
+def log_values(value):
+    """Copy only the log representation; preserve raw sensor values elsewhere."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: log_values(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [log_values(item) for item in value]
+    return value
 
 
 class SessionTrace:
@@ -32,7 +44,7 @@ class SessionTrace:
             return False
         try:
             row = dict(event=event, ts=datetime.now(timezone.utc).isoformat(), **fields)
-            text = json.dumps(row, ensure_ascii=False, allow_nan=False)+'\n'
+            text = json.dumps(log_values(row), ensure_ascii=False, allow_nan=False)+'\n'
             size = len(text.encode('utf-8'))
             if self.written+size > self.max_bytes:
                 raise OSError('Session trace size limit reached')

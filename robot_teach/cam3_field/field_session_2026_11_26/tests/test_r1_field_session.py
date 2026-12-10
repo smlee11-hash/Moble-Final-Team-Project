@@ -419,10 +419,10 @@ def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_
         {"action": "init", "profile": a.field.data, "checks": a.checks, "dry": False,
          "lineRoutes": link.routes},
         {"action": "status"},
-        {"action": "pick", "pixel": [300, 947], "lineDock": "B", "plannedSlot": "4",
+        {"action": "pick", "cmdId":"pallet-test", "pixel": [300, 947], "lineDock": "B", "plannedSlot": "4",
          "plannedOffset": [15, 20], "waferAlignment": {"notchAngleDeg": 20}},
         {"action": "place", "slot": "4", "offset": [18, 21]},
-        {"action": "ng_pick", "pixel": [300, 947]},
+        {"action": "ng_pick", "cmdId":"ng-test", "pixel": [300, 947]},
         {"action": "ng_place"},
         None,
     ]
@@ -443,7 +443,9 @@ def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_
         ("pick", "B", [300, 947]), ("place", b4, [18, 21]),
         ("pick", "A", [300, 947]), ("ng", ng["ABOVE"], ng["PLACE"]),
     ]
-    assert [core.json.loads(row)["event"] for row in capsys.readouterr().out.splitlines()] == [
+    emitted=[core.json.loads(row) for row in capsys.readouterr().out.splitlines()]
+    assert [row['cmdId'] for row in emitted if row['event']=='AT_PICK_ABOVE']==['pallet-test','ng-test']
+    assert [row["event"] for row in emitted] == [
         "READY", "STATUS", "AT_PICK_ABOVE", "AT_CENTER", "AT_PICK_ABOVE", "NG_RELEASED", "AT_CENTER",
     ]
 
