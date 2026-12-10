@@ -192,6 +192,7 @@ internal sealed partial class IntegratedLine
         _robotState = null;
         _penClear = _plotterParked = _r5RecoveryParked = false;
         _stationEmptyAt = _auxEmptyAt = 0;
+        InvalidatePickupVisionAndAbove();
         _camSlots.Clear();
         _readyUntil.Clear();
         _operationalUntil.Clear();

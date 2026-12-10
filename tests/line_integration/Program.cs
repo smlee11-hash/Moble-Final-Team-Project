@@ -135,6 +135,7 @@ try
             await VerifyConcurrentNgQueue();
             await VerifyThreeWaferOverlap();
             await VerifyPickupClearanceOrder();
+            await VerifyPickupAbove();
         }
         if (manualOnly)
         {
@@ -565,6 +566,7 @@ try
     await VerifyConcurrentNgQueue();
     await VerifyThreeWaferOverlap();
     await VerifyPickupClearanceOrder();
+    await VerifyPickupAbove();
     await VerifyLotStartRestart();
     await VerifyLateLotOccupancy();
     await VerifyLostLotActivation();
@@ -1595,6 +1597,65 @@ async Task VerifyPickupClearanceOrder()
             Assert(LogOccurrenceCount(dir, "\"kind\":\"pickup-supply-request\"") == 1 &&
                 LogOccurrenceCount(dir, "\"basis\":\"" + expected + "\"") >= 1, "Pickup supply must log the correlated basis");
             Console.WriteLine($"PASS CAM3 pickup clearance: {order}");
+        }, concurrent: true);
+}
+
+async Task VerifyPickupAbove()
+{
+    foreach (bool ng in new[] { false, true })
+        await WithFreshLine($"pickup-above-{ng}", async dir =>
+        {
+            await Fed(1, dir);
+            allowFeed = !ng;
+            if (ng)
+                await WaitRobotPoll("above-cam1-occupied");
+            var arrivalAt = DateTimeOffset.UtcNow;
+            await Inspect(11, ng, sendArrival: false, sequence: 1);
+            await Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = "main-arrival-1", discNo = 11, ts = arrivalAt });
+            var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == (ng ? "PICK_NG" : "PICK_OK"));
+            var cmdId = Str(pick, "cmdId");
+            var aboveAt = DateTimeOffset.UtcNow;
+            await Send("line/r4/event", new { type = "AT_HOLD", cmdId, ts = aboveAt });
+            await Send("line/r4/event", new { type = "AT_PICK_ABOVE", cmdId = "previous-pickup", ts = aboveAt });
+            await Send("line/r4/event", new { type = "AT_PICK_ABOVE", cmdId, ts = "bad" });
+            await Send("line/r4/event", new { type = "AT_PICK_ABOVE", cmdId, ts = arrivalAt.AddSeconds(-1) });
+            await Checkpoint("above-invalid-cannot-feed");
+            Assert(R2CommandCount(dir, "FEED") == 1 &&
+                LogOccurrenceCount(dir, "\"kind\":\"pickup-above-observed\"") == 0,
+                "AT_HOLD and invalid ABOVE must not satisfy pickup clearance");
+
+            if (ng)
+            {
+                // CAM1이 공급을 막는 동안 비움이 먼저 도착해도 같은 픽업의 ABOVE를 우선한다.
+                robotBusyId = cmdId;
+                await WaitRobotPoll("above-ng-busy");
+                await Send("line/r4/event", new { type = "STATION_EMPTY" });
+                await Checkpoint("above-empty-before-above");
+            }
+            await Send("line/r4/event", new { type = "AT_PICK_ABOVE", cmdId, ts = aboveAt });
+            if (ng)
+            {
+                // CAM1에서 비움을 확인하기 전에는 R4 ABOVE를 받아도 공급하지 않는다.
+                await Checkpoint("above-valid-cam1-still-occupied");
+                Assert(R2CommandCount(dir, "FEED") == 1, "A valid ABOVE cannot bypass the CAM1 interlock");
+                robotBusyId = cmdId;
+                allowFeed = true;
+            }
+            await Fed(2, dir);
+            Assert(R2CommandCount(dir, "AUX_RUN") == 0 &&
+                LogOccurrenceCount(dir, "\"basis\":\"ABOVE\",\"elapsedMs\":") == 1,
+                "One feed must use ABOVE before R4 handoff, whether or not EMPTY arrived first");
+
+            robotBusyId = null;
+            await Send("line/r4/event", new { type = "STATION_EMPTY" });
+            await Send("line/r4/event", new { type = "AT_PICK_ABOVE", cmdId, ts = aboveAt });
+            await Send("line/r4/reply", new { cmdId, status = "DONE" });
+            await Checkpoint("above-no-repeat-feed");
+            Assert(R2CommandCount(dir, "FEED") == 2 &&
+                LogOccurrenceCount(dir, "\"kind\":\"pickup-above-observed\"") == 1 &&
+                LogOccurrenceCount(dir, "\"kind\":\"pickup-supply-request\"") == 1,
+                "Duplicate ABOVE, later EMPTY and DONE must not send another feed");
+            Console.WriteLine($"PASS H-022 pickup ABOVE ({(ng ? "NG / CAM1 gate" : "OK / before busy")}): one FEED");
         }, concurrent: true);
 }
 
