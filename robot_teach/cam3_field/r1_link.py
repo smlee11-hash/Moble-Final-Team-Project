@@ -136,7 +136,11 @@ class Broker:
         # QoS 0 for periodic observations avoids replaying old sensor samples
         # when a broker connection drops. Arrival and final results use QoS 1.
         periodic = fields.get("type") in ("STATE", "STATION_EMPTY", "SLOT_STATE")
-        self.client.publish(topic, json.dumps(payload), qos=0 if periodic else 1, retain=False)
+        info=self.client.publish(topic, json.dumps(payload), qos=0 if periodic else 1, retain=False)
+        if fields.get('type')=='STATION_EMPTY':
+            self.queue_state_log('MQTT_STATION_EMPTY_PUBLISH',dict(publishedAtUTC=payload['ts'],
+                mqttResult=getattr(info,'rc',None),mqttMid=getattr(info,'mid',None),
+                qos=0,generation=self.generation))
 
     def close(self):
         self.client.disconnect()

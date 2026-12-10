@@ -31,6 +31,7 @@ class Transfer:
     cycle: core.Cycle | None = None
     stage: str = "PICKING"
     lift_confirmed: bool = False
+    lifted_at: float | None = None
 
 
 class DockLink:
@@ -59,6 +60,8 @@ class R1Session:
         self.manual = None
         self.manual_requests = {}
         self.last_capture = -math.inf
+        self.clearance_trace_key = None
+        self.clearance_trace_at = -math.inf
         self.station = Station(broker.publish)
         self.station_clearance = station_clearance
         self.early_station_empty = bool(getattr(args, 'early_station_empty', False)
@@ -85,6 +88,26 @@ class R1Session:
     def trace(self, event, **fields):
         if self.diagnostics is not None:
             self.diagnostics.record(event, **fields)
+
+    def trace_clearance(self, now, captured, eligible, empty, reason):
+        """Local diagnostic context only; never adds fields to STATION_EMPTY."""
+        job=self.job
+        cmd_id=job.cmd_id if job is not None else None
+        key=(cmd_id,self.early_station_empty,eligible,empty,reason)
+        changed=key!=self.clearance_trace_key
+        critical=(self.clearance_trace_key is None or cmd_id!=self.clearance_trace_key[0]
+                  or empty!=self.clearance_trace_key[3])
+        if not ((changed and (critical or now-self.clearance_trace_at>=.5))
+                or now-self.clearance_trace_at>=2):return
+        self.clearance_trace_key,self.clearance_trace_at=key,now
+        self.trace('STATION_CLEARANCE_CHECK',cmdId=cmd_id,enabled=self.early_station_empty,
+                   eligible=eligible,empty=empty,reason=reason,
+                   liftConfirmed=bool(job is not None and job.lift_confirmed),
+                   afterLiftMs=round((now-job.lifted_at)*1000,1)
+                               if job is not None and job.lifted_at is not None else None,
+                   frameAgeMs=round((now-captured)*1000,1)
+                              if math.isfinite(now) and math.isfinite(captured) else None,
+                   metrics=dict(getattr(self.station_clearance,'metrics',{})))
 
     def enable_remote_controls(self, path=None):
         from r4_remote_stop import RemoteStop
@@ -158,6 +181,8 @@ class R1Session:
         if self.station_clearance is not None:
             self.station_clearance.reset()
         self.early_station_empty = bool(enabled)
+        self.trace('STATION_EMPTY_OPTION',enabled=self.early_station_empty,source='local_toggle',
+                   cameraSettings=getattr(self.station_clearance,'camera_settings',None))
         self.message = 'Early tray EMPTY: '+('ON' if self.early_station_empty else 'OFF')
 
     def arm(self):
@@ -637,6 +662,8 @@ class R1Session:
                 job.cycle.tick(self.records[job.slot[0]].scene, event=event, now=now)
                 if kind in ('AT_PICK_ABOVE', 'AT_HOLD'):
                     job.lift_confirmed = True
+                    job.lifted_at = now
+                    self.trace('PICKUP_LIFT_CONFIRMED',cmdId=job.cmd_id,waypoint=kind,destination=job.slot)
                     if self.station_clearance is not None:self.station_clearance.reset()
                 if kind == "AT_CENTER":
                     job.lift_confirmed = False
@@ -648,6 +675,8 @@ class R1Session:
                 # gripper can occlude the tray; do not wait for tray EMPTY here.
                 self.link.send({"action": "ng_place"})
                 job.lift_confirmed = True
+                job.lifted_at = now
+                self.trace('PICKUP_LIFT_CONFIRMED',cmdId=job.cmd_id,waypoint=kind,destination='NG')
                 if self.station_clearance is not None:self.station_clearance.reset()
                 job.stage, job.deadline = "PLACING", now + 120
                 self.message = 'R1 NG: transferring from pickup ABOVE to conveyor.'
@@ -670,6 +699,7 @@ class R1Session:
         scene = a.scene
         stamp=now if captured is None else captured
         if not math.isfinite(stamp) or stamp>now or now-stamp>1 or stamp<=self.last_capture:
+            self.trace_clearance(now,stamp,False,False,'No new, fresh tray image')
             return
         self.last_capture=stamp
         status=self.snapshot(now)
@@ -679,10 +709,19 @@ class R1Session:
             status = self.snapshot(now)
             eligible = (self.early_station_empty and status['healthy'] and status['busy'] and self.job is not None
                         and self.job.lift_confirmed and not self.maintenance)
-            if eligible:
+            if eligible and self.job.lifted_at is not None and stamp<=self.job.lifted_at:
+                self.station_clearance.reset()
+                clearance_reason='Waiting for an image captured after lift confirmation'
+            elif eligible:
                 early_empty = self.station_clearance.observe(frame, now if captured is None else captured, now)
+                clearance_reason=getattr(self.station_clearance,'reason','EMPTY' if early_empty else 'Image confirmation pending')
             else:
                 self.station_clearance.reset()
+                clearance_reason=('Early reporting OFF' if not self.early_station_empty else
+                                  'Lift/healthy transfer not confirmed; standby reporting retained')
+            self.trace_clearance(now,stamp,eligible,early_empty,clearance_reason)
+        else:
+            self.trace_clearance(now,stamp,False,False,'Empty-tray reference unavailable')
         number = None
         if clear and scene.pick_center is not None:
             vision = a.vision
@@ -698,9 +737,18 @@ class R1Session:
                         self.trace('SLOW_DISC_READ', elapsedMs=round(elapsed*1000,1))
         alignment=getattr(scene,'wafer_alignment',None)
         angle=alignment.get('notchAngleDeg') if alignment else None
+        before_empty=self.station.last_empty
         self.station.observe(now, scene.pick_center if clear else None,
                              number, (clear and scene.pick_cleared) or early_empty,
                              angle=angle,require_number=True)
+        if math.isfinite(self.station.last_empty) and self.station.last_empty!=before_empty:
+            job=self.job
+            self.trace('STATION_EMPTY_PUBLISH',basis='early' if early_empty else 'standby',
+                       cmdId=job.cmd_id if job is not None else None,
+                       busy=status['busy'],activeCmdId=status['activeCmdId'],
+                       afterLiftMs=round((now-job.lifted_at)*1000,1)
+                                   if job is not None and job.lifted_at is not None else None,
+                       meaning='Local publish call; R1 receive log is the delivery evidence')
         if clear and scene.pick_center is not None and self.station.arrival is None:
             self.message='R1: waiting for a stable wafer number and center before reporting arrival.'
         report = tuple((name, clear and record.scene.pallet_visible,

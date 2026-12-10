@@ -109,11 +109,18 @@ def test_lost_health_fault_and_rearm_cannot_reuse_clearance(station):
     assert not empties(session) and session.link.stopped
 
 
-def test_settings_mismatch_disables_early_observation():
+def test_settings_mismatch_allows_o_but_requires_actual_fresh_empty_images():
     view,frame=observer();view.metadata={'focus':332,'hardwareBrightness':10}
     camera=SimpleNamespace(get=lambda prop:0)
-    assert not view.validate_camera(camera)
-    for now in (0,.1,.2):assert not view.observe(frame,now,now)
+    assert view.validate_camera(camera)
+    assert not view.camera_settings_match
+    assert not view.observe(frame,0,0)
+    assert not view.observe(frame,.1,.1)
+    blocked=frame.copy();blocked[10:70,10:70]=230
+    assert not view.observe(blocked,.2,.2)
+    assert not view.observe(frame,.3,.3)
+    assert not view.observe(frame,.4,.4)
+    assert view.observe(frame,.5,.5)
 
 
 @pytest.mark.parametrize('route',['NG','A1'])
