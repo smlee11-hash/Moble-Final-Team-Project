@@ -1,13 +1,8 @@
 """Select a retreat from a recognized taught pose before returning to CENTER."""
-import math
-
-
-class UnrecognizedArmPose(ValueError):
-    pass
 
 
 def center_route(angles, fields, tolerance=2.5, extra_routes=()):
-    if (len(angles)!=6 or any(type(a) not in (int,float) or not math.isfinite(a) for a in angles)):
+    if len(angles)!=6:
         raise ValueError('Current joint feedback invalid')
     center=list(fields['A'].center)
     if max(abs(a-b) for a,b in zip(angles,center))<=tolerance:
@@ -26,7 +21,7 @@ def center_route(angles, fields, tolerance=2.5, extra_routes=()):
         for pose,retreat in ((above,None),(place,above)):
             error=max(abs(a-b) for a,b in zip(angles[:5],pose[:5]))
             if error<=tolerance:matches.append((error,label,retreat))
-    if not matches:raise UnrecognizedArmPose('Unrecognized arm pose; CENTER recovery requires manual guidance')
+    if not matches:raise ValueError('Unrecognized arm pose; CENTER recovery requires manual guidance')
     _,label,above=min(matches,key=lambda value:value[0])
     route=[]
     if above is not None:
@@ -36,40 +31,19 @@ def center_route(angles, fields, tolerance=2.5, extra_routes=()):
     return route
 
 
-def recover_center(robot, fields, extra_routes=(), allow_near_center=False):
+def recover_center(robot, fields, extra_routes=()):
     robot.ready()
     if robot.robot.is_all_servo_enable()!=1:
         raise RuntimeError('Servo hold unconfirmed')
-    angles=robot.bench.angles()
-    try:
-        route=center_route(angles,fields,extra_routes=extra_routes)
-    except UnrecognizedArmPose:
-        # The local operator has separately confirmed an empty gripper and
-        # clear, stopped workspace. This exception never extends HOME/manual.
-        if not allow_near_center:
-            raise
-        center=list(fields['A'].center)
-        if max(abs(a-b) for a,b in zip(angles,center))>20:
-            raise ValueError('Outside 20deg near-CENTER range; manual guidance required')
-        if robot.robot.is_moving()!=0:
-            raise RuntimeError('Robot must be stopped before near-CENTER recovery')
-        jaws=robot.jaw_references
-        jaw=robot.jaw_value()
-        if jaws is None or type(jaw) is not int or abs(jaw-jaws[1])>5:
-            raise RuntimeError('Near-CENTER recovery requires an empty, fully open gripper')
-        route=[('CENTER',center)]
+    route=center_route(robot.bench.angles(),fields,extra_routes=extra_routes)
     for _,pose in route:robot.helper.validate_pose(pose)
     robot.engaged=True
     if robot.robot.stop()!=1 or robot.robot.clear_queue()!=1:
         raise RuntimeError('Stop/queue clear unconfirmed')
     if robot.robot.resume()!=1:raise RuntimeError('Resume unconfirmed')
     robot.field=fields['A']
-    previous_speed=robot.field.travel_speed
-    robot.field.travel_speed=10
-    try:
-        for _,pose in route:robot.move(pose)
-    finally:
-        robot.field.travel_speed=previous_speed
+    robot.field.travel_speed=40
+    for _,pose in route:robot.move(pose)
     # Open only after reaching CENTER; never release at the pickup fixture.
     robot.gripper(False)
     if not robot.at_line_standby():raise RuntimeError('CENTER or fully open gripper unconfirmed')

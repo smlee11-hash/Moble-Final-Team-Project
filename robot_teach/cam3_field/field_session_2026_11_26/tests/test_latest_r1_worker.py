@@ -11,7 +11,7 @@ sys.path.insert(0,str(RUNTIME))
 import r4_auto_cycle_pallet as core
 
 
-@pytest.mark.parametrize('source',['PICK','NG','SAG','SAG_UNCONFIRMED'])
+@pytest.mark.parametrize('source',['PICK','NG'])
 def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypatch,tmp_path,capsys,source):
     folder=RUNTIME.parent.parent/'field_session_2026_12_01'
     data=folder/'data/12-01-12'
@@ -20,25 +20,18 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
     ng=json.loads((RUNTIME/'r4_ng_conveyor_teaching.json').read_text())['poses']
     recovery=(folder/'r4_center_recovery.py').read_text()
     calls=[]
-    initial=(profiles['A']['centerJoints'][:] if source.startswith('SAG') else
-             profiles['A']['pickJoints'] if source=='PICK' else ng['PLACE'])
-    if source.startswith('SAG'):initial[3]-=16.17
-    speeds=[]
+    initial=profiles['A']['pickJoints'] if source=='PICK' else ng['PLACE']
 
     class FakePi:
         def __init__(self,field,*args):
             self.field,self.engaged=field,False
             self.current=initial[:];self.open=False
-            self.jaw_references=(5,97)
             self.helper=SimpleNamespace(validate_pose=lambda p:None)
             self.bench=SimpleNamespace(angles=lambda:self.current[:])
-            self.robot=SimpleNamespace(is_all_servo_enable=lambda:1,is_moving=lambda:0,stop=lambda:1,
+            self.robot=SimpleNamespace(is_all_servo_enable=lambda:1,stop=lambda:1,
                 clear_queue=lambda:1,resume=lambda:1)
         def ready(self):pass
-        def move(self,pose):
-            speeds.append(self.field.travel_speed)
-            self.current=list(pose);calls.append(('move',self.current))
-        def jaw_value(self):return 98
+        def move(self,pose):self.current=list(pose);calls.append(('move',self.current))
         def gripper(self,close):self.open=not close;calls.append(('gripper',close))
         def stop(self):return True
         def at_line_standby(self):return self.open and self.current==self.field.center
@@ -47,7 +40,7 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
         inbox.put({'action':'init','profile':profiles['A'],'checks':checks['A'],'dry':False,
             'ordered':False,'nextIndex':0,'lineRoutes':{'B':{'profile':profiles['B'],'checks':checks['B']},'NG':ng},
             'centerRecoverySource':recovery})
-        inbox.put({'action':'center','nearCenterConfirmed':source=='SAG'})
+        inbox.put({'action':'center'})
         inbox.put({'action':'status'})
         inbox.put(None)
 
@@ -58,17 +51,8 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
     monkeypatch.chdir(tmp_path)
     core.pi_worker('test-device-no-serial')
     events=[json.loads(l) for l in capsys.readouterr().out.splitlines()]
-    if source=='SAG_UNCONFIRMED':
-        assert [e['event'] for e in events]==['READY','FAULT']
-        assert 'Unrecognized arm pose' in events[-1]['detail'] and not calls
-        return
     assert [e['event'] for e in events]==['READY','CENTER_RECOVERED','STATUS']
     assert events[-1]['atStandby'] is True
-    if source=='SAG':
-        assert calls==[('move',profiles['A']['centerJoints']),('gripper',False)]
-        assert speeds==[10]
-        return
     expected=(profiles['A']['aboveJoints'] if source=='PICK' else ng['ABOVE'])[:]
     expected[5]=initial[5]
     assert calls==[('move',expected),('move',profiles['A']['centerJoints']),('gripper',False)]
-    assert speeds==[10,10]

@@ -71,7 +71,6 @@ class R1Session:
         self.link = self.job = None
         self.faulted = self.standby = False
         self.maintenance = False
-        self.center_confirm_until = None
         self.last_status = self.last_query = self.last_report = -math.inf
         self.status_pending = False
         self.report = None
@@ -120,7 +119,6 @@ class R1Session:
         return self.stop_control is not None and self.stop_control.locked.is_set()
 
     def interrupt_for_stop(self):
-        self.center_confirm_until=None
         self.standby=False
         self.maintenance=False
         reason='Software stop interrupted operation; held wafer/location requires operator confirmation.'
@@ -188,7 +186,6 @@ class R1Session:
         self.message = 'Early tray EMPTY: '+('ON' if self.early_station_empty else 'OFF')
 
     def arm(self):
-        self.center_confirm_until=None
         if self.link is not None or self.faulted:
             return
         if not self.broker.connected:
@@ -209,19 +206,10 @@ class R1Session:
 
     def request_center(self):
         """Local C command; never reports a pallet/NG transfer as completed."""
-        if self.motion_locked():
-            self.center_confirm_until=None
-            raise ValueError('Software stop locked; CENTER motion rejected.')
+        if self.motion_locked():raise ValueError('Software stop locked; CENTER motion rejected.')
         if self.manual is not None:raise ValueError('Manual command is active.')
         if self.job is not None or self.pending_pick is not None or self.maintenance:
             raise ValueError('Wait for active transfer to stop before CENTER')
-        now=time.monotonic()
-        if self.center_confirm_until is None or now>self.center_confirm_until:
-            self.center_confirm_until=now+10
-            self.standby=False
-            self.message='C again within 10s: EMPTY gripper, belts STOPPED, hands/path CLEAR. CENTER speed 10.'
-            return
-        self.center_confirm_until=None
         if self.faulted and self.link is not None:
             self.link.close()
             self.link = None
@@ -232,17 +220,15 @@ class R1Session:
             validate_route(a.field.data,self.ng_data)
             self.link=self.link_factory(self.args,a.field.data,a.checks,
                 line_routes={'B':{'profile':b.field.data,'checks':b.checks},'NG':self.ng_data['poses']})
-            if self.stop_control is not None:self.stop_control.attach(self.link)
         self.faulted,self.standby=False,False
         self.maintenance=True
         self.status_pending=False
         if self.stop_control is not None:self.stop_control.note_motion()
-        self.link.send({'action':'center','nearCenterConfirmed':True})
-        self.message='Slow CENTER recovery (speed 10), then opening gripper.'
+        self.link.send({'action':'center'})
+        self.message='Returning via ABOVE to CENTER, then opening gripper.'
 
     def resume(self):
         """Re-arm transport without replaying R1 requests or losing replies."""
-        self.center_confirm_until=None
         if self.manual is not None:raise ValueError('Manual command is active.')
         if self.job is not None or self.pending_pick is not None or self.maintenance:
             raise ValueError('Wait for active transfer to stop before RESUME')
@@ -287,8 +273,7 @@ class R1Session:
                    and not (self.status_pending and now-self.last_query > MAX_STATUS_AGE
                             and (self.job is None or self.job.stage == 'VERIFY_SLOT')))
         busy = self.manual is not None or self.pending_pick is not None or (self.job is not None and self.job.stage != 'VERIFY_SLOT')
-        at_standby = (healthy and self.standby and self.center_confirm_until is None
-                      and self.job is None and self.pending_pick is None and self.manual is None and not self.motion_locked())
+        at_standby = healthy and self.standby and self.job is None and self.pending_pick is None and self.manual is None and not self.motion_locked()
         state = {'healthy':healthy, 'ready':at_standby, 'atStandby':at_standby,
                  'busy':busy, 'gripperEmpty':at_standby,
                  'activeCmdId':self.manual['cmdId'] if self.manual else (self.pending_pick.body['cmdId'] if self.pending_pick else (self.job.cmd_id if busy else None))}
@@ -299,7 +284,6 @@ class R1Session:
             if self.link is None:state['reason']='Pi link is not initialized.'
             elif not self.broker.connected or self.broker.generation != self.generation:
                 state['reason']='MQTT connection changed; local rearm required.'
-            elif self.center_confirm_until is not None:state['reason']='Local CENTER recovery awaiting operator confirmation.'
             elif self.maintenance:state['reason']='Local CENTER recovery in progress.'
             elif self.status_pending:state['reason']='Pi status reply pending or expired.'
             else:state['reason']='Pi progress feedback expired.'
@@ -401,7 +385,6 @@ class R1Session:
         if self.state_mirror is not None:
             self.state_mirror.invalidate(reason)
         self.faulted, self.standby = True, False
-        self.center_confirm_until=None
         self.maintenance=False
         if self.station_clearance is not None:self.station_clearance.reset()
         self.trace("SESSION_FAULT", reason=reason, jobId=self.job.cmd_id if self.job else None,
@@ -655,7 +638,7 @@ class R1Session:
             self.last_status = now
             if kind == "STATUS":
                 self.status_pending = False
-                if self.job is None and self.center_confirm_until is None:
+                if self.job is None:
                     self.standby = event.get("atStandby") is True
                     self.message = ("R1 ready: waiting for a wafer and R1 request."
                                     if self.standby else "R1: verify CENTER and open empty gripper.")
@@ -799,9 +782,6 @@ class R1Session:
 
     def tick(self, frame, now, captured=None):
         try:
-            if self.center_confirm_until is not None and time.monotonic()>self.center_confirm_until:
-                self.center_confirm_until=None
-                self.message='CENTER confirmation expired; press C to check again.'
             if self.motion_locked():self.interrupt_for_stop()
             if self.manual is not None and now>=self.manual['deadline']:
                 self.fail('Manual operation timed out; no automatic replay.')
