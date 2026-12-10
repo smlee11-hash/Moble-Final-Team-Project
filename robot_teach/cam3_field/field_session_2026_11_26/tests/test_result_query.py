@@ -29,6 +29,10 @@ def test_ng_result_tracks_only_confirmed_release_and_clearance(station,tmp_path)
     event(s,.6,'AT_PICK_ABOVE');event(s,.7,'NG_RELEASED')
     released=query(s,'ng')
     assert released['released'] is True and 'clearAux' not in released and released['targetStatus']=='RUNNING'
+    event(s,.75,'NG_ABOVE_REACHED')
+    returning=query(s,'ng')
+    assert returning['clearAux'] is True and returning['targetStatus']=='RUNNING'
+    assert s.snapshot(.75)['busy'] and s.snapshot(.75)['activeCmdId']=='ng'
     event(s,.8,'AT_CENTER')
     done=query(s,'ng',query_id='ng')  # A query ID must never overwrite its target's cache.
     assert done=={'type':'RESULT','cmdId':'ng','targetCmdId':'ng','targetStatus':'DONE','released':True,'clearAux':True}
@@ -101,7 +105,7 @@ def test_result_save_failure_after_motion_returns_unknown_not_false_done(station
     command(s,.5,{'cmd':'PICK_NG','cmdId':'disk-late','arrivalId':arrival})
     def broken():raise OSError('disk unavailable')
     monkeypatch.setattr(s.results,'_save',broken)
-    event(s,.6,'AT_PICK_ABOVE');event(s,.7,'NG_RELEASED');event(s,.8,'AT_CENTER')
+    event(s,.6,'AT_PICK_ABOVE');event(s,.7,'NG_RELEASED');event(s,.75,'NG_ABOVE_REACHED');event(s,.8,'AT_CENTER')
     assert query(s,'disk-late')['targetStatus']=='UNKNOWN'
     assert ResultHistory(tmp_path/'results.json').query('disk-late')['targetStatus']=='UNKNOWN'
 

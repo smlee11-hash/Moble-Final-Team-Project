@@ -34,6 +34,7 @@ class Transfer:
     lift_confirmed: bool = False
     lifted_at: float | None = None
     above_reported: bool = False
+    clear_aux_confirmed: bool = False
 
 
 class DockLink:
@@ -256,7 +257,7 @@ class R1Session:
         if self.job is None:return True
         if self.job.cycle is not None:
             return self.job.cycle.state not in ('PICKING','PLACING')
-        return self.job.stage not in ('PICKING','PLACING','RELEASED')
+        return self.job.stage not in ('PICKING','PLACING','RELEASED','RETURNING')
 
     def close(self):
         try:
@@ -607,6 +608,23 @@ class R1Session:
 
     def handle_event(self, event, now):
         kind = event["event"]
+        if kind in ('NG_RELEASED','NG_ABOVE_REACHED') or (
+                kind=='AT_CENTER' and self.job is not None and self.job.slot is None):
+            job=self.job
+            if (job is None or job.slot is not None or event.get('cmdId')!=job.cmd_id
+                    or self.faulted or self.maintenance or self.motion_locked()
+                    or not self.broker.connected or self.broker.generation!=self.generation):
+                self.trace('NG_WAYPOINT_IGNORED',waypoint=kind,sourceCmdId=event.get('cmdId'))
+                return
+            if ((kind=='NG_RELEASED' and job.stage in ('RELEASED','RETURNING'))
+                    or (kind=='NG_ABOVE_REACHED' and job.clear_aux_confirmed)):
+                self.trace('NG_WAYPOINT_DUPLICATE',waypoint=kind,cmdId=job.cmd_id)
+                return
+        if kind=='GRIPPER_FEEDBACK':
+            fields={k:v for k,v in event.items() if k!='event'}
+            self.trace(kind,**fields)
+            self.last_status=now
+            return
         if kind in ('AT_PICK_ABOVE','AT_HOLD'):
             job=self.job
             if (job is None or ('cmdId' in event and event['cmdId']!=job.cmd_id) or self.faulted
@@ -618,9 +636,16 @@ class R1Session:
                 self.trace('PICKUP_WAYPOINT_DUPLICATE',cmdId=job.cmd_id,waypoint=kind)
                 return
         if kind in ('STOPPED','STOP_REJECTED','STOP_RESET_DONE'):
+            self.trace('PI_STOP_EVENT',**{k:v for k,v in event.items() if k!='event'},kind=kind)
             self.last_status=now
             self.standby=False
             self.interrupt_for_stop()
+            if kind=='STOP_RESET_DONE':
+                # A query can have been consumed in the Pi stop loop. Its
+                # deadline must not survive reset and fault the idle robot.
+                # Reset is not standby proof: request new physical feedback.
+                self.status_pending=False
+                self.last_query=-math.inf
             self.message='Software stop: '+kind+'; no automatic recovery or gripper opening.'
             return
         if kind=='MANUAL_DONE':
@@ -666,6 +691,7 @@ class R1Session:
         elif kind in ("STATUS", "HEALTH"):
             self.last_status = now
             if kind == "STATUS":
+                self.trace('PI_STATUS_REPLY',**{k:v for k,v in event.items() if k!='event'})
                 self.status_pending = False
                 if self.job is None:
                     self.standby = event.get("atStandby") is True
@@ -706,7 +732,7 @@ class R1Session:
                 job.lift_confirmed = True
                 job.lifted_at = now
                 self.report_pickup_above(job,event)
-                self.link.send({"action": "ng_place"})
+                self.link.send({"action": "ng_place", "cmdId":job.cmd_id})
                 self.trace('PICKUP_LIFT_CONFIRMED',cmdId=job.cmd_id,waypoint=kind,destination='NG')
                 if self.station_clearance is not None:self.station_clearance.reset()
                 job.stage, job.deadline = "PLACING", now + 120
@@ -715,9 +741,17 @@ class R1Session:
                 job.stage = "RELEASED"
                 self.record_result(job.cmd_id, released=True)
                 self.broker.publish(EVENT, {"type": "RELEASED", "cmdId": job.cmd_id})
-            elif kind == "AT_CENTER" and job.stage == "RELEASED":
+            elif kind == 'NG_ABOVE_REACHED' and job.stage == 'RELEASED':
                 self.record_result(job.cmd_id, clearAux=True)
+                job.clear_aux_confirmed=True
+                job.stage='RETURNING'
+                self.last_status=now
+                self.sync_state()  # Still busy with the original pickup ID.
                 self.broker.publish(EVENT, {"type": "CLEAR_AUX", "cmdId": job.cmd_id})
+                self.trace('NG_CLEAR_AUX_PUBLISH',cmdId=job.cmd_id,basis='NG_ABOVE',
+                           busy=True,activeCmdId=job.cmd_id)
+                self.message='R1 NG: clear of conveyor at NG ABOVE; returning to CENTER.'
+            elif kind == 'AT_CENTER' and job.stage == 'RETURNING' and job.clear_aux_confirmed:
                 self.job = None
                 self.sync_state()  # busy:false, activeCmdId:null before DONE
                 self.reply(job.cmd_id, "DONE")
@@ -834,7 +868,7 @@ class R1Session:
                         event = self.link.inbox.get_nowait()
                     except queue.Empty:
                         break
-                    if event["event"] in ("AT_PICK_ABOVE", "AT_HOLD", "AT_CENTER", "MANUAL_DONE"):
+                    if event["event"] in ("AT_PICK_ABOVE", "AT_HOLD", "NG_ABOVE_REACHED", "AT_CENTER", "MANUAL_DONE"):
                         fresh = False
                     if event["event"] != "READY":
                         self.handle_event(event, now)
@@ -856,12 +890,14 @@ class R1Session:
                 self.advance(now)
             self.advance_pending(now)
             at_rest = self.manual is None and (self.job is None or self.job.stage == "VERIFY_SLOT")
-            if self.link is not None and at_rest and not self.faulted and not self.maintenance:
+            if (self.link is not None and at_rest and not self.faulted and not self.maintenance
+                    and not self.motion_locked()):
                 if self.status_pending and now - self.last_query >= 12:
                     self.fail("Pi status reply timed out.")
                 elif not self.status_pending and now - self.last_query >= 0.5:
                     self.link.send({"action": "status"})
                     self.last_query, self.status_pending = now, True
+                    self.trace('PI_STATUS_QUERY')
         except (OSError, ValueError, RuntimeError) as exc:
             self.fail(str(exc))
         finally:

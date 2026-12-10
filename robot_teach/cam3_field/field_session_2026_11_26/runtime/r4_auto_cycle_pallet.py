@@ -4,6 +4,7 @@ import base64
 from datetime import datetime, timezone
 from collections import deque
 import hashlib
+from itertools import combinations
 import json
 import math
 from pathlib import Path
@@ -450,10 +451,7 @@ class PiRobot:
 
     def fast_gripper(self, close, contact=False):
         """Wait for stable feedback rather than a fixed two-second dwell."""
-        self.bench.error_check()
-        initial = self.robot.get_gripper_value()
-        if type(initial) is not int or not 0 <= initial <= 100:
-            raise RuntimeError("Initial gripper feedback unavailable.")
+        initial = self.initial_gripper_value(close)
         self.bench.commanded = True
         if self.robot.set_gripper_state(1 if close else 0, self.field.gripper_speed) == -1:
             raise RuntimeError("Gripper response failed; will not resend.")
@@ -464,6 +462,9 @@ class PiRobot:
             value = self.robot.get_gripper_value()
             moving = self.robot.is_gripper_moving()
             if type(value) is not int or not 0 <= value <= 100 or moving not in (0, 1):
+                self.gripper_diagnostic(phase='AFTER_CLOSE' if close else 'AFTER_OPEN',
+                    returned=repr(value)[:128],moving=repr(moving)[:64],commandSent=True)
+                previous,stable,stopped=None,0,0
                 self.cancelled.wait(0.05)
                 continue
             elapsed = time.monotonic() - started
@@ -482,6 +483,52 @@ class PiRobot:
                     return value
             self.cancelled.wait(0.05)
         raise RuntimeError("Stable gripper feedback timed out.")
+
+    def gripper_diagnostic(self, **fields):
+        callback=getattr(self,'diagnostic',None)
+        if callback is not None:
+            callback('GRIPPER_FEEDBACK',context=getattr(self,'gripper_context',None),**fields)
+
+    def initial_gripper_value(self, close):
+        """Retry only read-only feedback. Never resend an open/close command."""
+        deadline=time.monotonic()+2.0
+        recovered=[];last=None;phase='BEFORE_CLOSE' if close else 'BEFORE_OPEN'
+        for attempt in range(1,4):
+            self.check_cancel()
+            if time.monotonic()>=deadline:break
+            self.bench.error_check()
+            packets=[];original=getattr(self.robot,'_read',None)
+            def read(*args,**kwargs):
+                self.check_cancel()
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise TimeoutError('Gripper read budget expired')
+                kwargs['timeout']=min(kwargs.get('timeout') or .5,remaining)
+                start=time.monotonic();data=original(*args,**kwargs)
+                packets.append(dict(genre=args[0] if args else None,
+                    readMs=round((time.monotonic()-start)*1000,2),
+                    hex=data.hex()[:160] if isinstance(data,bytes) else repr(data)[:160]))
+                self.check_cancel()
+                return data
+            started=time.monotonic();error=None
+            try:
+                if callable(original):self.robot._read=read
+                last=self.robot.get_gripper_value()
+            except OSError as exc:
+                last=None;error=type(exc).__name__+': '+str(exc)
+            finally:
+                if callable(original):self.robot._read=original
+            self.check_cancel()
+            good=type(last) is int and 0<=last<=100 and time.monotonic()<=deadline
+            self.gripper_diagnostic(phase=phase,attempt=attempt,returned=repr(last)[:128],
+                returnedType=type(last).__name__,valid=good,error=error,
+                queryMs=round((time.monotonic()-started)*1000,2),packets=packets,commandSent=False)
+            if good:
+                if attempt==1:return last
+                recovered.append(last)
+                if len(recovered)>=2 and abs(recovered[-1]-recovered[-2])<=2:return last
+            else:recovered.clear()
+            if attempt<3:self.cancelled.wait(min(.08,max(0,deadline-time.monotonic())))
+        raise RuntimeError('Initial gripper feedback unavailable; phase=%s, last=%r; no gripper command sent.'%(phase,last))
 
     def gripper(self, close):
         if self.robot.is_paused() != 0:
@@ -506,11 +553,13 @@ class PiRobot:
             if self.jaw_references is None:
                 self.measure_jaws()
             else:
+                self.gripper_context='PICK_OPEN_AT_CENTER'
                 self.gripper(False)
         self.move(self.field.above, pickup=True)
         if self.field.fixed_pick:
             self.move(self.field.pick_joints, near=True, pickup=True)
             if not dry:
+                self.gripper_context='PICK_CLOSE_AT_PICK'
                 self.gripper(True)
             self.move(self.field.above, near=True, pickup=True)
         else:
@@ -528,6 +577,7 @@ class PiRobot:
         self.move(high, cartesian=True, near=True, pickup=True)
         self.move(low, cartesian=True, near=True, pickup=True)
         if not dry:
+            self.gripper_context='PICK_CLOSE_AT_PICK'
             self.gripper(True)
         self.move(high, cartesian=True, near=True, pickup=True)
         self.move(nominal_high, cartesian=True, near=True, pickup=True)
@@ -612,19 +662,24 @@ class PiRobot:
             self.move(high_joints, near=True)
         self.move(low_joints, near=True)
         if not dry:
+            self.gripper_context='PALLET_RELEASE_'+str(slot)
             self.gripper(False)
         self.move(high_joints, near=True)
         if not self.field.direct_transfer and high_joints != above:
             self.move(above, near=True)
         self.move(self.field.center)
 
-    def place_ng(self, above, drop, dry=False, released=lambda: None):
+    def place_ng(self, above, drop, dry=False, released=lambda: None, cleared=lambda: None):
         self.move(above)
         self.move(drop, near=True)
         if not dry:
+            self.gripper_context='NG_RELEASE'
             self.gripper(False)
             released()
         self.move(above, near=True)
+        if not dry:
+            self.check_cancel()
+            cleared()  # move() confirmed actual arrival, not just command ACK.
         self.move(self.field.center)
 
     def stop(self):
@@ -708,6 +763,10 @@ def software_stop_loop(robot, inbox, cancel, output):
         if command.get('action')=='software_stop':
             # Repeat requests explicitly re-confirm the current physical stop.
             if command.get('stopId')==getattr(cancel,'software_stop',None):stop_id=None
+        elif command.get('action')=='status':
+            # Explicit queries need a fresh reply even when RESET is queued
+            # immediately after this query. Do not silently consume it.
+            last_status=-math.inf
         elif command.get('action')=='software_stop_reset':
             if (command.get('stopId')==stop_id and stopped
                     and getattr(cancel,'software_stop',None)==stop_id):
@@ -759,6 +818,9 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                 robot = PiRobot(field, cancel, None if dry else heartbeat, serial_device,
                                 progress if line_routes is not None else None)
             fields = {"A": field}
+            diagnostic_id=[None]
+            active_ng_id=None
+            robot.diagnostic=lambda event,**fields:emit(event,output=worker_output,cmdId=diagnostic_id[0],**fields)
             center_recovery = {}
             if start.get('centerRecoverySource'):
                 exec(start['centerRecoverySource'], center_recovery)
@@ -787,6 +849,7 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                 if getattr(cancel,'software_stop',None):
                     if not software_stop_loop(robot,inbox,cancel,worker_output):break
                     state,planned_slot='WAIT',None
+                    active_ng_id=None
                     continue
                 if cancel.is_set():break
                 try:
@@ -801,6 +864,9 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                     break
                 try:
                     action = cmd["action"]
+                    if action in ('pick','ng_pick','manual'):diagnostic_id[0]=cmd.get('cmdId')
+                    elif action=='center':diagnostic_id[0]=None
+                    robot.gripper_context=action.upper()
                     if action=='manual' and line_routes is not None and state=='WAIT':
                         if 'manual_command' not in center_recovery:raise RuntimeError('Manual route module unavailable')
                         original_check=robot.check_cancel
@@ -840,15 +906,21 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                                 raise RuntimeError("Recheck CENTER and empty open gripper.")
                             robot.pick(cmd["pixel"])
                         state = "NG_HOLD"
+                        active_ng_id=cmd['cmdId']
                         emit("AT_PICK_ABOVE",cmdId=cmd['cmdId'])
                     elif action == "ng_place" and state == "NG_HOLD":
+                        if cmd.get('cmdId')!=active_ng_id:
+                            raise RuntimeError('NG placement cmdId does not match active pickup.')
                         event_output = sys.stdout
                         with contextlib.redirect_stdout(sys.stderr):
-                            robot.place_ng(*ng_route, released=lambda: emit("NG_RELEASED", output=event_output))
+                            robot.place_ng(*ng_route,
+                                released=lambda:emit('NG_RELEASED',output=event_output,cmdId=active_ng_id),
+                                cleared=lambda:emit('NG_ABOVE_REACHED',output=event_output,cmdId=active_ng_id))
                         if not robot.stop():
                             raise RuntimeError("NG CENTER reached; robot stop not confirmed.")
                         state = "WAIT"
-                        emit("AT_CENTER")
+                        emit("AT_CENTER",cmdId=active_ng_id)
+                        active_ng_id=None
                     elif action == "pick" and state == "WAIT":
                         if line_routes is not None and (not isinstance(cmd.get('cmdId'),str)
                                 or not 0<len(cmd['cmdId'])<=256):
@@ -1185,31 +1257,50 @@ def track_relative_pallet(api, pallet, frame):
         return None
     margin = 48
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    before, after = [], []
+    before, after, confidence = [], [], []
     for x, y, template, mask in pallet.anchors.patches:
         h, w = template.shape
         if min(x-margin, y-margin) < 0 or x+w+margin > gray.shape[1] or y+h+margin > gray.shape[0]:
             return None
         search = gray[y-margin:y+h+margin, x-margin:x+w+margin]
         scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED, mask=mask)
-        scores[~np.isfinite(scores)] = -1
+        scores[~np.isfinite(scores) | (scores>1.001)] = -1
         _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
         if score < .5 or not (0 < dx < 2*margin and 0 < dy < 2*margin):
-            return None
+            continue
         center = (x+(w-1)/2, y+(h-1)/2)
         before.append(center)
         after.append((center[0]+dx-margin, center[1]+dy-margin))
+        confidence.append(score)
+    if len(before)<3:return None
     before, after = np.float64(before), np.float64(after)
     matrix, _ = cv2.estimateAffinePartial2D(before, after, method=cv2.LMEDS)
-    if matrix is None or not np.isfinite(matrix).all():
-        return None
-    motion = api.PalletMotion(matrix, 4)
-    scale = math.hypot(matrix[0, 0], matrix[1, 0])
-    if abs(motion.angle) > 30 or abs(scale-1) > .025:
-        return None
-    if np.max(np.linalg.norm(motion.points(before)-after, axis=1)) > 1.6:
-        return None
-    return motion
+    def valid(value,indices):
+        if value is None or not np.isfinite(value).all():return None
+        motion=api.PalletMotion(value,len(indices));scale=math.hypot(value[0,0],value[1,0])
+        if abs(motion.angle)>30 or abs(scale-1)>.025:return None
+        if np.max(np.linalg.norm(motion.points(before[indices])-after[indices],axis=1))>1.6:return None
+        return motion
+    # Keep the existing four-corner result when all four agree.
+    if len(before)==4:
+        motion=valid(matrix,list(range(4)))
+        if motion is not None:return motion
+    # Fit each three-corner consensus jointly rather than a two-point RANSAC
+    # seed. A weak/inconsistent fourth corner must not force a wide rescan.
+    candidates=[]
+    for ids in combinations([i for i,s in enumerate(confidence) if s>=.65],3):
+        design=[];target=[]
+        for i in ids:
+            x,y=before[i];u,v=after[i]
+            design.extend(((x,-y,1,0),(y,x,0,1)));target.extend((u,v))
+        a,b,tx,ty=np.linalg.lstsq(design,target,rcond=None)[0]
+        motion=valid(np.float64([[a,-b,tx],[b,a,ty]]),list(ids))
+        if motion is not None:candidates.append(motion)
+    if not candidates:return None
+    centers=api.reference_centers(pallet)
+    if any(np.max(np.linalg.norm(m.points(centers)-candidates[0].points(centers),axis=1))>2 for m in candidates[1:]):
+        return None  # Ambiguous geometry is not a valid correction.
+    return candidates[0]
 
 
 def marked_wafer_state(cv2, empty, occupied, sample):

@@ -457,16 +457,25 @@ def paint(cv2, frame, records, selected, message, order="AB", alignment_marks=()
             cv2.putText(shown, name, (x, y-8), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 180, 0), 2)
         pallet = vision.bench.pallets.get("A")
         if pallet and scene is not None:
+            display_motion=scene.pallet_motion
+            live=display_motion is not None
+            if live:record.display_motion=display_motion
+            else:display_motion=getattr(record,'display_motion',None)
             for i, (slot, state) in enumerate(zip(pallet.slots, scene.slot_states), 1):
                 x, y, w, h = slot.box
                 points = np.float64([[x,y],[x+w,y],[x+w,y+h],[x,y+h]])
-                if scene.pallet_motion is not None:
-                    points = scene.pallet_motion.points(points)
+                if display_motion is not None:
+                    points = display_motion.points(points)
+                if not live:state=core.UNKNOWN
                 points = np.rint(points).astype(np.int32)
                 cv2.polylines(shown, [points], True, colors[state], 2)
-                cv2.putText(shown, name+str(i)+" "+state, tuple(points[0]-(0, 6)), cv2.FONT_HERSHEY_SIMPLEX, .45, colors[state], 1)
-        states = " ".join("%s%s:%s" % (name, i, state) for i, state in enumerate(scene.slot_states, 1)) if scene else "no frames"
-        lines.append(name+" "+record.readiness()+" | "+states)
+                label=name+str(i)+" "+state+('' if live else ' LAST' if display_motion is not None else ' REF')
+                cv2.putText(shown, label, tuple(points[0]-(0, 6)), cv2.FONT_HERSHEY_SIMPLEX, .45, colors[state], 1)
+        display_states=(scene.slot_states if scene.pallet_motion is not None else (core.UNKNOWN,)*4) if scene else ()
+        states = " ".join("%s%s:%s" % (name, i, state) for i, state in enumerate(display_states, 1)) if scene else "no frames"
+        readiness=record.readiness()
+        if readiness=='READY' and scene is not None and scene.pallet_motion is None:readiness='TRACKING HOLD'
+        lines.append(name+" "+readiness+" | "+states)
         if scene:
             lines.append(name+" VISION: "+scene.diagnostic)
             if scene.pallet_motion is not None and scene.pallet_offsets is not None:

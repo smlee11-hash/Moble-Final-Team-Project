@@ -81,7 +81,10 @@ def command(session, now, body):
 
 
 def event(session, now, name):
-    session.link.inbox.put({"event": name})
+    body={"event":name}
+    if session.job is not None and session.job.slot is None and name in ('NG_RELEASED','NG_ABOVE_REACHED','AT_CENTER'):
+        body['cmdId']=session.job.cmd_id
+    session.link.inbox.put(body)
     session.tick(None, now)
 
 
@@ -136,9 +139,12 @@ def test_ng_uses_taught_route_and_waits_for_confirmed_center(station):
     assert messages(session, "reject") == ["ACK"]
     session.records["A"].scene.pick_cleared = True
     session.tick(None, 8.1)
-    assert session.link.sent[-1] == {"action": "ng_place"}
+    assert session.link.sent[-1] == {"action": "ng_place", "cmdId":"reject"}
     event(session, 14.0, "NG_RELEASED")
     assert messages(session, "reject") == ["ACK", "RELEASED"]
+    event(session, 15.0, 'NG_ABOVE_REACHED')
+    assert messages(session, 'reject')==['ACK','RELEASED','CLEAR_AUX']
+    assert session.job is not None and session.snapshot(15.)['busy']
     event(session, 18.0, "AT_CENTER")
     assert messages(session, "reject") == ["ACK", "RELEASED", "CLEAR_AUX", "DONE"]
 
@@ -150,7 +156,7 @@ def test_ng_transfers_while_pickup_is_occluded_without_false_empty_or_done(stati
 
     event(session, 8.0, "AT_PICK_ABOVE")
     assert not session.records['A'].scene.pick_cleared
-    assert session.link.sent[-1]=={'action':'ng_place'}
+    assert session.link.sent[-1]=={'action':'ng_place','cmdId':'blocked'}
     session.tick(None, 12.99)
     assert not session.link.stopped
     assert messages(session, "blocked") == ["ACK"]
@@ -161,6 +167,7 @@ def test_ng_transfers_while_pickup_is_occluded_without_false_empty_or_done(stati
     assert not any(b.get('type')=='STATION_EMPTY' for _,b in session.broker.messages)
     event(session,14.,'NG_RELEASED')
     assert messages(session,'blocked')==['ACK','RELEASED']
+    event(session,15.,'NG_ABOVE_REACHED')
     event(session,18.,'AT_CENTER')
     assert messages(session,'blocked')==['ACK','RELEASED','CLEAR_AUX','DONE']
 
@@ -407,9 +414,10 @@ def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_
         def place(self, slot, _dry, offset):
             history.append(("place", self.field.slots[slot][1], offset))
 
-        def place_ng(self, above, drop, released):
+        def place_ng(self, above, drop, released, cleared):
             history.append(("ng", above, drop))
             released()
+            cleared()
 
         def stop(self):
             return True
@@ -423,7 +431,7 @@ def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_
          "plannedOffset": [15, 20], "waferAlignment": {"notchAngleDeg": 20}},
         {"action": "place", "slot": "4", "offset": [18, 21]},
         {"action": "ng_pick", "cmdId":"ng-test", "pixel": [300, 947]},
-        {"action": "ng_place"},
+        {"action": "ng_place", "cmdId":"ng-test"},
         None,
     ]
     def load_commands(inbox, *_):
@@ -446,7 +454,7 @@ def test_pi_uses_one_serial_worker_for_saved_b_and_ng(station, monkeypatch, tmp_
     emitted=[core.json.loads(row) for row in capsys.readouterr().out.splitlines()]
     assert [row['cmdId'] for row in emitted if row['event']=='AT_PICK_ABOVE']==['pallet-test','ng-test']
     assert [row["event"] for row in emitted] == [
-        "READY", "STATUS", "AT_PICK_ABOVE", "AT_CENTER", "AT_PICK_ABOVE", "NG_RELEASED", "AT_CENTER",
+        "READY", "STATUS", "AT_PICK_ABOVE", "AT_CENTER", "AT_PICK_ABOVE", "NG_RELEASED", "NG_ABOVE_REACHED", "AT_CENTER",
     ]
 
 
@@ -518,6 +526,7 @@ def test_ng_done_is_published_after_state_copy_is_idle(station):
     session.records["A"].scene.pick_cleared = True
     session.tick(None, 8.1)
     event(session, 14.0, "NG_RELEASED")
+    event(session, 15.0, 'NG_ABOVE_REACHED')
     event(session, 18.0, "AT_CENTER")
     seen = mirror.at_done["reject"]
     assert seen["busy"] is False and seen["activeCmdId"] is None
