@@ -1446,7 +1446,7 @@ class Runner:
             self.moving_since = self.start_t = now
         p = self.turn_pct(side) if pct is None else float(pct)
         cap = self.turn_cap()
-        
+
         if side == "R":
             left_p = max(TURN_MIN_PCT, p - 3.0)
             self.hw.drive(left_p, -p, cap=cap)
@@ -2070,7 +2070,7 @@ class Runner:
         self.reason = f"{seg['at']}에서 후진 {sg['cm']:.1f}/{seg['cm']:g} cm · {pat}"
 
     # ── 구간: SP 나오기 (세로선 11111까지 후진 · 센서 줄이 세로선과 나란해져 4개 모두 검정) ──
-    
+
     def _s_back_line(self, now, line, pat, seg, sg):
         self._advance(now)
         tol = float(self.g["MARK_TOL_CM"])
@@ -2243,7 +2243,7 @@ class Runner:
                     self.reason = f"{txt} · 정지 확인 대기 · {pat}"
                     return
                 sg.update(left=False, clear=0, cand_seen=False)   # n_line > 1이면 다음 선 (지금은 쓰지 않음)
-        
+
         elif sg["found"]:
             sg["gap"] = sg.get("gap", 0) + 1
 
