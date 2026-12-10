@@ -103,8 +103,9 @@ try
     bool identityAndCountersOnly = args.Contains("--identity-and-counters-only");
     bool placementRecoveryOnly = args.Contains("--placement-recovery-only");
     bool pickupClearanceOnly = args.Contains("--pickup-clearance-only");
+    bool parallelDockOnly = args.Contains("--parallel-dock-only");
     if (clampOnly || lcdOnly || removalOnly || manualOnly || activeRecipeOnly || palletStateOnly ||
-        identityAndCountersOnly || placementRecoveryOnly || pickupClearanceOnly)
+        identityAndCountersOnly || placementRecoveryOnly || pickupClearanceOnly || parallelDockOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -147,6 +148,8 @@ try
             await VerifyActiveRecipeStartup();
         if (palletStateOnly)
             await VerifyPalletSlotStates();
+        if (parallelDockOnly)
+            await VerifyParallelDockSwaps();
         if (identityAndCountersOnly)
         {
             await VerifyCameraIdentityMismatch();
@@ -561,6 +564,7 @@ try
     await VerifyAuxMarkArrivalTimeout();
     await VerifyOkLotChange();
     await VerifyDockRecovery(jobId, dockScope, dockState);
+    await VerifyParallelDockSwaps();
     await VerifyDockRecoveryTimeout(dockScope);
     await VerifyConcurrentMarking();
     await VerifyConcurrentNgQueue();
@@ -2927,6 +2931,136 @@ async Task VerifyActiveRecipeStartup()
     Task<JsonElement> WaitForCam1RecipeReason(string reason) =>
         Wait("line/state", j => Str(j, "lot") == lot && j.GetProperty("runHold").GetBoolean() &&
             Str(j, "runHoldReason")?.Contains($"R3 미확인({reason})", StringComparison.Ordinal) == true);
+}
+
+async Task VerifyParallelDockSwaps()
+{
+    reportRobotPallets = false;
+    try
+    {
+        foreach ((string first, string second) in new[] { ("A", "B"), ("B", "A") })
+        {
+            await SendLot($"LOT-PARALLEL-{first}");
+            string trial = $"parallel-dock-{first}";
+            await WithFreshLine(trial, async dir =>
+            {
+                await ReportDockSlots(first, "EMPTY", true);
+                for (int disc = 1; disc <= 4; disc++)
+                    await FinishPick(await StartPick(disc, $"{first}{disc}", dir), disc);
+
+                string job = Str(await Wait("line/mes/cmd", j => Str(j, "cmd") == "SWAP_REQUEST" &&
+                    Str(j, "dock") == first), "jobId")!;
+                await ReportDockSlots(first, "UNKNOWN", null);
+                await ReportDockSlots(second, "EMPTY", true);
+                var oppositePick = await StartPick(5, $"{second}1", dir);
+                robotBusyId = Str(oppositePick, "cmdId");
+                await WaitRobotPoll($"{trial}-busy");
+                await DockAccess(job, $"{trial}-original", first, granted: true);
+                await DockAccess(job, $"{trial}-retry", first, granted: true);
+                await DockAccess(job, $"{trial}-original", first, granted: false);
+                await Send("mes/line/reply", new { type = "SWAP_PROGRESS", jobId = job, dock = first, stage = "DELAYED" });
+                await FinishPick(oppositePick, 5);
+
+                await Fed(6, dir);
+                await Inspect(6, true);
+                var ng = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG" && Str(j, "arrivalId") == "main-arrival-6");
+                string? ngId = Str(ng, "cmdId");
+                await ReportDockSlots(second, "UNKNOWN", false);
+                await Send("line/r4/event", new { type = "RELEASED", cmdId = ngId });
+                await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = ngId });
+                await Send("line/r4/reply", new { cmdId = ngId, status = "DONE" });
+                await Send("line/r4/event", new { type = "STATION_EMPTY" });
+                string markArrival = $"{trial}-mark";
+                await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId = markArrival, discNo = 6 });
+                var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP" && Str(j, "arrivalId") == markArrival);
+                await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"), arrivalId = markArrival, stopped = true });
+                var mark = await Wait("line/r5/cmd", j => Str(j, "cmd") == "MARK");
+                string? markId = Str(mark, "cmdId");
+                await Send("line/r5/reply", new { cmdId = markId, status = "DONE" });
+                await Send("line/r5/event", new { type = "MARK_VERIFIED", cmdId = markId, results = new[] { new { die = "D2", result = "OK" } } });
+                await Send("line/r5/event", new { type = "PEN_CLEAR", cmdId = markId });
+                await Send("line/r5/event", new { type = "AUX_DISCHARGED", arrivalId = markArrival });
+                await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = markArrival });
+                await Wait("line/event", j => Str(j, "type") == "BINNED" && j.GetProperty("disc").GetInt32() == 6);
+
+                // 교체 중 도착한 빈칸은 완료 뒤까지 보관하지 않는다. 반대편도 안 보이면 새 FEED가 없어야 한다.
+                await ReportDockSlots(first, "EMPTY", true);
+                await Send("mes/line/reply", new { type = "SWAP_DONE", dock = first, jobId = job,
+                    fullRemoved = true, emptyPlaced = true });
+                await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == first);
+                await Checkpoint($"{trial}-no-slots");
+                var pallets = (await ReadRetained("line/pallets"))["line/pallets"];
+                Assert(HasPallet(pallets, second, "LOADING", 5, null, null, null) &&
+                    HasSlotStates(pallets, first, "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"),
+                    "Swap completion must preserve opposite placement and require a fresh empty observation");
+                await ReportDockSlots(first, "EMPTY", true);
+                await Checkpoint($"{trial}-current-dock-unknown");
+                Assert(R2CommandCount(dir, "FEED") == 6, "Unobserved current dock must not cause a switch or extra feed");
+
+                await ReportDockSlots(second, "EMPTY", true);
+                for (int disc = 7; disc <= 9; disc++)
+                    await FinishPick(await StartPick(disc, $"{second}{disc - 5}", dir), disc);
+                string secondJob = Str(await Wait("line/mes/cmd", j => Str(j, "cmd") == "SWAP_REQUEST" &&
+                    Str(j, "dock") == second), "jobId")!;
+                var tenth = await StartPick(10, $"{first}1", dir);
+                await ReportDockSlots(first, "UNKNOWN", null);
+                await FinishPick(tenth, 10);
+                await WaitRobotPoll($"{trial}-end-of-placement");
+                await DockAccess(secondJob, $"{trial}-second-swap", second, granted: true);
+                await Send("mes/line/reply", new { type = "SWAP_DONE", dock = second, jobId = secondJob,
+                    fullRemoved = true, emptyPlaced = true });
+                await Wait("line/event", j => Str(j, "type") == "AGV_SWAP" && Str(j, "to") == second);
+                await Checkpoint($"{trial}-before-restart");
+            }, concurrent: true);
+            await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+            await WithFreshLine(trial, async dir =>
+            {
+                Assert(Str((await ReadRetained("line/state"))["line/state"], "run") == "IDLE",
+                    "Restoring the loading dock must not start the line");
+                // 반대편 빈 팔레트가 먼저 보여도, 복구된 도크의 유효한 관측을 기다린다.
+                await ReportDockSlots(second, "EMPTY", true);
+                await Operate($"{trial}-restart-run", "RUN");
+                await Checkpoint($"{trial}-restart-no-current-slot");
+                Assert(R2CommandCount(dir, "FEED") == 10, "Restart must retain the current dock and wait for fresh slot evidence");
+                await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"{first}1", state = "OCCUPIED", palletPresent = true });
+                await FinishPick(await StartPick(11, $"{first}2", dir), 11);
+            }, concurrent: true, start: false);
+            await Wait("line/link", j => LinkIsConnected(j, "R1", false));
+        }
+        Console.WriteLine("PASS integrated MQTT: parallel A/B swap, NG completion, fresh slots, dock preference and restart");
+    }
+    finally
+    {
+        reportRobotPallets = true;
+    }
+
+    async Task ReportDockSlots(string dock, string state, bool? present)
+    {
+        for (int i = 1; i <= 4; i++)
+            await Send("line/r4/event", new { type = "SLOT_STATE", slot = $"{dock}{i}", state, palletPresent = present });
+    }
+
+    async Task<JsonElement> StartPick(int disc, string slot, string dir)
+    {
+        await Send("line/r4/event", new { type = "SLOT_STATE", slot, state = "EMPTY", palletPresent = true });
+        await Fed(disc, dir);
+        await Send("line/r4/event", new { type = "SLOT_STATE", slot, state = "EMPTY", palletPresent = true });
+        await Inspect(disc, false);
+        var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK" && Str(j, "arrivalId") == $"main-arrival-{disc}");
+        Assert(Str(pick, "slot") == slot, $"Expected wafer {disc} in {slot}: {pick}");
+        return pick;
+    }
+
+    async Task FinishPick(JsonElement pick, int disc)
+    {
+        string? cmdId = Str(pick, "cmdId");
+        await Send("line/r4/event", new { type = "SLOT_VERIFIED", cmdId, slot = Str(pick, "slot"),
+            state = "OCCUPIED", angle = "OK" });
+        robotBusyId = null;
+        await Send("line/r4/reply", new { cmdId, status = "DONE" });
+        await Send("line/r4/event", new { type = "STATION_EMPTY" });
+        await Wait("line/event", j => Str(j, "type") == "PLACED" && j.GetProperty("disc").GetInt32() == disc);
+    }
 }
 
 async Task VerifyPalletSlotStates()

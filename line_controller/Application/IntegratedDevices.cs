@@ -438,20 +438,22 @@ internal sealed partial class IntegratedLine
     {
         // 수신 순서가 바뀌어도 기존 공정 객체가 명령 ID와 확인값을 대조한 뒤 한 번만 명령을 만든다.
         foreach (string slot in _slots.Keys)
-            wafer.ReportSlotState(slot, IsCamSlotEmpty(slot) ? SlotObservation.Empty : SlotObservation.Unknown, true);
-        if (allowPickup && _palletWafer is null && CanRequestRobotPickup &&
+            wafer.ReportSlotState(slot, AvailableFeedSlot(_slots[slot]) && IsCamSlotEmpty(slot)
+                ? SlotObservation.Empty : SlotObservation.Unknown, true);
+        if (allowPickup && _palletWafer is null && CanRequestAutomaticPickup &&
             wafer.TryRequestPickup(_state, 0) == PickupDecision.Requested && wafer.Pickup is { } pick)
         {
             BeforeWaferMotion();
             _cycleProgress = DateTimeOffset.UtcNow;
             SetRobotCommand(pick.CmdId);
+            log.Write("dock-placement-requested", new { wafer.CycleId, pick.CmdId, pick.Slot });
             Send("line/r4/cmd", new { pick.CmdId, cmd = "PICK_OK", pick.ArrivalId, pick.Slot, pick.TargetAngleDeg });
         }
 
         // 로봇이 내려놓는 자리는 R2 시작 IR이 본다. R5는 펜이 대기 위치에 있음을 확인한다.
         bool hasFreshAuxClearance = _r2Observed is { AuxLoadOccupied: false, AuxPulseOutput: false, Fault: null } &&
             Stopwatch.GetElapsedTime(_r2ClearanceSample) < DeviceReplyLifetime;
-        if (allowPickup && _auxiliaryWafer is null && _palletWafer is null && CanRequestRobotPickup && Ready("r5") && wafer.Reject is null &&
+        if (allowPickup && _auxiliaryWafer is null && _palletWafer is null && CanRequestAutomaticPickup && Ready("r5") && wafer.Reject is null &&
             wafer.TryRequestRejectPickup(_state, !_auxOn && !_auxStopRequired, hasFreshAuxClearance, _plotterParked)
                 is { } rejectPick)
         {
@@ -588,12 +590,11 @@ internal sealed partial class IntegratedLine
             }
             return;
         }
-        if (!Ready("mes") || !_agvIdle || _swapJobs.Count != 0 || HasActiveWafer)
+        if (!Ready("mes") || !_agvIdle || _swapJobs.Count != 0)
             return;
-        foreach (string dock in new[] { "A", "B" })
+        foreach (string dock in LoadingDocks)
         {
-            if (_blockedDocks.Contains(dock) || !_slots.Values.Where(s => s.SlotId.StartsWith(dock, StringComparison.Ordinal))
-                .All(s => s.State == LoadingSlotState.Occupied))
+            if (_blockedDocks.Contains(dock) || !DockIsFull(dock))
                 continue;
             BeginDockSwap(new(NewId(), dock, null), "SWAP_REQUEST");
             break;
@@ -648,7 +649,7 @@ internal sealed partial class IntegratedLine
             body.IsTrue("fullRemoved") && body.IsTrue("emptyPlaced"))
         {
             // R6의 SWAP_DONE은 빈 팔레트를 내려놓고 차량이 공유 구역을 벗어난 뒤에만 발행한다.
-            ConfirmSwap(dock);
+            ConfirmSwap(dock, id);
             if (manualOperator is not null)
                 CompleteManualSwap(manualOperator, null, JsonSerializer.SerializeToElement(new
                 {

@@ -8,6 +8,8 @@ internal sealed partial class IntegratedLine
 {
     private const string DockAccessRequestTopic = "agv/line/dock/request";
     internal const string DockAccessReplyTopic = "line/agv/dock/reply";
+    private const string LoadingDockState = "loading-dock";
+    private static readonly string[] LoadingDocks = ["A", "B"];
     private const int RestoredSwapQueryLimit = 3;
     private static readonly TimeSpan RestoredSwapQueryInterval = TimeSpan.FromSeconds(5);
     private DockReservation? _dockReservation;
@@ -17,11 +19,19 @@ internal sealed partial class IntegratedLine
     private RestoredSwapQuery? _restoredSwapQuery;
     private bool _restoredSwapTimedOut;
     private string? _swapDelayDetail;
+    private string? _loadingDock;
+    private bool _loadingDockRestored;
+
+    // 정상 자동 교체의 예약·지연은 해당 도크에만 적용한다. 수동 교환과 위치 미확인 복구는 별도다.
+    private bool DockRecoveryBlocksAutomaticMotion =>
+        _dockReservation?.ManualOperatorId is not null ||
+        _dockReconnectAt != 0 || _restoredSwapQuery is not null || _restoredSwapTimedOut;
 
     private DockReservation? _releasedManualDock;
     private bool _heldSwapOffered;
     private sealed record DockReservation(string JobId, string Dock, string? GrantedRequestId, string? ManualOperatorId = null,
-        bool WaitForRun = false, string[]? ReleasedRequestIds = null)
+        bool WaitForRun = false, string[]? ReleasedRequestIds = null, string[]? SupersededRequestIds = null,
+        DateTimeOffset? GrantedRequestedAt = null)
     {
         public bool HeldBeforeDispatch => WaitForRun && GrantedRequestId is null;
 
@@ -31,6 +41,14 @@ internal sealed partial class IntegratedLine
 
     public void RestoreDockReservation()
     {
+        if (pendingMes.ReadLineState(LoadingDockState) is { } loading)
+        {
+            if (loading.ValueKind != JsonValueKind.String || loading.GetString() is not ("A" or "B"))
+                throw new InvalidDataException("저장된 적재 도크를 확인할 수 없습니다.");
+            _loadingDock = loading.GetString();
+            _loadingDockRestored = true;
+        }
+
         if (pendingMes.ReadLineState("dock-reservation") is not { } saved)
             return;
         if (saved.Deserialize<DockReservation>(LineMessageJson.Options) is not
@@ -97,6 +115,8 @@ internal sealed partial class IntegratedLine
         }
 
         bool resume = body.IsTrue("resume");
+        DateTimeOffset? requestedAt = body.TryGetProperty("ts", out var timestamp) && timestamp.ValueKind == JsonValueKind.String &&
+            timestamp.TryGetDateTimeOffset(out var sourceTime) ? sourceTime : null;
         string? reason = null;
         if (_dockReservation is not { } current || current.JobId != jobId || current.Dock != dock ||
             !_blockedDocks.Contains(dock) || _state == RunState.EStop || CurrentSoftwareStop is not null ||
@@ -105,22 +125,33 @@ internal sealed partial class IntegratedLine
             (resume && body.Str("dockPosition") is not ("OUTSIDE" or "INSIDE")) ||
             (body.Str("dockPosition") == "INSIDE" && current.GrantedRequestId is null))
             reason = "DOCK_STATE_UNCONFIRMED";
-        else if (current.WasReleased(requestId))
+        else if (current.WasReleased(requestId) || current.SupersededRequestIds?.Contains(requestId, StringComparer.Ordinal) == true ||
+            current.GrantedRequestId != requestId && requestedAt < current.GrantedRequestedAt)
             reason = "PERMIT_MISMATCH";
         // 버튼 복구로 라인 잠금만 풀렸다. 이전 허가는 미발행 해제·최종 이탈 또는 기존 AGV 재개 절차까지 보존한다.
         else if (current.WaitForRun && current.GrantedRequestId is not null && (!resume || !_dockPaused))
             reason = "DOCK_STATE_UNCONFIRMED";
         else if (current.HeldBeforeDispatch && (resume || !CanReofferHeldSwap(dock)))
             reason = "DOCK_STATE_UNCONFIRMED";
-        else if (!RobotAtStandby)
+        else if (current.ManualOperatorId is null && !resume && _state is RunState.Running or RunState.Draining
+            ? !CanGrantAutomaticDock(dock) : !RobotAtStandby)
             reason = "ROBOT_IN_DOCK_ZONE";
-        else
+        else if (current.GrantedRequestId != requestId)
         {
             // R6가 이 허가를 받아 움직일 수 있으므로, 응답을 발행하기 전에 예약과 허가를 디스크에 남긴다.
-            SaveDockReservation(current with { GrantedRequestId = requestId, WaitForRun = false });
+            // R6는 응답을 놓치면 같은 작업으로 새 요청 번호를 쓴다. 이미 교체된 요청 번호는 다시 활성화하지 않는다.
+            SaveDockReservation(current with
+            {
+                GrantedRequestId = requestId,
+                GrantedRequestedAt = requestedAt ?? current.GrantedRequestedAt,
+                SupersededRequestIds = current.GrantedRequestId is { } previous
+                    ? [.. (current.SupersededRequestIds ?? []), previous] : current.SupersededRequestIds,
+                WaitForRun = false,
+            });
             _swapStarted[dock] = DateTimeOffset.UtcNow;
             _dockPaused = false;
             _dockReconnectAt = 0;
+            log.Write("dock-access-granted", new { jobId, dock, requestId });
         }
 
         Send(DockAccessReplyTopic, new { type = "DOCK_ACCESS_RESULT", requestId, jobId, dock,
@@ -201,6 +232,34 @@ internal sealed partial class IntegratedLine
         _slots.Keys.Where(slot => slot.StartsWith(dock, StringComparison.Ordinal))
             .All(slot => CamSlotState(slot) == SlotObservation.Occupied);
 
+    private bool HasPendingDockPlacement(string dock) =>
+        _slots.Values.Any(slot => slot.SlotId.StartsWith(dock, StringComparison.Ordinal) &&
+            slot.State == LoadingSlotState.Reserved) ||
+        ActiveWafers.Any(wafer => wafer.Pickup?.Slot.StartsWith(dock, StringComparison.Ordinal) == true);
+
+    private bool CanGrantAutomaticDock(string dock) =>
+        !HasPendingDockPlacement(dock) &&
+        (RobotAtStandby || _activeRobotCommand is { } id && WaferForRobotCommand(id) is not null && RobotFault() is null);
+
+    private bool DockIsFull(string dock) =>
+        !HasPendingDockPlacement(dock) &&
+        (_dockReservation is { Dock: var exchanging, ManualOperatorId: null } && exchanging == dock ||
+            _slots.Values.Where(slot => slot.SlotId.StartsWith(dock, StringComparison.Ordinal))
+                .All(slot => slot.State == LoadingSlotState.Occupied ||
+                    _loadingDockRestored && CamSlotState(slot.SlotId) == SlotObservation.Occupied));
+
+    private void SelectLoadingDock(LoadingSlot slot)
+    {
+        string dock = slot.SlotId[..1];
+        if (_loadingDock == dock)
+            return;
+
+        pendingMes.SaveLineState(LoadingDockState, JsonSerializer.SerializeToElement(dock));
+        log.Write("loading-dock-changed", new { from = _loadingDock, to = dock, slot = slot.SlotId,
+            reason = _loadingDock is null ? "FIRST_AVAILABLE" : "PREVIOUS_DOCK_FULL" });
+        _loadingDock = dock;
+    }
+
     private void ParkUndispatchedSwap(string dock)
     {
         _heldSwapOffered = false;
@@ -247,6 +306,7 @@ internal sealed partial class IntegratedLine
         _swapStarted[reservation.Dock] = DateTimeOffset.UtcNow;
         foreach (string slot in _slots.Keys.Where(name => name.StartsWith(reservation.Dock, StringComparison.Ordinal)))
             _camSlots.Remove(slot);
+        log.Write("dock-swap-requested", new { reservation.JobId, reservation.Dock });
         Send("line/mes/cmd", new { cmd = command, jobId = reservation.JobId, dock = reservation.Dock });
     }
 
@@ -256,11 +316,15 @@ internal sealed partial class IntegratedLine
             Reply(operatorId, reason is null ? AckStatus.Done : AckStatus.Err, reason, result);
     }
 
-    private void ConfirmSwap(string dock)
+    private void ConfirmSwap(string dock, string jobId)
     {
         ReleaseDockSwap(dock);
         foreach (string slot in _slots.Keys.Where(name => name.StartsWith(dock, StringComparison.Ordinal)).ToArray())
+        {
             _slots[slot] = new LoadingSlot(slot);
+            _camSlots.Remove(slot);
+        }
+        log.Write("dock-swap-completed", new { jobId, dock, loadingDock = _loadingDock });
         EmitEvent("AGV_SWAP", detail: "빈 팔레트 배치·차량 이탈 완료", to: dock);
     }
 

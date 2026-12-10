@@ -12,8 +12,9 @@ internal sealed partial class IntegratedLine
     private string? _activeRobotCommand;
     private long _robotCommandChangedAt;
 
-    // 실물에서 로봇 경로가 도크별로 분리되는지 검증하기 전에는 AGV 진입 허가 중에 새 로봇 이송을 지시하지 않는다.
+    // 현장 복구와 정지 상태에서의 점검에는 기존 도크 안전 확인을 적용한다.
     private bool CanRequestRobotPickup => _dockReservation?.GrantedRequestId is null && !_dockPaused && RobotAtStandby;
+    private bool CanRequestAutomaticPickup => !DockRecoveryBlocksAutomaticMotion && RobotAtStandby;
 
     private bool RobotAtStandby =>
         _activeRobotCommand is null &&
@@ -81,9 +82,11 @@ internal sealed partial class IntegratedLine
             _pickupClearance = null;
         // 이송 중 CAM3가 팔레트 가림을 보고할 수 있다. 공급용 후보를 기억하고 실제 적재 직전에는 새 빈칸 보고를 확인한다.
         if (id is not null)
-            _nextSlotDuringTransfer = allowConcurrentFeed
-                ? _slots.Values.FirstOrDefault(slot => AvailableFeedSlot(slot) && IsCamSlotEmpty(slot.SlotId))
-                : null;
+        {
+            _nextSlotDuringTransfer = allowConcurrentFeed ? FindFeedSlot() : null;
+            _nextSlotObservationExpires = _nextSlotDuringTransfer is { } next
+                ? _camSlots[next.SlotId].ValidUntil : default;
+        }
         else if (_pickupClearance is null)
             _nextSlotDuringTransfer = null;
     }
