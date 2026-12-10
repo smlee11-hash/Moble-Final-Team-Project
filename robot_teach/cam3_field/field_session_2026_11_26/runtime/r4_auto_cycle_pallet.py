@@ -1,6 +1,7 @@
 """R4 CAM3 single-wafer automatic bench cycle."""
 import argparse
 import base64
+from datetime import datetime, timezone
 from collections import deque
 import hashlib
 import json
@@ -831,13 +832,15 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                                         'servoEnabled':robot.robot.is_all_servo_enable()}
                         emit("STATUS", atStandby=standby, **detail)
                     elif action == "ng_pick" and state == "WAIT" and ng_route is not None:
+                        if not isinstance(cmd.get('cmdId'),str) or not 0<len(cmd['cmdId'])<=256:
+                            raise ValueError('R1 pickup cmdId required before motion')
                         field = robot.field = fields["A"]
                         with contextlib.redirect_stdout(sys.stderr):
                             if not robot.at_line_standby():
                                 raise RuntimeError("Recheck CENTER and empty open gripper.")
                             robot.pick(cmd["pixel"])
                         state = "NG_HOLD"
-                        emit("AT_PICK_ABOVE")
+                        emit("AT_PICK_ABOVE",cmdId=cmd['cmdId'])
                     elif action == "ng_place" and state == "NG_HOLD":
                         event_output = sys.stdout
                         with contextlib.redirect_stdout(sys.stderr):
@@ -847,6 +850,9 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                         state = "WAIT"
                         emit("AT_CENTER")
                     elif action == "pick" and state == "WAIT":
+                        if line_routes is not None and (not isinstance(cmd.get('cmdId'),str)
+                                or not 0<len(cmd['cmdId'])<=256):
+                            raise ValueError('R1 pickup cmdId required before motion')
                         if ordered and next_index >= len(SLOTS):
                             raise RuntimeError("Pallet sequence already complete.")
                         with contextlib.redirect_stdout(sys.stderr):
@@ -871,7 +877,8 @@ def pi_worker(serial_device="/dev/ttyAMA0"):
                                     robot.aligned_wrist(corrected, robot.wafer_alignment)
                             robot.pick(cmd["pixel"], dry)
                         state = "HOLD"
-                        emit("AT_PICK_ABOVE" if field.direct_transfer else "AT_HOLD")
+                        emit("AT_PICK_ABOVE" if field.direct_transfer else "AT_HOLD",
+                             **({'cmdId':cmd['cmdId']} if line_routes is not None else {}))
                     elif action == "place" and state == "HOLD":
                         if ordered and cmd["slot"] != SLOTS[next_index]:
                             raise RuntimeError("The requested pocket is out of sequence.")
@@ -939,6 +946,8 @@ class Link:
         try:
             for line in self.process.stdout:
                 event=json.loads(line)
+                if event.get('event') in ('AT_PICK_ABOVE','AT_HOLD'):
+                    event['_receivedAtUTC']=datetime.now(timezone.utc).isoformat()
                 if event.get('event')=='READY':self.ready_received.set()
                 if self.control_event is not None:self.control_event(event)
                 self.inbox.put(event)

@@ -133,6 +133,8 @@ class Broker:
             return
         # Never retain a position, empty observation, or command result.
         payload = dict(fields, ts=datetime.now(timezone.utc).isoformat())
+        if fields.get('type')=='AT_PICK_ABOVE':
+            payload['ts']=fields['ts']  # R4 PC's confirmed Pi-receipt UTC, not dispatch time.
         # QoS 0 for periodic observations avoids replaying old sensor samples
         # when a broker connection drops. Arrival and final results use QoS 1.
         periodic = fields.get("type") in ("STATE", "STATION_EMPTY", "SLOT_STATE")
@@ -141,6 +143,10 @@ class Broker:
             self.queue_state_log('MQTT_STATION_EMPTY_PUBLISH',dict(publishedAtUTC=payload['ts'],
                 mqttResult=getattr(info,'rc',None),mqttMid=getattr(info,'mid',None),
                 qos=0,generation=self.generation))
+        elif fields.get('type')=='AT_PICK_ABOVE':
+            self.queue_state_log('MQTT_PICKUP_ABOVE_PUBLISH',dict(cmdId=fields['cmdId'],
+                confirmedAtUTC=payload['ts'],mqttResult=getattr(info,'rc',None),
+                mqttMid=getattr(info,'mid',None),qos=1,generation=self.generation))
 
     def close(self):
         self.client.disconnect()

@@ -1,6 +1,7 @@
 """R1 owns the destination; the final CAM3 runtime owns hardware motion."""
 from collections import deque
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import math
 import queue
 import time
@@ -32,15 +33,16 @@ class Transfer:
     stage: str = "PICKING"
     lift_confirmed: bool = False
     lifted_at: float | None = None
+    above_reported: bool = False
 
 
 class DockLink:
-    def __init__(self, link, dock):
-        self.link, self.dock = link, dock
+    def __init__(self, link, dock, cmd_id):
+        self.link, self.dock, self.cmd_id = link, dock, cmd_id
 
     def send(self, command):
         if command["action"] == "pick":
-            command = dict(command, lineDock=self.dock)
+            command = dict(command, lineDock=self.dock, cmdId=self.cmd_id)
         self.link.send(command)
 
     def stop(self):
@@ -546,7 +548,7 @@ class R1Session:
                 if scene.pallet_offsets is None:
                     raise ValueError("Stable pallet correction unavailable.")
                 record.field.corrected_place(goal[1], scene.pallet_offsets[int(goal[1])-1])
-                cycle = core.Cycle(record.field, DockLink(self.link, goal[0]))
+                cycle = core.Cycle(record.field, DockLink(self.link, goal[0], cmd_id))
                 cycle.arm(True, target_slot=goal[1])
                 job = Transfer(cmd_id, goal, now + 120, cycle)
             if not _preflight:
@@ -584,10 +586,37 @@ class R1Session:
         self.station.last_empty = -math.inf
         if not _preflight:self.reply(cmd_id, "ACK")
         if job.slot is None:
-            self.link.send({"action": "ng_pick", "pixel": list(source.pick_center)})
+            self.link.send({"action": "ng_pick", "pixel": list(source.pick_center), "cmdId":cmd_id})
+
+    def report_pickup_above(self, job, event):
+        """H-022 R4 wire event; only a matched, checked Pi waypoint."""
+        if event['event']!='AT_PICK_ABOVE' or job.above_reported:return
+        if event.get('cmdId')!=job.cmd_id:return
+        if job.slot is not None and not self.records[job.slot[0]].field.direct_transfer:return
+        stamp=event.get('_receivedAtUTC')
+        try:
+            parsed=datetime.fromisoformat(stamp)
+            if parsed.utcoffset()!=timezone.utc.utcoffset(parsed):raise ValueError('UTC required')
+        except (TypeError,ValueError):
+            self.trace('PICKUP_ABOVE_NOT_REPORTED',cmdId=job.cmd_id,reason='Missing valid Pi-receipt UTC')
+            return
+        job.above_reported=True
+        self.broker.publish(EVENT,dict(type='AT_PICK_ABOVE',cmdId=job.cmd_id,ts=stamp))
+        self.trace('PICKUP_ABOVE_PUBLISH',cmdId=job.cmd_id,confirmedAtUTC=stamp,
+                   destination=job.slot or 'NG',busy=True,activeCmdId=job.cmd_id)
 
     def handle_event(self, event, now):
         kind = event["event"]
+        if kind in ('AT_PICK_ABOVE','AT_HOLD'):
+            job=self.job
+            if (job is None or ('cmdId' in event and event['cmdId']!=job.cmd_id) or self.faulted
+                    or self.maintenance or self.motion_locked() or not self.broker.connected
+                    or self.broker.generation!=self.generation):
+                self.trace('PICKUP_WAYPOINT_IGNORED',sourceCmdId=event.get('cmdId'),waypoint=kind)
+                return
+            if job.lift_confirmed:
+                self.trace('PICKUP_WAYPOINT_DUPLICATE',cmdId=job.cmd_id,waypoint=kind)
+                return
         if kind in ('STOPPED','STOP_REJECTED','STOP_RESET_DONE'):
             self.last_status=now
             self.standby=False
@@ -663,6 +692,7 @@ class R1Session:
                 if kind in ('AT_PICK_ABOVE', 'AT_HOLD'):
                     job.lift_confirmed = True
                     job.lifted_at = now
+                    self.report_pickup_above(job,event)
                     self.trace('PICKUP_LIFT_CONFIRMED',cmdId=job.cmd_id,waypoint=kind,destination=job.slot)
                     if self.station_clearance is not None:self.station_clearance.reset()
                 if kind == "AT_CENTER":
@@ -673,9 +703,10 @@ class R1Session:
             elif kind == "AT_PICK_ABOVE" and job.stage == "PICKING":
                 # Pickup/grip and ABOVE arrival were checked by Pi. The raised
                 # gripper can occlude the tray; do not wait for tray EMPTY here.
-                self.link.send({"action": "ng_place"})
                 job.lift_confirmed = True
                 job.lifted_at = now
+                self.report_pickup_above(job,event)
+                self.link.send({"action": "ng_place"})
                 self.trace('PICKUP_LIFT_CONFIRMED',cmdId=job.cmd_id,waypoint=kind,destination='NG')
                 if self.station_clearance is not None:self.station_clearance.reset()
                 job.stage, job.deadline = "PLACING", now + 120
