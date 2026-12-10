@@ -89,9 +89,10 @@ public sealed record LineCounters(
 /// <summary>팔레트 하나. Slots의 null = R1이 확인한 적재 번호 없음. State = LOADING / FULL / SWAPPING.</summary>
 /// <summary>
 /// line/pallets 도크 하나. SlotStates = H-020-R7-1 CAM3 칸 점유(선택, slots와 같은 순서·길이). null이면 기존 slots 번호 기준.
-/// 길이가 다르거나 모르는 값이 오면 LineMapper가 그 도크 전체를 Unknown으로 바꿔 넣는다.
+/// 길이가 다르거나 모르는 값이 오면 그 도크 전체를 Unknown으로 표시하고 SlotStatesValid로 구분한다.
 /// </summary>
-public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string State, IReadOnlyList<SlotState>? SlotStates = null);
+public sealed record PalletInfo(string Dock, IReadOnlyList<int?> Slots, string State, IReadOnlyList<SlotState>? SlotStates = null,
+    bool SlotStatesValid = true);
 
 /// <summary>H-020-R7-1 칸 점유 (R1 slotStates: EMPTY·OCCUPIED·UNKNOWN).</summary>
 public enum SlotState { Empty, Occupied, Unknown }
