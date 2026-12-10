@@ -625,9 +625,12 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             Alarm(recipeReason, token, "ACTIVE_RECIPE_UNCONFIRMED");
             return;
         }
-        if (_pickupClearance is not null && PickupClearanceBasis() is null)
+        if (_state != RunState.Running || CurrentSoftwareStop is not null)
+            return;
+        var pickupEvidence = PickupSupplyEvidence();
+        if (_pickupClearance is not null && pickupEvidence is null)
         {
-            LogPickupFeedWait("CAM3 받침 비움 확인 대기");
+            LogPickupFeedWait("현재 픽업의 ABOVE 또는 CAM3 받침 비움 확인 대기");
             return;
         }
         if (r2State.MainPulseOutput != true || !r2State.FeederReady)
@@ -645,9 +648,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         BeforeWaferMotion(next.CycleId, lot.Number);
         try
         {
-            if (_pickupClearance is { Empty: { } empty } pickup)
+            if (_pickupClearance is { } pickup && pickupEvidence is { } evidence)
                 log.Write("pickup-supply-request", new { pickup.CycleId, cmdId = pickup.CommandId, feedId = next.FeedCmdId,
-                    basis = PickupClearanceBasis(), elapsedMs = Stopwatch.GetElapsedTime(empty.ReceivedAt).TotalMilliseconds });
+                    basis = evidence.Basis, elapsedMs = Stopwatch.GetElapsedTime(evidence.Observation.ReceivedAt).TotalMilliseconds });
             _pickupClearance = null;
             _pickupFeedWait = null;
             log.Write("r2-request", new { id = next.FeedCmdId, command = "FEED" });

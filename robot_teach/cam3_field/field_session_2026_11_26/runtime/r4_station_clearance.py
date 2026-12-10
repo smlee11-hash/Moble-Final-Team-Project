@@ -23,6 +23,7 @@ class StationClearance:
         self.last_capture = -math.inf
         self.reason = 'Waiting for fresh pickup-tray images'
         self.camera_valid = True
+        self.metrics = {}
 
     @classmethod
     def load(cls, path, vision, frame_size, camera, backend):
@@ -38,13 +39,16 @@ class StationClearance:
         return result
 
     def validate_camera(self, camera):
-        # Exposure/focus changes invalidate this observation reference, not the
-        # existing robot route. Fall back to the original standby-only report.
-        self.camera_valid = all(abs(camera.get(prop)-self.metadata[key]) <= .5
-                                for prop, key in ((cv2.CAP_PROP_FOCUS, 'focus'),
-                                                  (cv2.CAP_PROP_BRIGHTNESS, 'hardwareBrightness')))
-        if not self.camera_valid:
-            self.reset('Camera settings differ; early empty reporting disabled')
+        # Optical property differences are diagnostic, not an O-key lock.
+        # Camera identity/frame/ROI were validated at load. Actual empty
+        # reporting still requires the unchanged full-ROI image checks below.
+        self.camera_settings = {key:float(camera.get(prop)) for prop,key in (
+            (cv2.CAP_PROP_FOCUS,'focus'),(cv2.CAP_PROP_BRIGHTNESS,'hardwareBrightness'))}
+        self.camera_settings_match = all(math.isfinite(value) and abs(value-self.metadata[key])<=.5
+                                         for key,value in self.camera_settings.items())
+        self.camera_valid = True
+        if not self.camera_settings_match:
+            self.reset('Camera settings differ; O available, fresh image checks required')
         return self.camera_valid
 
     def reset(self, reason='Waiting for three fresh post-lift images'):
@@ -52,14 +56,21 @@ class StationClearance:
         self.reason = reason
 
     def observe(self, frame, captured, now):
+        self.metrics = {
+            'frameAgeMs': round((now-captured)*1000, 1) if math.isfinite(now) and math.isfinite(captured) else None,
+            'sampleGapMs': round((captured-self.last_capture)*1000, 1)
+                           if math.isfinite(captured) and math.isfinite(self.last_capture) else None,
+        }
         if (not self.camera_valid or not math.isfinite(captured) or not math.isfinite(now)
                 or captured <= self.last_capture or captured > now or now-captured > self.max_age):
             self.reset('No new, fresh tray image')
+            self.metrics['hold'] = 'stale_duplicate_or_invalid_frame_time'
             return False
         self.last_capture = captured
         if (frame is None or frame.dtype != np.uint8
                 or frame.shape != (self.frame_size[1], self.frame_size[0], 3)):
             self.reset('Tray image unavailable')
+            self.metrics['hold'] = 'invalid_image_shape_or_type'
             return False
         x, y, w, h = self.roi
         crop = cv2.cvtColor(frame[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
@@ -67,19 +78,28 @@ class StationClearance:
         difference = sample-self.reference
         lighting = float(np.median(difference))
         error = np.abs(difference-lighting)
+        texture = float(crop.std())
+        mean_error = float(error.mean())
+        changed_fraction = float(np.mean(error > 20))
+        self.metrics.update(texture=round(texture,3),lightingDelta=round(lighting,3),
+                            meanError=round(mean_error,3),changedFraction=round(changed_fraction,5))
         # Local checks reject a gripper, hand or partial wafer at the ROI rim
         # even if a whole-image mean would call most of the tray empty.
-        clear = (crop.std() >= 10 and abs(lighting) <= 32 and error.mean() <= 5
-                 and np.mean(error > 20) <= .05)
+        clear = (texture >= 10 and abs(lighting) <= 32 and mean_error <= 5
+                 and changed_fraction <= .05)
         if clear:
             clear = all(error[a:a+20, b:b+20].mean() <= 20
                         for a in range(0, h, 20) for b in range(0, w, 20))
         if not clear:
             self.reset('Tray occupied or obscured; transfer continues')
+            self.metrics['hold'] = 'tray_occupied_obscured_or_reference_difference'
             return False
         if self.frames and captured-self.frames[-1] > .25:
             self.frames.clear()
+            self.metrics['continuityReset'] = True
         self.frames.append(captured)
+        self.metrics['freshFrames'] = len(self.frames)
         confirmed = len(self.frames) == 3 and captured-self.frames[0] <= 1
         self.reason = 'Fresh tray EMPTY' if confirmed else 'Waiting for three fresh tray images'
+        self.metrics['hold'] = None if confirmed else 'waiting_for_three_fresh_frames'
         return confirmed

@@ -46,11 +46,9 @@ internal sealed partial class IntegratedLine
         _publishedEquipment.Clear();
         _robotState = null;
         _nextSlotDuringTransfer = null;
+        InvalidatePickupVisionAndAbove();
         if (_pickupClearance is { } pickup)
-        {
-            pickup.Empty = null;
             pickup.Busy = null;
-        }
         _stationEmptyAt = _auxEmptyAt = _cam1ClearancePoll = _r5ClearancePoll = 0;
         _r2Observed = null;
         _r5ReportedNoActiveMark = _r5RecoveryParked = _plotterParked = _penClear = false;
