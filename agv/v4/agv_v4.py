@@ -2,13 +2,13 @@
 """AGV 탱크식 · 경로 v4(H자) 시험판 · 2026-11-28 (agv_tank.py에서 갈라져 나옴)
 
 경로 v4 (방향검토 [4], 11-28 조민경 결정)
-  - 세로선 2개(간격 LANE_GAP_CM). 왼쪽 선 위 끝 A, 오른쪽 선 위 끝 B
+  - 세로선 2개(간격 LANE_GAP_CM). 오른쪽 선 위 끝 A, 왼쪽 선 위 끝 B (12-10 조민경: A·B 좌우 바꿈, 바닥 테이프는 그대로)
   - A·B 정지선에서 CROSS_FROM_DOCK_CM 아래에 두 선을 잇는 가로선
-  - 왼쪽 선: 왼쪽 곁가지 S1, 아래 끝 OUT1 / 오른쪽 선: 오른쪽 곁가지 S2, 아래 끝 OUT2 (11-30: 팀 MES 이름 S1·S2 그대로)
+  - 오른쪽 선: 오른쪽 바깥 곁가지 S1, 아래 끝 OUT1 / 왼쪽 선: 왼쪽 바깥 곁가지 S2, 아래 끝 OUT2 (11-30: 팀 MES 이름 S1·S2 그대로)
   - 모든 스테이션 끝에 굵은 정지선. 포크가 앞이라 모든 스테이션에 앞으로 들어감
 
 대기 위치 (11-30 조민경 결정 · 도크 안 대기 폐기)
-  XA = 왼쪽 선 가로선 십자(회전 중심), 북쪽(A)을 봄 = A 앞 / XB = 오른쪽 선 가로선 십자, 북쪽(B)을 봄 = B 앞
+  XA = 오른쪽 선 가로선 십자(회전 중심), 북쪽(A)을 봄 = A 앞 / XB = 왼쪽 선 가로선 십자, 북쪽(B)을 봄 = B 앞
 
 교체 1회 (X = 교체할 도크, Y = 다른 도크)
   (기본: X 앞 대기) 포크 아래로 → 북쪽 따라가기 → X 정지선(11111)  / (예외: Y 앞 대기) 90° → 가로선 건너기 → 90° 북쪽 → X 정지선
@@ -86,7 +86,7 @@ V4 = {
     "SENSOR_HEIGHT_MM": 8,         # 실측 11-28 · 센서 높이 (기록용)
     "D_CM": 11.5,                  # 실측 11-28 · 가운데 센서 ~ 회전 중심 앞뒤 거리 (15 미만이어야 시작)
     "ALIGN_DIST_SCALE": 2.0,       # 정렬 전진 거리 적산에 적용하는 배율
-    "B_LAST_ALIGN_CM": 0.0,        # (12-09) B 교체 마지막 우회전(XA) 전 정렬 전진 거리. 0 = 전진 없이 바로 회전 · 11.5 = 예전(D_CM)
+    "B_LAST_ALIGN_CM": 0.0,        # (12-09, 12-10 A·B 좌우 바꿈 뒤 A 교체에 적용) 오른쪽 선 교체(A) 마지막 우회전(XB) 전 정렬 전진 거리. 0 = 전진 없이 바로 회전 · 11.5 = 예전(D_CM)
     "START_LAG_S": 0.5,            # 정지 출발 뒤 이 시간 동안 거리 적산을 0→1로 선형 증가 (0 = 끔)
     "R_CM": 10.0,                  # 임시 · A·B·OUT 정지선에서 후진하는 거리 (12-06 15로 바꿨다가 취소: 17:11:18 실물에서 10으로 A 출구 180° 정상)
     "LANE_GAP_CM": 20.0,           # 실측 11-28 · 세로선 두 개 중심 간격 (상·중·하 모두 20)
@@ -159,10 +159,10 @@ W = [-2.0, -1.0, 0.0, 1.0, 2.0]                 # s2 = 0, 기판 눈 간격 = 1.
 LEFT_OF = {"N": "W", "W": "S", "S": "E", "E": "N"}     # 진행 방향 → 왼쪽 방위
 RIGHT_OF = {"N": "E", "E": "S", "S": "W", "W": "N"}    # 진행 방향 → 오른쪽 방위
 OPP = {"N": "S", "S": "N", "E": "W", "W": "E"}
-LANES = {   # 도크별 세로선. cross·spside = 가로선·S 곁가지가 붙은 쪽 방위, outside = 다른 선 반대쪽
-    "A": {"lane": "왼쪽 선", "out": "OUT1", "sp": "S1", "cross": "E", "spside": "W", "outside": "W",
+LANES = {   # 도크별 세로선. (12-10 조민경) A·B 좌우 바꿈: A = 오른쪽 선(원래 B 코스), B = 왼쪽 선(원래 A 코스)
+    "A": {"lane": "오른쪽 선", "out": "OUT1", "sp": "S1", "cross": "W", "spside": "E", "outside": "E",
           "other": "B", "xpt": "XA", "jpt": "JA"},
-    "B": {"lane": "오른쪽 선", "out": "OUT2", "sp": "S2", "cross": "W", "spside": "E", "outside": "E",
+    "B": {"lane": "왼쪽 선", "out": "OUT2", "sp": "S2", "cross": "E", "spside": "W", "outside": "W",
           "other": "A", "xpt": "XB", "jpt": "JB"},
 }
 # 12-03 교차점 번호 (조민경 결정): 표식(marks)마다 번호·동작(통과/정지/회전 준비)을 붙여 로그·화면에 번호로 보임
@@ -977,13 +977,13 @@ JOBS = {
 # 놓는 곳 = 바로 앞 구간이 끝나는 자세. 거리는 지도값(R 10·D 11.5) 기준, 회전 중심 위치.
 SEG_JOBS = {
     "segA1": "A-1 A 앞 → A 들기 → 180° (놓기: XA 십자에 회전 중심, 북쪽(A)을 봄 · 포크: 팔레트 없음, 높이 무관(시작하면 아래로) · A 도크에 팔레트 · 끝: A 정지선 {rd}cm 아래, 남쪽을 봄, A 팔레트 들고 포크 위)",
-    "segA2": "A-2 → OUT1 내려놓기 → 180° (놓기: A 정지선 {rd}cm 아래 왼쪽 선 위, 남쪽(OUT1)을 봄 · 포크: 팔레트 있음, 포크 위 · OUT1 비움 · 끝: OUT1 정지선 {rd}cm 위, 북쪽을 봄, 팔레트 없음·포크 아래)",
-    "segA3": "A-3 → S1 빈 팔레트 들기 → 후진 → 90° (놓기: OUT1 정지선 {rd}cm 위 왼쪽 선 위, 북쪽을 봄 · 포크: 팔레트 없음, 포크 아래 · S1에 빈 팔레트 · 끝: S1 갈림 십자에 회전 중심, 북쪽(A)을 봄, 빈 팔레트 들고 포크 위)",
-    "segA4": "A-4 → A에 내려놓기 → 후진 → B 앞(XB) 대기 (놓기: S1 갈림 십자에 회전 중심, 북쪽(A)을 봄 · 포크: 빈 팔레트 있음, 포크 위 · 끝: XB 십자에 회전 중심, 북쪽(B)을 봄, 팔레트 없음·포크 아래)",
+    "segA2": "A-2 → OUT1 내려놓기 → 180° (놓기: A 정지선 {rd}cm 아래 오른쪽 선 위, 남쪽(OUT1)을 봄 · 포크: 팔레트 있음, 포크 위 · OUT1 비움 · 끝: OUT1 정지선 {rd}cm 위, 북쪽을 봄, 팔레트 없음·포크 아래)",
+    "segA3": "A-3 → S1 빈 팔레트 들기 → 후진 → 90° (놓기: OUT1 정지선 {rd}cm 위 오른쪽 선 위, 북쪽을 봄 · 포크: 팔레트 없음, 포크 아래 · S1에 빈 팔레트 · 끝: S1 갈림 십자에 회전 중심, 북쪽(A)을 봄, 빈 팔레트 들고 포크 위)",
+    "segA4": "A-4 → A에 내려놓기 → 후진 → B 앞(XB) 대기 (놓기: S1 갈림 십자에 회전 중심, 북쪽(A)을 봄 · 포크: 빈 팔레트 있음, 포크 위 · 끝: 가로선 위 XB에서 A 쪽으로 약 {bx}cm(= D − 'A 교체 마지막 우회전 전 전진'), 북쪽을 보려 함, 팔레트 없음·포크 아래 — 실제 자세 확인 필요)",
     "segB1": "B-1 B 앞 → B 들기 → 180° (놓기: XB 십자에 회전 중심, 북쪽(B)을 봄 · 포크: 팔레트 없음, 높이 무관(시작하면 아래로) · B 도크에 팔레트 · 끝: B 정지선 {rd}cm 아래, 남쪽을 봄, B 팔레트 들고 포크 위)",
-    "segB2": "B-2 → OUT2 내려놓기 → 180° (놓기: B 정지선 {rd}cm 아래 오른쪽 선 위, 남쪽(OUT2)을 봄 · 포크: 팔레트 있음, 포크 위 · OUT2 비움 · 끝: OUT2 정지선 {rd}cm 위, 북쪽을 봄, 팔레트 없음·포크 아래)",
-    "segB3": "B-3 → S2 빈 팔레트 들기 → 후진 → 90° (놓기: OUT2 정지선 {rd}cm 위 오른쪽 선 위, 북쪽을 봄 · 포크: 팔레트 없음, 포크 아래 · S2에 빈 팔레트 · 끝: S2 갈림 십자에 회전 중심, 북쪽(B)을 봄, 빈 팔레트 들고 포크 위)",
-    "segB4": "B-4 → B에 내려놓기 → 후진 → A 앞(XA) 대기 (놓기: S2 갈림 십자에 회전 중심, 북쪽(B)을 봄 · 포크: 빈 팔레트 있음, 포크 위 · 끝: 가로선 위 XA에서 B 쪽으로 약 {bx}cm(= D − 'B 교체 마지막 우회전 전 전진'), 북쪽을 보려 함, 팔레트 없음·포크 아래 — 실제 자세 확인 필요)",
+    "segB2": "B-2 → OUT2 내려놓기 → 180° (놓기: B 정지선 {rd}cm 아래 왼쪽 선 위, 남쪽(OUT2)을 봄 · 포크: 팔레트 있음, 포크 위 · OUT2 비움 · 끝: OUT2 정지선 {rd}cm 위, 북쪽을 봄, 팔레트 없음·포크 아래)",
+    "segB3": "B-3 → S2 빈 팔레트 들기 → 후진 → 90° (놓기: OUT2 정지선 {rd}cm 위 왼쪽 선 위, 북쪽을 봄 · 포크: 팔레트 없음, 포크 아래 · S2에 빈 팔레트 · 끝: S2 갈림 십자에 회전 중심, 북쪽(B)을 봄, 빈 팔레트 들고 포크 위)",
+    "segB4": "B-4 → B에 내려놓기 → 후진 → A 앞(XA) 대기 (놓기: S2 갈림 십자에 회전 중심, 북쪽(B)을 봄 · 포크: 빈 팔레트 있음, 포크 위 · 끝: XA 십자에 회전 중심, 북쪽(A)을 봄, 팔레트 없음·포크 아래)",
 }
 JOBS.update(SEG_JOBS)
 # 짧은 실물 시험 (12-01): 포크·팔레트 상태·AGV 위치를 바꾸지 않음. 시작 검사는 가운데 s2가 선 위(xx1xx)만
@@ -999,7 +999,7 @@ TEST_LINE_MAX_CM = 120.0   # 직선 따라가기 시험 상한 거리 (넘으면
 
 def job_texts(g):
     """화면 작업 설명: 구간 카드의 {rd} = 정지선에서 나온 뒤 회전 중심까지 거리(R_CM + D_CM, 현재 설정값)
-    {bx} = B-4 끝 회전 중심이 XA에서 B 쪽으로 떨어진 거리(D_CM − B_LAST_ALIGN_CM, 0 미만이면 A 바깥쪽)"""
+    {bx} = A-4 끝 회전 중심이 XB에서 A 쪽으로 떨어진 거리(D_CM − B_LAST_ALIGN_CM, 0 미만이면 B 바깥쪽) (12-10 A·B 좌우 바꿈 뒤)"""
     rd = f"{float(g['R_CM']) + float(g['D_CM']):g}"
     bx = f"{round(float(g['D_CM']) - float(g['B_LAST_ALIGN_CM']), 1):g}"
     return {k: v.replace("{rd}", rd).replace("{bx}", bx) for k, v in JOBS.items()}
@@ -1074,10 +1074,10 @@ def plan_job(job, state, g, check_pallets=True):
         return {"name": f"{at} 정지선", "pat": MARK, "cm": round(cm, 2), "end": "stop", "j": J_OF.get(at)}   # S1·S2 끝 = 번호 없음
 
     def leave_end(at, heading_in):
-        """세로선 끝(A·B·OUT)에서 나오기: 정지선에서 R 후진 → 제자리 180° (12-10 조민경: 오른쪽 1.7초 시간 회전)"""
+        """세로선 끝(A·B·OUT)에서 나오기: 정지선에서 R 후진 → 제자리 180°"""
         add(f"{at}에서 나오기", "back_out", at, at=at, cm=R)
-        sec = 1.6 if at == "OUT2" else 1.7          # (12-10 조민경) OUT2에서 나올 때만 1.6초
-        add(f"{at}에서 나오기", "spin", at, side="R", sec=sec, to=OPP[heading_in])
+        side = "L"
+        add(f"{at}에서 나오기", "turn", at, deg=180, side=side, to=OPP[heading_in])
 
     def cross_over(Lf, Lt, heading_in, group, ev_start=None, align_cm=D):
         """Lf 선의 가로선 십자(회전 중심이 십자 위, heading_in을 봄) → 90° → 가로선 따라 Lt 선 11111 → D 전진 → 90° 북쪽.
@@ -1116,7 +1116,7 @@ def plan_job(job, state, g, check_pallets=True):
     add(out_to_sp, "follow", L["jpt"], heading="N",
         marks=lane_marks(L, "N", y, SPy, g) + [{"name": f"{sp} 갈림", "pat": MARK, "cm": round(y - SPy, 2), "end": "T",
                                                 "j": J_OF[L["jpt"]]}])
-    if dock != "B":
+    if dock != "A":   # (12-10 A·B 좌우 바꿈) 오른쪽 선(이제 A)은 S 갈림에서 D 전진 없이 바로 90° — 예전 B 동작 그대로
         add(out_to_sp, "align", L["jpt"], cm=D)
     add(out_to_sp, "turn", L["jpt"], deg=90, side=turn_side("N", L["spside"]), to=L["spside"])
     add(f"{out} → {sp}", "follow", sp, heading=L["spside"], marks=[stop(sp, BR - D)], ev_end="AT_SPARE")
@@ -1133,7 +1133,7 @@ def plan_job(job, state, g, check_pallets=True):
     add(f"{dock} 나오기", "back_line", L["xpt"], at=dock, cm=C)
     add(f"{dock} → {L['xpt']}", "align", L["xpt"], cm=D, ev_end="DONE")
     cross_over(L, Lo, "N", f"{other} 앞으로",
-               align_cm=float(g["B_LAST_ALIGN_CM"]) if dock == "B" else D)   # (12-09 조민경) B 교체 마지막 우회전만 따로
+               align_cm=float(g["B_LAST_ALIGN_CM"]) if dock == "A" else D)   # (12-10) 오른쪽 선 교체(이제 A) 마지막 회전만 따로
     add(f"{other} 앞 대기", "wait", Lo["xpt"], at=Lo["xpt"])
     return segs
 
@@ -1149,8 +1149,6 @@ def _seg_label(s):
         return f"{s['at']} 포크 " + {"lift": "들기", "drop": "내리기", "low": "아래로(진입 준비)", "none": "없음"}[s["op"]]
     if k == "back_out":
         return f"{s['at']} 정지선에서 {s['cm']:g} cm 후진"
-    if k == "spin":
-        return f"제자리 {'오른쪽' if s['side'] == 'R' else '왼쪽'} {s['sec']:g}초 회전 → {s['to']} 방향"
     if k == "turn":
         return (f"제자리 {s['deg']}° {'왼쪽' if s['side'] == 'L' else '오른쪽'} → {s['to']} 방향 "
                 f"(새 선 {s.get('n_line', V4['TURN_N_LINE'])}번째)")
@@ -2369,18 +2367,7 @@ class Runner:
                                  "result": result, "line": sg.get("end_pat", pat), "end_line": pat, "raw": self._raw(),
                                  "align": sg.get("align_rec"), "applied": sg.get("applied") or self._turn_applied(seg)})
         del self.turn_events[:-200]
-    # ── 구간: 시간 회전 (12-10 조민경) ──
-    def _s_spin(self, now, line, pat, seg, sg):
-        txt = f"제자리 {'오른쪽' if seg['side'] == 'R' else '왼쪽'}"
-        if now - sg["t0"] >= float(seg["sec"]):
-            if self._halt(now):
-                return
-            self._log(f"{txt} {seg['sec']:g}초 회전 끝 · {pat}")
-            self.bias, self._bias_t, self.last_pos, self._corr_last = 0.0, None, 0.0, 0.0
-            self.settle_until = now + 0.5
-            return self._next(now)
-        self._rotate(now, seg["side"])
-        self.reason = f"{txt} 시간 회전 {now - sg['t0']:.2f}/{seg['sec']:g}초 · {pat}"
+
     # ── 구간: 포크 ──
         # ── 구간: 포크 ──
     def _s_fork(self, now, line, pat, seg, sg):

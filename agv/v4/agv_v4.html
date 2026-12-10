@@ -188,7 +188,7 @@ const SET_INFO=[
  ["cm_per_sec_24","속도표 24% (cm/s)","5~60 · 12-06 실측 18.1 · 24 아래는 비례"],["cm_per_sec_26","속도표 26% (cm/s)","12-06 실측 19.2 · 24 ≤ 26 ≤ 32 값 순서"],
  ["cm_per_sec_32","속도표 32% (cm/s)","12-06 실측 22.8 · 32 위는 이 값 그대로 · 속도표는 r·통과·00000 허용 거리의 실제 길이도 바꿈"],
  ["align_dist_scale","정렬 전진 거리 배율","0.5~3.0 · 기본 2.0"],
- ["b_last_align_cm","B 교체 마지막 우회전 전 전진 (cm)","0~20 · 0 = 바로 우회전(기본) · 11.5 = 예전 · 정렬 전진 거리 배율이 같이 적용됨"],
+ ["b_last_align_cm","A 교체 마지막 우회전(XB) 전 전진 (cm)","0~20 · 0 = 바로 우회전(기본) · 11.5 = 예전 · 정렬 전진 거리 배율이 같이 적용됨 · (12-10 A·B 좌우 바꿈 뒤 오른쪽 선 = A 교체에 적용, 저장 이름은 그대로)"],
  ["turn_end_align_follow","회전 뒤 따라가기 전 맞춤","켬 = 다음이 따라가기여도 회전 끝이 01110·00100·01100이 아니면 회전 끝 맞춤 · 기본 켬","onoff"],
  ["steer_inner_ratio","꺾기 안쪽 바퀴 비율","0~0.9 · 꺾기 안쪽 바퀴 = 바깥 출력 × 이 값 · 0 = 안쪽 멈춤(기존)"],
  ["start_lag_s","출발 직후 거리 늦춤 (초)","0~1.0 · 정지에서 출발 뒤 이 시간 동안 거리 적산 0→1 · 0 = 끔"],
@@ -223,7 +223,7 @@ function err(e){alert(e.message||e)}
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 // ── 지도 (cm, x 오른쪽 · y 아래쪽, A·B 정지선 y = 0) ──
 function pts(g){const G=g.LANE_GAP_CM,C=g.CROSS_FROM_DOCK_CM,SP=g.SP_FROM_DOCK_CM,O=g.OUT_FROM_DOCK_CM,BR=g.SP_BRANCH_CM;
-  return {A:[0,0],B:[G,0],OUT1:[0,O],OUT2:[G,O],S1:[-BR,SP],S2:[G+BR,SP],XA:[0,C],XB:[G,C],JA:[0,SP],JB:[G,SP]};}
+  return {A:[G,0],B:[0,0],OUT1:[G,O],OUT2:[0,O],S1:[G+BR,SP],S2:[-BR,SP],XA:[G,C],XB:[0,C],JA:[G,SP],JB:[0,SP]};}   // (12-10 조민경) A = 오른쪽 선, B = 왼쪽 선
 function drawMap(){
   const g=S.geo,P=pts(g),G=g.LANE_GAP_CM,O=g.OUT_FROM_DOCK_CM,BR=g.SP_BRANCH_CM,C=g.CROSS_FROM_DOCK_CM,SP=g.SP_FROM_DOCK_CM;
   const x0=-BR-22,w=G+2*BR+44,y0=-16,h=O+30;
@@ -234,7 +234,9 @@ function drawMap(){
   for(const k of ["S1","S2"]){const [x,y]=P[k];s+=L([x,y-5],[x,y+5],4.5);}
   s+=`<g id="mk"></g>`;
   const T=(t,x,y,a)=>`<text x="${x}" y="${y}" font-size="6" fill="#374151" font-weight="700" text-anchor="${a||"middle"}">${t}</text>`;
-  s+=T("A",0,-7)+T("B",G,-7)+T("OUT1",0,O+11)+T("OUT2",G,O+11)+T("S1",-BR-7,SP+2,"end")+T("S2",G+BR+7,SP+2,"start");
+  for(const k of ["A","B"])s+=T(k,P[k][0],-7);
+  for(const k of ["OUT1","OUT2"])s+=T(k,P[k][0],O+11);
+  for(const k of ["S1","S2"]){const x=P[k][0],r=x>G/2;s+=T(k,r?x+7:x-7,SP+2,r?"start":"end");}   // 곁가지 끝 바깥쪽에 글자
   s+=`<text x="${G/2}" y="${C-3}" font-size="4" fill="#6b7280" text-anchor="middle">가로선 ${C}</text>`;
   s+=`<text x="${G/2}" y="${SP+1.5}" font-size="4" fill="#6b7280" text-anchor="middle">S ${SP}</text>`;
   $("map").innerHTML=s;}
@@ -308,7 +310,7 @@ function render(){
   $("geoT").innerHTML=GEO_INFO.map(([k,n,h])=>{const sd=k==="TURN_DEG_PER_S_L"?"L":k==="TURN_DEG_PER_S_R"?"R":null;return `<tr><td>${n}</td><td><b>${S.geo[k]}</b>${sd?`<br><small>현재 적용값 ${TR[sd].value}°/s (${TR[sd].source})</small>`:""}</td><td class="h">${h}</td></tr>`}).join("");
   renderSpin();
   $("pal").innerHTML=["OUT1","OUT2","S1","S2"].map(k=>`<button data-k="${k}" class="${S.state[k]?"full":""}" ${S.active?"disabled":""}>${k.replace(/^S/,"SPARE S")}<br><small>${S.state[k]?"있음":"비었음"}</small></button>`).join("");
-  const P={XA:"A 앞 대기 XA (왼쪽 선 가로선 십자)",XB:"B 앞 대기 XB (오른쪽 선 가로선 십자)",A:"A 도크 안 (정지선)",B:"B 도크 안 (정지선)"};
+  const P={XA:"A 앞 대기 XA (오른쪽 선 가로선 십자)",XB:"B 앞 대기 XB (왼쪽 선 가로선 십자)",A:"A 도크 안 (정지선)",B:"B 도크 안 (정지선)"};
   $("pos").innerHTML=(S.state.pos?"":"<div class='err' style='grid-column:1/-1'>위치 모름 → AGV가 있는 곳을 누르세요</div>")+["XA","XB","A","B"].map(k=>`<button data-p="${k}" class="${S.state.pos===k?"full":""}" ${S.active?"disabled":""}>${P[k]}</button>`).join("");
   $("log").textContent=(S.log||[]).map(l=>l[0]+"  "+l[1]).join("\n");
   const key=JSON.stringify(S.geo);if(key!==mapKey){mapKey=key;drawMap();}
