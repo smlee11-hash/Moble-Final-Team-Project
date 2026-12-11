@@ -79,7 +79,7 @@ async function draw() {
   $("#docks").innerHTML = m.docks.map((d) => `<div class="dock ${d.kind}"><div class="dn"><span>도크 ${d.dock}</span><span class="tag s">${KIND[d.kind]}</span></div>
      ${palletCard(d.pallet, n)}
      ${d.kind === "LINE" && TEST ? `<button class="btn" title="시험 설정(TestMode)일 때만 — 실제 교체는 R1 교체 요청" onclick="swap('${d.dock}')">시험: AGV 교환</button>` : ""}
-     ${d.kind === "OUT" && d.pallet ? `<button class="btn" onclick="ret('${d.pallet.code}')">비우고 예비로 반납</button>` : ""}</div>`).join("");
+     ${d.kind === "OUT" && d.pallet?.status === "SHIPPED" ? `<button class="btn" onclick="ret('${d.pallet.code}')">비우고 예비로 반납</button>` : ""}</div>`).join("");
   $("#moving").innerHTML = m.moving.length ? `<b>AGV 위:</b> ` + m.moving.map((p) => `<span class="tag WARN mono">${p.code}</span>`).join(" ") : "";
   $("#tasks").innerHTML = `<tr><th>번호</th><th>도크</th><th>가득 찬</th><th>예비</th><th>상태</th><th>단계</th><th>방식</th><th>시각</th></tr>` +
     (m.tasks.map((t) => `<tr><td class="mono">${t.cmd_id}</td><td>${t.dock}</td><td class="mono">${t.full || "–"}</td><td class="mono">${t.spare || "–"}</td>
