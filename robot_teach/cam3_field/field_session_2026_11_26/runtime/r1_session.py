@@ -227,8 +227,9 @@ class R1Session:
         self.maintenance=True
         self.status_pending=False
         if self.stop_control is not None:self.stop_control.note_motion()
-        self.link.send({'action':'center'})
-        self.message='Returning via ABOVE to CENTER, then opening gripper.'
+        self.link.send({'action':'center','allow_unrecognized':True})
+        self.trace('LOCAL_CENTER_REQUEST',speed=10,allowUnrecognized=True)
+        self.message='Slow CENTER return (10): taught retreat when matched; otherwise direct. Open at CENTER.'
 
     def resume(self):
         """Re-arm transport without replaying R1 requests or losing replies."""

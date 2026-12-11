@@ -31,6 +31,32 @@ class Recovery(unittest.TestCase):
     def test_unknown_pose_never_produces_route(self):
         with self.assertRaises(ValueError):center_route([0]*6,self.fields)
 
+    def test_local_c_can_return_from_unknown_pose_without_changing_remote_default(self):
+        for pose in ([0]*6, [150,3,-4,-103,-7,90], [90,-10,-50,10,0,-120]):
+            with self.subTest(pose=pose):
+                self.assertEqual(center_route(pose,self.fields,allow_unrecognized=True),
+                                 [('CENTER',self.fields['A'].center)])
+
+    def test_invalid_angles_are_rejected_even_for_local_c(self):
+        for pose in ([0]*5,[0]*5+[float('nan')],[0]*5+[float('inf')],[0]*5+[True]):
+            with self.subTest(pose=pose):
+                with self.assertRaises(ValueError):center_route(pose,self.fields,allow_unrecognized=True)
+
+    def test_slow_speed_is_restored_and_failed_move_does_not_open_gripper(self):
+        calls=[];f=self.fields['A'];f.travel_speed=65
+        def move(pose):
+            self.assertEqual(f.travel_speed,10)
+            raise RuntimeError('arrival not confirmed')
+        sdk=SimpleNamespace(is_all_servo_enable=lambda:1,stop=lambda:1,
+                            clear_queue=lambda:1,resume=lambda:1)
+        r=SimpleNamespace(ready=lambda:None,robot=sdk,bench=SimpleNamespace(angles=lambda:[0]*6),
+            helper=SimpleNamespace(validate_pose=lambda p:None),move=move,
+            gripper=lambda close:calls.append(close))
+        with self.assertRaisesRegex(RuntimeError,'arrival not confirmed'):
+            recover_center(r,self.fields,allow_unrecognized=True)
+        self.assertEqual(f.travel_speed,65)
+        self.assertEqual(calls,[])
+
     def test_open_happens_after_center(self):
         calls=[];f=self.fields['A']
         def ack(label):calls.append(label);return 1

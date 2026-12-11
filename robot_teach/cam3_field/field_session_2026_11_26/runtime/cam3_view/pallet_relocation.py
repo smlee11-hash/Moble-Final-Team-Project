@@ -6,9 +6,10 @@ import cv2
 import numpy as np
 
 _last_angle = {}
+_search_cursor = {}
 
 
-def rotated_corners(pallet, frame, limit=30, margin=160):
+def rotated_corners(pallet, frame, limit=30, margin=160, max_angles=None):
     anchors = pallet.anchors
     if anchors is None or len(anchors.patches) != 4:
         return None
@@ -19,6 +20,10 @@ def rotated_corners(pallet, frame, limit=30, margin=160):
     gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     candidates = list(dict.fromkeys([_last_angle.get(id(pallet), 0), 0,
                                      *[a for n in range(2, limit+1, 2) for a in (n,-n)]]))
+    if max_angles is not None:
+        cursor = _search_cursor.get(id(pallet), 0) % len(candidates)
+        candidates = (candidates+ candidates)[cursor:cursor+max_angles]
+        _search_cursor[id(pallet)] = cursor+max_angles
     for angle in candidates:
         unwind = cv2.getRotationMatrix2D(tuple((np.asarray(center)+.5)*scale-.5), angle, 1)
         aligned = gray if angle == 0 else cv2.warpAffine(gray, unwind, (gray.shape[1],gray.shape[0]))

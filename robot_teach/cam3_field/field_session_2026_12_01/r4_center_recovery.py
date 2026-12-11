@@ -1,8 +1,9 @@
-"""Select a retreat from a recognized taught pose before returning to CENTER."""
+"""Taught retreats, plus an explicit local-C slow return from other poses."""
+import math
 
 
-def center_route(angles, fields, tolerance=2.5, extra_routes=()):
-    if len(angles)!=6:
+def center_route(angles, fields, tolerance=2.5, extra_routes=(), allow_unrecognized=False):
+    if len(angles)!=6 or any(type(a) not in (int,float) or not math.isfinite(a) for a in angles):
         raise ValueError('Current joint feedback invalid')
     center=list(fields['A'].center)
     if max(abs(a-b) for a,b in zip(angles,center))<=tolerance:
@@ -21,7 +22,10 @@ def center_route(angles, fields, tolerance=2.5, extra_routes=()):
         for pose,retreat in ((above,None),(place,above)):
             error=max(abs(a-b) for a,b in zip(angles[:5],pose[:5]))
             if error<=tolerance:matches.append((error,label,retreat))
-    if not matches:raise ValueError('Unrecognized arm pose; CENTER recovery requires manual guidance')
+    if not matches:
+        if allow_unrecognized:
+            return [('CENTER',center)]
+        raise ValueError('Unrecognized arm pose; CENTER recovery requires manual guidance')
     _,label,above=min(matches,key=lambda value:value[0])
     route=[]
     if above is not None:
@@ -31,19 +35,26 @@ def center_route(angles, fields, tolerance=2.5, extra_routes=()):
     return route
 
 
-def recover_center(robot, fields, extra_routes=()):
+def recover_center(robot, fields, extra_routes=(), allow_unrecognized=False):
     robot.ready()
     if robot.robot.is_all_servo_enable()!=1:
         raise RuntimeError('Servo hold unconfirmed')
-    route=center_route(robot.bench.angles(),fields,extra_routes=extra_routes)
+    angles=robot.bench.angles()
+    robot.helper.validate_pose(angles)
+    route=center_route(angles,fields,extra_routes=extra_routes,
+                       allow_unrecognized=allow_unrecognized)
     for _,pose in route:robot.helper.validate_pose(pose)
     robot.engaged=True
     if robot.robot.stop()!=1 or robot.robot.clear_queue()!=1:
         raise RuntimeError('Stop/queue clear unconfirmed')
     if robot.robot.resume()!=1:raise RuntimeError('Resume unconfirmed')
     robot.field=fields['A']
-    robot.field.travel_speed=40
-    for _,pose in route:robot.move(pose)
+    previous_speed=getattr(robot.field,'travel_speed',40)
+    robot.field.travel_speed=10
+    try:
+        for _,pose in route:robot.move(pose)
+    finally:
+        robot.field.travel_speed=previous_speed
     # Open only after reaching CENTER; never release at the pickup fixture.
     robot.gripper(False)
     if not robot.at_line_standby():raise RuntimeError('CENTER or fully open gripper unconfirmed')
