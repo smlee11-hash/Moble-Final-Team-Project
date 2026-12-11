@@ -13,7 +13,7 @@ namespace WpfHmi.Tests;
 public class PalletLayoutTests
 {
     [Fact]
-    public async Task 기본_현장_최소_창의_양쪽_팔레트_두_줄은_칸과_겹치지_않는다()
+    public async Task 기본_현장_최소_창에서_팔레트와_수동_카메라_배치를_확인한다()
     {
         var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -46,12 +46,45 @@ public class PalletLayoutTests
                 });
 
             foreach (var size in new[] { new Size(1440, 900), new Size(1920, 1040), new Size(1280, 700) })
+            {
                 CheckPalletRows(size);
+                CheckManualCamera(size);
+            }
         }
         finally
         {
             app.Shutdown();
         }
+    }
+
+    private static void CheckManualCamera(Size size)
+    {
+        var rig = new Rig();
+        var shell = rig.Shell();
+        var window = new ShellWindow(shell) { Width = size.Width, Height = size.Height };
+        var content = (FrameworkElement)window.Content;
+        rig.Manual.IsSelected = true;
+        content.Measure(size);
+        content.Arrange(new Rect(size));
+        content.UpdateLayout();
+
+        var manual = Assert.Single(Visuals<ManualView>(content));
+        var cameras = Visuals<RadioButton>(manual).ToDictionary(button => (string)button.Content);
+        Assert.Equal(3, cameras.Count);
+        foreach (var name in new[] { "CAM2", "CAM3", "CAM1" })
+        {
+            var button = cameras[name];
+            Assert.Same(shell.CameraPreview, button.DataContext);
+            Assert.True(button.IsEnabled);
+            button.Command.Execute(button.CommandParameter);
+            Assert.True(button.IsChecked);
+            Assert.Single(cameras.Values, camera => camera.IsChecked == true);
+        }
+        var video = Assert.Single(Visuals<Viewbox>(manual), view => view.Name == "CameraViewport");
+        var snap = Assert.Single(Visuals<Button>(manual), button => Equals(button.CommandParameter, "cam1:snapTest"));
+        Assert.True(video.ActualHeight >= 95, $"{size}: 수동 점검 영상 영역이 작거나 숨겨짐");
+        Assert.True(Bounds(video, manual).Bottom <= Bounds(snap, manual).Top, $"{size}: 영상과 CAM1 시험 버튼이 겹침");
+        window.Close();
     }
 
     private static void CheckPalletRows(Size size)

@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Options;
 using WpfHmi.App.ViewModels;
+using WpfHmi.Core.Camera;
 using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
@@ -17,14 +18,16 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly LineStore _store;
     private readonly CommandService _commands;
     private readonly DispatcherTimer _clockTimer;
+    private bool _windowShown = true;
 
     public ShellViewModel(
         LineStore store, CommandService commands,
         IOptions<LineOptions> lineOptions,
         MainViewModel main, WaferViewModel wafer, AlarmViewModel alarm,
         ManualViewModel manual, StatsViewModel stats, RecipeViewModel recipe,
-        IOptions<DevOptions>? dev = null, MesStatus? mesStatus = null)
+        IOptions<DevOptions>? dev = null, MesStatus? mesStatus = null, CameraFeed? cameraFeed = null)
     {
+        CameraPreview = new CameraPreviewViewModel(cameraFeed);
         IsResendEnabled = dev?.Value.AllowResend == true;
         _mesStatus = mesStatus ?? new MesStatus();
         _mesStatus.PropertyChanged += (_, _) => UpdateMes();
@@ -75,10 +78,22 @@ public sealed partial class ShellViewModel : ObservableObject
     // ---------- 탭 · 화면 ----------
     public IReadOnlyList<PageViewModel> Pages { get; }
     public AlarmViewModel AlarmPage { get; }
+    public CameraPreviewViewModel CameraPreview { get; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(WindowTitle))]
     private PageViewModel? _currentPage;
+
+    public void SetWindowShown(bool shown)
+    {
+        _windowShown = shown;
+        UpdateCameraPreview();
+    }
+
+    partial void OnCurrentPageChanged(PageViewModel? value) => UpdateCameraPreview();
+
+    private void UpdateCameraPreview() =>
+        CameraPreview.SetVisible(_windowShown && CurrentPage is (MainViewModel or ManualViewModel));
 
     public string WindowTitle => $"웨이퍼 검사 라인 · {CurrentPage?.Title}";
 

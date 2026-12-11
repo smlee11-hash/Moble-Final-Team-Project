@@ -127,7 +127,7 @@ public partial class App : Application
         services.AddSingleton<StartLotService>();
         services.AddSingleton<LiveKpiService>();   // ① 운전 화면 수율·처리량·OEE (MES, Mes:KpiPollSec)
 
-        // ① 운전 화면 카메라 영상 (Camera:Cam1Url·Cam2Url·Cam3Url, 비면 "영상 연결 전")
+        // 운전·수동 점검 화면 카메라 영상 (Camera:Cam1Url·Cam2Url·Cam3Url, 비면 "영상 연결 전")
         services.Configure<CameraOptions>(builder.Configuration.GetSection(CameraOptions.Section));
         services.AddSingleton<CameraFeed>();
         services.AddSingleton<MainViewModel>();
