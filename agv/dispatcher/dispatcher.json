@@ -9,7 +9,11 @@
       "ClientId": "wafer-agv-dispatcher"
     },
     "Line": {
-      "PalletSlots": 4
+      "PalletSlots": 4,
+      "Docks": {
+        "OUT1": "OUT",
+        "OUT2": "OUT"
+      }
     },
     "Agv": {
       "AckTimeoutS": 3.0,
@@ -18,7 +22,8 @@
       "StateStaleS": 30.0,
       "DockPermitRequired": true,
       "DockRetryS": 5.0,
-      "ExitTimeoutS": 20.0
+      "ExitTimeoutS": 20.0,
+      "UseV4Docks": true
     },
     "Compat": {
       "LegacyTopics": false,
