@@ -9,6 +9,7 @@ internal sealed partial class IntegratedLine
     private SingleWaferCycle? _palletWafer;
     private DateTimeOffset _palletProgress;
     private LoadingSlot? _nextSlotDuringTransfer;
+    private DateTimeOffset _nextSlotObservationExpires;
     private PickupClearance? _pickupClearance;
     private DateTimeOffset? _stationArrivalSourceAt;
     private string? _pickupFeedWait;
@@ -123,13 +124,13 @@ internal sealed partial class IntegratedLine
             : _activeRobotCommand == pickup.CommandId);
 
     private bool CanSupplyAfterPickup() =>
-        _dockReservation?.GrantedRequestId is null && !_dockPaused &&
-        (_pickupClearance is not null ? PickupSupplyEvidence() is not null : CanRequestRobotPickup);
+        !DockRecoveryBlocksAutomaticMotion &&
+        (_pickupClearance is not null ? PickupSupplyEvidence() is not null : RobotAtStandby);
 
     private string? PickupSupplyWaitReason()
     {
-        if (_dockReservation?.GrantedRequestId is not null || _dockPaused)
-            return "도크 작업 중";
+        if (DockRecoveryBlocksAutomaticMotion)
+            return "도크 교체 복구 확인 대기";
         if (_appliedLot is null || LotChangePending)
             return "활성 로트 확인 또는 로트 전환 대기";
         if (PickupSupplyEvidence() is null)
