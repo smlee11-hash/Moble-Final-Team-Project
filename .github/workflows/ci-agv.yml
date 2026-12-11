@@ -5,8 +5,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'agv/agv_remote.py'
-      - 'agv/agv_remote.html'
+      - 'agv/v4/agv_v4.py'
+      - 'agv/v4/agv_v4.html'
       - '.github/workflows/ci-agv.yml'
       - '!**/*.md'
       - '!**/docs/**'
@@ -32,18 +32,19 @@ jobs:
           python-version: '3.11'
 
       - name: 문법 검사
-        run: python -m py_compile agv/agv_remote.py
+        run: python -m py_compile agv/v4/agv_v4.py
 
       - name: 가상 서버 응답과 종료 확인
         shell: bash
         run: |
           agv_log="$RUNNER_TEMP/agv-sim.log"
-          python -u agv/agv_remote.py --sim --port 18000 >"$agv_log" 2>&1 &
+          python -u agv/v4/agv_v4.py --sim --port 18004 >"$agv_log" 2>&1 &
           agv_pid=$!
           trap 'kill -TERM "$agv_pid" 2>/dev/null || true; cat "$agv_log"' EXIT
 
-          curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-delay 1 --retry-max-time 12 --max-time 2 --output /dev/null http://127.0.0.1:18000/
-          curl --fail --silent --show-error --max-time 2 --output /dev/null http://127.0.0.1:18000/api/status
+          curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-delay 1 --retry-max-time 12 --max-time 2 --output /dev/null http://127.0.0.1:18004/
+          curl --fail --silent --show-error --max-time 2 http://127.0.0.1:18004/api/state \
+            | python -c 'import json, sys; state = json.load(sys.stdin); assert state["service"] == "agv-v4" and state["sim"] is True, state; print("AGV v4 simulation OK")'
           kill -TERM "$agv_pid"
           wait "$agv_pid"
           trap - EXIT
