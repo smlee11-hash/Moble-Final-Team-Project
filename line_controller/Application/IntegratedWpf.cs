@@ -254,7 +254,7 @@ internal sealed partial class IntegratedLine
         SetEquipment("robot", _robotRecovery is { Status: not "RUNNING" } && RecoveryRobotParked
             ? new EquipmentStatus(EquipmentState.Idle, "정지 확인 · 이송 결과 미확정")
             : RobotEquipment(robotFault, _activeRobotCommand is not null || manualRobot, manualRobot ? "로봇 수동 점검 중" : "이송 작업 중",
-                CanRequestRobotPickup ? "이송 대기" : "새 이송 준비 대기"));
+                CanRequestAutomaticPickup ? "이송 대기" : "새 이송 준비 대기"));
         SetEquipment("pallets", robotFault is not null ? RobotEquipment(robotFault, false, "", "관측 대기")
             : _blockedDocks.Count > 0 ? new(EquipmentState.Run, "교체 처리 중")
             : _lastLoadAngle == SlotAngle.Ng ? new(EquipmentState.Warn, "▲ 방향 이상")

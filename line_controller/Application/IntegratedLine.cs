@@ -462,6 +462,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
         TransferClearPickupForOverlap();
 
+        // 만재 직후 반대편에 새 빈 칸이 보이면 공급기가 대기 중이어도 그 도크로 전환한다.
+        // 교체 완료가 먼저 와도 방금 비운 팔레트로 바로 되돌아가지 않는다.
+        if (_loadingDock is { } currentDock && DockIsFull(currentDock) && FindFeedSlot() is { } nextSlot)
+            SelectLoadingDock(nextSlot);
+
         RequestSwaps();
         if (_state == RunState.Draining)
         {
@@ -574,9 +579,15 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
 
     private LoadingSlot? FindFeedSlot()
     {
-        var allowedDuringTransfer = CanUsePickupSlotCandidate() ? _nextSlotDuringTransfer : null;
-        return _slots.Values.FirstOrDefault(candidate => AvailableFeedSlot(candidate) &&
+        var allowedDuringTransfer = _nextSlotObservationExpires > DateTimeOffset.UtcNow && CanUsePickupSlotCandidate()
+            ? _nextSlotDuringTransfer : null;
+        var available = _slots.Values.Where(candidate => AvailableFeedSlot(candidate) &&
             (IsCamSlotEmpty(candidate.SlotId) || candidate == allowedDuringTransfer));
+        // 사용 도크가 잠깐 가려져도 반대편으로 이동하지 않는다. 실제 만재에서만 전환한다.
+        if (_loadingDock is not { } dock)
+            return available.FirstOrDefault();
+        return available.FirstOrDefault(slot => slot.SlotId.StartsWith(dock, StringComparison.Ordinal)) ??
+            (DockIsFull(dock) ? available.FirstOrDefault(slot => !slot.SlotId.StartsWith(dock, StringComparison.Ordinal)) : null);
     }
 
     private string? SupplySlotWaitReason()
@@ -584,7 +595,8 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         // WPF 표시용이다. 공급에 쓰는 칸과 같은 후보를 검사하고, 기존 알람이나 운전 시작 판단은 그대로 둔다.
         if (!CanCheckSupplySlot || FindFeedSlot() is not null)
             return null;
-        return $"새 원판 공급 대기 · {DockSupplyWaitReason("A")} · {DockSupplyWaitReason("B")}";
+        string current = _loadingDock is { } dock ? $" · 현재 적재 도크 {dock}" : "";
+        return $"새 원판 공급 대기{current} · {DockSupplyWaitReason("A")} · {DockSupplyWaitReason("B")}";
     }
 
     private string DockSupplyWaitReason(string dock)
@@ -592,8 +604,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         if (_blockedDocks.Contains(dock))
             return $"{dock} 교환 중";
         var states = _slots.Keys.Where(slot => slot.StartsWith(dock, StringComparison.Ordinal)).Select(CamSlotState).ToArray();
-        if (states.All(state => state == SlotObservation.Occupied))
+        if (DockIsFull(dock) || states.All(state => state == SlotObservation.Occupied))
             return $"{dock} 만재";
+        if (_slots.Values.Any(slot => slot.SlotId.StartsWith(dock, StringComparison.Ordinal) &&
+            AvailableFeedSlot(slot) && IsCamSlotEmpty(slot.SlotId)))
+            return $"{dock} 빈 칸 확인";
         if (states.Any(state => state == SlotObservation.Unknown))
             return $"{dock} 인식 미확인";
         return $"{dock} 사용 가능한 칸 없음";
@@ -607,9 +622,9 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                 LogPickupFeedWait(PickupSupplyWaitReason());
             return;
         }
-        if (FindFeedSlot() is not { } slot)
+        if (FindFeedSlot() is null)
         {
-            LogPickupFeedWait("사용 가능한 적재칸 없음");
+            LogPickupFeedWait(SupplySlotWaitReason());
             return;
         }
         ObserveStorageVolume();
@@ -638,6 +653,12 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             LogPickupFeedWait("주 벨트 구동 또는 공급기 대기 미확인");
             return;
         }
+        if (FindFeedSlot() is not { } slot)
+        {
+            LogPickupFeedWait(SupplySlotWaitReason());
+            return;
+        }
+        SelectLoadingDock(slot);
         // R2에 FEED를 보내기 전에 이 원판의 로트와 레시피를 고정한다. MES가 이후 바뀌어도 같은 원판에는 기존 값을 쓴다.
         if (_sequence!.TryRequestNextFeed(r2State.MainPulseOutput == true, r2State.FeederReady,
                 session, _lastPassSeq, slot, new WaferLot(lot.Number, lot.RecipeVersion, lot.Recipe.Int("id"))) is not { } next)
@@ -653,7 +674,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                     basis = evidence.Basis, elapsedMs = Stopwatch.GetElapsedTime(evidence.Observation.ReceivedAt).TotalMilliseconds });
             _pickupClearance = null;
             _pickupFeedWait = null;
-            log.Write("r2-request", new { id = next.FeedCmdId, command = "FEED" });
+            log.Write("r2-request", new { id = next.FeedCmdId, command = "FEED", next.CycleId, slot = slot.SlotId });
             // 실물 FEED의 복귀 대기 중에도 R3·R5 상태와 WPF 명령을 기존 처리 루프에서 받는다.
             _pendingFeed = new(next, r2.ExecuteAsync(next.FeedCmdId, "FEED", token));
         }

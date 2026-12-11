@@ -92,7 +92,9 @@ def test_busy_empty_repeats_without_stopping_or_completing_transfer(station,dest
     picks=[c for c in session.link.sent if c['action'] in ('pick','ng_pick')]
     places=[c for c in session.link.sent if c['action'] in ('place','ng_place')]
     assert len(picks)==len(places)==1
-    if destination=='NG':event(session,5.7,'NG_RELEASED')
+    if destination=='NG':
+        event(session,5.7,'NG_RELEASED')
+        event(session,5.8,'NG_ABOVE_REACHED')
     event(session,6.,'AT_CENTER')
     assert messages(session,'move')[-1]=='DONE'
 
@@ -154,7 +156,7 @@ def test_early_empty_is_off_by_default_even_with_valid_reference(station):
     for now in (1.1,1.2,1.3):event(session,now,'HEALTH')
     assert not empties(session) and not view.samples
     assert session.snapshot(1.3)['busy'] and not session.link.stopped
-    event(session,1.4,'NG_RELEASED');event(session,1.5,'AT_CENTER')
+    event(session,1.4,'NG_RELEASED');event(session,1.45,'NG_ABOVE_REACHED');event(session,1.5,'AT_CENTER')
     scene=session.records['A'].scene;scene.pick_center=None;scene.pick_cleared=True
     for now in (1.6,1.8,2.0):event(session,now,'HEALTH')
     assert empties(session)  # Original CENTER reporting still works.

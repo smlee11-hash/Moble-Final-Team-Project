@@ -65,7 +65,7 @@
 | 로봇·CAM3 | 티칭·단독 시험·PC 통신 시뮬레이터가 있습니다. 최종 설비 좌표와 실제 R1·CAM3·컨베이어 통합 검증은 후속입니다. [실행·현재 상태](robot_teach/README.md) |
 | 라인 컨트롤러·공통 규격 | C# 제어 프로그램, USB 시험 경로, MQTT 공용 타입·예제가 있습니다. R4 상태 판단 및 MES 전용 명령 수신 등 후속 구현이 남아 있습니다. [라인 컨트롤러](line_controller/README.md), [공통 규격](contracts/README.md) |
 | MES | C# ASP.NET Core(.NET 10) 서버·관리 웹·DB·가짜 라인·시험 코드가 있습니다. 실제 라인·AGV 전체 연동은 후속입니다. [실행·현재 상태](mes/README.md) |
-| AGV | 원격 손 조종·라인 트레이싱 프로그램이 있습니다. 배차 명령과 팔레트 자동 작업은 후속입니다. [실행·현재 상태](agv/README.md) |
+| AGV | 탱크식 H자 경로 주행 본체([AGV v4](agv/v4/README.md))와 MQTT 수신부(`agv/v4/agv_v4_mqtt.py`)가 있습니다. A·B 교체의 단독 실물 주행은 [AGV 기록](agv/README.md)에 확인으로 남아 있고, MQTT 가상 하드웨어 시험은 통과했습니다. 실제 Pi–라인 MQTT 연동과 라인 명령으로 A·B 교체를 끝까지 수행하는 통합 시험은 남아 있습니다. [실행·현재 상태](agv/README.md) |
 | 펌웨어·마킹 | 담당 범위를 적은 README가 있고, 이 저장소에 실행 구현 코드는 아직 합류하지 않았습니다. [아두이노](firmware/arduino/README.md), [마킹](marking/README.md) |
 
 **전체 라인의 실행 순서는 미정이며 R1·R6 확인이 필요합니다.** 실제 MQTT 토픽·메시지 형식은 R1, MES 주소·조회 규격은 R6, 영상 전달 방식은 R3·R4·R5와 맞춥니다. 실제 장비 주소·포트·보정값은 각 담당이 확인합니다.
