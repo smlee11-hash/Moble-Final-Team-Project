@@ -52,4 +52,3 @@ def test_missing_corner_cannot_be_filled_from_other_three_or_cached_pose():
     pallet,frame=scene();assert interior_corners(pallet,frame) is not None
     frame[125:210,145:230]=0
     assert interior_corners(pallet,frame) is None
-
