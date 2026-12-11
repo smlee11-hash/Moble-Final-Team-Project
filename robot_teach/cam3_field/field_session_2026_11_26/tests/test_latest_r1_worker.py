@@ -11,7 +11,7 @@ sys.path.insert(0,str(RUNTIME))
 import r4_auto_cycle_pallet as core
 
 
-@pytest.mark.parametrize('source',['PICK','NG'])
+@pytest.mark.parametrize('source',['PICK','NG','UNKNOWN'])
 def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypatch,tmp_path,capsys,source):
     folder=RUNTIME.parent.parent/'field_session_2026_12_01'
     data=folder/'data/12-01-12'
@@ -20,7 +20,8 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
     ng=json.loads((RUNTIME/'r4_ng_conveyor_teaching.json').read_text())['poses']
     recovery=(folder/'r4_center_recovery.py').read_text()
     calls=[]
-    initial=profiles['A']['pickJoints'] if source=='PICK' else ng['PLACE']
+    initial=(profiles['A']['pickJoints'] if source=='PICK' else ng['PLACE']) if source!='UNKNOWN' else [0]*6
+    speeds=[]
 
     class FakePi:
         def __init__(self,field,*args):
@@ -31,7 +32,9 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
             self.robot=SimpleNamespace(is_all_servo_enable=lambda:1,stop=lambda:1,
                 clear_queue=lambda:1,resume=lambda:1)
         def ready(self):pass
-        def move(self,pose):self.current=list(pose);calls.append(('move',self.current))
+        def move(self,pose):
+            speeds.append(self.field.travel_speed)
+            self.current=list(pose);calls.append(('move',self.current))
         def gripper(self,close):self.open=not close;calls.append(('gripper',close))
         def stop(self):return True
         def at_line_standby(self):return self.open and self.current==self.field.center
@@ -40,7 +43,7 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
         inbox.put({'action':'init','profile':profiles['A'],'checks':checks['A'],'dry':False,
             'ordered':False,'nextIndex':0,'lineRoutes':{'B':{'profile':profiles['B'],'checks':checks['B']},'NG':ng},
             'centerRecoverySource':recovery})
-        inbox.put({'action':'center'})
+        inbox.put({'action':'center','allow_unrecognized':source=='UNKNOWN'})
         inbox.put({'action':'status'})
         inbox.put(None)
 
@@ -53,6 +56,9 @@ def test_r1_center_command_uses_known_retreat_and_opens_only_at_center(monkeypat
     events=[json.loads(l) for l in capsys.readouterr().out.splitlines()]
     assert [e['event'] for e in events]==['READY','CENTER_RECOVERED','STATUS']
     assert events[-1]['atStandby'] is True
-    expected=(profiles['A']['aboveJoints'] if source=='PICK' else ng['ABOVE'])[:]
-    expected[5]=initial[5]
-    assert calls==[('move',expected),('move',profiles['A']['centerJoints']),('gripper',False)]
+    moves=[]
+    if source!='UNKNOWN':
+        expected=(profiles['A']['aboveJoints'] if source=='PICK' else ng['ABOVE'])[:]
+        expected[5]=initial[5];moves.append(('move',expected))
+    assert calls==moves+[('move',profiles['A']['centerJoints']),('gripper',False)]
+    assert speeds and all(speed==10 for speed in speeds)

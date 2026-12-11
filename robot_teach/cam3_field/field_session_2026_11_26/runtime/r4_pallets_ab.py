@@ -127,11 +127,20 @@ def _track_pallet_plane(api, pallet, frame):
 
 
 def track_pallet_plane(api, pallet, frame):
+    from cam3_view.pallet_interior import InteriorSearch
+    search = getattr(pallet, "_interior_search", None)
+    if search is None:
+        search = pallet._interior_search = InteriorSearch()
+    motion = search.observe(pallet, frame)
+    if motion is not None:
+        return motion
     motion = _track_pallet_plane(api, pallet, frame)
     if motion is not None:
         return motion
+    # Wide legacy recovery is spread across frames too, so an absent pallet
+    # cannot starve the other pallet or the three-fresh-frame settling check.
     from cam3_view.pallet_relocation import rotated_corners
-    return rotated_corners(pallet, frame, limit=30)
+    return rotated_corners(pallet, frame, limit=30, max_angles=1)
 
 
 class PalletRecord:
@@ -563,6 +572,8 @@ def offer_stream(stream, frame):
 
 def camera_window(args):
     import cv2
+    from r4_center_key import CenterKey
+    center_key = CenterKey()
     from contextlib import nullcontext
     cv2.setNumThreads(2)
     folder, frame_size, records = load_records(args)
@@ -775,6 +786,7 @@ def camera_window(args):
                     # Ctrl+C. No automatic motion or reconnect recovery.
                     time.sleep(.1)
                     continue
+                center_pressed = center_key.accept(code)
                 if code in (27,ord('q'),ord('Q')):break
                 try:
                     if code in (ord('g'),ord('G')) and valid:line.arm()
@@ -782,7 +794,8 @@ def camera_window(args):
                         line.set_early_station_empty(not line.early_station_empty,now)
                     if code in (ord('c'),ord('C'),ord('r'),ord('R')):
                         if not valid:raise ValueError('Restore fresh camera frames before local recovery.')
-                        if code in (ord('c'),ord('C')):line.request_center()
+                        if code in (ord('c'),ord('C')):
+                            if center_pressed:line.request_center()
                         else:line.resume()
                 except (OSError,ValueError,RuntimeError) as error:line.message=str(error)
                 continue

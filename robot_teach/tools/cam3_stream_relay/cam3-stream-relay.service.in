@@ -1,0 +1,18 @@
+[Unit]
+Description=R4 CAM3 MJPEG relay for team WPF LAN
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@PI_USER@
+WorkingDirectory=@INSTALL_DIR@
+EnvironmentFile=@INSTALL_DIR@/relay.env
+ExecStart=/usr/bin/python3 -u @INSTALL_DIR@/cam3_stream_relay.py --bind 0.0.0.0 --port 8083 --upstream-host ${CAM3_UPSTREAM_HOST} --upstream-port 8083
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
