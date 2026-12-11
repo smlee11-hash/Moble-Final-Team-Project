@@ -18,7 +18,6 @@ header.top{display:flex;align-items:center;gap:18px;padding:10px 20px;border-bot
   background:#fff;position:sticky;top:0;z-index:20;box-shadow:var(--shadow)}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.3px;white-space:nowrap}
 .brand .logo{width:26px;height:26px}
-.brand small{color:var(--muted);font-weight:500}
 nav.tabs{display:flex;gap:2px;margin-left:8px}
 nav.tabs a{color:var(--muted);padding:7px 12px;border-radius:8px;white-space:nowrap}
 nav.tabs a:hover{color:var(--text);background:var(--panel2)}

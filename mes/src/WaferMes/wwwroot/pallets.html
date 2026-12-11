@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wafer MES · 팔레트 · AGV</title>
-<link rel="stylesheet" href="/static/app.css?v=1211a">
+<link rel="stylesheet" href="/static/app.css?v=1211b">
 <script src="/static/chart.umd.min.js?v=446"></script>
-<script src="/static/app.js?v=1211a"></script>
+<script src="/static/app.js?v=1211b"></script>
 </head>
 <body>
 <header class="top">
@@ -14,7 +14,7 @@
     <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
       <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
       <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
-    WAFER LINE MES <small>2팀 · R6</small>
+    WAFER LINE MES
   </div>
   <nav class="tabs">
     <a href="/" class="">대시보드</a>
@@ -52,9 +52,9 @@
     <p class="muted" style="font-size:12px;margin:6px 0 0">ACK 3초 재전송은 배차 프로그램 설정입니다.</p>
   </div>
   <div class="panel"><h3>배차 기록</h3><table id="tasks"></table>
-    <div id="swap-recovery" class="mt" hidden>
-      <p id="swap-recovery-status"></p>
-      <button class="btn" id="swap-recovery-confirm" type="button">수동 교체 완료 확인</button>
+    <div id="swap-recovery" class="mt form-row">
+      <button class="btn" id="swap-recovery-confirm" type="button" disabled>수동 교체 완료 확인</button>
+      <span id="swap-recovery-status" class="muted">–</span>
     </div>
   </div>
 </div>
@@ -88,10 +88,18 @@ async function draw() {
   const car = h.agv || {};
   const task = m.tasks.find(t => t.cmd_id === car.id && ["SENT", "ACKED", "RUNNING"].includes(t.status));
   recovery = h.dispatcher_online && h.dispatcher?.paused && car.interrupted && task ? { car, task } : null;
-  $("#swap-recovery").hidden = !recovery;
-  $("#swap-recovery-confirm").disabled = !recovery || !car.recoveryReady;
-  if (recovery) $("#swap-recovery-status").textContent = task.recovery_pending
-    ? `${task.cmd_id} 차량 확인 중 · 도크 예약 유지`
+  const ready = !!recovery && !!car.recoveryReady;
+  $("#swap-recovery-confirm").disabled = !ready;
+  // 버튼은 항상 보임. 누를 수 없으면 확인 순서대로 처음 안 맞는 이유 하나만
+  const why = !h.dispatcher_online ? "배차 프로그램이 꺼져 있음"
+    : !h.dispatcher?.paused ? "중단된 교체가 없음"
+    : !car.interrupted ? "AGV가 교체 중단을 알리지 않음"
+    : !task ? "AGV 작업 번호와 맞는 배차 기록이 없음"
+    : !car.recoveryReady ? "v4 화면에서 AGV 위치(XA/XB)와 팔레트 상태를 실물대로 입력하세요" : null;
+  const st = $("#swap-recovery-status");
+  st.className = ready ? "" : "muted";
+  st.textContent = !ready ? why
+    : task.recovery_pending ? `${task.cmd_id} 차량 확인 중 · 도크 예약 유지`
     : `${task.cmd_id} 교체 중단 · v4 화면에서 대기 위치와 반출·예비 팔레트 상태를 확인하세요.`;
 }
 async function agv() {
