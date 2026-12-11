@@ -26,8 +26,7 @@ MES는 기록·로트·화면, 배차 프로그램은 AGV 판단. 둘은 같은 
 
 | 기능 | 실제 공장 개념 | 어디서 보나 |
 |---|---|---|
-| **공정 3D**: 팀 3D 라인 배치 그대로, MES가 받은 실제 이벤트로 원판·로봇·플로터·AGV가 움직임 (원판은 스티커 v0.2 모양) | Digital Twin | 웹 「공정 3D」 `/line` |
-| **원판 추적**: "7번 원판 어떻게 됐어?" → 한 문장 답 + 웨이퍼 맵 + 시간순 기록 + 재투입 이력 | Traceability | 웹 「원판 추적」, `GET /api/discs/7` |
+| **원판 추적**: 로트별 처리 건 리스트(판정·불량 다이·마킹·위치·보류) → 행을 누르면 한 문장 답 + 웨이퍼 맵 + 시간순 기록 + 재투입 이력 | Traceability | 웹 「원판 추적」 `/trace?lot=&disc=`, `GET /api/discs/7` |
 | **SPC 연속 불량 경고**: 같은 다이 위치 3장 연속 불량 → 경고(다이 위치·원판 번호·불량 종류), 공급은 계속. `SpcAutoHold=true`면 공급 보류 명령 + 알람, 사유 남기고 해제 | SPC · Auto Hold | 웹 「알람 · 보류」 |
 | **알람 관리**: 발생 → 확인(누가) → 해제, 지속 시간, MTTR·MTBF | Alarm Management | 웹 「알람 · 보류」 |
 | **AGV 배차** (배차 프로그램): R1 교체 요청(`line/mes/cmd`) → 예비 팔레트 확인 → R1 도크 사용 허가 → SWAP, ACK 없으면 같은 번호로 재전송 → 알람, AGV 바쁘면 대기열, 일시정지·재개 (재시작·재연결 뒤에도 작업자 재개 전에는 안 보냄) | MCS / AMHS | 웹 「팔레트 · AGV」 |
@@ -125,10 +124,10 @@ mosquitto.org/download → Windows 64-bit 설치 → 「서비스」에서 **Mos
 
 ## 발표·면접 시연 순서 (5분)
 
-1. 「공정 3D」 띄우고 가짜 라인 실행 → 원판이 검사·로봇·마킹·AGV를 실제 이벤트대로 지나감. 대시보드로 넘어가 KPI 확인
+1. 대시보드 띄우고 가짜 라인 실행 → 원판이 검사·로봇·마킹·AGV를 실제 이벤트대로 지나가며 KPI 갱신
 2. `--spc-demo`의 6번째 원판에서 **SPC 연속 불량 경고** 확인 → 기본 설정에서는 공급 계속. `SpcAutoHold=true`로 별도 설정한 경우에만 자동 보류 → 사유 입력 후 해제 → 공급 재개
 3. 팔레트 4칸 참 → R1 교체 요청 → 배차 프로그램이 배차, 재전송(↻) 표시, 두 번째 팔레트는 **대기열**. MES 창을 닫았다 다시 켜도 AGV 작업은 계속
-4. 「원판 추적」에 `7` → 한 문장 답 + 웨이퍼 맵(불량 위치·마킹 점) + 시간순 기록
+4. 「원판 추적」에서 현재 로트 리스트 확인, `7` 검색 → 행 클릭 → 한 문장 답 + 웨이퍼 맵(불량 위치·마킹 점) + 시간순 기록
 5. 「로트」에서 엑셀 내려받기 → 6장 시트
 
 ## 코드 구조
@@ -147,8 +146,7 @@ src/WaferMes/                    MES 서버 (ASP.NET Core)
   Services/ExcelExport.cs        엑셀 6장 (ClosedXML)
   Services/Story.cs              "7번 원판 어떻게 됐어?" 한 문장 답
   Api.cs                         REST API + SSE(실시간) + 화면 주소
-  wwwroot/                       웹 화면 (HTML · JS · Chart.js · three.js r128, 인터넷 없이 동작)
-  wwwroot/static/line3d.js       공정 3D: SSE 이벤트 → 3D 동작 (장치마다 대기열)
+  wwwroot/                       웹 화면 (HTML · JS · Chart.js, 인터넷 없이 동작)
 tools/WaferMes.FakeLine/         가짜 라인 + 가짜 AGV (MQTTnet)
 tests/WaferMes.Tests/            자동 시험 (xUnit, 브로커 없이, MES + 배차 프로그램) → run_tests.bat
 ../agv/dispatcher/               AGV 배차 프로그램 (따로 실행, 같은 DB, 솔루션에 포함)

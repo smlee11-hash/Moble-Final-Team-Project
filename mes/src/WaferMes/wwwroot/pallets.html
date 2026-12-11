@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wafer MES · 팔레트 · AGV</title>
-<link rel="stylesheet" href="/static/app.css?v=1113e">
+<link rel="stylesheet" href="/static/app.css?v=1211a">
 <script src="/static/chart.umd.min.js?v=446"></script>
-<script src="/static/app.js?v=1113e"></script>
+<script src="/static/app.js?v=1211a"></script>
 </head>
 <body>
 <header class="top">
@@ -18,7 +18,6 @@
   </div>
   <nav class="tabs">
     <a href="/" class="">대시보드</a>
-    <a href="/line" class="">공정 3D</a>
     <a href="/trace" class="">원판 추적</a>
     <a href="/pallets" class="on">팔레트 · AGV</a>
     <a href="/alarms" class="">알람 · 보류</a>
@@ -44,8 +43,13 @@
         <circle cx="16" cy="34" r="6" fill="#fff" stroke="#637487"/><circle cx="40" cy="34" r="6" fill="#fff" stroke="#637487"/></svg>
       <div><div id="agv-state" style="font-size:18px;font-weight:700">–</div><div class="muted" id="agv-seen">–</div></div>
     </div>
-    <p class="muted" style="font-size:12.5px;line-height:1.6">팔레트가 4칸 차면 라인 컨트롤러가 <span class="mono">PALLET_FULL</span>(도크 예약)을 보내고,
-      MES가 예비 빈 팔레트를 골라 <span class="mono">agv/cmd SWAP</span>을 보냄. ACK가 3초 안에 없으면 같은 번호로 1회 재전송 → 또 없으면 알람.</p>
+    <ol class="muted" style="font-size:12.5px;line-height:1.6;margin:10px 0 0;padding-left:18px">
+      <li>R1이 원판 적재를 끝내면 <span class="mono">SLOT_VERIFIED</span>로 칸을 기록(MES)</li>
+      <li>팔레트 교체가 필요하면 R1이 <span class="mono">line/mes/cmd SWAP_REQUEST</span></li>
+      <li>배차 프로그램(<span class="mono">agv/dispatcher</span>, MES와 같은 DB)이 만재 처리 · 예비 팔레트 선택 · R1 도크 사용 허가 후 <span class="mono">agv/cmd SWAP</span></li>
+      <li>결과는 <span class="mono">agv/dispatch/event</span>로 MES에 알림 → MES는 화면 갱신, 반출된 팔레트의 원판은 '반출됨'</li>
+    </ol>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">ACK 3초 재전송은 배차 프로그램 설정입니다.</p>
   </div>
   <div class="panel"><h3>배차 기록</h3><table id="tasks"></table>
     <div id="swap-recovery" class="mt" hidden>
@@ -57,6 +61,9 @@
 <script>
 const KIND = { LINE: "라인", SPARE: "예비", OUT: "반출" };
 const PST = { FILLING: "적재 중", FULL: "만재", MOVING: "이동 중", SHIPPED: "반출됨", SPARE: "예비(빈)", RESERVED: "예비 · 배차됨" };
+// v4 차량 agv/state 값 (OFFLINE = 연결이 끊겼을 때 남는 메시지)
+const AGV_ST = { IDLE: "대기", BUSY: "작업 중", ERROR: "오류", UNKNOWN: "확인 불가", OFFLINE: "연결 끊김" };
+const AGV_POS = { XA: "A 앞 대기 위치", XB: "B 앞 대기 위치" };
 const TST = { QUEUED: "대기", SENT: "보냄", ACKED: "받음", RUNNING: "수행 중", DONE: "완료", ERR: "실패", WAIT_SPARE: "예비 대기", CANCELLED: "취소" };
 function palletCard(p, n) {
   if (!p) return `<div class="empty">비어 있음</div>`;
@@ -89,7 +96,7 @@ async function draw() {
 }
 async function agv() {
   const h = await api("/api/health"); const s = h.agv || {};
-  $("#agv-state").textContent = s.state ? `${s.state}${s.pos ? " · " + s.pos : ""}${s.battery != null ? " · 배터리 " + s.battery + "%" : ""}` : "상태 메시지 없음";
+  $("#agv-state").textContent = s.state ? `${AGV_ST[s.state] || s.state}${s.pos ? " · " + (AGV_POS[s.pos] || s.pos) : ""}` : "상태 메시지 없음";
   const d = h.dispatcher || {};
   $("#agv-seen").textContent = (h.last_seen_s?.agv != null ? `마지막 응답 ${h.last_seen_s.agv}초 전` : "아직 연결 기록 없음")
     + ` · 배차 프로그램 ${h.dispatcher_online ? (d.paused ? "일시정지" + ({ RESTART: " (재시작 · 작업 확인 필요)", RECONNECT: " (재연결 · 작업 확인 필요)" }[d.pause_reason] || "") : "켜짐") : "꺼짐/응답 없음"}${d.queue ? ` · 대기 ${d.queue}건` : ""}`;
@@ -101,7 +108,7 @@ $("#swap-recovery-confirm").onclick = async () => {
   if (!recovery) return;
   const { car, task } = recovery;
   const out = task.dock === "A" ? "OUT1" : "OUT2";
-  if (!confirm(`${task.full} → ${out}, 빈 ${task.spare} → ${task.dock} 배치와 AGV의 ${car.pos} 정차·포크 비움을 현장에서 확인했나요?`)) return;
+  if (!confirm(`${task.full} → ${out}, 빈 ${task.spare} → ${task.dock} 배치와 AGV의 ${AGV_POS[car.pos] || car.pos} 정차·포크 비움을 현장에서 확인했나요?`)) return;
   const r = await post("/api/agv/confirm-complete", {
     vehicleCmdId: task.cmd_id, pos: car.pos, fullPallet: task.full, sparePallet: task.spare, confirmed: true,
   });
