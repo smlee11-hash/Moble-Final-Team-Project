@@ -179,26 +179,8 @@
             <!-- 카메라 -->
             <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Card}">
                 <StackPanel>
-                    <TextBlock Style="{StaticResource CardHead}">
-                        <Run Text="카메라" /> <Run Text=" CAM1 R3 · CAM2 R5 · CAM3 R4" FontSize="12" FontWeight="Normal" Foreground="{StaticResource B.SubText}" />
-                    </TextBlock>
-                    <UniformGrid Columns="3" Height="74" Margin="0,0,0,8">
-                        <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="0,0,6,0" ToolTip="{Binding CameraTodo}">
-                            <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
-                                <Run Text="CAM1" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam1].DisplayStatus, Mode=OneWay}" />
-                            </TextBlock>
-                        </Border>
-                        <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="3,0,3,0" ToolTip="{Binding CameraTodo}">
-                            <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
-                                <Run Text="CAM2" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam2].DisplayStatus, Mode=OneWay}" />
-                            </TextBlock>
-                        </Border>
-                        <Border Background="{StaticResource B.CamBg}" CornerRadius="3" Margin="6,0,0,0" ToolTip="{Binding CameraTodo}">
-                            <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="11" Foreground="{StaticResource B.TopBarSub}">
-                                <Run Text="CAM3" FontWeight="Bold" /><LineBreak /><Run Text="{Binding Store.Equip[cam3].DisplayStatus, Mode=OneWay}" />
-                            </TextBlock>
-                        </Border>
-                    </UniformGrid>
+                    <ContentControl Content="{Binding DataContext.CameraPreview, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    HorizontalContentAlignment="Stretch" MaxHeight="160" Margin="0,0,0,8" />
                     <Button Content="한 장 찍어 판정해 보기 (CAM1)" Style="{StaticResource Act}" Margin="0" CommandParameter="cam1:snapTest" />
                     <Border Style="{StaticResource Log}"><ItemsControl ItemsSource="{Binding Logs[camera]}" ItemTemplate="{StaticResource LogTemplate}" /></Border>
                 </StackPanel>

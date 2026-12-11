@@ -2,6 +2,7 @@ using Microsoft.Extensions.Options;
 using WpfHmi.App.Infrastructure;
 using WpfHmi.App.Shell;
 using WpfHmi.App.ViewModels;
+using WpfHmi.Core.Camera;
 using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
 using WpfHmi.Core.Options;
@@ -49,9 +50,10 @@ internal sealed class Rig
     /// <param name="delay">명령 대기 시간 기다리기 (가상 시계 <see cref="StartLotTests.VirtualDelay"/>). 없으면 실제 시간.</param>
     public Rig(bool dialogAnswer = true, RecipeFile? recipes = null, bool r1Online = true, bool r1StateV2 = false,
         LineOptions? commandOptions = null, Func<TimeSpan, Task>? delay = null, IMesClient? mes = null,
-        WpfHmi.Core.Camera.CameraFeed? camera = null)
+        CameraFeed? camera = null)
     {
         _r1StateV2 = r1StateV2;
+        _camera = camera;
         var lineOpts = Options.Create(new LineOptions { Operator = "테스트", R1StateV2 = r1StateV2 });
         var ui = new ImmediateDispatcher();
         Store = new LineStore(Source, ui);
@@ -67,7 +69,7 @@ internal sealed class Rig
         Dialog = new FakeDialog(dialogAnswer);
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
         AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer, lineOpts);
-        Main = new MainViewModel(Store, Commands, Dialog, Wafer, lineOptions: lineOpts, cameraFeed: camera);
+        Main = new MainViewModel(Store, Commands, Dialog, Wafer, lineOptions: lineOpts);
         var opts = Options.Create(new LineOptions { Operator = "테스트", RobotPoses = ["대기자세", "받침_위"] });
         Manual = new ManualViewModel(Store, Commands, Dialog, opts);
         Recipe = new RecipeViewModel(mes ?? Mes, Store, Commands, Dialog, opts);
@@ -79,9 +81,10 @@ internal sealed class Rig
 
     public ShellViewModel Shell(string mode = "fake") => new(Store, Commands,
         Options.Create(new LineOptions { Operator = "테스트", Mode = mode, R1StateV2 = _r1StateV2 }),
-        Main, Wafer, AlarmPage, Manual, Stats, Recipe);
+        Main, Wafer, AlarmPage, Manual, Stats, Recipe, cameraFeed: _camera);
 
     private readonly bool _r1StateV2;
+    private readonly CameraFeed? _camera;
 
     /// <summary>R1 원본 JSON을 실제 매퍼로 읽어 넣기 (토픽 + 본문).</summary>
     public void Json(string topic, string json)
@@ -212,10 +215,11 @@ public class MainViewModelTests
     public void 카메라를_바꾸면_담당_표시가_바뀐다()
     {
         var rig = new Rig();
-        Assert.Equal("검사 · R3", rig.Main.CameraCaption);
-        rig.Main.SelectCameraCommand.Execute("CAM3");
-        Assert.Equal("받침·팔레트 · R4", rig.Main.CameraCaption);
-        Assert.Contains("R4", rig.Main.CameraTodo);
+        var camera = rig.Shell().CameraPreview;
+        Assert.Equal("검사 · R3", camera.CameraCaption);
+        camera.SelectCameraCommand.Execute("CAM3");
+        Assert.Equal("받침·팔레트 · R4", camera.CameraCaption);
+        Assert.Contains("R4", camera.CameraTodo);
     }
 }
 

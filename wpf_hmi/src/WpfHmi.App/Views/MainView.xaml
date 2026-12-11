@@ -148,51 +148,8 @@
 
                         <!-- 카메라 -->
                         <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14,10">
-                            <DockPanel>
-                                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <RadioButton Content="CAM1" GroupName="cam" IsChecked="True" Style="{StaticResource CamTab}" Command="{Binding SelectCameraCommand}" CommandParameter="CAM1" />
-                                        <RadioButton Content="CAM2" GroupName="cam" Style="{StaticResource CamTab}" Command="{Binding SelectCameraCommand}" CommandParameter="CAM2" />
-                                        <RadioButton Content="CAM3" GroupName="cam" Style="{StaticResource CamTab}" Command="{Binding SelectCameraCommand}" CommandParameter="CAM3" Margin="0" />
-                                    </StackPanel>
-                                    <TextBlock Text="카메라" Style="{StaticResource T.CardTitle}" />
-                                </DockPanel>
-                                <!-- 영상 화면 (16:9 자리). MJPEG — Camera:Cam1Url·Cam2Url·Cam3Url, 고른 탭 하나만 연결 (CameraFeed) -->
-                                <Viewbox Stretch="Uniform" VerticalAlignment="Top">
-                                    <Grid Width="320" Height="180">
-                                        <Border Background="{StaticResource B.CamBg}" CornerRadius="4" />
-                                        <!-- 받은 영상 (마지막 장면은 끊겨도 남김) -->
-                                        <Image Source="{Binding CameraJpeg, Converter={StaticResource JpegImage}}" Stretch="Uniform"
-                                               Visibility="{Binding CameraHasVideo, Converter={StaticResource BoolToVis}}" />
-                                        <!-- 영상 끊김: 마지막 장면 위 노란 띠 -->
-                                        <Border VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="0,30,0,0" Padding="6,2" Background="{StaticResource B.WarnBg}"
-                                                Visibility="{Binding CameraStale, Converter={StaticResource BoolToVis}}">
-                                            <TextBlock Text="{Binding CameraStatus, StringFormat=▲ {0}}" FontSize="11" HorizontalAlignment="Center" />
-                                        </Border>
-                                        <!-- 화면 가운데: 카메라 모양 + 상태 (영상 없을 때만) -->
-                                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                    Visibility="{Binding CameraNoVideo, Converter={StaticResource BoolToVis}}">
-                                            <Canvas Width="44" Height="30" HorizontalAlignment="Center">
-                                                <Rectangle Width="32" Height="24" Canvas.Top="3" RadiusX="3" RadiusY="3" Stroke="{StaticResource B.Equip}" StrokeThickness="2" />
-                                                <Polygon Points="32,10 44,4 44,26 32,20" Stroke="{StaticResource B.Equip}" StrokeThickness="2" />
-                                            </Canvas>
-                                            <TextBlock Text="{Binding CameraStatus}" Margin="0,8,0,0" HorizontalAlignment="Center" FontSize="13"
-                                                       Foreground="{StaticResource B.TopBarSub}" />
-                                            <TextBlock Text="{Binding CameraTodo}" HorizontalAlignment="Center" FontSize="10"
-                                                       Foreground="{StaticResource B.Off}" />
-                                        </StackPanel>
-                                        <!-- 왼쪽 위: 어떤 카메라인지 -->
-                                        <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Padding="6,2" CornerRadius="3" Background="{StaticResource B.CamLabel}">
-                                            <TextBlock FontSize="11" Foreground="White">
-                                                <Run Text="{Binding Camera, Mode=OneWay}" FontWeight="Bold" /> <Run Text="{Binding CameraCaption, Mode=OneWay}" />
-                                            </TextBlock>
-                                        </Border>
-                                        <!-- 오른쪽 아래: 연결 상태 -->
-                                        <TextBlock HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8,6" FontSize="11"
-                                                   Foreground="{StaticResource B.Off}" Text="{Binding CameraStatus}" />
-                                    </Grid>
-                                </Viewbox>
-                            </DockPanel>
+                            <ContentControl Content="{Binding DataContext.CameraPreview, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
                         </Border>
                 </Grid>
             </Grid>
