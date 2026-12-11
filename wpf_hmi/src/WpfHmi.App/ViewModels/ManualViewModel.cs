@@ -300,5 +300,4 @@ public sealed partial class ManualViewModel : PageViewModel
     private void MovePose() => Send("robot", "movePose", SelectedPose);
 
     public string PoseTodo => "R1 #147: R4가 실물 경로를 확인한 자세 ID만 표시. 지금 목록은 설정값(dev/robot_teach 예시) — 확인된 ID 목록은 미정 / 담당 R4 확인";
-    public string CameraTodo => "영상 전달 방식 합의 전 — TODO(R3·R4·R5)";
 }

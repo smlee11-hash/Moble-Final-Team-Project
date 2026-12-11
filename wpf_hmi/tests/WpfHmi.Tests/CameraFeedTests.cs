@@ -268,16 +268,18 @@ public class CameraFeedTests
     }
 }
 
-/// <summary>① 운전 화면 카메라 칸: 고른 탭 하나만 연결, 다른 화면·창 내림이면 끊음.</summary>
+/// <summary>운전과 수동 점검은 고른 카메라 하나를 공유한다.</summary>
 public class CameraViewTests
 {
     private const string Cam1 = "http://cam1.test/stream";
     private const string Cam2 = "http://cam2.test/stream";
+    private const string Cam3 = "http://cam3.test/stream";
 
-    private static (Rig Rig, CameraFeed Feed, FakeMjpegServer Server) Make()
+    private static (Rig Rig, CameraFeed Feed, FakeMjpegServer Server) Make(string cam3 = "")
     {
         var server = new FakeMjpegServer();
-        var feed = new CameraFeed(Options.Create(new CameraOptions { Cam1Url = Cam1, Cam2Url = Cam2 }), new ImmediateDispatcher(), handler: server);
+        var options = Options.Create(new CameraOptions { Cam1Url = Cam1, Cam2Url = Cam2, Cam3Url = cam3 });
+        var feed = new CameraFeed(options, new ImmediateDispatcher(), handler: server);
         return (new Rig(camera: feed), feed, server);
     }
 
@@ -292,57 +294,83 @@ public class CameraViewTests
     public async Task 운전_화면을_열면_CAM1_탭을_고르면_그_카메라만()
     {
         var (rig, feed, server) = Make();
-        Assert.Null(feed.Current);                                               // 화면 열기 전엔 연결 안 함
-        rig.Main.IsSelected = true;
+        using var ownedFeed = feed;
+        Assert.Null(feed.Current);
+        var camera = rig.Shell().CameraPreview;
         Assert.Equal("CAM1", feed.Current);
         Assert.True(await Until(() => server.IsOpen(Cam1)));
         server.Send(Cam1, [0xFF, 0xD8, 9, 0xFF, 0xD9]);
-        Assert.True(await Until(() => rig.Main.CameraJpeg is not null));
-        Assert.True(rig.Main.CameraHasVideo);
+        Assert.True(await Until(() => camera.CameraHasVideo));
 
-        rig.Main.SelectCameraCommand.Execute("CAM2");
+        camera.SelectCameraCommand.Execute("CAM2");
         Assert.Equal("CAM2", feed.Current);
         Assert.True(await Until(() => server.IsOpen(Cam2) && !server.IsOpen(Cam1)));
-        Assert.False(rig.Main.CameraHasVideo);                                   // 새 카메라 장면 오기 전
-        feed.Dispose();
+        Assert.False(camera.CameraHasVideo);
+    }
+
+    [Fact]
+    public async Task 수동_점검에서_카메라를_고르고_운전으로_돌아가도_연결을_유지한다()
+    {
+        var (rig, feed, server) = Make(Cam3);
+        using var ownedFeed = feed;
+        var shell = rig.Shell();
+        Assert.True(await Until(() => server.IsOpen(Cam1)));
+        rig.Manual.IsSelected = true;
+        Assert.Equal(rig.Manual, shell.CurrentPage);
+        Assert.Equal("CAM1", feed.Current);
+
+        var camera = shell.CameraPreview;
+        camera.SelectCameraCommand.Execute("CAM3");
+        Assert.True(camera.IsCam3);
+        Assert.False(camera.IsCam1);
+        Assert.True(await Until(() => server.IsOpen(Cam3) && !server.IsOpen(Cam1)));
+        server.Send(Cam3, [0xFF, 0xD8, 3, 0xFF, 0xD9]);
+        Assert.True(await Until(() => camera.CameraHasVideo));
+
+        rig.Main.IsSelected = true;
+        Assert.Equal("CAM3", feed.Current);
+        Assert.True(camera.CameraHasVideo);
+        Assert.Equal(1, server.Count(Cam3));
     }
 
     [Fact]
     public async Task 다른_화면이나_창을_내리면_연결을_끊는다()
     {
         var (rig, feed, server) = Make();
-        rig.Main.IsSelected = true;
+        using var ownedFeed = feed;
+        var shell = rig.Shell();
         Assert.True(await Until(() => server.IsOpen(Cam1)));
-        rig.Main.IsSelected = false;
+        rig.AlarmPage.IsSelected = true;
         Assert.Null(feed.Current);
         Assert.True(await Until(() => !server.IsOpen(Cam1)));
 
-        rig.Main.IsSelected = true;
-        rig.Main.SetWindowShown(false);
+        rig.Manual.IsSelected = true;
+        Assert.True(await Until(() => server.IsOpen(Cam1)));
+        shell.SetWindowShown(false);
         Assert.Null(feed.Current);
-        rig.Main.SetWindowShown(true);
+        Assert.True(await Until(() => !server.IsOpen(Cam1)));
+        shell.SetWindowShown(true);
         Assert.Equal("CAM1", feed.Current);
-        feed.Dispose();
     }
 
     [Fact]
     public void 주소가_없는_카메라는_영상_연결_전()
     {
         var (rig, feed, server) = Make();
-        rig.Main.IsSelected = true;
-        rig.Main.SelectCameraCommand.Execute("CAM3");
-        Assert.Equal("영상 연결 전", rig.Main.CameraStatus);
-        Assert.Contains("Camera:Cam3Url", rig.Main.CameraTodo);
-        Assert.DoesNotContain(server.Requests, r => r.Contains("cam3"));
-        feed.Dispose();
+        using var ownedFeed = feed;
+        var camera = rig.Shell().CameraPreview;
+        rig.Manual.IsSelected = true;
+        camera.SelectCameraCommand.Execute("CAM3");
+        Assert.Equal("영상 연결 전", camera.CameraStatus);
+        Assert.Contains("Camera:Cam3Url", camera.CameraTodo);
+        Assert.Equal(0, server.Count(Cam3));
     }
 
     [Fact]
     public void 카메라_설정이_없으면_지금처럼_영상_연결_전()
     {
-        var rig = new Rig();
-        rig.Main.IsSelected = true;
-        Assert.Equal("영상 연결 전", rig.Main.CameraStatus);
-        Assert.False(rig.Main.CameraHasVideo);
+        var camera = new Rig().Shell().CameraPreview;
+        Assert.Equal("영상 연결 전", camera.CameraStatus);
+        Assert.False(camera.CameraHasVideo);
     }
 }
