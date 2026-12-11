@@ -69,6 +69,15 @@ class VehicleReceiptTests(unittest.TestCase):
         self.assertEqual("A2", self.latest("ACK")["id"])
         self.runner.abort("simulated stop")
 
+    def test_line_check_off_accepts_swap_without_line_state(self):
+        self.command(id="A0")  # 기본: line/state RUNNING 없으면 시작하지 않음
+        self.assertFalse(self.runner.active)
+        self.receiver.line_check = False  # --no-line-check
+        self.command()
+        self.assertTrue(self.runner.active)
+        self.assertEqual("swapA", self.runner.job)
+        self.runner.abort("simulated stop")
+
     def test_epoch_mismatch_never_confirms_absence_or_starts_old_command(self):
         self.line("RUNNING")
         self.command(cmd="SWAP_RECEIPT_QUERY", requestId="old-check", receiptEpoch="older-vehicle")
