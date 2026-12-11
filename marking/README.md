@@ -1,6 +1,6 @@
 # R5 NG 마킹·CAM2
 
-> 상태: 기준 · 담당: R5 조영준 · 최종 수정: 2026-12-08
+> 상태: 기준 · 담당: R5 조영준 · 최종 수정: 2026-12-11
 
 CAM2에서 원판의 기준 마크 3개로 위치와 방향을 측정한다. CAM2 단독 모드에서는 영상에서 불량을 검출하고 다이 중심과 마킹 중심의 플로터 G54 X/Y(mm)를 보여 준다. R1 연동 모드에서는 R1이 요청한 다이와 스티커 좌표를 사용한다. 두 모드 모두 마킹 목표를 중심으로 지름 1.5 mm의 원을 그린다. 원 둘레가 보정 영역이나 대상 다이를 벗어나면 이동 전에 중단한다. 원을 그리는 XY 이송은 최대 120 mm/min이며 펜을 올린 이동에는 XY 탭의 속도를 사용한다.
 
@@ -24,6 +24,10 @@ R1 자동 운전에서 고정부 SG90은 R2 보드에 연결한다. R1은 벨트
 
 CAM2 단독과 R1 자동 운전은 보정점 P1~P4 주변의 원본 영상에서 원판을 찾는다. 검출 좌표는 전체 영상 기준으로 환산해 기존 G54 변환에 사용한다. [작업 구역과 자동 마킹 사용법](docs/CAM2_자동마킹_사용법.md)
 
+`설치_실행.cmd`에서 켜는 외곽 감지에서는 오른쪽에서 왼쪽으로 들어오는 지름 40 mm 원판의 중심이 우측 보정 경계 안쪽 28 px에 도달하면 `AUX_AT_MARK`를 보낸다. 첫 정지는 원판 외곽으로 판정한다. R1의 고정부 닫힘 후 두 번째 확인에서 기준점 3개로 정지를 확인해야 마킹할 수 있다.
+
+원형 마킹의 플로터 명령에는 G54 X −1.25 mm를 적용한다. 초록색 예정 원과 자국 검증은 카메라에서 확정한 목표를 사용한다. 외곽 감지와 X 보정 수치는 옮긴 PC의 실물 위치에서 다시 확인한다.
+
 XY 좌표 탭에서 위·아래 Y와 왼쪽·오른쪽 여유를 CAM2 원본 픽셀로 입력해 P1~P4를 넓힐 수 있다. [보정 영역 넓히기](docs/CAM2_자동마킹_사용법.md#벨트-마킹-범위로-보정-영역-넓히기)
 
 ## CAM2 단독 마킹 기준
@@ -40,8 +44,11 @@ Windows, Python 3.12 기준이다. 저장소의 `marking` 폴더에서 `설치_�
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe cam2\align_test.py
+.\.venv\Scripts\python.exe cam2\align_test.py --mark-x-offset-mm=-1.25 --r1-disc-entry-inset-px=28
 ```
+
+- **도착 진단**은 R1 자동 운전을 준비한 뒤 원판이 들어오기 전에 **R1 · MQTT → 도착 진단 시작**을 누른다. 한 장을 통과시킨 뒤 **도착 진단 저장**을 누른다. 최대 45초의 검출 영역 원본 크기 PNG와 `events.jsonl`은 `%LOCALAPPDATA%\CAM2 Auto Marker\r1-evidence\arrival-diagnostics`에 저장된다.
+- 다른 PC에서 시험할 때는 해당 PC의 `camera_settings.json`을 백업하고 `focus_mode`를 `auto`, `exposure`를 `-5`로 설정한다. 카메라 연결 후 자동초점과 DirectShow 노출 적용 여부를 확인한다. PC별 보정 파일, COM 포트와 MQTT 값은 장비에 맞게 사용한다.
 
 WPF 운전 화면에 CAM2 영상을 보내려면 `cam2lign_test.py --stream-port <포트>`로 실행한다(기본 꺼짐, 포트는 단톡에서 정함, [현장 절차](../wpf_hmi/docs/카메라_영상_현장절차.md)).
 

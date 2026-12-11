@@ -119,14 +119,19 @@ def detect(frame):
     return best
 
 
+def calibration_search_bounds(frame_shape, calibration, margin_px=120):
+    height, width = frame_shape[:2]
+    points = np.asarray(calibration.pixel_points)
+    x0, y0 = np.maximum(np.floor(points.min(axis=0)).astype(int) - margin_px, 0)
+    x1, y1 = np.minimum(np.ceil(points.max(axis=0)).astype(int) + margin_px + 1, (width, height))
+    return int(x0), int(y0), int(x1), int(y1)
+
+
 def detect_near_calibration(frame, calibration, margin_px=120):
     """Detect at native resolution around the calibrated area, returning full-frame coordinates."""
     if frame is None or frame.ndim != 3:
         return None
-    height, width = frame.shape[:2]
-    points = np.asarray(calibration.pixel_points)
-    x0, y0 = np.maximum(np.floor(points.min(axis=0)).astype(int) - margin_px, 0)
-    x1, y1 = np.minimum(np.ceil(points.max(axis=0)).astype(int) + margin_px + 1, (width, height))
+    x0, y0, x1, y1 = calibration_search_bounds(frame.shape, calibration, margin_px)
     if x0 >= x1 or y0 >= y1:
         return None
     found = detect(frame[y0:y1, x0:x1])

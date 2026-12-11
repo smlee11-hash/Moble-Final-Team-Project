@@ -13,13 +13,13 @@ from paho.mqtt import client as mqtt
 from PySide6.QtWidgets import QMessageBox
 
 from align_test import AlignmentWindow, POINTS
-from r1_link import COMMAND, EVENT, REPLY
+from r1_link import COMMAND, EVENT, REPLY, STOP_LEASE
 from r5.geometry import FIDS, transform
 from r5.plotter import Cancelled
 from r5.vision import detect_near_calibration, pose_drift_mm
 
 
-def run(app, folder, broker):
+def run(app, folder, broker, *, mark_x_offset_mm=0., disc_entry_inset_px=None):
     folder = folder.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     with socket.socket() as sock:
@@ -27,7 +27,9 @@ def run(app, folder, broker):
         port = sock.getsockname()[1]
     process = subprocess.Popen([str(broker.resolve()), str(port)], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    window = AlignmentWindow(folder / 'camera_settings.json')
+    window = AlignmentWindow(folder / 'camera_settings.json', mark_x_offset_mm=mark_x_offset_mm,
+                             disc_entry_inset_px=disc_entry_inset_px)
+    outline_mode = disc_entry_inset_px is not None
     window.show()
     previous_photos = set(window.r1.photo_root.glob('virtual/*/*/planned.png'))
     previous_diagnostics = set(window.r1.photo_root.glob('virtual/*/*/diagnostic.json'))
@@ -105,6 +107,13 @@ def run(app, folder, broker):
                status='ERR', reason='CMD_ID_CONFLICT')
         expect(send('STATE?', 'rejected-recipe'), **identity)
         assert not window.plotter.commands and not any(item.get('type') == 'AUX_AT_MARK' for item in received)
+        window.arrival_diagnostic_button.click()
+        diagnostic = window.r1.arrival_diagnostic
+        assert diagnostic is not None and window.arrival_diagnostic_button.text() == '도착 진단 저장'
+        wait(lambda: diagnostic.folder.is_dir(), 'Arrival diagnostic started')
+        capture_started = time.monotonic()
+        wait(lambda: window.camera.snapshot(False)[1] > capture_started + .25, 'Recorded the empty belt')
+        assert not window.plotter.commands and not any(item.get('type') == 'AUX_AT_MARK' for item in received)
         with patch.object(window.r1, 'observe'):
             window.virtual_wafer.click()
             shown_at = time.monotonic()
@@ -129,6 +138,33 @@ def run(app, folder, broker):
         expect(send('CHECK_DISC_STOP', 'wrong-arrival', arrivalId='another-one'), stopped=False)
         assert not window.plotter.commands
         expect(send('CHECK_DISC_STOP', 'disc-stop', arrivalId=arrival), stopped=True)
+        if outline_mode:
+            assert window.r1.arrival.stop_pose is None
+            expect(send('STATE?', 'state-before-clamp'), acceptsMark=False, penClear=True)
+            expect(send('MARK', 'mark-before-clamp', **command), status='ERR')
+        window.arrival_diagnostic_button.click()
+        wait(lambda: '도착 진단 저장 완료' in window.r1_log.toPlainText(), 'Arrival diagnostic saved')
+        assert window.camera.frame_observer is None and window.r1.detector.result_observer is None
+        records = [json.loads(line) for line in
+                   (diagnostic.folder / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+        assert records[0]['event'] == 'start' and records[-1]['event'] == 'stop'
+        assert any(row['event'] == 'detected' and row['fiducials_px'] is None for row in records)
+        [arrival_event] = [row for row in records
+                           if row['event'] == 'AUX_AT_MARK' and row['queued'] and row['arrival_id'] == arrival]
+        arrival_frame = arrival_event['frame_id']
+        [captured] = [row for row in records if row['frame_id'] == arrival_frame and row['event'] == 'captured']
+        assert any(row['event'] == 'detected' and row['frame_id'] == arrival_frame
+                   and row['detection_kind'] == ('outline' if outline_mode else 'fiducials') for row in records)
+        if outline_mode:
+            assert all(row['fiducials_px'] is None for row in records if row['event'] == 'detected')
+        assert any(row['event'] == 'CHECK_DISC_STOP' and row['arrival_id'] == arrival for row in records)
+        assert any(row['event'] == 'stop_confirmed' and row['arrival_id'] == arrival
+                   and row['detection_kind'] == ('outline' if outline_mode else 'fiducials') for row in records)
+        x0, y0, x1, y1 = records[0]['search_roi_xyxy']
+        raw = cv2.imdecode(np.frombuffer((diagnostic.folder / captured['image']).read_bytes(), np.uint8),
+                           cv2.IMREAD_COLOR)
+        assert raw.shape[:2] == (y1 - y0, x1 - x0)
+        assert not window.plotter.commands
         clamped_requested_at = time.monotonic()
         clamped_check = send('CHECK_DISC_STOP', 'disc-stop-clamped', arrivalId=arrival)
         expect(send('STATE?', 'clamped-pending'), acceptsMark=False, penClear=True)
@@ -185,7 +221,8 @@ def run(app, folder, broker):
                           for path in (planned_path, after_path)]
         assert planned.shape == after.shape
         work_to_pixel = np.linalg.inv(window.r1.setup.calibration.matrix)
-        for x, y in transform(work_to_pixel, xy).round().astype(int):
+        intended_xy = np.asarray(xy) - [mark_x_offset_mm, 0.]
+        for x, y in transform(work_to_pixel, intended_xy).round().astype(int):
             blue, green, red = planned[y, x].astype(int)
             assert green > max(blue, red) + 30, (x, y, planned[y, x])
         changed = (after[:, :, 2].astype(int) - after[:, :, 1].astype(int)) > 70
@@ -213,7 +250,7 @@ def run(app, folder, broker):
                          for item in received), 'Second wafer arrived')
         second = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
         expect(send('CHECK_DISC_STOP', 'stop-for-error', arrivalId=second), stopped=True)
-        first_stop_stamp = window.r1.arrival.stop_capture[1]
+        first_stop_stamp = window.r1.arrival.stop_until - STOP_LEASE
         expect(send('CHECK_DISC_STOP', 'error-disc-stop-clamped', arrivalId=second), stopped=True)
         stop_frame, stop_stamp, stop_detection = window.r1.arrival.stop_capture
         assert stop_stamp > first_stop_stamp
@@ -271,6 +308,8 @@ def run(app, folder, broker):
                          for item in received), 'Third wafer arrived')
         third = next(item['arrivalId'] for item in reversed(received) if item.get('type') == 'AUX_AT_MARK')
         expect(send('CHECK_DISC_STOP', 'stop-for-outside', arrivalId=third), stopped=True)
+        if outline_mode:
+            expect(send('CHECK_DISC_STOP', 'outside-disc-stop-clamped', arrivalId=third), stopped=True)
         def add_wrong_die_and_correct_rings(path):
             coordinates = np.asarray(path)
             if coordinates[:, 0].mean() < 0:
@@ -303,6 +342,8 @@ def run(app, folder, broker):
         wait(lambda: window.r1.arrival is not None, 'Wafer before software stop test')
         interrupted_arrival = window.r1.arrival.id
         expect(send('CHECK_DISC_STOP', 'stop-for-interrupted', arrivalId=interrupted_arrival), stopped=True)
+        if outline_mode:
+            expect(send('CHECK_DISC_STOP', 'interrupted-disc-stop-clamped', arrivalId=interrupted_arrival), stopped=True)
 
         def hold_circle(*_):
             # The pen has gone down and the worker is entering the circle stroke.

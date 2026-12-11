@@ -20,6 +20,7 @@ class Camera:
         self.stop_event=threading.Event();self.thread=None;self.index=None;self.ink=[];self.circles=[]
         self.requests=queue.Queue();self.metadata={};self.revision=0;self.frame_times=deque(maxlen=61)
         self.virtual_wafer_present=True
+        self.frame_observer=None
 
     def start(self, simulated=True, index=0, width=1920, height=1080,
               backend='DSHOW', pixel_format='MJPG', autofocus=True, fps=30, specimen=None, *, focus=None, exposure=None):
@@ -119,9 +120,13 @@ class Camera:
                     if not ok or frame is None:raise RuntimeError('카메라 영상 수신이 끊겼습니다.')
                 with self.lock:
                     self.frame=frame;self.timestamp=time.monotonic();self.frame_times.append(self.timestamp)
+                    stamp = self.timestamp
                     if len(self.frame_times)>1:
                         self.metadata['measured_fps']=(len(self.frame_times)-1)/max(.001,self.frame_times[-1]-self.frame_times[0])
                     self.metadata['actual_resolution']=[frame.shape[1],frame.shape[0]]
+                observer = self.frame_observer
+                if observer is not None:
+                    observer(frame, stamp)
         except Exception as e:self.error=str(e)
         finally:
             if cap is not None:

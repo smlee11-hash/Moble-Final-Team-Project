@@ -25,6 +25,7 @@ MARKING = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(MARKING / 'cam2'), *sys.path]):
     from aligned_mark import CIRCLE_DIAMETER_MM, WaferMap, mark_defects, mark_wafer_map, move_z
     from contact_check import FiducialTracker, check_at_contact
+    from disc_arrival import DiscArrivalDetector
     from engine import BenchPlotter
     from r1_link import EVENT, REPLY, Arrival, MarkSetup, R1Link
     from standalone_mark import StandaloneMarker
@@ -87,6 +88,34 @@ class ModalZController(Emulator):
 
 
 class Cam2AlignmentTests(unittest.TestCase):
+    def test_r1_outline_arrival_waits_for_inset_without_fiducials(self):
+        frame = np.full((720, 1280, 3), 35, np.uint8)
+        calibration = Calibration.fit([(600, 350), (900, 350), (900, 550), (600, 550)],
+                                      [(0, 0), (120, 0), (120, 80), (0, 80)], {}, [])
+        link = R1Link(None, Mock(), Mock(), Mock(), Mock(), disc_entry_inset_px=28)
+        self.addCleanup(link.close)
+        link.setup = SimpleNamespace(calibration=calibration)
+        link.disc_detector = DiscArrivalDetector(frame.shape, calibration, 28)
+        link.last_position = {'xy': (0., 0.)}
+        link.publish = Mock(return_value=True)
+        now = time.monotonic()
+        stamps = iter((now - .1, now - .05, now))
+        link.camera_frame = Mock(side_effect=lambda: (frame, next(stamps)))
+
+        link.observe()
+        link.publish.assert_not_called()
+        cv2.circle(frame, (880, 450), 50, (245, 245, 245), -1)
+        self.assertIsNotNone(link.disc_detector(frame))
+        link.observe()
+        link.publish.assert_not_called()
+        frame[:] = 35
+        cv2.circle(frame, (865, 450), 50, (245, 245, 245), -1)
+        self.assertIsNone(detect_near_calibration(frame, calibration))
+        link.observe()
+        link.publish.assert_called_once_with(
+            EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': link.arrival.id, 'discNo': None},
+        )
+
     def test_work_zone_ignores_bright_background_and_restores_pixels_and_work_coordinates(self):
         _, frame = bright_background_frames()
         clean = frame.copy()
@@ -124,6 +153,10 @@ class Cam2AlignmentTests(unittest.TestCase):
         self.assertIsNone(detect_near_calibration(outside, calibration))
         link.camera_frame = Mock(side_effect=lambda: (outside, time.monotonic()))
         self.assertEqual(link.recipe_zone_error(), 'ZONE_BUSY')
+        link.disc_detector = DiscArrivalDetector(outside.shape, calibration, 28)
+        self.assertIsNone(link.disc_detector(outside))
+        self.assertEqual(link.recipe_zone_error(), 'ZONE_BUSY')
+        link.disc_detector = None
         link.camera_frame = Mock(side_effect=lambda: (frame, time.monotonic()))
         self.assertEqual(link.recipe_zone_error(), 'ZONE_BUSY')
         link.last_position = {'xy': (0., 0.)}

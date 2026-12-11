@@ -22,6 +22,7 @@ class PreviewDetector:
     def __init__(self, detector=detect_preview):
         self.detector=detector;self.condition=threading.Condition()
         self.pending=None;self.result=None;self.generation=0;self.stopped=False
+        self.result_observer=None
         self.thread=threading.Thread(target=self._loop,daemon=True,name='R5-preview-detector')
         self.thread.start()
 
@@ -50,6 +51,9 @@ class PreviewDetector:
             result=(stamp,found,(time.monotonic()-start)*1000,error,generation)
             with self.condition:
                 if generation==self.generation and not self.stopped:self.result=result
+            observer = self.result_observer
+            if observer is not None:
+                observer(result)
 
     def close(self):
         with self.condition:self.stopped=True;self.pending=None;self.condition.notify_all()

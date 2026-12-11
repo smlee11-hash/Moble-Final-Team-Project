@@ -120,12 +120,13 @@ class AlignmentWindow(QMainWindow):
     completed = Signal(object, object)
     progress = Signal(str)
 
-    def __init__(self, settings_path, stream=None):
+    def __init__(self, settings_path, stream=None, *, mark_x_offset_mm=0., disc_entry_inset_px=None):
         super().__init__()
         self.stream = stream            # WPF 운전 화면용 영상 내보내기 (기본 None = 꺼짐, --stream-port)
         self.streamed_stamp = None
         self.settings = CameraSettings.load(settings_path)
         self.settings_folder = settings_path.parent
+        self.mark_x_offset_mm = mark_x_offset_mm
         self.plotter_port_path = self.settings_folder / 'plotter_port.txt'
         self.preview_key = None
         self.camera = self.plotter = None
@@ -143,9 +144,13 @@ class AlignmentWindow(QMainWindow):
         self.planned_rings = ()
         self.r1 = R1Link(settings_path.parent, self.log_r1, self.show_r1_state,
                          self.set_position, self.progress.emit, get_plotter=lambda: self.plotter,
-                         simulated=True)
+                         simulated=True, disc_entry_inset_px=disc_entry_inset_px)
         self.stop_locked = False
         self.setWindowTitle('CAM2 · 다이 중심과 플로터 좌표 맞춤 시험')
+        if mark_x_offset_mm:
+            self.setWindowTitle(f'{self.windowTitle()} · 마킹 X {mark_x_offset_mm:+.2f} mm')
+        if disc_entry_inset_px is not None:
+            self.setWindowTitle(f'{self.windowTitle()} · R1 외곽 감지')
         self.resize(1090, 750)
         self.build()
         self.completed.connect(self.finish)
@@ -156,7 +161,9 @@ class AlignmentWindow(QMainWindow):
         self.timer.start(33)
         self.mqtt_timer = QTimer(self)
         self.mqtt_timer.timeout.connect(self.update_r1)
-        self.mqtt_timer.start(80)
+        if disc_entry_inset_px is not None:
+            self.mqtt_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.mqtt_timer.start(16 if disc_entry_inset_px is not None else 80)
         self.refresh()
 
     @property
@@ -548,6 +555,9 @@ class AlignmentWindow(QMainWindow):
         self.r1_button = QPushButton('R1 자동 운전 켜기')
         self.r1_button.clicked.connect(self.toggle_r1)
         layout.addWidget(self.r1_button)
+        self.arrival_diagnostic_button = QPushButton('도착 진단 시작')
+        self.arrival_diagnostic_button.clicked.connect(self.toggle_arrival_diagnostic)
+        layout.addWidget(self.arrival_diagnostic_button)
         photos = QPushButton('마킹 사진 폴더 열기')
         photos.clicked.connect(self.open_r1_photos)
         layout.addWidget(photos)
@@ -562,6 +572,16 @@ class AlignmentWindow(QMainWindow):
 
     def log_r1(self, message):
         self.r1_log.appendPlainText(time.strftime('%H:%M:%S  ') + message)
+
+    def toggle_arrival_diagnostic(self):
+        if self.r1.arrival_diagnostic is not None:
+            self.r1.stop_arrival_diagnostic()
+        else:
+            try:
+                self.r1.start_arrival_diagnostic()
+            except MotionError as error:
+                self.log_r1(str(error))
+        self.refresh()
 
     def open_r1_photos(self):
         try:
@@ -719,6 +739,7 @@ class AlignmentWindow(QMainWindow):
 
     def update_r1(self):
         previous = self.r1.armed, self.r1.online, self.r1.task is not None
+        recording = self.r1.arrival_diagnostic is not None
         self.r1.tick()
         locked = self.r1.software_stop.locked.is_set()
         changed = locked != self.stop_locked
@@ -734,7 +755,8 @@ class AlignmentWindow(QMainWindow):
             self.status.setText('잠금 해제 · 펜과 원판을 확인한 뒤 [플로터 정지 복구]를 누르세요.'
                                 if self.r1.software_stop.needs_recovery else
                                 '소프트웨어 정지 잠금 해제 · 장치 상태를 확인하고 별도로 작업을 시작하세요.')
-        if changed or previous != (self.r1.armed, self.r1.online, self.r1.task is not None):
+        if (changed or recording != (self.r1.arrival_diagnostic is not None)
+                or previous != (self.r1.armed, self.r1.online, self.r1.task is not None)):
             self.refresh()
 
     def refresh(self):
@@ -810,6 +832,9 @@ class AlignmentWindow(QMainWindow):
         self.r1_button.setText('R1 자동 운전 끄기' if self.r1.setup else 'R1 자동 운전 켜기')
         self.r1_button.setEnabled(not self.busy and (self.r1.setup is not None or
                                   (not locked and not needs_recovery and not self.r1.armed and self.r1.online)))
+        recording = self.r1.arrival_diagnostic is not None
+        self.arrival_diagnostic_button.setText('도착 진단 저장' if recording else '도착 진단 시작')
+        self.arrival_diagnostic_button.setEnabled(recording or (not self.busy and self.r1.setup is not None))
         self.virtual_wafer.setVisible(self.simulated)
         self.virtual_wafer.setEnabled(self.camera is not None and not self.busy and
                                      (not self.r1.task or self.r1.task[0] == 'poll'))
@@ -898,6 +923,7 @@ class AlignmentWindow(QMainWindow):
 
         def connect():
             plotter = BenchPlotter() if simulated else G54Plotter(port, 115200)
+            plotter.mark_x_offset_mm = self.mark_x_offset_mm
             stop = self.r1.software_stop
             plotter.motion_locked = stop.locked
             try:
@@ -1372,6 +1398,10 @@ def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('--self-test', type=Path)
     parser.add_argument('--r1-self-test', type=Path, nargs=2, metavar=('OUTPUT', 'LOOPBACK_BROKER'))
+    parser.add_argument('--mark-x-offset-mm', type=float, default=0.,
+                        help='원형 마킹 XY 명령에 적용할 G54 X 보정량 (mm)')
+    parser.add_argument('--r1-disc-entry-inset-px', type=float,
+                        help='고정부 연동 R1 외곽 감지에서 우측 보정 경계 안쪽의 도착 기준 (px)')
     parser.add_argument('--stream-port', type=int,
                         help='WPF 운전 화면용 CAM2 영상 내보내기 포트 (생략 = 꺼짐, 번호는 현장에서 정함)')
     return parser
@@ -1379,6 +1409,10 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
+    if not math.isfinite(args.mark_x_offset_mm):
+        raise SystemExit('마킹 X 보정량은 유한한 숫자여야 합니다.')
+    if args.r1_disc_entry_inset_px is not None and not 0 <= args.r1_disc_entry_inset_px < math.inf:
+        raise SystemExit('R1 도착 기준은 0 이상의 유한한 픽셀 값이어야 합니다.')
     if args.self_test is not None or args.r1_self_test is not None:
         os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     app = QApplication([sys.argv[0]])
@@ -1389,14 +1423,16 @@ def main():
             app.setFont(QFont(family[0], 10))
     if args.self_test is not None:
         from align_test_smoke import run
-        return run(app,args.self_test)
+        return run(app, args.self_test, mark_x_offset_mm=args.mark_x_offset_mm)
     if args.r1_self_test is not None:
         from r1_link_smoke import run
-        return run(app, *args.r1_self_test)
+        return run(app, *args.r1_self_test, mark_x_offset_mm=args.mark_x_offset_mm,
+                   disc_entry_inset_px=args.r1_disc_entry_inset_px)
     app.setApplicationName('CAM2 Auto Marker')
     settings = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
     from mjpeg_stream import from_args as stream_from_args
-    window = AlignmentWindow(settings/'camera_settings.json', stream=stream_from_args(args.stream_port, 'CAM2'))
+    window = AlignmentWindow(settings/'camera_settings.json', stream=stream_from_args(args.stream_port, 'CAM2'),
+                             mark_x_offset_mm=args.mark_x_offset_mm, disc_entry_inset_px=args.r1_disc_entry_inset_px)
     window.show()
     return app.exec()
 

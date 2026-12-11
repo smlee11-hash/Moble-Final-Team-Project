@@ -134,6 +134,17 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
     if not all(map(math.isfinite, (up, down, *park))) or abs(up - down) < .05:
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
+    x_offset = getattr(plotter, 'mark_x_offset_mm', 0.)
+    command_rings = [target['circle_work_mm'] for target in targets]
+    if x_offset:
+        # Keep the intended rings for the camera overlay and mark verification.
+        work_to_image = np.linalg.inv(calibration.matrix)
+        command_rings = [[(x + x_offset, y) for x, y in ring] for ring in command_rings]
+        for target, ring in zip(targets, command_rings):
+            try:
+                calibration.project(transform(work_to_image, ring))
+            except ValueError as error:
+                raise MotionError(f"{target['die']} X 보정 후 원 둘레가 보정 영역 밖입니다.") from error
     detector = partial(detect_near_calibration, calibration=calibration)
 
     def before_contact():
@@ -148,8 +159,8 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                                        for height in (initial_z[2], up, down)):
             raise MotionError('현재 또는 기록한 Z가 서보 기계 이동 범위를 벗어났습니다.')
         route = []
-        for target in targets:
-            route.append(target['circle_work_mm'][0])
+        for rim in command_rings:
+            route.append(rim[0])
             if return_between_targets:
                 route.append(park)
         if not return_between_targets:
@@ -168,7 +179,7 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
             parked = False
             status = move_z(plotter, up, wco)
             parked = math.dist(work_xyz(status)[:2], park) <= .15
-            for index, target in enumerate(targets):
+            for index, (target, rim) in enumerate(zip(targets, command_rings)):
                 if interlock:
                     interlock()
                 if index and return_between_targets:
@@ -187,7 +198,6 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
                 if index == 0 and record_frame:
                     record_frame('planned', approach_frame, targets)
                 report(f"{target['die']} 위치로 이동")
-                rim = target['circle_work_mm']
                 parked = False
                 above_point(plotter, rim[0], up, feed, wco)
                 if fixed_coordinates:
