@@ -13,10 +13,10 @@ from r5.geometry import transform
 from r5.plotter import MotionError
 
 
-def run(app, folder):
+def run(app, folder, *, mark_x_offset_mm=0.):
     folder = folder.resolve()
     folder.mkdir(parents=True, exist_ok=True)
-    window = AlignmentWindow(folder/'camera_settings.json')
+    window = AlignmentWindow(folder/'camera_settings.json', mark_x_offset_mm=mark_x_offset_mm)
     window.show()
 
     def wait_for(check):
@@ -44,7 +44,7 @@ def run(app, folder):
         assert window.port.isReadOnly()
         assert window.plotter_port_path.read_text(encoding='utf-8').strip() == 'COM42'
         window.close()
-        window = AlignmentWindow(folder/'camera_settings.json')
+        window = AlignmentWindow(folder/'camera_settings.json', mark_x_offset_mm=mark_x_offset_mm)
         window.show()
         assert window.port.text() == 'COM42' and window.port.isReadOnly()
 
@@ -135,7 +135,7 @@ def run(app, folder):
         wait_for(lambda: not window.busy)
         assert '설정을 저장했습니다' in window.status.text()
         window.close()
-        window = AlignmentWindow(folder/'camera_settings.json')
+        window = AlignmentWindow(folder/'camera_settings.json', mark_x_offset_mm=mark_x_offset_mm)
         window.show()
         assert not window.work and not window.load_profile_button.isEnabled()
         window.camera_button.click()
@@ -264,7 +264,8 @@ def run(app, folder):
         assert 'D1 마킹 확인' in window.status.text(), window.status.text()
         new_motion = window.plotter.commands[len(motion_before):]
         centre_x, centre_y = prepared.targets[0]['work_mm']
-        x, y = centre_x + CIRCLE_DIAMETER_MM / 2 - park[0], centre_y - park[1]
+        x = centre_x + CIRCLE_DIAMETER_MM / 2 + mark_x_offset_mm - park[0]
+        y = centre_y - park[1]
         assert new_motion[0] == f'$J=G91 G21 X{x:.3f} Y{y:.3f} F600.00', new_motion
         assert new_motion[-1] == f'$J=G91 G21 X{-x:.3f} Y{-y:.3f} F600.00', new_motion
         assert new_motion.count('G53 G1 Z-0.400 F100') == 1

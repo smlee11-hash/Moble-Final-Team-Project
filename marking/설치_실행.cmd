@@ -10,7 +10,7 @@ if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt
   if errorlevel 1 goto fail
 )
-".venv\Scripts\python.exe" cam2\align_test.py
+".venv\Scripts\python.exe" -X utf8 -B cam2\align_test.py --mark-x-offset-mm=-1.25 --r1-disc-entry-inset-px=28 %*
 if errorlevel 1 goto fail
 exit /b 0
 :fail

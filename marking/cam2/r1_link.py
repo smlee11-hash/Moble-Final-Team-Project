@@ -19,11 +19,13 @@ import cv2
 import numpy as np
 
 from aligned_mark import draw_planned_rings, mark_detected, work_ring_pixels
+from arrival_diagnostic import ArrivalDiagnostic
+from disc_arrival import DiscArrivalDetector, DiscOutline
 from engine import check_status, ready_session, work_xyz
 from r5.geometry import DIES, transform, validate_target
 from r5.plotter import Cancelled, MotionError
 from r5.preview import PreviewDetector
-from r5.vision import Detection, detect, detect_near_calibration, pose_drift_mm
+from r5.vision import Detection, calibration_search_bounds, detect, detect_near_calibration, pose_drift_mm
 from r5.workflow import REFERENCE_DRIFT_LIMIT_MM, stable_capture, write_image
 from software_stop import SoftwareStop
 
@@ -100,11 +102,15 @@ class Arrival:
 
 
 class R1Link:
-    def __init__(self, folder, log, show_state, position, progress, get_plotter=None, simulated=False):
+    def __init__(self, folder, log, show_state, position, progress, get_plotter=None, simulated=False,
+                 *, disc_entry_inset_px=None):
         self.folder = folder
         self.photo_root = folder / 'r1-evidence' if folder is not None else None
         self.planned_rings = ()
         self.photo_messages = queue.SimpleQueue()
+        self.arrival_diagnostic = None
+        self.disc_entry_inset_px = disc_entry_inset_px
+        self.disc_detector = None
         self.photo_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='R1-photos')
         self.log, self.show_state, self.position, self.progress = log, show_state, position, progress
         self.client = self.db = self.setup = self.detector = None
@@ -206,6 +212,12 @@ class R1Link:
             raise MotionError('플로터 정지 복구에서 원점 복귀를 먼저 완료하세요.')
         if not self.online or not self.connected.is_set() or self.task:
             raise MotionError('MQTT 연결과 기존 작업 상태를 확인하세요.')
+        disc_detector = None
+        if self.disc_entry_inset_px is not None:
+            frame, _ = setup.camera.snapshot(False)
+            if frame is None or setup.camera.error:
+                raise MotionError('최신 CAM2 영상이 없습니다.')
+            disc_detector = DiscArrivalDetector(frame.shape, setup.calibration, self.disc_entry_inset_px)
         self.last_plotter = setup.plotter
         setup.plotter.motion_locked = self.software_stop.locked
         self.setup = setup
@@ -213,7 +225,18 @@ class R1Link:
         self.last_submit = self.last_detection = self.last_false = 0.
         self.aux_empty_at = 0.
         self.outside_calibration = False
-        detector = partial(detect_near_calibration, calibration=setup.calibration)
+        self.disc_detector = disc_detector
+
+        def detector(frame):
+            if disc_detector is None:
+                return detect_near_calibration(frame, setup.calibration)
+            arrival = self.arrival
+            if arrival and arrival.stop_pose is not None:
+                found = detect_near_calibration(frame, setup.calibration)
+                if found is not None:
+                    return found
+            return disc_detector(frame)
+
         self.detector = PreviewDetector(detector=detector)
         self.permit.set()
         self.show_state('플로터 대기 좌표와 CAM2 확인 중')
@@ -221,12 +244,14 @@ class R1Link:
 
     def disarm(self, message, *, stop=True):
         self.permit.clear()
+        self.stop_arrival_diagnostic(message)
         self.planned_rings = ()
         if stop and self.setup and self.task and self.task[0] == 'mark':
             plotter = self.setup.plotter
             if not plotter.cancel.is_set():
                 threading.Thread(target=plotter.stop, daemon=True).start()
         self.setup = self.arrival = self.last_position = None
+        self.disc_detector = None
         if self.detector:
             self.detector.close()
             self.detector = None
@@ -250,6 +275,47 @@ class R1Link:
         self.software_stop.close()
         self.worker.shutdown(wait=False)
         self.photo_worker.shutdown(wait=False)
+
+    def start_arrival_diagnostic(self):
+        if self.arrival_diagnostic is not None:
+            return
+        if (self.photo_root is None or not self.healthy() or self.detector is None
+                or self.arrival is not None or (self.task and self.task[0] != 'poll')):
+            raise MotionError('R1 자동 운전을 준비하고 원판이 도착하기 전에 진단을 시작하세요.')
+        frame, _ = self.camera_frame()
+        if frame is None:
+            raise MotionError('최신 CAM2 영상이 없습니다.')
+        setup = self.setup
+        bounds = (self.disc_detector.bounds if self.disc_detector else
+                  calibration_search_bounds(frame.shape, setup.calibration))
+        now = datetime.now()
+        mode = 'virtual' if setup.plotter.simulated else 'field'
+        folder = (self.photo_root / 'arrival-diagnostics' / mode / now.strftime('%Y-%m-%d')
+                  / (now.strftime('%H%M%S') + '_' + uuid.uuid4().hex[:8]))
+        metadata = {'camera': setup.camera.binding(), 'source_shape': list(frame.shape),
+                    'calibration_polygon_px': setup.calibration.pixel_points,
+                    'mark_x_offset_mm': getattr(setup.plotter, 'mark_x_offset_mm', 0.),
+                    'disc_entry_inset_px': self.disc_entry_inset_px}
+        diagnostic = ArrivalDiagnostic(folder, bounds, metadata, self.photo_messages)
+        self.arrival_diagnostic = diagnostic
+        setup.camera.frame_observer = diagnostic.captured
+        self.detector.result_observer = diagnostic.detected
+        self.log(f'도착 진단 시작 · 원판 한 장을 통과시키세요 · 최대 {diagnostic.duration}초')
+
+    def stop_arrival_diagnostic(self, reason='사용자 저장'):
+        diagnostic = self.arrival_diagnostic
+        if diagnostic is None:
+            return
+        self.arrival_diagnostic = None
+        if self.setup:
+            self.setup.camera.frame_observer = None
+        if self.detector:
+            self.detector.result_observer = None
+        diagnostic.stop(reason)
+
+    def arrival_note(self, event, stamp=None, **fields):
+        if self.arrival_diagnostic is not None:
+            self.arrival_diagnostic.note(event, stamp, **fields)
 
     def guard(self):
         if self.software_stop.locked.is_set():
@@ -363,6 +429,9 @@ class R1Link:
             self.disarm('R1 명령 수신이 중단됐습니다. 상태를 확인하세요.')
         if self.task and self.task[2].done():
             self.finish()
+        diagnostic = self.arrival_diagnostic
+        if diagnostic is not None and (not diagnostic.active or time.monotonic() >= diagnostic.deadline):
+            self.stop_arrival_diagnostic('녹화 시간 종료')
         if not self.photo_messages.empty():
             self.log(self.photo_messages.get_nowait())
         if not self.setup:
@@ -383,16 +452,34 @@ class R1Link:
         frame, stamp = self.camera_frame()
         if frame is None:
             return
-        if stamp - self.last_submit >= .08:
+        if self.disc_detector is not None and (self.arrival is None or self.arrival.stop_pose is None):
+            if stamp <= self.last_detection:
+                return
             self.last_submit = stamp
-            self.detector.submit(frame, stamp)
-        latest = self.detector.latest()
+            self.arrival_note('submitted', stamp)
+            started = time.monotonic()
+            try:
+                found, error = self.disc_detector(frame), ''
+            except (ValueError, cv2.error) as exc:
+                found, error = None, str(exc)
+            latest = (stamp, found, (time.monotonic() - started) * 1000, error, 0)
+            if self.arrival_diagnostic is not None:
+                self.arrival_diagnostic.detected(latest)
+        else:
+            if stamp - self.last_submit >= .08:
+                self.last_submit = stamp
+                self.arrival_note('submitted', stamp)
+                self.detector.submit(frame, stamp)
+            latest = self.detector.latest()
         if not latest or time.monotonic() - latest[0] > .65:
+            if latest:
+                self.arrival_note('stale_result', latest[0])
             self.last_false = self.aux_empty_at = 0.
             return
         if latest[0] <= self.last_detection:
             return
         self.last_detection, found, _, error, _ = latest
+        self.arrival_note('result_used', latest[0])
         if error:
             self.last_false = self.aux_empty_at = 0.
             if self.arrival:
@@ -415,7 +502,7 @@ class R1Link:
             return
         self.last_false = self.aux_empty_at = 0.
         if self.arrival:
-            if self.arrival.stop_pose is not None:
+            if self.arrival.stop_pose is not None and not isinstance(found, DiscOutline):
                 drift = pose_drift_mm(self.arrival.stop_pose, found.pose)
                 if drift > .35:
                     self.arrival.stop_pose = None
@@ -423,19 +510,30 @@ class R1Link:
                     self.arrival.stop_drift_mm = drift
         else:
             try:
-                self.setup.calibration.project(transform(found.pose, [(0, 0)]))
+                [center] = transform(found.pose, [(0, 0)])
+                self.setup.calibration.project([center])
             except ValueError:
+                self.arrival_note('outside_calibration', latest[0])
                 if not self.outside_calibration:
                     self.log('CAM2 원판 감지 · 보정 범위 밖 · AUX_AT_MARK 미발행')
                     self.outside_calibration = True
                 return
+            if self.disc_detector is not None and not self.disc_detector.at_mark(center):
+                self.arrival_note('before_disc_stop_boundary', latest[0], center_px=center.tolist())
+                return
             self.outside_calibration = False
             self.arrival = Arrival('cam2-' + uuid.uuid4().hex)
+            self.arrival_note('inside_calibration', latest[0], arrival_id=self.arrival.id)
         if self.last_position and not self.arrival.attempts and now - self.arrival.last_sent >= 1:
-            if self.publish(EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': self.arrival.id, 'discNo': None}):
+            sent = self.publish(EVENT, {'type': 'AUX_AT_MARK', 'arrivalId': self.arrival.id, 'discNo': None})
+            self.arrival_note('AUX_AT_MARK', latest[0], queued=sent, arrival_id=self.arrival.id)
+            if sent:
                 if not self.arrival.last_sent:
                     self.log(f'CAM2 원판 도착 · {self.arrival.id}')
                 self.arrival.last_sent = now
+        elif not self.arrival.last_sent:
+            self.arrival_note('publish_wait', latest[0], plotter_position_ready=bool(self.last_position),
+                              arrival_id=self.arrival.id)
 
     def aux_occupied(self, healthy):
         """R1-41: true = a disc is seen (or not yet confirmed removed), false = empty confirmed
@@ -534,10 +632,9 @@ class R1Link:
         if frame is None:
             return 'ZONE_UNCONFIRMED'
         try:
-            if self.setup and detect_near_calibration(frame, self.setup.calibration) is not None:
-                return 'ZONE_BUSY'
-            # Keep the full-frame occupancy check for wafers outside the search area.
-            if detect(frame) is not None:
+            if ((self.disc_detector is not None and self.disc_detector(frame) is not None)
+                    or (self.setup and detect_near_calibration(frame, self.setup.calibration) is not None)
+                    or detect(frame) is not None):
                 return 'ZONE_BUSY'
         except Exception:
             return 'ZONE_UNCONFIRMED'
@@ -552,13 +649,15 @@ class R1Link:
 
     def check_stop(self, body):
         request_time = time.monotonic()
+        self.arrival_note('CHECK_DISC_STOP', arrival_id=body.get('arrivalId'))
         arrival = self.arrival
         if not arrival or not arrival.last_sent or body.get('arrivalId') != arrival.id:
             self.stop_reply(body, False, '카메라 도착 ID 또는 준비 상태를 확인하세요.')
             return
         if self.task and self.task[0] == 'check' and self.task[1]['cmdId'] == body['cmdId']:
             return
-        if (self.healthy() and arrival.stop_id == body['cmdId'] and arrival.stop_pose is not None
+        before_clamp = self.disc_detector is not None and not body['cmdId'].endswith(CLAMPED_STOP_SUFFIX)
+        if (self.healthy() and arrival.stop_id == body['cmdId'] and (before_clamp or arrival.stop_pose is not None)
                 and time.monotonic() <= arrival.stop_until):
             self.stop_reply(body, True)
             return
@@ -567,6 +666,7 @@ class R1Link:
             return
         arrival.stop_pose = None
         arrival.stop_capture = None
+        arrival.stop_id = None
         arrival.stop_drift_mm = None
         self.last_false = 0.
         self.log(f"수신 · CHECK_DISC_STOP · {arrival.id}")
@@ -580,9 +680,20 @@ class R1Link:
             status = self.read_position(setup)
             status_stamp = time.monotonic()
         deadline = (request_time if min_stable_s else time.monotonic()) + STOP_CHECK_TIMEOUT_S
-        detector = partial(detect_near_calibration, calibration=setup.calibration)
-        capture = stable_capture(setup.camera, timeout=deadline - time.monotonic(), stop=setup.plotter.cancel,
-                                 newer_than=request_time, detector=detector, min_stable_s=min_stable_s)
+        disc_detector = self.disc_detector
+        if disc_detector is not None and not min_stable_s:
+            def detector(frame):
+                found = disc_detector(frame)
+                return found if found is not None and disc_detector.inside(found.pose[:2, 2]) else None
+        else:
+            detector = partial(detect_near_calibration, calibration=setup.calibration)
+        try:
+            capture = stable_capture(setup.camera, timeout=deadline - time.monotonic(), stop=setup.plotter.cancel,
+                                     newer_than=request_time, detector=detector, min_stable_s=min_stable_s)
+        except MotionError as error:
+            if disc_detector is not None and not min_stable_s:
+                raise MotionError(f'원판 외곽의 정지 상태를 확인하지 못했습니다. · {error}') from error
+            raise
         if min_stable_s:
             # Refresh park status before R1 is allowed to send MARK.
             remaining = deadline - time.monotonic()
@@ -806,11 +917,16 @@ class R1Link:
                 self.stop_reply(body, False, '고정부 닫힘 이후 원판 정지 확인 시간을 초과했습니다.')
             elif self.healthy() and self.arrival and body.get('arrivalId') == self.arrival.id:
                 self.last_position, self.last_poll = status, status_stamp
-                self.arrival.stop_pose = detection.pose
-                self.arrival.stop_capture = (frame, stamp, detection)
+                outline = isinstance(detection, DiscOutline)
+                if not outline:
+                    self.arrival.stop_pose = detection.pose
+                    self.arrival.stop_capture = (frame, stamp, detection)
                 self.arrival.stop_until = stamp + STOP_LEASE
                 self.arrival.stop_id = body['cmdId']
                 self.last_detection = max(self.last_detection, stamp)
+                self.arrival_note('stop_confirmed', stamp, arrival_id=self.arrival.id,
+                                  detection_kind='outline' if outline else 'fiducials',
+                                  center_px=detection.pose[:2, 2].tolist())
                 self.stop_reply(body, True)
             else:
                 self.stop_reply(body, False, '연결 또는 도착 정보가 바뀌었습니다.')

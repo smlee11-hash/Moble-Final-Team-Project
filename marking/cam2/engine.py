@@ -45,6 +45,14 @@ class BenchCamera:
     def binding(self):
         return self.camera.binding()
 
+    @property
+    def frame_observer(self):
+        return self.camera.frame_observer
+
+    @frame_observer.setter
+    def frame_observer(self, observer):
+        self.camera.frame_observer = observer
+
     def add_ink(self, xy):
         self.camera.add_ink(xy)
 
