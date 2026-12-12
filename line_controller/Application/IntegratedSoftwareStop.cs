@@ -25,7 +25,6 @@ internal sealed partial class IntegratedLine
     private SoftwareStopReset? _softwareStopReset;
     private Task<R2Reply>? _r2StopRequest;
     private ActiveAlarm? _alarmBeforeSoftwareStop;
-    private string? _softwareStopFeedRecoveryCycle;
 
     internal sealed record SoftwareStopEpisode(string Id, string? R2Token, long? UsbSession);
     private sealed record SoftwareStopReset(string OperatorId, string RequestId, string StopId, string R2Token, long? UsbSession,
@@ -493,41 +492,14 @@ internal sealed partial class IntegratedLine
                 Location: OperatorWaferLocation(recoveryWafer)) : null);
         }
         _alarmBeforeSoftwareStop = null;
-        _softwareStopFeedRecoveryCycle = markingWafer is not null && _activeAlarm?.CycleId == markingWafer.CycleId
-            ? interruptedFeed?.CycleId : null;
+        if (_interruptedFeedRecovery?.CycleId != interruptedFeed?.CycleId)
+            _interruptedFeedRecovery = null;
+        if (_interruptedFeedRecovery is null && markingWafer is not null && _activeAlarm?.CycleId == markingWafer.CycleId)
+            QueueInterruptedFeedRecovery(markingWafer.CycleId, afterSoftwareStop: true);
         SetState(recoveryNeeded ? RunState.Alarm : RunState.Idle);
         Send(LineTopics.Alarms, ActiveAlarms, retain: true);
         EmitEvent("ALARM_CLEARED", detail: "정지 잠금 해제 · 별도 운전 시작 필요", alarmId: reset.StopId);
         Reply(reset.OperatorId, AckStatus.Done);
-    }
-
-    private void AdvanceSoftwareStopRecovery()
-    {
-        if (_state != RunState.Alarm || _softwareStopFeedRecoveryCycle is not { } cycle ||
-            _activeAlarm is not { CycleId: { } firstCycle } alarm || firstCycle == cycle ||
-            _localMesWriteError is not null || _removalAwaitingStorage.ContainsKey(firstCycle) ||
-            ActiveWafers.Any(wafer => wafer.CycleId == firstCycle))
-            return;
-
-        if (Wafer is not { } supply || supply.CycleId != cycle || !IsInterruptedFeed(supply))
-        {
-            _softwareStopFeedRecoveryCycle = null;
-            return;
-        }
-
-        // 앞 원판의 제거를 확정한 뒤 WPF가 뒤 원판을 별도 건으로 승인할 수 있게 한다.
-        string alarmId = NewId();
-        const string detail = "마킹 위치 원판을 정리했습니다. 공급 중단 원판과 밀대 상태를 확인하세요.";
-        bool keepClampRecovery = alarm.Code == ClampAlarmCode;
-        if (keepClampRecovery && _approvedClampAlarmId == alarm.AlarmId)
-            _approvedClampAlarmId = alarmId; // 기존 고정부 열림 승인과 R2 레시피 재확인 조건을 유지한다.
-        _activeAlarm = new(alarmId, keepClampRecovery ? ClampAlarmCode : SoftwareStopRecoveryAlarm, AlarmLevel.Alarm,
-            DateTimeOffset.UtcNow, "공급 중단 원판 확인 필요", detail, Disc: ObservedDisc(supply),
-            CycleId: cycle, Location: OperatorWaferLocation(supply));
-        _alarmRaisedAt = Stopwatch.GetTimestamp();
-        _nextPoll = DateTimeOffset.MinValue;
-        Send(LineTopics.Alarms, ActiveAlarms, retain: true);
-        EmitEvent("ALARM", ObservedDisc(supply), detail, level: AlarmLevel.Alarm, alarmId: alarmId, cycleId: cycle);
     }
 
     private void PublishSoftwareStopAlarm()
