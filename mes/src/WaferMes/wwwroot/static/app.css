@@ -18,7 +18,6 @@ header.top{display:flex;align-items:center;gap:18px;padding:10px 20px;border-bot
   background:#fff;position:sticky;top:0;z-index:20;box-shadow:var(--shadow)}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.3px;white-space:nowrap}
 .brand .logo{width:26px;height:26px}
-.brand small{color:var(--muted);font-weight:500}
 nav.tabs{display:flex;gap:2px;margin-left:8px}
 nav.tabs a{color:var(--muted);padding:7px 12px;border-radius:8px;white-space:nowrap}
 nav.tabs a:hover{color:var(--text);background:var(--panel2)}
@@ -127,3 +126,35 @@ input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 
 canvas{max-width:100%}
 @media (max-width:1200px){.g-kpi{grid-template-columns:repeat(4,1fr)} .g-3,.g-21,.g-12{grid-template-columns:1fr} .docks{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:640px){.g-kpi{grid-template-columns:repeat(2,1fr)} .g-2{grid-template-columns:1fr} nav.tabs{display:none} main{padding:12px}}
+/* ── 추적: 로트별 리스트 ── */
+.trace-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.trace-bar #q{width:130px;font-family:var(--mono)}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.chips button{background:#fff;border:1px solid var(--line);border-radius:99px;padding:4px 12px;cursor:pointer;font-size:12.5px;color:var(--muted)}
+.chips button.on{background:var(--accent-weak);border-color:var(--accent);color:var(--accent);font-weight:600}
+.btn.off{opacity:.4;pointer-events:none}
+.lot-sum{display:flex;gap:6px;flex-wrap:wrap}
+.lot-sum .it{display:flex;flex-direction:column;gap:2px;padding:6px 12px;border-radius:10px;background:var(--panel2);border:1px solid transparent;
+  min-width:76px;font:inherit;text-align:left;color:var(--text)}
+.lot-sum .it span{font-size:11.5px;color:var(--muted)}
+.lot-sum .it b{font-size:18px;font-variant-numeric:tabular-nums}
+.lot-sum button.it{cursor:pointer} .lot-sum button.it:hover{border-color:var(--line)}
+.lot-sum button.it.on{border-color:var(--accent);background:var(--accent-weak)}
+.lot-sum .ok b{color:var(--ok)} .lot-sum .ng b{color:var(--ng)} .lot-sum .unk b{color:var(--unk)}
+.trace-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;align-items:start}
+.trace-list{max-height:calc(100vh - 260px);overflow:auto;padding-top:0}
+.trace-list thead th{position:sticky;top:0;background:#fff;z-index:1;padding-top:12px}
+.trace-list tr.trow{cursor:pointer}
+.trace-list tr.trow.sel td{background:var(--accent-weak)}
+.trace-list tr.new td{animation:flash 2.4s}
+.trace-list tr.detail-row>td,.trace-list tr.detail-row:hover>td{background:var(--panel2);padding:12px}
+.warn-tags{display:flex;gap:3px;flex-wrap:wrap}
+.txt-ng{color:var(--ng)}
+#side{position:sticky;top:70px;max-height:calc(100vh - 90px);overflow:auto}
+#side.off{display:none}
+#side .trace-detail .grid{grid-template-columns:1fr}
+#side .trace-detail .wafer-big{max-width:320px}
+.trace-detail .answer{font-size:16px}
+.detail-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.detail-head .btn{margin-left:auto}
+@media (max-width:1200px){.trace-layout{grid-template-columns:1fr} #side{position:static;max-height:none} .trace-list{max-height:none}}

@@ -514,6 +514,63 @@ public sealed class AgvDispatcherTests : IAsyncLifetime
         Assert.Equal("SHIPPED", _bus.On("mes/disc/1")[^1].Str("state"));
     }
 
+    // v4: 만재 팔레트를 반출 자리에 내려놓으면 지도에 바로 반출 도크(만재)로. 반출됨·원판 '반출됨'은 교체 완료 때만
+    private async Task<string> V4SwapUntilFullDropped(string dock, string outDock)
+    {
+        _o.Agv.UseV4Docks = true;
+        _o.Line.Docks[outDock] = "OUT";
+        await Send(Topics.AgvState, new { state = "IDLE", receiptEpoch = Guid.NewGuid().ToString("N") });
+        await Send(Topics.LineMesCmd, new { cmd = "SWAP_REQUEST", jobId = $"drop-{dock}", dock });
+        var id = Assert.Single(AgvCmds()).Str("id")!;
+        foreach (var n in new[] { "ACK", "AT_DOCK", "LIFTED", "AT_OUT", "DROPPED" }) await Agv(id, n);
+        return id;
+    }
+
+    [Theory]
+    [InlineData("A", "OUT1", "P1")]
+    [InlineData("B", "OUT2", "P2")]
+    public async Task V4_full_pallet_is_on_out_dock_as_soon_as_dropped(string dock, string outDock, string full)
+    {
+        var id = await V4SwapUntilFullDropped(dock, outDock);
+        await Agv(id, "DROPPED");                                   // 같은 알림이 다시 와도 한 번만
+        using (var t = T())
+        {
+            var p = t.One<Pallet>("SELECT * FROM pallets WHERE code=@full", new { full })!;
+            Assert.Equal((outDock, "FULL", 0), (p.Dock, p.Status, p.Trips));
+        }
+        var map = _mes.PalletMap();
+        Assert.Equal(full, map.Docks.Single(d => d.Dock == outDock).Pallet?.Code);
+        Assert.DoesNotContain(map.Moving, p => p.Code == full);
+        Assert.Single(R1("SWAP_PROGRESS"), r => r.Str("step") == "FULL_REMOVED");
+        Assert.Empty(R1("SWAP_DONE"));
+    }
+
+    [Fact]
+    public async Task V4_error_after_drop_keeps_full_pallet_on_out_dock_without_shipping()
+    {
+        for (var i = 1; i <= 4; i++) await OkDisc(i, i);
+        var id = await V4SwapUntilFullDropped("A", "OUT1");
+        await Agv(id, "ERR", new { reason = "LINE_LOST" });
+        using var t = T();
+        Assert.Equal("ERR", t.Scalar<string>("SELECT status FROM agv_tasks"));
+        var p1 = t.One<Pallet>("SELECT * FROM pallets WHERE code='P1'")!;
+        Assert.Equal(("OUT1", "FULL", 0), (p1.Dock, p1.Status, p1.Trips));
+        Assert.Equal(0, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE state='SHIPPED'"));
+    }
+
+    [Fact]
+    public async Task V4_done_after_drop_ships_pallet_and_discs()
+    {
+        for (var i = 1; i <= 4; i++) await OkDisc(i, i);
+        var id = await V4SwapUntilFullDropped("A", "OUT1");
+        foreach (var n in new[] { "AT_SPARE", "LIFTED", "AT_DOCK", "DROPPED", "DONE" }) await Agv(id, n);
+        using var t = T();
+        var p1 = t.One<Pallet>("SELECT * FROM pallets WHERE code='P1'")!;
+        Assert.Equal(("OUT1", "SHIPPED", 1), (p1.Dock, p1.Status, p1.Trips));
+        Assert.Equal(("A", "FILLING"), (t.One<Pallet>("SELECT * FROM pallets WHERE code='P3'")!.Dock, t.One<Pallet>("SELECT * FROM pallets WHERE code='P3'")!.Status));
+        Assert.Equal(4, t.Scalar<long>("SELECT COUNT(*) FROM discs WHERE state='SHIPPED'"));
+    }
+
     [Fact]
     public async Task Second_full_pallet_waits_for_agv_and_gets_other_spare()
     {

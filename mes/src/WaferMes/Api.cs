@@ -24,7 +24,7 @@ public static class Api
         var opt = mes.O;
 
         // ─────────────── 화면 (wwwroot/*.html) ───────────────
-        foreach (var (path, file) in new[] { ("/", "index.html"), ("/trace", "trace.html"), ("/pallets", "pallets.html"), ("/alarms", "alarms.html"), ("/lots", "lots.html"), ("/line", "line.html") })
+        foreach (var (path, file) in new[] { ("/", "index.html"), ("/trace", "trace.html"), ("/pallets", "pallets.html"), ("/alarms", "alarms.html"), ("/lots", "lots.html") })
             app.MapGet(path, (IWebHostEnvironment env, HttpContext ctx) =>
             {
                 ctx.Response.Headers.CacheControl = "no-cache";   // 화면(html)은 항상 새것 확인 → 새 버전 풀면 바로 반영
@@ -109,11 +109,11 @@ public static class Api
         });
 
         // ─────────────── 원판 추적 ───────────────
-        // ?no=5 → 5번 원판의 모든 투입 이력 (재투입마다 run_id가 다름)
-        app.MapGet("/api/discs", (long? lot, string? result, int? limit, int? no) =>
+        // ?no=5 → 5번 원판의 모든 투입 이력 (재투입마다 run_id가 다름). ?unassigned=true → 로트 미지정(lot_id 없음)만
+        app.MapGet("/api/discs", (long? lot, string? result, int? limit, int? no, bool? unassigned) =>
         {
             using var t = db.Begin();
-            var sql = "SELECT * FROM discs WHERE 1=1" + (lot.HasValue ? " AND lot_id=@lot" : "") + (result != null ? " AND result=@result" : "")
+            var sql = "SELECT * FROM discs WHERE 1=1" + (lot.HasValue ? " AND lot_id=@lot" : unassigned == true ? " AND lot_id IS NULL" : "") + (result != null ? " AND result=@result" : "")
                       + (no.HasValue ? " AND disc_no=@no" : "") + " ORDER BY id DESC LIMIT @n";
             var rows = t.Q<Disc>(sql, new { lot, result = result?.ToUpperInvariant(), no, n = Math.Min(500, limit ?? 100) });
             return Results.Json(rows.Select(d => mes.DiscSummary(t, d)).ToList(), Json.Opts);   // 연결이 닫히기 전에 목록 완성

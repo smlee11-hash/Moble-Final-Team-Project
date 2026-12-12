@@ -8,7 +8,7 @@
 |---|---|---|
 | GET | `/api/health` | MQTT·DB 연결, 설비별 마지막 응답(초), AGV 상태, `dispatcher`(배차 프로그램 상태)·`dispatcher_online`, `test_mode`(시험 설정) |
 | GET | `/api/kpi?lot={id}` | KPI 전체 (lot 생략 = 진행 중 로트). 아래 예시 |
-| GET | `/api/discs?lot=&result=NG&limit=100` | 원판 목록 (최신순) |
+| GET | `/api/discs?lot=&result=NG&limit=100` | 원판 목록 (최신순, `limit` 최대 500). `?unassigned=true` 면 로트 미지정(`lot_id` 없음) 원판만 |
 | GET | `/api/discs/{번호}` | **"7번 원판 어떻게 됐어?"** → `story`(한 문장), `disc`, `timeline`, `history`, `alarms`. 선택한 처리 건의 `can_hold`와 보류 상태 `hold`도 반환 |
 | GET | `/api/discs/{번호}?pass_id={id}` | 같은 번호의 지난 통과 보기. 해당 처리 건이 없으면 HTTP 404 |
 | GET | `/api/discs/{번호}?cycleId=c-18` | 처리 건(cycleId)으로 보기. `?runId=` 는 예전 형식 기록용. `history`에 `cycle_id`·`recipe_version`·`lot_check` |

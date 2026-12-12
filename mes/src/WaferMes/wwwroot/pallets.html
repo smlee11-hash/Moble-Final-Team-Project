@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wafer MES · 팔레트 · AGV</title>
-<link rel="stylesheet" href="/static/app.css?v=1113e">
+<link rel="stylesheet" href="/static/app.css?v=1211b">
 <script src="/static/chart.umd.min.js?v=446"></script>
-<script src="/static/app.js?v=1113e"></script>
+<script src="/static/app.js?v=1211b"></script>
 </head>
 <body>
 <header class="top">
@@ -14,11 +14,10 @@
     <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
       <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
       <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
-    WAFER LINE MES <small>2팀 · R6</small>
+    WAFER LINE MES
   </div>
   <nav class="tabs">
     <a href="/" class="">대시보드</a>
-    <a href="/line" class="">공정 3D</a>
     <a href="/trace" class="">원판 추적</a>
     <a href="/pallets" class="on">팔레트 · AGV</a>
     <a href="/alarms" class="">알람 · 보류</a>
@@ -44,19 +43,27 @@
         <circle cx="16" cy="34" r="6" fill="#fff" stroke="#637487"/><circle cx="40" cy="34" r="6" fill="#fff" stroke="#637487"/></svg>
       <div><div id="agv-state" style="font-size:18px;font-weight:700">–</div><div class="muted" id="agv-seen">–</div></div>
     </div>
-    <p class="muted" style="font-size:12.5px;line-height:1.6">팔레트가 4칸 차면 라인 컨트롤러가 <span class="mono">PALLET_FULL</span>(도크 예약)을 보내고,
-      MES가 예비 빈 팔레트를 골라 <span class="mono">agv/cmd SWAP</span>을 보냄. ACK가 3초 안에 없으면 같은 번호로 1회 재전송 → 또 없으면 알람.</p>
+    <ol class="muted" style="font-size:12.5px;line-height:1.6;margin:10px 0 0;padding-left:18px">
+      <li>R1이 원판 적재를 끝내면 <span class="mono">SLOT_VERIFIED</span>로 칸을 기록(MES)</li>
+      <li>팔레트 교체가 필요하면 R1이 <span class="mono">line/mes/cmd SWAP_REQUEST</span></li>
+      <li>배차 프로그램(<span class="mono">agv/dispatcher</span>, MES와 같은 DB)이 만재 처리 · 예비 팔레트 선택 · R1 도크 사용 허가 후 <span class="mono">agv/cmd SWAP</span></li>
+      <li>결과는 <span class="mono">agv/dispatch/event</span>로 MES에 알림 → MES는 화면 갱신, 반출된 팔레트의 원판은 '반출됨'</li>
+    </ol>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">ACK 3초 재전송은 배차 프로그램 설정입니다.</p>
   </div>
   <div class="panel"><h3>배차 기록</h3><table id="tasks"></table>
-    <div id="swap-recovery" class="mt" hidden>
-      <p id="swap-recovery-status"></p>
-      <button class="btn" id="swap-recovery-confirm" type="button">수동 교체 완료 확인</button>
+    <div id="swap-recovery" class="mt form-row">
+      <button class="btn" id="swap-recovery-confirm" type="button" disabled>수동 교체 완료 확인</button>
+      <span id="swap-recovery-status" class="muted">–</span>
     </div>
   </div>
 </div>
 <script>
 const KIND = { LINE: "라인", SPARE: "예비", OUT: "반출" };
 const PST = { FILLING: "적재 중", FULL: "만재", MOVING: "이동 중", SHIPPED: "반출됨", SPARE: "예비(빈)", RESERVED: "예비 · 배차됨" };
+// v4 차량 agv/state 값 (OFFLINE = 연결이 끊겼을 때 남는 메시지)
+const AGV_ST = { IDLE: "대기", BUSY: "작업 중", ERROR: "오류", UNKNOWN: "확인 불가", OFFLINE: "연결 끊김" };
+const AGV_POS = { XA: "A 앞 대기 위치", XB: "B 앞 대기 위치" };
 const TST = { QUEUED: "대기", SENT: "보냄", ACKED: "받음", RUNNING: "수행 중", DONE: "완료", ERR: "실패", WAIT_SPARE: "예비 대기", CANCELLED: "취소" };
 function palletCard(p, n) {
   if (!p) return `<div class="empty">비어 있음</div>`;
@@ -72,7 +79,7 @@ async function draw() {
   $("#docks").innerHTML = m.docks.map((d) => `<div class="dock ${d.kind}"><div class="dn"><span>도크 ${d.dock}</span><span class="tag s">${KIND[d.kind]}</span></div>
      ${palletCard(d.pallet, n)}
      ${d.kind === "LINE" && TEST ? `<button class="btn" title="시험 설정(TestMode)일 때만 — 실제 교체는 R1 교체 요청" onclick="swap('${d.dock}')">시험: AGV 교환</button>` : ""}
-     ${d.kind === "OUT" && d.pallet ? `<button class="btn" onclick="ret('${d.pallet.code}')">비우고 예비로 반납</button>` : ""}</div>`).join("");
+     ${d.kind === "OUT" && d.pallet?.status === "SHIPPED" ? `<button class="btn" onclick="ret('${d.pallet.code}')">비우고 예비로 반납</button>` : ""}</div>`).join("");
   $("#moving").innerHTML = m.moving.length ? `<b>AGV 위:</b> ` + m.moving.map((p) => `<span class="tag WARN mono">${p.code}</span>`).join(" ") : "";
   $("#tasks").innerHTML = `<tr><th>번호</th><th>도크</th><th>가득 찬</th><th>예비</th><th>상태</th><th>단계</th><th>방식</th><th>시각</th></tr>` +
     (m.tasks.map((t) => `<tr><td class="mono">${t.cmd_id}</td><td>${t.dock}</td><td class="mono">${t.full || "–"}</td><td class="mono">${t.spare || "–"}</td>
@@ -81,15 +88,23 @@ async function draw() {
   const car = h.agv || {};
   const task = m.tasks.find(t => t.cmd_id === car.id && ["SENT", "ACKED", "RUNNING"].includes(t.status));
   recovery = h.dispatcher_online && h.dispatcher?.paused && car.interrupted && task ? { car, task } : null;
-  $("#swap-recovery").hidden = !recovery;
-  $("#swap-recovery-confirm").disabled = !recovery || !car.recoveryReady;
-  if (recovery) $("#swap-recovery-status").textContent = task.recovery_pending
-    ? `${task.cmd_id} 차량 확인 중 · 도크 예약 유지`
+  const ready = !!recovery && !!car.recoveryReady;
+  $("#swap-recovery-confirm").disabled = !ready;
+  // 버튼은 항상 보임. 누를 수 없으면 확인 순서대로 처음 안 맞는 이유 하나만
+  const why = !h.dispatcher_online ? "배차 프로그램이 꺼져 있음"
+    : !h.dispatcher?.paused ? "중단된 교체가 없음"
+    : !car.interrupted ? "AGV가 교체 중단을 알리지 않음"
+    : !task ? "AGV 작업 번호와 맞는 배차 기록이 없음"
+    : !car.recoveryReady ? "v4 화면에서 AGV 위치(XA/XB)와 팔레트 상태를 실물대로 입력하세요" : null;
+  const st = $("#swap-recovery-status");
+  st.className = ready ? "" : "muted";
+  st.textContent = !ready ? why
+    : task.recovery_pending ? `${task.cmd_id} 차량 확인 중 · 도크 예약 유지`
     : `${task.cmd_id} 교체 중단 · v4 화면에서 대기 위치와 반출·예비 팔레트 상태를 확인하세요.`;
 }
 async function agv() {
   const h = await api("/api/health"); const s = h.agv || {};
-  $("#agv-state").textContent = s.state ? `${s.state}${s.pos ? " · " + s.pos : ""}${s.battery != null ? " · 배터리 " + s.battery + "%" : ""}` : "상태 메시지 없음";
+  $("#agv-state").textContent = s.state ? `${AGV_ST[s.state] || s.state}${s.pos ? " · " + (AGV_POS[s.pos] || s.pos) : ""}` : "상태 메시지 없음";
   const d = h.dispatcher || {};
   $("#agv-seen").textContent = (h.last_seen_s?.agv != null ? `마지막 응답 ${h.last_seen_s.agv}초 전` : "아직 연결 기록 없음")
     + ` · 배차 프로그램 ${h.dispatcher_online ? (d.paused ? "일시정지" + ({ RESTART: " (재시작 · 작업 확인 필요)", RECONNECT: " (재연결 · 작업 확인 필요)" }[d.pause_reason] || "") : "켜짐") : "꺼짐/응답 없음"}${d.queue ? ` · 대기 ${d.queue}건` : ""}`;
@@ -101,7 +116,7 @@ $("#swap-recovery-confirm").onclick = async () => {
   if (!recovery) return;
   const { car, task } = recovery;
   const out = task.dock === "A" ? "OUT1" : "OUT2";
-  if (!confirm(`${task.full} → ${out}, 빈 ${task.spare} → ${task.dock} 배치와 AGV의 ${car.pos} 정차·포크 비움을 현장에서 확인했나요?`)) return;
+  if (!confirm(`${task.full} → ${out}, 빈 ${task.spare} → ${task.dock} 배치와 AGV의 ${AGV_POS[car.pos] || car.pos} 정차·포크 비움을 현장에서 확인했나요?`)) return;
   const r = await post("/api/agv/confirm-complete", {
     vehicleCmdId: task.cmd_id, pos: car.pos, fullPallet: task.full, sparePallet: task.spare, confirmed: true,
   });

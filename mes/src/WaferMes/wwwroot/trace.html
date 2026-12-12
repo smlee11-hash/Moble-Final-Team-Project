@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wafer MES · 원판 추적</title>
-<link rel="stylesheet" href="/static/app.css?v=1113e">
+<link rel="stylesheet" href="/static/app.css?v=1212a">
 <script src="/static/chart.umd.min.js?v=446"></script>
-<script src="/static/app.js?v=1113e"></script>
+<script src="/static/app.js?v=1212a"></script>
 </head>
 <body>
 <header class="top">
@@ -14,11 +14,10 @@
     <svg class="logo" viewBox="-12 -12 24 24"><path d="M -1.2 -10.93 A 11 11 0 1 0 1.2 -10.93 L 0 -9.6 Z" fill="none" stroke="#0b8f88" stroke-width="1.6"/>
       <rect x="-5" y="-5" width="4.4" height="4.4" fill="#0b8f88"/><rect x=".6" y="-5" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/>
       <rect x="-5" y=".6" width="4.4" height="4.4" fill="#0b8f88" opacity=".55"/><rect x=".6" y=".6" width="4.4" height="4.4" fill="#d9363e"/></svg>
-    WAFER LINE MES <small>2팀 · R6</small>
+    WAFER LINE MES
   </div>
   <nav class="tabs">
     <a href="/" class="">대시보드</a>
-    <a href="/line" class="">공정 3D</a>
     <a href="/trace" class="on">원판 추적</a>
     <a href="/pallets" class="">팔레트 · AGV</a>
     <a href="/alarms" class="">알람 · 보류</a>
@@ -34,35 +33,210 @@
 </header>
 <main>
 <div class="panel">
-  <div class="search">
-    <span style="font-size:18px;font-weight:700">원판</span>
-    <input id="q" type="number" min="0" max="63" placeholder="7" autofocus>
-    <span style="font-size:18px;font-weight:700">번 어떻게 됐어?</span>
-    <button class="btn primary" onclick="go()">조회</button>
-    <span class="muted" style="margin-left:auto">최근:</span><span id="recent" class="form-row"></span>
+  <div class="trace-bar">
+    <label class="muted" for="lot">로트</label>
+    <select id="lot"></select>
+    <input id="q" type="number" min="0" max="63" placeholder="원판 번호" title="이 로트 리스트에서 번호로 찾기 (재투입 건 모두 표시) · Enter = 첫 건 열기">
+    <div class="chips" id="chips">
+      <button data-f="ALL">전체</button><button data-f="OK">OK</button><button data-f="NG">NG</button><button data-f="UNKNOWN">확인불가</button><button data-f="HOLD">보류</button>
+    </div>
+    <a class="btn" id="export" style="margin-left:auto" download>엑셀 내보내기</a>
   </div>
+  <div class="lot-sum mt" id="sum"></div>
+  <div class="muted mt" id="limit-note" hidden></div>
 </div>
-<div id="out"></div>
+<div class="trace-layout mt">
+  <div class="panel trace-list">
+    <table>
+      <thead><tr><th>순번</th><th>원판</th><th>판정</th><th>불량 다이</th><th>마킹</th><th>최종 위치</th><th>팔레트 · 칸</th><th>검사 시각</th><th title="보류 · 로트 귀속 확인 · 적재 방향 범위 밖">⚠</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="9" class="empty">불러오는 중…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="panel" id="side"><div class="empty" id="side-hint">행을 누르면 상세(웨이퍼 맵 · 시간순 기록 · 통과 이력)가 여기 나옵니다</div><div id="detail" class="trace-detail"></div></div>
+</div>
 
 <script>
-let currentTrace = null, traceRequest = 0, awaitingRelease = false;
-function go(no, passId) {
-  no = no ?? $("#q").value;
-  if (no === "" || no == null || !Number.isInteger(Number(no))) return;
-  currentTrace = { no: Number(no), passId: passId == null ? null : Number(passId) };
-  $("#q").value = no;
-  history.replaceState(null, "", `/trace?disc=${no}` + (currentTrace.passId ? `&pass_id=${currentTrace.passId}` : ""));
-  load(currentTrace);
-}
+// 원판 추적: 로트별 처리 건 리스트 (한 행 = discs 한 건). 행을 누르면 상세.
+// URL: /trace?lot=<로트 id | none>&disc=<번호>&pass_id=<처리 건 id>  (예전 /trace?disc=7 도 그대로 동작)
+const PAGE_LIMIT = 500;   // 서버 /api/discs 상한
+const COLS = 9;
+const FILTERS = ["ALL", "OK", "NG", "UNKNOWN", "HOLD"];
+const JUDGE = { OK: "OK", NG: "NG", UNKNOWN: "확인불가", NONE: "기록 없음" };
 // 검사 결과 없이 작업자가 뺀 처리 건 (H-014-R6-1)
 const resLabel = (r) => (r === "NONE" ? "검사 기록 없음" : r);
-async function load(selection) {
-  const { no, passId } = selection;
+const ui = { lot: null, follow: true, q: "", f: "ALL", sel: null };   // follow = 진행 중 로트를 따라감. sel = { no, passId }
+let lots = [], rows = [], seenIds = null, listLot = null;
+let listRequest = 0, traceRequest = 0, awaitingRelease = false;
+const extraLots = new Map();   // 목록(최근 50개)에 없는 로트를 URL·상세로 열었을 때
+const detailEl = $("#detail");
+const wide = matchMedia("(min-width:1201px)");
+
+// ── 로트 선택 ──
+async function loadLots() {
+  const all = await api("/api/lots");
+  lots = (Array.isArray(all) ? all : []).filter((l) => !["PENDING", "CANCELED", "CANCELLED"].includes(l.status));
+  const run = lots.find((l) => l.status === "RUN");
+  if (ui.follow) {
+    const want = run ? String(run.id) : lots[0] ? String(lots[0].id) : "none";
+    if (want !== ui.lot) { ui.lot = want; seenIds = null; }
+  }
+  renderLotSelect();
+}
+function renderLotSelect() {
+  const opts = lots.map((l) => `<option value="${l.id}">${esc(l.lot_no)} · ${l.status === "RUN" ? "진행 중" : "종료"}</option>`);
+  for (const [key, label] of extraLots) if (key !== "none" && !lots.some((l) => String(l.id) === key)) opts.push(`<option value="${esc(key)}">${esc(label || "로트 #" + key)}</option>`);
+  opts.push(`<option value="none">로트 미지정</option>`);
+  $("#lot").innerHTML = opts.join("");
+  $("#lot").value = ui.lot;
+  const ex = $("#export"), can = ui.lot && ui.lot !== "none";
+  if (can) ex.href = `/api/lots/${encodeURIComponent(ui.lot)}/export.xlsx`; else ex.removeAttribute("href");
+  ex.classList.toggle("off", !can);
+  ex.title = can ? "이 로트 엑셀(6장 시트) 내려받기" : "로트 미지정 원판은 엑셀 보고서가 없음";
+}
+$("#lot").addEventListener("change", (e) => {
+  ui.lot = e.target.value;
+  ui.follow = lots.find((l) => String(l.id) === ui.lot)?.status === "RUN";
+  ui.sel = null; seenIds = null;
+  renderLotSelect(); updateUrl(); loadList();
+});
+
+// ── 리스트 ──
+async function loadList(flash = false) {
+  const request = ++listRequest, lot = ui.lot;
+  const by = lot === "none" ? "unassigned=true" : `lot=${encodeURIComponent(lot)}`;
+  const ds = await api(`/api/discs?${by}&limit=${PAGE_LIMIT}`);
+  if (request !== listRequest) return;
+  rows = Array.isArray(ds) ? ds : [];
+  listLot = lot;
+  const fresh = flash && seenIds ? new Set(rows.filter((d) => !seenIds.has(d.id)).map((d) => d.id)) : new Set();
+  seenIds = new Set(rows.map((d) => d.id));
+  renderSummary(); renderList(fresh);
+}
+function counts() {
+  const c = { ALL: rows.length, OK: 0, NG: 0, UNKNOWN: 0, HOLD: 0 };
+  for (const d of rows) { if (d.result in c) c[d.result]++; if (d.on_hold) c.HOLD++; }
+  return c;
+}
+function renderSummary() {
+  const lot = lots.find((l) => String(l.id) === ui.lot);
+  const c = counts(), judged = c.OK + c.NG + c.UNKNOWN;
+  const ver = lot?.recipe?.version ?? rows.find((d) => d.recipe_version != null)?.recipe_version;
+  const fed = lot ? lot.fed : rows.length;
+  const name = ui.lot === "none" ? "로트 미지정" : lot?.lot_no || extraLots.get(ui.lot) || "–";
+  const item = (f, label, val, cls = "") => `<button class="it ${cls} ${ui.f === f ? "on" : ""}" data-f="${f}"><span>${label}</span><b>${val}</b></button>`;
+  $("#sum").innerHTML =
+    `<div class="it"><span>로트</span><b class="mono" style="font-size:15px">${esc(name)}</b></div>` +
+    `<div class="it"><span>레시피</span><b>${ver != null ? "v" + esc(ver) : "–"}</b>${lot?.recipe?.name ? `<span>${esc(lot.recipe.name)}</span>` : ""}</div>` +
+    item("ALL", "투입", fed + (lot && fed !== rows.length ? ` <small class="muted" style="font-size:11px;font-weight:400">기록 ${rows.length}</small>` : "")) +
+    item("OK", "OK", c.OK, "ok") + item("NG", "NG", c.NG, "ng") + item("UNKNOWN", "확인불가", c.UNKNOWN, "unk") +
+    `<div class="it"><span>수율</span><b>${judged ? pct(c.OK / judged) : "–"}</b></div>` +
+    item("HOLD", "보류", c.HOLD, c.HOLD ? "ng" : "");
+  const note = $("#limit-note");
+  note.hidden = rows.length < PAGE_LIMIT;
+  note.textContent = `최근 ${PAGE_LIMIT}건만 표시합니다. 로트 전체는 엑셀 내보내기로 확인하세요.`;
+  document.querySelectorAll("#chips button").forEach((b) => b.classList.toggle("on", b.dataset.f === ui.f));
+}
+const ngDies = (d) => d.dies.filter((x) => x.status === "NG").map((x) => `${x.die} ${DEFECT[x.type] || x.type || ""}`.trim()).join(", ");
+function markCell(d) {
+  const m = d.marks.filter((x) => !x.skipped);
+  if (!m.length) return "–";
+  const ok = m.filter((x) => x.inside === true).length, bad = m.some((x) => x.inside === false);
+  return `<span class="${bad ? "txt-ng" : ""}" title="카메라2 확인 · 다이 안 ${ok}개 / 마킹 ${m.length}개">${ok}/${m.length}</span>`;
+}
+function warnCell(d) {
+  const t = [];
+  if (d.on_hold) t.push(`<span class="tag ALARM" title="보류 중">보류</span>`);
+  if (d.lot_check) t.push(`<span class="tag WARN" title="${esc(d.lot_check)}">귀속 확인</span>`);
+  if (d.slot_angle_ok === false) t.push(`<span class="tag WARN" title="적재 방향 ${num(d.notch_err_deg, 1)}°">방향 범위 밖</span>`);
+  return t.length ? `<div class="warn-tags">${t.join("")}</div>` : "";
+}
+function renderList(fresh = new Set()) {
+  $("#side").appendChild(detailEl);   // 행을 다시 그리기 전에 상세를 옆 패널로 옮겨 둠
+  const vis = rows.filter((d) => (ui.f === "ALL" || (ui.f === "HOLD" ? d.on_hold : d.result === ui.f)) && (ui.q === "" || String(d.disc) === ui.q));
+  $("#rows").innerHTML = vis.map((d) => `<tr class="trow${ui.sel?.passId === d.id ? " sel" : ""}${fresh.has(d.id) ? " new" : ""}" data-id="${d.id}" data-no="${d.disc ?? ""}">
+      <td class="mono">${d.pass}</td><td class="mono"><b>${d.disc ?? "?"}</b></td>
+      <td><span class="tag ${d.result}">${JUDGE[d.result] ?? esc(d.result)}</span></td>
+      <td class="${d.result === "NG" ? "txt-ng" : ""}">${esc(ngDies(d)) || "–"}</td><td class="mono">${markCell(d)}</td>
+      <td>${esc(d.state_label)}</td><td class="mono">${d.pallet ? `${esc(d.pallet)} · ${d.slot ?? "?"}` : "–"}</td>
+      <td class="mono">${d.result === "NONE" ? "–" : hms(d.inspected_at)}</td><td>${warnCell(d)}</td></tr>`).join("")
+    || `<tr><td colspan="${COLS}" class="empty">${rows.length ? "조건에 맞는 원판 없음" : "이 로트에 원판 기록 없음"}</td></tr>`;
+  placeDetail();
+}
+$("#rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr");
+  if (!tr || tr.parentElement !== $("#rows") || !tr.classList.contains("trow")) return;
+  const id = Number(tr.dataset.id);
+  if (ui.sel?.passId === id) return closeDetail();
+  if (tr.dataset.no === "") return toast("원판 번호가 없는 기록이라 상세를 열 수 없음");
+  selectDisc(tr.dataset.no, id);
+});
+$("#chips").addEventListener("click", (e) => { const f = e.target.closest("button")?.dataset.f; if (f) setFilter(f); });
+$("#sum").addEventListener("click", (e) => { const f = e.target.closest("button")?.dataset.f; if (f) setFilter(f); });
+function setFilter(f) { ui.f = f; renderSummary(); renderList(); updateUrl(); }
+$("#q").addEventListener("input", (e) => { ui.q = e.target.value.trim(); renderList(); updateUrl(); });
+$("#q").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const tr = $("#rows tr.trow");
+  if (tr && tr.dataset.no !== "") selectDisc(tr.dataset.no, Number(tr.dataset.id));
+});
+
+function updateUrl() {
+  const p = new URLSearchParams();
+  if (ui.lot) p.set("lot", ui.lot);
+  if (ui.sel) { p.set("disc", ui.sel.no); if (ui.sel.passId) p.set("pass_id", ui.sel.passId); }
+  if (ui.q) p.set("q", ui.q);
+  if (ui.f !== "ALL") p.set("f", ui.f);
+  const qs = p.toString();
+  history.replaceState(null, "", "/trace" + (qs ? "?" + qs : ""));
+}
+
+// ── 상세: 넓은 화면 = 오른쪽 패널, 좁은 화면 = 고른 행 바로 아래 ──
+function placeDetail() {
+  const side = $("#side");
+  let host = side;
+  if (ui.sel && !wide.matches) {
+    const tr = $(`#rows tr.trow[data-id="${ui.sel.passId}"]`);
+    if (tr) {
+      host = tr.nextElementSibling?.classList.contains("detail-row") ? tr.nextElementSibling : null;
+      if (!host) { host = document.createElement("tr"); host.className = "detail-row"; host.innerHTML = `<td colspan="${COLS}"></td>`; tr.after(host); }
+      host = host.firstElementChild;
+    }
+  }
+  host.appendChild(detailEl);
+  document.querySelectorAll("#rows tr.detail-row").forEach((x) => { if (!x.contains(detailEl)) x.remove(); });
+  document.querySelectorAll("#rows tr.trow").forEach((x) => x.classList.toggle("sel", Number(x.dataset.id) === ui.sel?.passId));
+  $("#side-hint").hidden = !!ui.sel;
+  side.classList.toggle("off", !wide.matches && !(ui.sel && side.contains(detailEl)));
+}
+wide.addEventListener("change", placeDetail);
+function selectDisc(no, passId) {
+  if (no === "" || no == null || !Number.isInteger(Number(no))) return;
+  ui.sel = { no: Number(no), passId: passId == null || passId === "" ? null : Number(passId) };
+  detailEl.innerHTML = `<div class="empty">불러오는 중…</div>`;
+  updateUrl(); placeDetail();
+  return loadDetail(ui.sel);
+}
+function closeDetail() { ui.sel = null; awaitingRelease = false; detailEl.innerHTML = ""; updateUrl(); placeDetail(); }
+async function loadDetail(selection) {
   const request = ++traceRequest;
-  const r = await api(`/api/discs/${no}` + (passId ? `?pass_id=${passId}` : ""));
-  if (request !== traceRequest || currentTrace !== selection) return;
+  const r = await api(`/api/discs/${selection.no}` + (selection.passId ? `?pass_id=${selection.passId}` : ""));
+  if (request !== traceRequest || ui.sel !== selection) return;
   awaitingRelease = !!r.hold?.release_requested && !r.hold.released && !r.hold.release_ack && !r.hold.release_unconfirmed;
-  if (!r.ok) { $("#out").innerHTML = `<div class="panel mt empty">${esc(r.msg || "기록 없음")}</div>`; return; }
+  if (!r.ok) { detailEl.innerHTML = `<div class="empty">${esc(r.msg || "기록 없음")}</div>`; placeDetail(); return; }
+  selection.passId ??= r.disc.id;   // /trace?disc=7 → 최신 처리 건
+  detailEl.innerHTML = renderDetail(r);
+  $("#hold-disc")?.addEventListener("click", () => holdDisc(r.disc, selection));
+  // 다른 로트의 처리 건(통과 이력·예전 링크)이면 그 로트 리스트로 이동
+  const lotKey = r.disc.lot_id == null ? "none" : String(r.disc.lot_id);
+  if (lotKey !== ui.lot) {
+    ui.lot = lotKey; ui.follow = false; seenIds = null;
+    if (r.lot) extraLots.set(lotKey, r.lot);
+    renderLotSelect();
+  }
+  updateUrl();
+  if (listLot !== ui.lot) await loadList(); else placeDetail();
+}
+function renderDetail(r) {
   const d = r.disc;
   const story = esc(r.story).replace(/^(\d+번 원판[^:]*)/, "<b>$1</b>");
   const dies = d.dies.map((x) => `<tr><td class="mono">${x.die}</td><td><span class="tag ${x.status}">${x.status}</span></td><td>${x.type ? DEFECT[x.type] || x.type : "–"}</td>
@@ -70,10 +244,11 @@ async function load(selection) {
   const marks = d.marks.length ? d.marks.map((m) => `<tr><td class="mono">${m.die}</td><td>${m.skipped ? "생략" : ({ OK: "다이 안 ✓", MISSING: "점 누락 ✗", OUTSIDE: "다이 밖 ✗", UNKNOWN: "확인 불가 ?" })[m.result] ?? (m.inside == null ? "확인 전" : m.inside ? "다이 안 ✓" : "다이 밖 ✗")}</td><td class="mono">${num(m.err_mm, 2)}</td></tr>`).join("") : `<tr><td colspan="3" class="muted">마킹 없음</td></tr>`;
   const tl = r.timeline.map((e) => `<div class="it ${["INSPECTED", "SLOT_VERIFIED", "AUX_EMPTY", "MARK_VERIFIED"].includes(e.name) ? "k" : ""}"><div class="t">${e.ts.slice(11, 23)} · ${esc(e.equip || "")}</div>${esc(e.label)}
       ${e.name === "SLOT_VERIFIED" ? ` <span class="muted">(${esc(e.payload?.pallet || "")} ${e.payload?.slot || ""}번 칸)</span>` : ""}</div>`).join("") || `<div class="muted">기록 없음</div>`;
-  const hist = r.history.map((h) => `<tr style="cursor:pointer" onclick="go(${d.disc},${h.id})"><td>${h.pass}${h.id === d.id ? " ◀" : ""}</td><td><span class="tag ${h.result}">${resLabel(h.result)}</span></td><td>${esc(h.state_label)}</td><td class="mono">${h.inspected_at.replace("T", " ")}</td></tr>`).join("");
+  const hist = r.history.map((h) => `<tr style="cursor:pointer" onclick="selectDisc(${d.disc},${h.id})"><td>${h.pass}${h.id === d.id ? " ◀" : ""}</td><td><span class="tag ${h.result}">${resLabel(h.result)}</span></td><td>${esc(h.state_label)}</td><td class="mono">${(h.inspected_at || "–").replace("T", " ")}</td></tr>`).join("");
   const al = r.alarms.length ? r.alarms.map((a) => `<div><span class="tag ${a.level}">${a.level === "ALARM" ? "■" : "▲"}</span> ${esc(a.name)} <span class="muted">${hms(a.raised_at)}</span></div>`).join("") : `<span class="muted">이 원판 관련 알람 없음</span>`;
-  $("#out").innerHTML = `
-  <div class="answer mt">${story}</div>
+  return `
+  <div class="detail-head"><b>${d.disc}번 원판 · ${d.pass}번째 통과</b><button class="btn" onclick="closeDetail()">닫기</button></div>
+  <div class="answer">${story}</div>
   <div class="grid g-12 mt">
     <div class="panel"><h3>웨이퍼 맵 <span class="right"><span class="tag ${d.result}">${resLabel(d.result)}</span></span></h3>${waferSVG(d, { big: true, id: "big", cls: "wafer-big" })}
       <div class="legend" style="justify-content:center"><span><i style="background:#fff;border:1px solid #b8c2cd"></i>정상 다이</span><span><i style="background:#fdeaea;border:1px solid #d9363e"></i>불량 다이</span>
@@ -81,7 +256,7 @@ async function load(selection) {
     <div class="grid" style="gap:14px">
       <div class="panel"><h3>요약</h3><table>
         <tr><th>로트 · 처리 건</th><td class="mono">${esc(r.lot || "–")}${d.lot_check ? ` <span class="tag WARN">귀속 확인 필요</span>` : ""}${d.recipe_version != null ? ` <span class="muted">레시피 v${d.recipe_version}</span>` : ""}${d.cycle_id ? `<div class="muted">처리 건 ${esc(d.cycle_id)}${d.run_id && d.run_id !== d.cycle_id ? ` · 운전 회차 ${esc(d.run_id)}` : ""}</div>` : d.run_id ? `<div class="muted">${esc(d.run_id)}</div>` : ""}</td><th>판정</th><td><span class="tag ${d.result}">${resLabel(d.result)}</span> ${d.result === "NONE" ? "작업자 제거" : d.unknown_reason ? esc(d.unknown_reason) : ""}</td></tr>
-        <tr><th>지금 위치</th><td>${esc(d.state_label)}</td><th>팔레트 · 칸</th><td class="mono">${d.pallet ? `${d.pallet} · ${d.slot}` : "–"}</td></tr>
+        <tr><th>지금 위치</th><td>${esc(d.state_label)}</td><th>팔레트 · 칸</th><td class="mono">${d.pallet ? `${esc(d.pallet)} · ${d.slot}` : "–"}</td></tr>
         <tr><th>검사 각도</th><td class="mono">${num(d.angle_deg, 1)}°</td><th>적재 방향</th><td class="mono">${d.notch_err_deg != null ? num(d.notch_err_deg, 1) + "°" : "–"} ${d.slot_angle_ok === false ? '<span class="tag WARN">허용 범위 밖</span>' : d.slot_angle_ok ? '<span class="tag OK">범위 안</span>' : ""}</td></tr>
         <tr><th>검사</th><td class="mono">${d.result === "NONE" ? "–" : hms(d.inspected_at)}</td><th>완료</th><td class="mono">${hms(d.finished_at)}${d.bin_estimated ? ' <span class="tag WARN">배출 추정</span>' : ""}</td></tr>
         <tr><th>보류</th><td>${holdCell(r)}</td><th>알람</th><td>${al}</td></tr></table></div>
@@ -93,22 +268,7 @@ async function load(selection) {
     <div class="panel"><h3>시간순 기록</h3><div class="timeline">${tl}</div></div>
     <div class="panel"><h3>이 번호의 통과 이력 <span class="right muted">눌러서 보기</span></h3><table><tr><th>통과</th><th>판정</th><th>최종</th><th>검사 시각</th></tr>${hist}</table></div>
   </div>`;
-  $("#hold-disc")?.addEventListener("click", () => holdDisc(d, selection));
 }
-async function recent() {
-  const ds = await api("/api/discs?limit=12"); const seen = new Set();
-  $("#recent").innerHTML = ds.filter((d) => d.disc != null && !seen.has(d.disc) && seen.add(d.disc)).slice(0, 8)
-    .map((d) => `<button class="btn" onclick="go(${d.disc})"><span class="tag ${d.result}" style="padding:0 5px">${d.disc}</span></button>`).join("");
-}
-$("#q").addEventListener("keydown", (e) => e.key === "Enter" && go());
-window.onLive = (m) => {
-  if (["disc", "hold"].includes(m.type) && m.disc != null && currentTrace?.no === Number(m.disc)) load(currentTrace);
-  if (m.type === "disc") recent();
-};
-const query = new URLSearchParams(location.search);
-if (query.has("disc")) go(query.get("disc"), query.get("pass_id"));
-recent();
-setInterval(() => { if (awaitingRelease && currentTrace) load(currentTrace); }, 5000);
 function holdCell(r) {
   const h = r.hold;
   const [result, point] = (h?.ack ?? "").split(":");
@@ -129,8 +289,44 @@ async function holdDisc(d, selection) {
   if (why === null) return;
   const r = await post(`/api/discs/${d.disc}/hold`, { cycleId: d.cycle_id, by: "web", note: why });
   toast(r.msg);
-  if (currentTrace === selection) load(selection);
+  if (ui.sel === selection) loadDetail(selection);
+  loadList();
 }
+
+// ── 실시간: 원판·보류·로트 소식 → 리스트 갱신(새 행 강조), 열린 상세도 갱신. 알람은 열린 상세만 ──
+const live = { list: false, detail: false, timer: null };
+window.onLive = (m) => {
+  if (!["disc", "hold", "alarm", "lot"].includes(m.type)) return;
+  if (m.type === "alarm") { if (ui.sel) live.detail = true; }
+  else {
+    live.list = true;
+    if (["disc", "hold"].includes(m.type) && m.disc != null && ui.sel?.no === Number(m.disc)) live.detail = true;
+  }
+  clearTimeout(live.timer);
+  live.timer = setTimeout(async () => {
+    const list = live.list, detail = live.detail; live.list = live.detail = false;
+    if (list) {
+      const before = ui.lot;
+      await loadLots();                              // 투입 수·진행 중 로트 바뀜 반영
+      await loadList(before === ui.lot);
+    }
+    if (detail && ui.sel) loadDetail(ui.sel);
+  }, 250);
+};
+setInterval(() => { if (awaitingRelease && ui.sel) loadDetail(ui.sel); }, 5000);
+
+// ── 시작: URL 상태 복원 ──
+(async () => {
+  const p = new URLSearchParams(location.search);
+  ui.q = (p.get("q") || "").trim(); $("#q").value = ui.q;
+  ui.f = FILTERS.includes(p.get("f")) ? p.get("f") : "ALL";
+  if (p.get("lot")) { ui.lot = p.get("lot"); ui.follow = false; extraLots.set(ui.lot, null); }
+  await loadLots();
+  if (ui.lot !== "none" && lots.some((l) => String(l.id) === ui.lot)) extraLots.clear();
+  if (p.get("disc") != null && p.get("disc") !== "") await selectDisc(p.get("disc"), p.get("pass_id"));
+  if (listLot !== ui.lot) await loadList();
+  updateUrl();
+})();
 </script>
 </main>
 <div id="toast"></div>

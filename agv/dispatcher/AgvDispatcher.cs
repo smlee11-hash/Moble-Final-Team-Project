@@ -907,6 +907,12 @@ public sealed partial class AgvDispatcher
                 if (name == "DROPPED" && task.Step == "AT_OUT" && task.FullRemovedAt == null)
                 {   // 반출 자리에 만재 팔레트를 내려놓음 = 만재 반출 확인
                     t.Exec("UPDATE agv_tasks SET full_removed_at=@now WHERE id=@Id", new { now, task.Id });
+                    // 지도에도 바로 반영: AGV 위 → 반출 자리. 반출됨(SHIPPED)·원판 '반출됨'은 교체 완료(AgvDone)에서만
+                    if (task.FullPallet != null && t.Exec("""
+                            UPDATE pallets SET dock=@out, status=CASE WHEN status='MOVING' THEN 'FULL' ELSE status END, updated_at=@now
+                            WHERE code=@FullPallet AND dock IS NULL
+                            """, new { @out = OutDockFor(task.Dock), now, task.FullPallet }) > 0)
+                        _changed = true;
                     Reply("SWAP_PROGRESS", ("swapId", SwapIdOf(task)), ("dock", task.Dock), ("step", "FULL_REMOVED"));
                 }
                 if (name == "DROPPED" && task.Step == "AT_DOCK" && task.FullRemovedAt != null && task.EmptyPlacedAt == null)   // 빈 팔레트를 라인 도크에 내려놓음 → 이탈선까지 ExitTimeoutS
