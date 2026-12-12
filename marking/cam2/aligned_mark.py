@@ -135,16 +135,17 @@ def mark_route(camera, plotter, before, detection, targets, park, up, down, orig
         raise MotionError('올림과 접촉 Z를 실제로 구분해 기록하세요.')
     circle_targets(calibration, detection, targets)
     x_offset = getattr(plotter, 'mark_x_offset_mm', 0.)
+    y_offset = getattr(plotter, 'mark_y_offset_mm', 0.)
     command_rings = [target['circle_work_mm'] for target in targets]
-    if x_offset:
+    if x_offset or y_offset:
         # Keep the intended rings for the camera overlay and mark verification.
         work_to_image = np.linalg.inv(calibration.matrix)
-        command_rings = [[(x + x_offset, y) for x, y in ring] for ring in command_rings]
+        command_rings = [[(x + x_offset, y + y_offset) for x, y in ring] for ring in command_rings]
         for target, ring in zip(targets, command_rings):
             try:
                 calibration.project(transform(work_to_image, ring))
             except ValueError as error:
-                raise MotionError(f"{target['die']} X 보정 후 원 둘레가 보정 영역 밖입니다.") from error
+                raise MotionError(f"{target['die']} XY 보정 후 원 둘레가 보정 영역 밖입니다.") from error
     detector = partial(detect_near_calibration, calibration=calibration)
 
     def before_contact():
