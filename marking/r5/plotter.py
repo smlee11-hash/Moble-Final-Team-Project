@@ -405,6 +405,44 @@ class SerialPlotter:
             with self.home_lock:
                 self.recovery_homing = False
 
+    def home_xyz(self):
+        """R1 PLOTTER_HOME: the same $H step as recover_interrupted_job, without the reset.
+
+        No real-time reset, no $X and no setting change. Done only when the controller reports
+        X, Y and Z homed, Idle and no limit input.
+        """
+        stop_count = getattr(self, 'stop_count', 0)
+        epoch = self.epoch
+
+        def check_home():
+            self.check()
+            if getattr(self, 'stop_count', 0) != stop_count:
+                raise Cancelled('새 정지 요청으로 원점 복귀를 중단했습니다.')
+            if self.epoch != epoch:
+                raise MotionError('원점 복귀 중 컨트롤러가 다시 시작됐습니다.')
+
+        status = self._query_status(2., check_home)
+        if status['state'] != 'Idle' or status.get('pins'):
+            raise MotionError('리미트 입력이 없는 Idle 상태에서 원점 복귀를 시작하세요.')
+        try:
+            with self.home_lock:
+                check_home()
+                self.homed_axes.clear()
+                # FluidNC ignores Feed Hold during homing; stop() sends a real-time reset instead.
+                self.recovery_homing = True
+            self._send('$H', 60., check_home)
+            status = self._query_status(2., check_home)
+            if status['state'] != 'Idle' or status.get('pins') or not {'X', 'Y', 'Z'} <= self.homed_axes:
+                raise MotionError('XYZ 원점 복귀 완료와 Idle 상태를 확인하지 못했습니다.')
+            return status
+        except Exception:
+            if self.recovery_homing and getattr(self, 'stop_count', 0) == stop_count:
+                self.stop()
+            raise
+        finally:
+            with self.home_lock:
+                self.recovery_homing = False
+
     def jog_xy(self,dx,dy,feed):
         delta=np.asarray([dx,dy],dtype=float)
         if (not np.isfinite(delta).all() or not .1<=np.max(np.abs(delta))<=MANUAL_JOG_MAX_MM or
@@ -597,6 +635,7 @@ class FakePlotter:
     def idle(self,timeout=20,expected=None):self.check();return self.query()
     def move(self,xy,profile):profile.bounds(xy);self.send(f'G1 X{xy[0]:.4f} Y{xy[1]:.4f} F{profile.feed}');self.pause(.1);self.xy=list(xy);return self.query()
     def pen(self,up,profile):self.send(profile.pen_up if up else profile.pen_down);self.pause(.05)
+    def home_xyz(self):self.send('$H');self.pause(.05);self.xy=[0.,0.];return self.query()
     def pause(self,seconds):
         if self.cancel.wait(seconds):raise Cancelled('가상 장치 중지됨')
     def stop(self):
