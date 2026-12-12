@@ -11,7 +11,7 @@ using WpfHmi.Core.Store;
 namespace WpfHmi.App.ViewModels;
 
 /// <summary>
-/// ④ 수동 점검: 자동/수동 전환 + 장치 카드 6개. 장치 버튼은 수동 모드에서만 켜짐.
+/// ④ 수동 점검: 자동/수동 전환 + 장치 카드 5개(공급·주 벨트, 고정부·보조 벨트, 로봇, XY 플로터, 카메라). 장치 버튼은 수동 모드에서만 켜짐.
 /// 모든 동작은 MANUAL 명령으로 라인 컨트롤러에 보냄 (화면이 장비를 직접 움직이지 않음).
 /// </summary>
 public sealed partial class ManualViewModel : PageViewModel
@@ -20,12 +20,15 @@ public sealed partial class ManualViewModel : PageViewModel
     private readonly CommandService _commands;
     private readonly IDialogService _dialog;
 
-    /// <summary>카드 이름: feeder(공급·주 벨트) · clamp(고정부·보조 벨트, 12-07 팀장 결정) · robot · plotter · camera · agv.</summary>
+    /// <summary>
+    /// 명령 기록이 있는 카드: feeder(공급·주 벨트) · clamp(고정부·보조 벨트, 12-07 팀장 결정) · robot · plotter.
+    /// 카메라 카드는 영상만 (CAM1 한 장 시험 버튼·AGV 카드는 12-12 시연용 정리로 뺌 — 명령 규격은 그대로).
+    /// </summary>
     private static readonly Dictionary<string, string> CardOf = new()
     {
         ["feeder"] = "feeder", ["mainbelt"] = "feeder",
         ["auxbelt"] = "clamp",
-        ["robot"] = "robot", ["plotter"] = "plotter", ["cam1"] = "camera", ["agv"] = "agv",
+        ["robot"] = "robot", ["plotter"] = "plotter",
     };
 
     public ManualViewModel(LineStore store, CommandService commands, IDialogService dialog, IOptions<LineOptions> options) : base("수동 점검")

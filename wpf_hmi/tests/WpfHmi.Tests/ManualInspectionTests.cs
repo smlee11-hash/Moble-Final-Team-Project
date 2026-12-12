@@ -43,6 +43,13 @@ public class ManualInspectionTests
         Assert.Equal(4, ManualActions.All.Count(a => a.Device == "auxbelt"));
     }
 
+    [Fact]
+    public void 명령_기록은_네_카드뿐이고_CAM1_시험과_AGV_기록이_없다()
+    {
+        var rig = Manual();
+        Assert.Equal(["clamp", "feeder", "plotter", "robot"], rig.Manual.Logs.Keys.Order());
+    }
+
     [Theory]
     [InlineData("auxbelt:clampOpen", "auxbelt", "clampOpen")]
     [InlineData("auxbelt:run", "auxbelt", "run")]
@@ -53,8 +60,6 @@ public class ManualInspectionTests
     [InlineData("plotter:home", "plotter", "home")]
     [InlineData("plotter:park", "plotter", "park")]
     [InlineData("plotter:testDot", "plotter", "testDot")]
-    [InlineData("agv:swapA", "agv", "swapA")]
-    [InlineData("agv:swapB", "agv", "swapB")]
     public void 값이_없는_동작은_device_action만_보낸다(string param, string device, string action)
     {
         var rig = Manual();

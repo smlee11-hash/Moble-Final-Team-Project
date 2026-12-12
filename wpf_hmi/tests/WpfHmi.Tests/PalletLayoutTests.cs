@@ -57,16 +57,16 @@ public class PalletLayoutTests
         }
     }
 
-    private static void CheckManualCamera(Size size)
+    private static void CheckManualCamera(Size window)
     {
+        // 실제 창 안쪽 크기 (Windows 10 테두리 8px×2·제목줄 약 31px을 뺌) — 창 크기 그대로 재면 1280×700에서 잘림을 놓침
+        var size = new Size(window.Width - 16, window.Height - 39);
         var rig = new Rig();
         var shell = rig.Shell();
-        var window = new ShellWindow(shell) { Width = size.Width, Height = size.Height };
-        var content = (FrameworkElement)window.Content;
+        var shellWindow = new ShellWindow(shell) { Width = window.Width, Height = window.Height };
+        var content = (FrameworkElement)shellWindow.Content;
         rig.Manual.IsSelected = true;
-        content.Measure(size);
-        content.Arrange(new Rect(size));
-        content.UpdateLayout();
+        Layout();
 
         var manual = Assert.Single(Visuals<ManualView>(content));
         var cameras = Visuals<RadioButton>(manual).ToDictionary(button => (string)button.Content);
@@ -81,10 +81,92 @@ public class PalletLayoutTests
             Assert.Single(cameras.Values, camera => camera.IsChecked == true);
         }
         var video = Assert.Single(Visuals<Viewbox>(manual), view => view.Name == "CameraViewport");
-        var snap = Assert.Single(Visuals<Button>(manual), button => Equals(button.CommandParameter, "cam1:snapTest"));
         Assert.True(video.ActualHeight >= 95, $"{size}: 수동 점검 영상 영역이 작거나 숨겨짐");
-        Assert.True(Bounds(video, manual).Bottom <= Bounds(snap, manual).Top, $"{size}: 영상과 CAM1 시험 버튼이 겹침");
-        window.Close();
+
+        // 시연용 정리: [한 장 찍어 판정해 보기 (CAM1)]와 AGV 카드(도크 A·B 교환) 없음
+        var buttons = Visuals<Button>(manual).ToList();
+        Assert.DoesNotContain(buttons, b => b.CommandParameter is string p && (p.StartsWith("cam1:") || p.StartsWith("agv:")));
+        Assert.DoesNotContain(Visuals<TextBlock>(manual), t => t.Text.Contains("한 장 찍어") || t.Text.Contains("도크 A 교환") || t.Text.Contains("도크 B 교환"));
+        Assert.DoesNotContain(Visuals<TextBlock>(manual), t => t.Text is "AGV" || t.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "AGV"));
+
+        // 남은 카드 5개: 빈칸 없이, 겹치지 않고, 화면 안에
+        var names = new[] { "FeederCard", "ClampCard", "RobotCard", "PlotterCard", "CameraCard" };
+        var cards = names.Select(n => Assert.IsAssignableFrom<FrameworkElement>(manual.FindName(n))).ToArray();
+        Assert.Equal(5, Visuals<Border>(manual).Count(b => b.Style == manual.TryFindResource("Card") && b.Name.EndsWith("Card")));
+        var rects = cards.Select(c => Bounds(c, manual)).ToArray();
+        for (var i = 0; i < rects.Length; i++)
+        {
+            Assert.True(rects[i].Width > 0 && rects[i].Height > 0, $"{size}: {names[i]} 숨겨짐");
+            Assert.True(rects[i].Right <= manual.ActualWidth + 0.5, $"{size}: {names[i]} 오른쪽 잘림");
+            for (var j = i + 1; j < rects.Length; j++)
+                Assert.False(Rect.Intersect(rects[i], rects[j]) is { IsEmpty: false, Width: > 0.5, Height: > 0.5 }, $"{size}: {names[i]}·{names[j]} 겹침");
+        }
+        var box = rects.Aggregate(Rect.Union);
+        var filled = rects.Sum(r => r.Width * r.Height);
+        Assert.True(filled >= 0.9 * box.Width * box.Height, $"{size}: 카드 사이 빈칸 ({filled / (box.Width * box.Height):P0}만 채움)");
+        Assert.True(rects[4].Width >= rects[0].Width, $"{size}: 카메라 카드가 좁음");
+        for (var i = 0; i < cards.Length; i++)
+        {
+            // 카드 안쪽(여백 제외)을 벗어나면 실제 화면에서 잘려 보임 (12-12 1280×700 [적용])
+            var pad = ((Border)cards[i]).Padding;
+            foreach (var control in Visuals<Control>(cards[i]).Where(c => c is Button or TextBox or ComboBox && c.Visibility == Visibility.Visible && c.ActualWidth > 0))
+            {
+                var r = Bounds(control, manual);
+                Assert.True(r.Right <= rects[i].Right - pad.Right + 0.5 && r.Left >= rects[i].Left + pad.Left - 0.5,
+                    $"{size}: {names[i]} 안 '{(control as ContentControl)?.Content ?? control.Name}'이 카드 안쪽을 벗어남 ({r.Right:F0} > {rects[i].Right - pad.Right:F0})");
+            }
+        }
+
+        // 영상 위 손 모양 커서 + "클릭하면 크게 보기" (수동 점검만)
+        var enlarge = Assert.Single(Visuals<Button>(manual), b => b.Name == "EnlargeCamera");
+        Assert.Equal(Visibility.Visible, enlarge.Visibility);
+        Assert.Equal(System.Windows.Input.Cursors.Hand, enlarge.Cursor);
+        Assert.Equal("클릭하면 크게 보기", enlarge.ToolTip);
+
+        // 크게 보기: 화면 대부분, 16:9, 같은 카메라, 안에서 전환, [닫기]·Esc
+        var overlay = Assert.IsAssignableFrom<FrameworkElement>(shellWindow.FindName("CameraOverlay"));
+        Assert.NotEqual(Visibility.Visible, overlay.Visibility);
+        cameras["CAM2"].Command.Execute("CAM2");
+        enlarge.Command.Execute(enlarge.CommandParameter);
+        Layout();
+        Assert.True(shell.CameraPreview.IsEnlarged);
+        Assert.Equal(Visibility.Visible, overlay.Visibility);
+        var big = Assert.IsAssignableFrom<FrameworkElement>(shellWindow.FindName("CameraBigViewport"));
+        var bigRect = Bounds(big, content);
+        Assert.True(bigRect.Width * bigRect.Height >= 0.45 * size.Width * size.Height, $"{size}: 크게 보기가 작음 {bigRect}");
+        Assert.InRange(bigRect.Width / bigRect.Height, 16 / 9.0 - 0.02, 16 / 9.0 + 0.02);
+        Assert.True(bigRect.Right <= size.Width + 0.5 && bigRect.Bottom <= size.Height + 0.5, $"{size}: 크게 보기 잘림");
+        var bigTabs = Visuals<RadioButton>(overlay).ToDictionary(button => (string)button.Content);
+        Assert.Equal(3, bigTabs.Count);
+        Assert.True(bigTabs["CAM2"].IsChecked);
+        bigTabs["CAM3"].Command.Execute("CAM3");
+        Assert.Equal("CAM3", shell.CameraPreview.Camera);
+        var close = Assert.IsType<Button>(shellWindow.FindName("CameraOverlayClose"));
+        Assert.Equal("닫기", close.Content);
+        close.Command.Execute(null);
+        Layout();
+        Assert.False(shell.CameraPreview.IsEnlarged);
+        Assert.NotEqual(Visibility.Visible, overlay.Visibility);
+        Assert.True(cameras["CAM3"].IsChecked);                                   // 닫은 뒤 고른 카메라 유지
+
+        enlarge.Command.Execute(null);
+        var esc = Assert.Single(shellWindow.InputBindings.OfType<System.Windows.Input.KeyBinding>(), k => k.Key == System.Windows.Input.Key.Escape);
+        esc.Command.Execute(esc.CommandParameter);
+        Assert.False(shell.CameraPreview.IsEnlarged);
+
+        // 운전 탭은 그대로 (크게 보기 버튼 없음)
+        rig.Main.IsSelected = true;
+        Layout();
+        var main = Assert.Single(Visuals<MainView>(content));
+        Assert.All(Visuals<Button>(main).Where(b => b.Name == "EnlargeCamera"), b => Assert.NotEqual(Visibility.Visible, b.Visibility));
+        shellWindow.Close();
+
+        void Layout()
+        {
+            content.Measure(size);
+            content.Arrange(new Rect(size));
+            content.UpdateLayout();
+        }
     }
 
     private static void CheckPalletRows(Size size)

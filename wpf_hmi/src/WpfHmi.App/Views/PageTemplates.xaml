@@ -60,6 +60,25 @@
                     <!-- 오른쪽 아래: 연결 상태 -->
                     <TextBlock HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8,6" FontSize="11"
                                Foreground="{StaticResource B.Off}" Text="{Binding CameraStatus}" />
+                    <!-- 수동 점검만(ContentControl Tag="Enlarge"): 영상 클릭 → 크게 보기. 운전 탭은 숨김 -->
+                    <Button x:Name="EnlargeCamera" Command="{Binding OpenEnlargedCommand}" Cursor="Hand" ToolTip="클릭하면 크게 보기"
+                            Focusable="False" AutomationProperties.Name="카메라 크게 보기">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="Transparent" />
+                            </ControlTemplate>
+                        </Button.Template>
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ContentControl}}" Value="Enlarge">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                 </Grid>
             </Viewbox>
         </DockPanel>

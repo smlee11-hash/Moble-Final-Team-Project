@@ -58,6 +58,19 @@ public sealed partial class CameraPreviewViewModel : ObservableObject
     [RelayCommand]
     private void SelectCamera(string cam) => Camera = cam;
 
+    // ---------- 크게 보기 (수동 점검 영상 클릭) ----------
+    // 같은 VM·같은 CameraFeed를 셸 창 위 덮개에 그대로 보여 줌 → 새 연결을 열지 않음 (R3·R4·R5 송출은 접속 2명 제한)
+
+    /// <summary>크게 보기 열림. 닫아도 고른 카메라·연결은 그대로.</summary>
+    [ObservableProperty] private bool _isEnlarged;
+
+    [RelayCommand]
+    private void OpenEnlarged() => IsEnlarged = true;
+
+    /// <summary>[닫기]·Esc. 카메라 화면(운전·수동 점검)을 떠나도 닫음.</summary>
+    [RelayCommand]
+    private void CloseEnlarged() => IsEnlarged = false;
+
     partial void OnCameraChanged(string value) => UpdateCameraLink();
 
     public void SetVisible(bool visible)

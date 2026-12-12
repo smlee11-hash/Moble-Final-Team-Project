@@ -354,6 +354,54 @@ public class CameraViewTests
     }
 
     [Fact]
+    public async Task 크게_보기는_같은_연결을_쓰고_안에서_바꾼_카메라가_닫은_뒤에도_유지된다()
+    {
+        var (rig, feed, server) = Make(Cam3);
+        using var ownedFeed = feed;
+        var shell = rig.Shell();
+        rig.Manual.IsSelected = true;
+        var camera = shell.CameraPreview;
+        camera.SelectCameraCommand.Execute("CAM2");
+        Assert.True(await Until(() => server.IsOpen(Cam2) && !server.IsOpen(Cam1)));
+        server.Send(Cam2, [0xFF, 0xD8, 2, 0xFF, 0xD9]);
+        Assert.True(await Until(() => camera.CameraHasVideo));
+
+        Assert.False(camera.IsEnlarged);
+        camera.OpenEnlargedCommand.Execute(null);
+        Assert.True(camera.IsEnlarged);
+        Assert.Equal("CAM2", camera.Camera);                                   // 지금 고른 카메라 그대로
+        Assert.True(camera.CameraHasVideo);
+        await Task.Delay(100);
+        Assert.Equal(1, server.Count(Cam2));                                    // 새 연결 없음
+
+        camera.SelectCameraCommand.Execute("CAM3");                             // 크게 보기 안에서 전환
+        Assert.True(await Until(() => server.IsOpen(Cam3) && !server.IsOpen(Cam2)));
+        Assert.True(camera.IsEnlarged);
+
+        camera.CloseEnlargedCommand.Execute(null);
+        Assert.False(camera.IsEnlarged);
+        Assert.Equal("CAM3", camera.Camera);
+        Assert.Equal("CAM3", feed.Current);
+        await Task.Delay(100);
+        Assert.Equal(1, server.Count(Cam3));                                    // 닫아도 다시 붙지 않고 이어짐
+        Assert.Equal(1, server.Count(Cam2));
+        Assert.InRange(server.Count(Cam1), 0, 1);                              // 처음 운전 화면의 CAM1은 많아야 한 번 (바로 바꾸면 닿기 전에 취소)
+        Assert.True(server.IsOpen(Cam3));
+    }
+
+    [Fact]
+    public void 카메라_화면을_떠나면_크게_보기가_닫힌다()
+    {
+        var (rig, feed, _) = Make();
+        using var ownedFeed = feed;
+        var shell = rig.Shell();
+        rig.Manual.IsSelected = true;
+        shell.CameraPreview.OpenEnlargedCommand.Execute(null);
+        rig.AlarmPage.IsSelected = true;
+        Assert.False(shell.CameraPreview.IsEnlarged);
+    }
+
+    [Fact]
     public void 주소가_없는_카메라는_영상_연결_전()
     {
         var (rig, feed, server) = Make();
