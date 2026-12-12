@@ -18,7 +18,7 @@ import uuid
 import cv2
 import numpy as np
 
-from aligned_mark import draw_planned_rings, mark_detected, work_ring_pixels
+from aligned_mark import above_point, draw_planned_rings, mark_detected, move_z, work_ring_pixels
 from arrival_diagnostic import ArrivalDiagnostic
 from disc_arrival import DiscArrivalDetector, DiscOutline
 from engine import check_status, ready_session, work_xyz
@@ -41,6 +41,9 @@ STOP_CHECK_TIMEOUT_S = 3.
 CLAMPED_STOP_STABLE_S = 1.5
 CLAMPED_STOP_SUFFIX = '-disc-stop-clamped'
 EMPTY_DWELL_S = .7
+MANUAL_COMMANDS = ('PLOTTER_HOME', 'PLOTTER_PARK', 'PEN_SET', 'PLOTTER_TEST_DOT')
+R1_MANUAL_LIMIT_S = 20.  # R1 IntegratedManualDevices ManualDeviceTimeout; logged against HOME time.
+BUSY_TASKS = ('check', 'mark', 'manual', 'recover', 'recover-stopped', 'recover-manual')
 
 
 def valid_id(value):
@@ -79,6 +82,7 @@ class MarkSetup:
     up: float
     down: float
     feed: float
+    test_dot: tuple | None = None  # saved G54 XY for PLOTTER_TEST_DOT; None = not configured
 
     def parked(self, status):
         check_status(status, self.origin[1])
@@ -123,6 +127,7 @@ class R1Link:
         self.last_poll = self.last_submit = self.last_detection = self.last_false = 0.
         self.aux_empty_at = 0.   # last time CAM2 confirmed an empty mark zone (EMPTY_DWELL_S continuous)
         self.outside_calibration = False
+        self.away_from_park = False  # a manual command left the plotter off park: armed but not ready
         self.recipe_connection = None
         self.applied_recipe = dict(lotNo=None, recipeId=None, recipeVersion=None)
         self.recipe_replies = {}
@@ -225,6 +230,7 @@ class R1Link:
         self.last_submit = self.last_detection = self.last_false = 0.
         self.aux_empty_at = 0.
         self.outside_calibration = False
+        self.away_from_park = False
         self.disc_detector = disc_detector
 
         def detector(frame):
@@ -246,7 +252,7 @@ class R1Link:
         self.permit.clear()
         self.stop_arrival_diagnostic(message)
         self.planned_rings = ()
-        if stop and self.setup and self.task and self.task[0] == 'mark':
+        if stop and self.setup and self.task and self.task[0] in ('mark', 'manual'):
             plotter = self.setup.plotter
             if not plotter.cancel.is_set():
                 threading.Thread(target=plotter.stop, daemon=True).start()
@@ -356,12 +362,15 @@ class R1Link:
                     and callable(getattr(setup.plotter, 'read_status', None))
                     and self.camera_frame()[0] is not None)
 
-    def confirm_stopped_at_park(self, setup, mark_stop, settle=STOPPED_RECHECK_S):
+    def confirm_stopped_at_park(self, setup, mark_stop, settle=STOPPED_RECHECK_S, *,
+                                stop_attr='mark_error_stop', require_park=True, label='마킹'):
         """R5-07: after MARK ERR stopped the plotter, re-read it before deciding.
 
         Recover only when two fresh controller reads show Idle with no limit input,
         pen-up Z and the recorded park XY, and nothing moved between them.
         Otherwise raise, and the caller keeps today's disarm.
+        A failed manual command (stop_attr='manual_error_stop') uses the same checks
+        without requiring park: the link stays armed but not ready until PLOTTER_PARK.
         """
         plotter = setup.plotter
         first = plotter.read_status(timeout=1.)
@@ -369,29 +378,35 @@ class R1Link:
         second = plotter.read_status(timeout=1.)
         for status in (first, second):
             if status.get('state') != 'Idle':
-                raise MotionError('마킹 ERR 뒤 플로터가 Idle 정지 상태가 아닙니다. 펜과 축을 확인하세요.')
-            if not setup.parked(status):
-                raise MotionError('마킹 ERR 뒤 펜 올림 Z 또는 대기 XY가 아닙니다. 펜과 원판을 확인하세요.')
+                raise MotionError(f'{label} ERR 뒤 플로터가 Idle 정지 상태가 아닙니다. 펜과 축을 확인하세요.')
+            if require_park:
+                if not setup.parked(status):
+                    raise MotionError(f'{label} ERR 뒤 펜 올림 Z 또는 대기 XY가 아닙니다. 펜과 원판을 확인하세요.')
+            else:
+                try:
+                    check_status(status, setup.origin[1])
+                except MotionError as error:
+                    raise MotionError(f'{label} ERR 뒤 리미트 입력 또는 작업 오프셋을 확인하세요. · {error}') from error
         a, b = work_xyz(first), work_xyz(second)
         if a is None or b is None or math.dist(a, b) > .02:
-            raise MotionError('마킹 ERR 뒤 플로터 위치가 바뀌었습니다. 펜과 축을 확인하세요.')
+            raise MotionError(f'{label} ERR 뒤 플로터 위치가 바뀌었습니다. 펜과 축을 확인하세요.')
         if not self.permit.is_set() or not self.connected.is_set():
             raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
         # Compare and release under the same lock stop() takes, so no stop can slip in between.
         with getattr(plotter, 'home_lock', None) or nullcontext():
             if (getattr(plotter, 'stop_count', None) != mark_stop
-                    or getattr(plotter, 'mark_error_stop', None) != mark_stop):
-                raise MotionError('마킹 ERR 뒤 정지가 다시 요청됐습니다. 작업자 확인 뒤 자동 운전을 켜세요.')
+                    or getattr(plotter, stop_attr, None) != mark_stop):
+                raise MotionError(f'{label} ERR 뒤 정지가 다시 요청됐습니다. 작업자 확인 뒤 자동 운전을 켜세요.')
             if plotter.fault or getattr(plotter, 'link_error', '') or plotter.epoch != setup.origin[0]:
-                raise MotionError('마킹 ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
+                raise MotionError(f'{label} ERR 뒤 플로터 연결 또는 상태가 바뀌었습니다.')
             # An operator stop disarms R1 before it stops the plotter; check permit inside the same lock.
             if (not self.permit.is_set() or not self.connected.is_set() or self.setup is not setup
                     or self.software_stop.locked.is_set()):
                 raise MotionError('R1 연동이 해제되었거나 MQTT 연결이 끊겼습니다.')
-            # The MARK's own stop is now proven harmless: the controller is idle at park.
-            plotter.mark_error_stop = None
+            # The command's own stop is now proven harmless: the controller is idle and still.
+            setattr(plotter, stop_attr, None)
             plotter.cancel.clear()
-        return self.read_position(setup)
+        return self.read_position(setup) if require_park else second
 
     def camera_frame(self):
         if not self.setup:
@@ -436,17 +451,28 @@ class R1Link:
             self.log(self.photo_messages.get_nowait())
         if not self.setup:
             return
-        if self.task and self.task[0] == 'recover-stopped':
+        if self.task and self.task[0] in ('recover-stopped', 'recover-manual'):
             # R5-07: the stopped plotter is being re-read. Its own result decides recover or disarm.
             return
         if not self.healthy():
             self.disarm('CAM2 또는 플로터 상태가 바뀌었습니다. R1 자동 운전 해제')
             return
-        if self.task and self.task[0] in ('check', 'mark', 'recover'):
+        if self.task and self.task[0] in ('check', 'mark', 'recover', 'manual'):
             return
         self.observe()
         if self.task is None and time.monotonic() - self.last_poll >= POSITION_INTERVAL:
-            self.launch('poll', {}, self.read_position, self.setup, False)
+            self.start_poll()
+
+    def start_poll(self):
+        self.launch('poll', {}, self.poll_position, self.setup)
+
+    def poll_position(self, setup):
+        if not self.away_from_park:
+            return self.read_position(setup, False)
+        # After a manual HOME or PEN_SET DOWN the plotter is not at park: keep checking it, report not ready.
+        status = setup.plotter.query(timeout=1.)
+        check_status(status, setup.origin[1])
+        return status
 
     def observe(self):
         frame, stamp = self.camera_frame()
@@ -553,7 +579,7 @@ class R1Link:
             return
         if self.software_stop.offer(body):
             return
-        active = self.task and self.task[0] == 'mark'
+        active = self.task and self.task[0] in ('mark', 'manual')
         if action == 'STATE?':
             stop_state = self.software_stop.snapshot(self.get_plotter())
             healthy = not stop_state['stopLocked'] and self.healthy()
@@ -581,12 +607,16 @@ class R1Link:
                 self.error(body, 'STOP_LOCKED')
             elif action == 'APPLY_RECIPE':
                 self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ERR', 'reason': 'STOP_LOCKED'})
+            elif action in MANUAL_COMMANDS:
+                self.manual_error(cmd_id, action, 'STOP_LOCKED')
         elif action == 'CHECK_DISC_STOP':
             self.check_stop(body)
         elif action == 'MARK':
             self.accept_mark(body)
         elif action == 'APPLY_RECIPE':
             self.handle_recipe(cmd_id, body)
+        elif action in MANUAL_COMMANDS:
+            self.accept_manual(body)
 
     def handle_recipe(self, cmd_id, body):
         try:
@@ -646,6 +676,170 @@ class R1Link:
         if now - stamp > .65 or self.camera_frame()[0] is None:
             return 'ZONE_UNCONFIRMED'
         return None
+
+    # R1 manual inspection (docs/협의/2026-11-24_수동점검/회신_R5.md) -------------------------
+    def manual_error(self, cmd_id, action, reason):
+        self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ERR', 'reason': reason})
+        self.log(f'ERR · {action} · {cmd_id} · {reason}')
+
+    def accept_manual(self, body):
+        cmd_id, action = body['cmdId'], body['cmd']
+        args = body.get('args')
+        target = args.get('target') if isinstance(args, dict) else None
+        if action == 'PEN_SET' and target not in ('UP', 'DOWN'):
+            self.manual_error(cmd_id, action, 'INVALID_TARGET')
+            return
+        signature = json.dumps([action, target if action == 'PEN_SET' else None])
+        if self.db is None:
+            self.manual_error(cmd_id, action, 'PLOTTER_NOT_READY')
+            return
+        try:
+            row = self.db.execute('SELECT request, result FROM jobs WHERE id = ?', (cmd_id,)).fetchone()
+        except sqlite3.Error as error:
+            self.manual_error(cmd_id, action, f'수동 명령 기록을 확인하지 못했습니다 · {error}')
+            return
+        if row:
+            self.replay_manual(cmd_id, action, signature, row)
+            return
+        setup = self.setup
+        if self.task and self.task[0] in BUSY_TASKS:
+            reason = 'BUSY'
+        elif setup is None or not self.healthy():
+            reason = 'PLOTTER_NOT_READY'
+        elif action == 'PLOTTER_TEST_DOT' and setup.test_dot is None:
+            reason = 'TEST_DOT_NOT_CONFIGURED'
+        else:
+            reason = None
+        if reason:
+            self.manual_error(cmd_id, action, reason)
+            return
+        try:
+            with self.db:
+                self.db.execute('INSERT INTO jobs VALUES (?, ?, NULL)', (cmd_id, signature))
+        except sqlite3.Error as error:
+            self.manual_error(cmd_id, action, f'수동 명령을 기록하지 못했습니다 · {error}')
+            return
+        if not self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ACK'}):
+            self.complete(body, [(REPLY, {'cmdId': cmd_id, 'status': 'ERR',
+                                          'reason': 'MQTT 접수 응답을 보내지 못했습니다.'})])
+            return
+        # Not ready while the plotter moves; STATE? judges ready/penClear again after it ends.
+        self.last_position = None
+        self.manual_elapsed = None
+        self.log(f'수신 · {action}' + (f' {target}' if target else '') + f' · {cmd_id}')
+        self.show_state(f'R1 수동 점검 · {action} 진행 중')
+        self.launch('manual', body, self.run_manual, setup, action, target)
+
+    def replay_manual(self, cmd_id, action, signature, row):
+        if signature != row[0]:
+            self.manual_error(cmd_id, action, 'CMD_ID_CONFLICT')
+            return
+        if row[1]:
+            for topic, message in json.loads(row[1]):
+                self.publish(topic, message)
+        elif self.task and self.task[0] == 'manual' and self.task[1]['cmdId'] == cmd_id:
+            self.publish(REPLY, {'cmdId': cmd_id, 'status': 'ACK'})
+        else:
+            self.manual_error(cmd_id, action, '이전 실행 결과를 확인할 수 없습니다. 플로터와 펜을 확인하세요.')
+        self.log(f'중복 {action} · 이전 응답 사용 · {cmd_id}')
+
+    def run_manual(self, setup, action, target):
+        self.guard()
+        plotter = setup.plotter
+        started = time.monotonic()
+        stops_before = getattr(plotter, 'stop_count', 0)
+        moving = False
+        try:
+            if action == 'PLOTTER_HOME':
+                status = plotter.home_xyz()
+                check_status(status, setup.origin[1])
+                return status
+            with ready_session(plotter, setup.origin) as (_, (_, wco)):
+                limits = plotter.servo_z_range()
+                if not all(limits[0] <= z + wco[2] <= limits[1] for z in (setup.up, setup.down)):
+                    raise MotionError('기록한 Z가 서보 범위를 벗어났습니다.')
+                self.guard()
+                moving = True
+                if action == 'PEN_SET':
+                    return move_z(plotter, setup.up if target == 'UP' else setup.down, wco)
+                move_z(plotter, setup.up, wco)
+                if action == 'PLOTTER_TEST_DOT':
+                    dot = [float(value) for value in setup.test_dot]
+                    above_point(plotter, dot, setup.up, setup.feed, wco)
+                    self.guard()
+                    move_z(plotter, setup.down, wco, expected_position=(dot, setup.up))
+                    move_z(plotter, setup.up, wco)
+                    self.guard()
+                status = above_point(plotter, setup.park, setup.up, setup.feed, wco)
+                if not setup.parked(status):
+                    raise MotionError('대기 XY와 펜 올림 Z 도착을 확인하지 못했습니다.')
+                return status
+        except Exception:
+            if action == 'PLOTTER_HOME':
+                # home_xyz stops the controller itself when homing fails; remember that stop.
+                if plotter.cancel.is_set() and getattr(plotter, 'stop_count', 0) == stops_before + 1:
+                    plotter.manual_error_stop = plotter.stop_count
+            elif moving and not plotter.cancel.is_set():
+                plotter.manual_error_stop = plotter.stop()
+            raise
+        finally:
+            self.manual_elapsed = time.monotonic() - started
+
+    def log_manual_time(self, body):
+        elapsed = getattr(self, 'manual_elapsed', None)
+        if body.get('cmd') == 'PLOTTER_HOME' and elapsed is not None:
+            over = ' · 초과' if elapsed >= R1_MANUAL_LIMIT_S else ''
+            self.log(f'원점 복귀 소요 {elapsed:.1f}초 · R1 제한 {R1_MANUAL_LIMIT_S:.0f}초{over} · {body["cmdId"]}')
+
+    def note_position(self, status):
+        """Record a controller read: ready only when it is at park with the pen up."""
+        try:
+            parked = self.setup.parked(status)
+        except MotionError:
+            parked = False
+        self.away_from_park = not parked
+        self.last_position = status if parked else None
+        self.last_poll = time.monotonic()
+        self.position(status)
+
+    def finish_manual(self, body, status):
+        self.log_manual_time(body)
+        if self.setup:
+            self.note_position(status)
+        self.complete(body, [(REPLY, {'cmdId': body['cmdId'], 'status': 'DONE'})])
+        if self.setup:
+            self.show_state('R1 수동 점검 완료 · ' + ('대기 위치 아님 · 대기 복귀 전까지 R1 준비 아님'
+                                                   if self.away_from_park else '대기 위치'))
+
+    def stopped_by_manual_error(self, error):
+        setup = self.setup
+        plotter = setup.plotter if setup else None
+        manual_stop = getattr(plotter, 'manual_error_stop', None)
+        return bool(setup and not isinstance(error, Cancelled)
+                    and manual_stop is not None and manual_stop == getattr(plotter, 'stop_count', None)
+                    and self.permit.is_set() and self.connected.is_set() and not self.software_stop.locked.is_set()
+                    and plotter.cancel.is_set() and not plotter.fault
+                    and not getattr(plotter, 'link_error', '')
+                    and plotter.epoch == setup.origin[0]
+                    and callable(getattr(plotter, 'read_status', None)))
+
+    def finish_manual_error(self, body, error):
+        self.log_manual_time(body)
+        self.away_from_park = True
+        self.last_position = None
+        self.complete(body, [(REPLY, {'cmdId': body['cmdId'], 'status': 'ERR',
+                                      'reason': str(error) or type(error).__name__})])
+        if not self.setup:
+            return
+        # A manual failure keeps the R1 link (R5-07 style): re-read a plotter this command stopped.
+        if self.stopped_by_manual_error(error):
+            self.show_state('수동 점검 ERR · 플로터 정지 · 상태 재조회 중')
+            self.launch('recover-manual', {}, partial(self.confirm_stopped_at_park, stop_attr='manual_error_stop',
+                                                      require_park=False, label='수동 동작'),
+                        self.setup, self.setup.plotter.manual_error_stop)
+        elif not self.setup.plotter.cancel.is_set():
+            self.show_state('수동 점검 ERR · R1 연동 유지 · 플로터 상태를 확인하세요.')
+            self.start_poll()
 
     def check_stop(self, body):
         request_time = time.monotonic()
@@ -882,6 +1076,8 @@ class R1Link:
         except Exception as error:
             if action == 'check':
                 self.stop_reply(body, False, str(error))
+            elif action == 'manual':
+                self.finish_manual_error(body, error)
             elif action == 'mark':
                 self.last_position = None
                 if self.arrival:
@@ -902,7 +1098,16 @@ class R1Link:
             return
         if action == 'recover-stopped':
             action = 'recover'
-        if action in ('poll', 'recover'):
+        if action == 'recover-manual':
+            if self.setup:
+                self.note_position(result)
+                self.show_state('수동 점검 ERR 뒤 정지 확인 · R1 연동 유지'
+                                + (' · 대기 복귀 전까지 R1 준비 아님' if self.away_from_park else ''))
+        elif action == 'manual':
+            self.finish_manual(body, result)
+        elif action in ('poll', 'recover') and self.setup and self.away_from_park:
+            self.note_position(result)
+        elif action in ('poll', 'recover'):
             if self.setup:
                 first = self.last_position is None
                 self.last_position, self.last_poll = result, time.monotonic()
