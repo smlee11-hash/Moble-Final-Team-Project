@@ -320,13 +320,16 @@ internal sealed partial class IntegratedLine
         CountInspection(wafer, inspection.Verdict);
 
         // WPF는 검사 결과를 line/event의 inspection에 담아 표시한다. 미판독 번호는 만들어 넣지 않는다.
+        // WPF는 불량 다이의 state에서 불량 종류를 읽는다. CAM1이 종류를 주지 않으면 NG로 보낸다.
         var ts = DateTimeOffset.UtcNow;
         var wpf = inspection.DiscNo is int disc ? new
         {
             disc, ts, result, angleDeg = angle, procMs, failReason = reason,
             dies = reportedDies.Select(die => new
             {
-                name = die.Die, state = die.State, xMm = die.Point?.X, yMm = die.Point?.Y,
+                name = die.Die,
+                state = die.State == "NG" && !string.IsNullOrWhiteSpace(die.Kind) ? die.Kind : die.State,
+                xMm = die.Point?.X, yMm = die.Point?.Y,
             }).ToArray(),
         } : null;
         Send(LineTopics.Event, new { id = ++_eventId, ts, type, disc = inspection.DiscNo, inspection = wpf, detail = reason });

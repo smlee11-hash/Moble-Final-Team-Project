@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MQTTnet.Server" Version="5.2.0.1603" />
+    <ProjectReference Include="../../wpf_hmi/src/WpfHmi.Core/WpfHmi.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -8,6 +8,9 @@ using System.Threading.Channels;
 using MQTTnet;
 using MQTTnet.Protocol;
 using MQTTnet.Server;
+using WpfHmi.Core.Models;
+using WpfHmi.Core.Sources.Mqtt;
+using WpfHmi.Core.Store;
 
 int port = int.TryParse(Environment.GetEnvironmentVariable("R1_TEST_MQTT_PORT"), out int testPort) ? testPort : 21884;
 const string cursor = "sim-CAM1";
@@ -104,8 +107,11 @@ try
     bool placementRecoveryOnly = args.Contains("--placement-recovery-only");
     bool pickupClearanceOnly = args.Contains("--pickup-clearance-only");
     bool parallelDockOnly = args.Contains("--parallel-dock-only");
+    bool feedHandoffOnly = args.Contains("--feed-handoff-only");
+    bool inspectionEventOnly = args.Contains("--inspection-event-only");
     if (clampOnly || lcdOnly || removalOnly || manualOnly || activeRecipeOnly || palletStateOnly ||
-        identityAndCountersOnly || placementRecoveryOnly || pickupClearanceOnly || parallelDockOnly)
+        identityAndCountersOnly || placementRecoveryOnly || pickupClearanceOnly || parallelDockOnly || feedHandoffOnly ||
+        inspectionEventOnly)
     {
         await Wait("line/link", j => LinkIsConnected(j, "R1", true));
         process.Kill();
@@ -155,6 +161,14 @@ try
             await VerifyCameraIdentityMismatch();
             await VerifyCounterRunRestore();
         }
+        if (feedHandoffOnly)
+        {
+            await SendLot("LOT-H025-no-next-feed");
+            await VerifyAuxMarkArrivalTimeout();
+            await VerifyFeedRecoveryHandoff();
+        }
+        if (inspectionEventOnly)
+            await VerifyInspectionEventKinds();
         passed = true;
         return;
     }
@@ -391,8 +405,8 @@ try
         .Body.GetProperty("inspection");
     var wpfDie = wpfInspection.GetProperty("dies").EnumerateArray().Single(die => Str(die, "name") == "D2");
     Assert(wpfInspection.GetProperty("disc").GetInt32() == 5 && Str(wpfInspection, "result") == "NG" &&
-        Str(wpfDie, "state") == "NG" && wpfDie.GetProperty("xMm").GetDouble() == 5.25,
-        "WPF must receive the inspection and die coordinates in its event format");
+        Str(wpfDie, "state") == "OPEN" && wpfDie.GetProperty("xMm").GetDouble() == 5.25,
+        "WPF must receive the inspection result, defect kind and die coordinates");
     await SendLot("LOT-B", "SLOW", 2);
     await Wait("line/event", j => Str(j, "type") == "ALARM" && Str(j, "level") == "WARN");
     var beforeDrain = await ReadRetained("line/state");
@@ -616,6 +630,8 @@ try
     await VerifyAuxClamp();
     await VerifyInspectionDisplayDefaultOff();
     await VerifyInspectionDisplay();
+    await VerifyFeedRecoveryHandoff();
+    await VerifyInspectionEventKinds();
     Console.WriteLine("PASS integrated MQTT: CIRCLE recipe, operator clamp recovery, two CAM2 stop checks, lost/unknown clamp results");
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, explicit R5 fault distinct from connection and recipe status, ALARM_ACK while active");
@@ -1055,6 +1071,42 @@ async Task VerifyPlacementRecoveryAfterRobotReturn()
         new { type = "SLOT_STATE", slot, state, palletPresent = true });
 }
 
+async Task VerifyInspectionEventKinds()
+{
+    await SendLot("LOT-INSPECTION-EVENT");
+    await WithFreshLine("inspection-event-kinds", async dir =>
+    {
+        await Fed(1, dir);
+        await Send("line/r3/event", new
+        {
+            type = "INSPECTED", inspectionId = "field-disc-23", sessionId = cursor, passSeq = 1,
+            discNo = 23, verdict = "NG", dies = new { D1 = "NG", D2 = "OK", D3 = "OK", D4 = "NG" },
+            markFrame = "sticker-v0.2", procMs = 118,
+            defects = new[]
+            {
+                new { die = "D1", type = "PAD_MISSING", markMm = new { x = -5.25, y = 5.25 } },
+                new { die = "D4", type = "BRIDGE", markMm = new { x = 5.25, y = -5.25 } },
+            },
+        });
+
+        var payload = await Wait("line/event", j => Str(j, "type") == "INSPECTED" &&
+            j.GetProperty("disc").GetInt32() == 23);
+        // R1이 실제 발행한 메시지를 WPF 수신·이벤트 기록 코드로 읽어 화면 문구를 검증한다.
+        var message = LineMapper.Map("line/event", Encoding.UTF8.GetBytes(payload.GetRawText()));
+        const string expectedRow = "#23 NG · D1 패드누락, D4 브리지";
+        Assert(message is EventMessage evt && EventText.ToRow(evt.Event).Text == expectedRow,
+            $"Unexpected WPF inspection event. Expected: {expectedRow}. Payload: {payload}");
+
+        var mes = seen.Last(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "INSPECTION_RESULT").Body;
+        var dies = mes.GetProperty("dies").EnumerateArray().ToDictionary(die => Str(die, "die")!);
+        Assert(Str(mes, "result") == "NG" && Str(dies["D1"], "status") == "NG" &&
+            Str(dies["D1"], "type") == "PAD_MISSING" && Str(dies["D4"], "status") == "NG" &&
+            Str(dies["D4"], "type") == "BRIDGE" && Str(dies["D2"], "status") == "OK" && Str(dies["D3"], "status") == "OK",
+            "MES must keep the existing overall verdict, per-die status and defect type");
+        Console.WriteLine($"PASS integrated MQTT/WPF: {expectedRow}");
+    });
+}
+
 // H-012 기본값: R1_ENABLE_LCD_DISPLAY가 없으면 연결 직후 CLEAR를 포함해 LCD 요청을 한 번도 보내지 않는다.
 async Task VerifyInspectionDisplayDefaultOff()
 {
@@ -1221,7 +1273,111 @@ Task VerifyAuxMarkArrivalTimeout() => WithFreshLine("r1-28-aux-mark-arrival", as
     Assert(!seen.Skip(before).Any(row => (row.Topic == "line/r5/cmd" && Str(row.Body, "cmd") is "MARK" or "CHECK_DISC_STOP") ||
         (row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_COMPLETED")),
         "A late arrival must never mark or complete the timed-out wafer");
+    string? alarmId = Str(alarms[0], "alarmId"), cycleId = Str(alarms[0], "cycleId");
+    await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = "cam2-after-timeout" });
+    await Operate("r1-28-ack", "ALARM_ACK", args: new { alarmId });
+    await WaitRobotPoll("r1-28-ready-for-removal");
+    await Operate("r1-28-remove", "DISC_REMOVED", args: new { cycleId, alarmId });
+    await Wait("line/state", j => Str(j, "run") == "IDLE");
+    Assert(!seen.Skip(before).Any(row => row.Topic == "line/alarm" &&
+        row.Body.EnumerateArray().Any(alarm => Str(alarm, "code") == "R2_FEED_FAULT")),
+        "Without a later FEED, removing the first wafer must clear the alarm without a fictitious field fix");
 });
+
+async Task VerifyFeedRecoveryHandoff()
+{
+    foreach (string scenario in new[] { "interrupted", "completed", "clamp" })
+    {
+        bool interrupted = scenario != "completed";
+        bool clamp = scenario == "clamp";
+        await SendLot($"LOT-H025-{scenario}");
+        await WithFreshLine($"h025-{scenario}", async dir =>
+        {
+            expectRobotAlarm = true;
+            await Fed(1, dir);
+            await Inspect(21, true, sequence: 1);
+            string? pickId = Str(await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_NG"), "cmdId");
+            await Send("line/r4/event", new { type = "RELEASED", cmdId = pickId });
+            await Send("line/r4/event", new { type = "CLEAR_AUX", cmdId = pickId });
+            await Send("line/r4/reply", new { cmdId = pickId, status = "DONE" });
+            await Send("line/r4/event", new { type = "STATION_EMPTY" });
+            await Fed(2, dir);
+            string exitOccupied = Path.Combine(dir, "mock-feed-exit-occupied");
+            if (interrupted)
+                await File.WriteAllTextAsync(exitOccupied, "", token);
+
+            const string markArrival = "h025-clamp-front";
+            if (clamp)
+            {
+                await Send("line/r5/event", new { type = "AUX_AT_MARK", arrivalId = markArrival, discNo = 21 });
+                var check = await Wait("line/r5/cmd", j => Str(j, "cmd") == "CHECK_DISC_STOP");
+                await Send("line/r5/reply", new { type = "AUX_DISC_STOPPED", cmdId = Str(check, "cmdId"),
+                    arrivalId = markArrival, stopped = true });
+            }
+            string firstCode = clamp ? "AUX_CLAMP_UNCONFIRMED" : "AUX_MARK_ARRIVAL_TIMEOUT";
+            var first = (await Wait("line/alarm", j => j.GetArrayLength() == 1 &&
+                Str(j[0], "code") == firstCode))[0];
+            string firstCycle = Str(first, "cycleId")!;
+            string? alarmId = Str(first, "alarmId");
+            Assert(first.GetProperty("disc").GetInt32() == 21 && !string.IsNullOrEmpty(firstCycle),
+                "The first card must identify disc 21");
+            await Operate("h025-early-run", "RUN", "ERR");
+            await Operate("h025-front-ack", "ALARM_ACK", args: new { alarmId });
+            await WaitRobotPoll("h025-stopped");
+            if (clamp)
+            {
+                await Operate("h025-front-clamp-closed", "DISC_REMOVED", "ERR", new { cycleId = firstCycle, alarmId });
+                await Operate("h025-clamp-open", "CONFIRM_AUX_CLAMP_OPEN", args: new { alarmId });
+                await Send("line/r5/event", new { type = "AUX_EMPTY", arrivalId = markArrival });
+                await Checkpoint("h025-clamp-empty");
+            }
+            await Operate("h025-front-remove", "DISC_REMOVED", args: new { cycleId = firstCycle, alarmId });
+
+            if (!interrupted)
+            {
+                await Checkpoint("h025-normal-feed-no-handoff");
+                var alarm = (await ReadRetained("line/alarm"))["line/alarm"];
+                Assert(alarm.GetArrayLength() == 1 && Str(alarm[0], "alarmId") == alarmId &&
+                    R2CommandCount(dir, "CLEAR_FEED_FAULT") == 0,
+                    "A completed feed must not be treated as a supply failure");
+                return;
+            }
+
+            var next = (await Wait("line/alarm", j => j.GetArrayLength() == 1 &&
+                Str(j[0], "code") == "R2_FEED_FAULT"))[0];
+            string? nextId = Str(next, "alarmId"), cycleId = Str(next, "cycleId");
+            Assert(nextId != alarmId && !string.IsNullOrEmpty(cycleId) && cycleId != firstCycle &&
+                !next.TryGetProperty("disc", out _) && Str(next, "detail")!.Contains("EXIT_TIMEOUT"),
+                "WPF must receive a fresh field-fix card with the unnumbered FEED ID and actual R2 fault");
+            await Operate("h025-stale-approval", "DISC_REMOVED", "ERR",
+                new { cycleId, alarmId, allowPusherRetract = "true" });
+            await Operate("h025-rear-ack", "ALARM_ACK", args: new { alarmId = nextId });
+            await Operate("h025-exit-occupied", "DISC_REMOVED", "ERR",
+                new { cycleId, alarmId = nextId, allowPusherRetract = "true" });
+            File.Delete(exitOccupied);
+            await Operate("h025-no-approval", "DISC_REMOVED", "ERR", new { cycleId, alarmId = nextId });
+            Assert(R2CommandCount(dir, "RECOVER_PUSHER") == 0 && R2CommandCount(dir, "CLEAR_FEED_FAULT") == 0,
+                "The pusher must stay stopped for an occupied exit or missing approval");
+            var approval = new { cycleId, alarmId = nextId, allowPusherRetract = "true" };
+            await Operate("h025-approve", "DISC_REMOVED", args: approval);
+            await Wait("line/state", j => Str(j, "run") == "IDLE");
+            await Operate("h025-approve", "DISC_REMOVED", args: approval);
+            await Checkpoint("h025-removed-twice");
+            var removed = seen.Where(row => row.Topic == "line/mes/event" && Str(row.Body, "event") == "DISC_REMOVED" &&
+                (Str(row.Body, "cycleId") == firstCycle || Str(row.Body, "cycleId") == cycleId)).Select(row => row.Body).ToArray();
+            Assert(removed.Length == 2 && removed.Count(row => Str(row, "cycleId") == firstCycle) == 1 &&
+                removed.Count(row => Str(row, "cycleId") == cycleId) == 1 &&
+                R2CommandCount(dir, "RECOVER_PUSHER") == 1 && R2CommandCount(dir, "CLEAR_FEED_FAULT") == 1 &&
+                R2CommandCount(dir, "MAIN_RUN") == 1 && R2CommandCount(dir, "FEED") == 2,
+                "Only the acknowledged rear cycle may clear the latch once without restarting the belt");
+            allowFeed = false;
+            await Operate("h025-explicit-run", "RUN");
+            Assert(R2CommandCount(dir, "MAIN_RUN") == 2, "The separate RUN must restart the same R1 instance");
+        }, concurrent: true, interruptedFeedFixture: interrupted ? "second-interrupted" : null,
+            clampFixture: clamp ? "close-unconfirmed" : null);
+    }
+    Console.WriteLine("PASS H-025: CAM2 timeout, clamp-first recovery, separate feed alarm, exit blocked and explicit RUN");
+}
 
 async Task VerifyOkLotChange() => await WithFreshLine("ok-lot-change", async dir =>
 {

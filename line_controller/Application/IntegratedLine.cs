@@ -171,7 +171,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
                 CheckIdleClamp(token);
                 RenewClampAlarmAfterLoss();
                 CheckClampPenApproval();
-                AdvanceSoftwareStopRecovery();
+                AdvanceInterruptedFeedRecovery();
                 TryClearOperatorAlarm(token);
             }
             PublishSoftwareStopAlarm();
@@ -665,6 +665,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
             return;
 
         _cam1ZoneEmpty = false;
+        _lastFeedFailure = null;
         _cycleProgress = DateTimeOffset.UtcNow;
         BeforeWaferMotion(next.CycleId, lot.Number);
         try
@@ -740,7 +741,7 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         };
         next.ReportFeedDone(next.FeedCmdId, result.ExitPassed == true, result.PusherOutput != false, returned);
         if (!next.FeedCompleted)
-            Alarm("R2 IR 통과·복귀·밀대 출력 상태를 확인하지 못했습니다.", token, "R2_FEED_FAULT");
+            AlarmOnFeedFailure(result.Fault ?? "R2 IR 통과·복귀·밀대 출력 상태를 확인하지 못했습니다.", token);
         PublishEarlyInspection(feed);
     }
 
@@ -935,6 +936,11 @@ internal sealed partial class IntegratedLine(IIntegratedR2 r2, LineJournal log, 
         string alarmId = NewId();
         var candidates = ActiveOperatorWafers();
         var affected = affectedWafer ?? (candidates.Length == 1 ? candidates[0] : null);
+        if (clampRecovery && code == FeedFaultAlarm &&
+            MarkingWafer is { Completed: false, Reject: not null } atClamp && atClamp != Wafer)
+            affected = atClamp; // 고정부에 남은 앞 원판부터 작업자가 정리한다.
+        if (affected is { } first && SupportsAutomaticAlarmClear(clampRecovery ? ClampAlarmCode : code))
+            QueueInterruptedFeedRecovery(first.CycleId, afterSoftwareStop: false);
         // R2·R5나 레시피 오류 중에도 정상 연결된 R4의 원래 결과는 기존 경로로 받는다.
         if (code is "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "R4_UNHEALTHY" ||
             code == "COMM_LOST" && RobotFault() is not null)

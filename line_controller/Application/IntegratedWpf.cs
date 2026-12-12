@@ -71,7 +71,7 @@ internal sealed partial class IntegratedLine
         }
 
         // 공급 건에 연결된 기존 현장 조치 버튼은 유지하고 USB 원인은 알람과 연결 표시로 전한다.
-        Alarm(error is R2DisconnectedException ? R2UsbUnavailableReason : error.Message, token, "R2_FEED_FAULT");
+        AlarmOnFeedFailure(error is R2DisconnectedException ? R2UsbUnavailableReason : error.Message, token);
     }
 
     private R2Reply ObserveR2(CancellationToken token, TimeSpan? timeout = null)

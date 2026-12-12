@@ -17,6 +17,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     // 재시작 시험: R1만 다시 켜고 UNO는 공급 중단 고장·밀대 복귀 미확인을 그대로 들고 있는 상황이다.
     private string? _feedFault = interruptedFeedFixture == "boot-return-unknown" ? "FEED_CANCELED" : null;
     private bool _feedFaultTested;
+    private bool _initialFeedCompleted;
     private bool _feedClearRejected;
     private string? _simulatedFeedId;
     private TaskCompletionSource<R2Reply>? _interruptedFeed;
@@ -72,7 +73,9 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
     private R2Reply Snapshot()
     {
         var clamp = Volatile.Read(ref _clamp);
-        return new(null, "STATE", null, null, null, null, null, false, false,
+        bool exitOccupied = interruptedFeedFixture == "second-interrupted" && _feedFault is not null &&
+            File.Exists(Path.Combine(Environment.GetEnvironmentVariable("R1_LOG_DIR") ?? ".", "mock-feed-exit-occupied"));
+        return new(null, "STATE", null, null, null, null, null, exitOccupied, false,
             ready && !_returnUnknown ? "ESTIMATED" : "UNKNOWN", _main, _aux || (_main && auxLoadScenario == "moving"),
             Volatile.Read(ref _simulatedFeedId), _feedFault, null, null,
             _recipe?.LotNo, _recipe?.RecipeId, _recipe?.Version, AuxLoadOccupied,
@@ -192,7 +195,7 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
                 if (command == "MAIN_STOP" && _interruptedFeed is { } pending)
                 {
                     _main = interruptedFeedFixture == "stop-still-on";
-                    _feedFault = "FEED_CANCELED";
+                    _feedFault = interruptedFeedFixture == "second-interrupted" ? "EXIT_TIMEOUT" : "FEED_CANCELED";
                     _simulatedFeedId = null;
                     _interruptedFeed = null;
                     pending.SetException(new InvalidOperationException(_feedFault));
@@ -245,7 +248,13 @@ internal sealed class IntegratedMockR2(bool ready, bool startSucceeds, string? a
         }
         if (command == "FEED" && interruptedFeedFixture is not null && !_feedFaultTested)
         {
-            // R4 오류 때 R2가 전진·복귀 도중 공급을 끊는 상황을 모의한다.
+            // H-025는 앞 원판의 공급을 마친 뒤 두 번째 공급만 R2가 중단하는 모의다.
+            if (interruptedFeedFixture == "second-interrupted" && !_initialFeedCompleted)
+            {
+                _initialFeedCompleted = true;
+                return Execute(id, command, token);
+            }
+            // 장비 알람 때 R2가 전진·복귀 도중 공급을 끊는 상황을 모의한다.
             _feedFaultTested = _returnUnknown = true;
             _simulatedFeedId = id;
             _interruptedFeed = new(TaskCreationOptions.RunContinuationsAsynchronously);

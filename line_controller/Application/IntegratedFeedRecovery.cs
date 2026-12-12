@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Moble.LineContracts;
 
 namespace LineController;
@@ -5,11 +6,77 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private PendingPusherRecovery? _pendingPusherRecovery;
+    private const string FeedFaultAlarm = "R2_FEED_FAULT";
+    private (string CycleId, bool AfterSoftwareStop)? _interruptedFeedRecovery;
+    private (string CycleId, string Reason)? _lastFeedFailure;
 
     private sealed record PendingPusherRecovery(LineCommand Command, Task<R2Reply> Result);
 
     private bool IsInterruptedFeed(SingleWaferCycle? wafer) =>
         ReferenceEquals(wafer, Wafer) && wafer is { Completed: false, FeedCompleted: false, Pickup: null, Reject: null };
+
+    private void AlarmOnFeedFailure(string reason, CancellationToken token)
+    {
+        var wafer = Wafer;
+        // 먼저 나타난 장비 알람이 있어도 뒤 공급의 결과는 같은 처리 건에 보관한다.
+        if (wafer is not null)
+            _lastFeedFailure = (wafer.CycleId, reason);
+        Alarm(reason, token, FeedFaultAlarm, affectedWafer: wafer);
+    }
+
+    private void QueueInterruptedFeedRecovery(string firstCycleId, bool afterSoftwareStop)
+    {
+        if (Wafer is { } supply && supply.CycleId != firstCycleId && IsInterruptedFeed(supply))
+            _interruptedFeedRecovery = (supply.CycleId, afterSoftwareStop);
+    }
+
+    private bool CanOperateOnInterruptedFeed(ActiveAlarm? alarm, string cycleId) =>
+        _interruptedFeedRecovery is not { } recovery || recovery.CycleId != cycleId ||
+        alarm is { CycleId: { } target } && target == cycleId &&
+        (recovery.AfterSoftwareStop || alarm.Code != ClampAlarmCode);
+
+    private void AdvanceInterruptedFeedRecovery()
+    {
+        if (_state != RunState.Alarm || _interruptedFeedRecovery is not { } recovery ||
+            _activeAlarm is not { CycleId: { } previousCycle } alarm)
+            return;
+        if (Wafer is not { } supply || supply.CycleId != recovery.CycleId || !IsInterruptedFeed(supply))
+        {
+            _interruptedFeedRecovery = null;
+            return; // 늦게 확인된 정상 FEED에는 공급 고장 조치를 만들지 않는다.
+        }
+
+        bool clampAlarm = alarm.Code == ClampAlarmCode;
+        bool recoveringClampAgain = !recovery.AfterSoftwareStop && clampAlarm && previousCycle == recovery.CycleId;
+        if (previousCycle == recovery.CycleId && !recoveringClampAgain)
+            return;
+        if (_localMesWriteError is not null || _removalAwaitingStorage.ContainsKey(previousCycle) ||
+            !recoveringClampAgain && ActiveWafers.Any(wafer => wafer.CycleId == previousCycle))
+            return;
+        if (!recovery.AfterSoftwareStop && (_pendingFeed is not null ||
+                clampAlarm && ReadClampRecoveryBlock(alarm, LatestClampState) is not null))
+            return;
+
+        string alarmId = NewId();
+        if (clampAlarm && _approvedClampAlarmId == alarm.AlarmId)
+            _approvedClampAlarmId = alarmId; // 재부팅 뒤 R2 레시피 확인에 기존 열기 승인 근거를 유지한다.
+        string detail = "마킹 위치 원판을 정리했습니다. 공급 중단 원판과 밀대 상태를 확인하세요.";
+        string code = clampAlarm ? ClampAlarmCode : SoftwareStopRecoveryAlarm;
+        if (!recovery.AfterSoftwareStop)
+        {
+            code = FeedFaultAlarm; // WPF의 기존 [현장 조치 완료] 카드에 다음 처리 건을 넘긴다.
+            string? result = _lastFeedFailure is { } failure && failure.CycleId == supply.CycleId
+                ? failure.Reason : _r2ClearanceSample >= _alarmRaisedAt ? _r2Observed?.Fault : null;
+            detail = $"중단된 공급 건의 출구와 밀대 상태를 확인하세요. {result ?? "R2 공급 완료를 확인하지 못했습니다."}";
+        }
+        _activeAlarm = new(alarmId, code, AlarmLevel.Alarm,
+            DateTimeOffset.UtcNow, "공급 중단 원판 확인 필요", detail, Disc: ObservedDisc(supply),
+            CycleId: supply.CycleId, Location: OperatorWaferLocation(supply));
+        _alarmRaisedAt = Stopwatch.GetTimestamp();
+        _nextPoll = DateTimeOffset.MinValue;
+        Send(LineTopics.Alarms, ActiveAlarms, retain: true);
+        EmitEvent("ALARM", ObservedDisc(supply), detail, level: AlarmLevel.Alarm, alarmId: alarmId, cycleId: supply.CycleId);
+    }
 
     private void StartPusherRecovery(LineCommand command, CancellationToken token)
     {

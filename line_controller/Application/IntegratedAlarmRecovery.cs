@@ -6,7 +6,7 @@ namespace LineController;
 internal sealed partial class IntegratedLine
 {
     private static bool SupportsAutomaticAlarmClear(string code) =>
-        code is "COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or "R2_FEED_FAULT" or
+        code is "COMM_LOST" or "CAM1_STALE" or "R4_UNHEALTHY" or "R4_PICK_FAILED" or FeedFaultAlarm or
             "LOCAL_MES_WRITE_FAILED" or "ACTIVE_RECIPE_UNCONFIRMED" or "R2_USB_UNAVAILABLE" or
             "R4_RESULT_TIMEOUT" or "R4_COMMAND_MISMATCH" or "RECHECK_STOP_UNCONFIRMED" or
             StationArrivalUnconfirmed or Cam1ResultUnconfirmed or WaferIdentityMismatch or AuxRecoveryRequired or AuxDischargeUnconfirmed or
@@ -49,7 +49,7 @@ internal sealed partial class IntegratedLine
             else if (!supply.FeederReady)
                 reasons.Add(new("R2_FEEDER_NOT_READY", "R2 공급기의 출구와 밀대 대기 상태를 확인하세요."));
             // 두 장이 정지했으면 공급 건의 알람에만 후퇴 승인 버튼을 표시한다.
-            if (IsInterruptedFeed(Wafer) && (_softwareStopFeedRecoveryCycle is null || alarm.CycleId == _softwareStopFeedRecoveryCycle) &&
+            if (Wafer is { } supplyWafer && IsInterruptedFeed(supplyWafer) && CanOperateOnInterruptedFeed(alarm, supplyWafer.CycleId) &&
                 supply.ReturnState == "UNKNOWN" && _pendingPusherRecovery is null &&
                 _pendingFeed is null && supply.ActiveCmdId is null && supply.PusherOutput == false)
                 reasons.Add(new("R2_PUSHER_RETRACT_REQUIRED", "밀대 주변을 확인하세요. 현장 조치에서 승인하면 밀대가 후퇴합니다."));

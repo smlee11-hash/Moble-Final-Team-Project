@@ -102,11 +102,13 @@ internal sealed partial class IntegratedLine
 
     private void RenewClampAlarmAfterLoss()
     {
-        if (_activeAlarm is not { Code: ClampAlarmCode } alarm || _approvedClampAlarmId != alarm.AlarmId ||
+        if (_activeAlarm is not { } alarm || alarm.Code is not (ClampAlarmCode or FeedFaultAlarm) ||
+            _approvedClampAlarmId != alarm.AlarmId ||
             LatestClampState is not { ClampState: "UNKNOWN" })
             return;
 
-        RenewClampApprovalAlarm(alarm, "열기 승인 뒤 R2가 고정부 위치 미확인을 보고했습니다.");
+        RenewClampApprovalAlarm(alarm with { Code = ClampAlarmCode, Title = "NG 고정부 위치 확인 필요" },
+            "열기 승인 뒤 R2가 고정부 위치 미확인을 보고했습니다.");
     }
 
     // WPF는 열기 DONE을 받은 알람 번호를 잠근다. 새 현장 확인이 필요하면 새 알람 번호를 발행한다.
@@ -129,7 +131,7 @@ internal sealed partial class IntegratedLine
     }
 
     private bool ClampRecipeRecoveryRequired(ActiveAlarm alarm, MesLot lot) =>
-        alarm.Code == ClampAlarmCode && _approvedClampAlarmId == alarm.AlarmId &&
+        alarm.Code is (ClampAlarmCode or FeedFaultAlarm) && _approvedClampAlarmId == alarm.AlarmId &&
         ActiveRecipeState("r2", lot) != AppliedRecipeState.Matched;
 
     private bool CanRepairClampRecipe(ActiveAlarm alarm, MesLot lot) =>
