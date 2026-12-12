@@ -1,11 +1,14 @@
 import json
 import os
+from threading import Event
 from types import SimpleNamespace
 import time
 
+import cv2
 import numpy as np
 import pytest
 
+from inspection.core.align import mm_to_image_affine, project_mm
 from inspection.core.tracker import DiscTracker
 from inspection.r3.cpp_pass import _DLL
 from inspection.r3.mqtt_service import COMMAND_TOPIC, EVENT_TOPIC, REPLY_TOPIC, R3Mqtt
@@ -35,7 +38,7 @@ def _service(tmp_path, *, cpp_pass=False):
     cfg = with_overrides(
         load_config(CONFIG_DIR / "inspection.example.yaml"),
         tracker={"lost_frames": 3},
-        output={"results_dir": str(tmp_path)},
+        output={"results_dir": str(tmp_path), "cam1_photo_dir": str(tmp_path / "사진")},
     )
     client = FakeClient()
     return R3Mqtt(client, cfg, cpp_pass=cpp_pass), client
@@ -56,6 +59,76 @@ def test_pad_missing_type_matches_mqtt_and_saved_result(tmp_path):
     defect, = event["defects"]
     assert defect["die"] == "D3" and defect["type"] == "PAD_MISSING"
     assert defect["markMm"]["x"] > 0 and defect["markMm"]["y"] < 0
+    saved, = tmp_path.glob("r3_pass_events_*.jsonl")
+    assert json.loads(saved.read_text(encoding="utf-8")) == event
+    service.close()
+
+
+def test_same_disc_gets_a_photo_with_its_own_ng_position_each_pass(tmp_path):
+    service, client = _service(tmp_path)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    first, _ = render_frame(14, {3: "패드누락"}, Conditions())
+    second, _ = render_frame(14, {3: "패드누락"}, Conditions(angle_deg=20, center_px=(1060, 630)))
+    start = time.monotonic()
+    try:
+        for index, image in enumerate([first] * 7 + [np.zeros_like(first)] * 3 + [second] * 7, start=1):
+            source._store(Frame(image, start + index / 30, index))
+            service.step(source)
+    finally:
+        service.close()
+
+    events = [payload for topic, payload in client.sent if topic == EVENT_TOPIC]
+    assert [event["discNo"] for event in events] == [14, 14]
+    assert events[0]["inspectionId"] != events[1]["inspectionId"]
+    assert {path.name for path in (tmp_path / "사진").iterdir()} == {
+        f"{event['inspectionId']}.jpg" for event in events
+    }
+    for raw, event in zip((first, second), events, strict=True):
+        photo = tmp_path / "사진" / f"{event['inspectionId']}.jpg"
+        saved = cv2.imdecode(np.frombuffer(photo.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        assert saved.shape == raw.shape
+        fiducial = service.camera.inspector.inspect(raw).fiducial
+        defect, = event["defects"]
+        mark = defect["markMm"]
+        pixel, = project_mm(mm_to_image_affine(fiducial), [(mark["x"], mark["y"])])
+        x, y = (round(value) for value in pixel)
+        blue, _, red = (int(channel) for channel in saved[y, x])
+        assert red - blue > 90
+        assert abs(int(raw[y, x, 2]) - int(raw[y, x, 0])) < 40
+
+
+def test_delayed_then_failed_photo_does_not_block_mqtt_result(tmp_path, monkeypatch, caplog):
+    service, client = _service(tmp_path)
+    source = CameraSource(service.coordinator.cfg, pass_buffer=True)
+    image, _ = render_frame(14, {3: "패드누락"}, Conditions())
+    (tmp_path / "사진").write_bytes(b"file prevents photo directory creation")
+    writer_started, release_writer = Event(), Event()
+    write_jpeg = service.photos._write_jpeg
+
+    def delayed_write(*args):
+        writer_started.set()
+        if not release_writer.wait(timeout=5):
+            raise OSError("photo test timed out")
+        write_jpeg(*args)
+
+    monkeypatch.setattr(service.photos, "_write_jpeg", delayed_write)
+    start = time.monotonic()
+    try:
+        for index in range(7):
+            source._store(Frame(image, start + index / 30, index))
+            service.step(source)
+
+        assert writer_started.wait(timeout=5)
+        assert "CAM1 대표 사진 저장 실패" not in caplog.text
+        event, = [payload for topic, payload in client.sent if topic == EVENT_TOPIC]
+        assert event["type"] == "INSPECTED" and event["verdict"] == "NG"
+    finally:
+        release_writer.set()
+        service.close()
+
+    assert (EVENT_TOPIC, event) == client.sent[-1]
+    assert f"CAM1 대표 사진 저장 실패 · {event['inspectionId']}" in caplog.text
+    assert "FileExistsError" in caplog.text
     saved, = tmp_path.glob("r3_pass_events_*.jsonl")
     assert json.loads(saved.read_text(encoding="utf-8")) == event
 
@@ -93,6 +166,10 @@ def test_cpp_service_uses_conveyor_path_and_publishes_once(tmp_path, monkeypatch
     audit = service.coordinator.aggregator.last_audit
     assert audit["passEngine"] == "cpp"
     assert audit["recipe"]["inspect"] == recipe["params"]["inspect"]
+    service.close()
+    assert {photo.stem for photo in (tmp_path / "사진").glob("*.jpg")} == {
+        entry["inspectionId"] for entry in records
+    }
 
 
 def _message(topic, payload, *, retain=False):

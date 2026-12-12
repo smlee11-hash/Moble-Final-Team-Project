@@ -35,6 +35,7 @@ from ..output.writer import imwrite
 from ..r3.audit import append_capture_log
 from ..r3.camera_run import CameraInspection
 from ..r3.pass_aggregator import MIN_PATTERN_SCORE, score_frame
+from ..r3.pass_photos import representative_frame
 from ..r3.service import R3Coordinator
 from ..settings import CONFIG_DIR, config_path, load_config, resolve, update_values, with_overrides
 from ..sources.base import Frame
@@ -668,20 +669,20 @@ class TestWindow(QMainWindow):
         if audit is None or audit["inspectionId"] != event["inspectionId"]:
             return
         available = {sample["frame"].index: sample for sample in self._recent_images} | self._pass_images
+        if event["type"] == "INSPECTED":
+            if self.chk_auto.isChecked():
+                images = {index: (sample["frame"], sample["res"]) for index, sample in available.items()
+                          if sample["res"] is not None and isinstance(sample["provider"], CameraProvider)}
+                index = representative_frame(event, audit, images)
+                if index is not None:
+                    self._record_sample(available[index], event=event)
+            return
         samples = [(frame, available[frame["cameraFrame"]]) for frame in audit["frames"]
                    if frame["cameraFrame"] in available]
         usable = [(frame, sample) for frame, sample in samples if self._complete_sticker(sample)
                   and frame["quality"]["score"] >= audit["frameSummary"]["minQuality"]
                   and frame["quality"]["pattern"] >= MIN_PATTERN_SCORE]
-        if event["type"] == "INSPECTED":
-            candidates = [sample for frame, sample in usable if frame["selected"] and frame["discNo"] == event["discNo"]
-                          and isinstance(sample["provider"], CameraProvider)]
-            if candidates and self.chk_auto.isChecked():
-                states = {defect["die"]: defect["type"] for defect in event["defects"]}
-                agreeing = [sample for sample in candidates
-                            if all(die.state == states.get(f"D{die.id}", "OK") for die in sample["res"].dies)]
-                self._record_sample(min(agreeing or candidates, key=self._distance_to_center), event=event)
-        elif samples:
+        if samples:
             sample = min((sample for _, sample in usable), key=self._distance_to_center) if usable else samples[-1][1]
             folder = self._dir("captures_dir") / "카메라검출" / f"{datetime.now():%Y-%m-%d}" / "보류"
             observed = {frame["discNo"] for frame in audit["frames"] if frame["discNo"] is not None}

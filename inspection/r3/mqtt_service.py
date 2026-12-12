@@ -11,11 +11,12 @@ import time
 
 import cv2
 
-from ..settings import load_config
+from ..settings import load_config, resolve
 from ..sources.base import Frame, SourceError, make_source
 from .audit import append_capture_log
 from .camera_run import CameraInspection
 from .mjpeg_stream import from_args as stream_from_args
+from .pass_photos import PassPhotos
 from .service import R3Coordinator
 
 COMMAND_TOPIC = "line/r3/cmd"
@@ -65,6 +66,11 @@ class R3Mqtt:
         self.incoming: Queue[bytes] = Queue(maxsize=128)
         self.coordinator = R3Coordinator(cfg, on_final_event=self.publish_event)
         self.camera = CameraInspection(cfg, self.coordinator, cpp_pass=cpp_pass)
+        output = cfg["output"]
+        photo_dir = output.get("cam1_photo_dir")
+        directory = resolve(photo_dir) if photo_dir else resolve(output.get("captures_dir", "captures")) / "cam1-inspections"
+        self.photos = PassPhotos(directory, self.camera.max_frames)
+        self.camera.on_collected_frame = self.photos.remember
         self._recipe_defaults = {key: cfg["judge"][key] for key in ("min_defect_area_mm2", "open_px")}
         self._command_replies: dict[str, tuple[str, dict]] = {}
         self._snap_test: _SnapTest | None = None
@@ -204,6 +210,15 @@ class R3Mqtt:
         log.info("%s %s · 원판 %s · %s",
                  event["type"], event["inspectionId"], event["discNo"], event["verdict"])
         self.publish(EVENT_TOPIC, event)
+        audit = self.coordinator.aggregator.last_audit
+        if audit is not None:
+            try:
+                self.photos.finish(event, audit)
+            except (ValueError, cv2.error):
+                log.exception("CAM1 대표 사진 선별 실패 · %s", event["inspectionId"])
+
+    def close(self) -> None:
+        self.photos.close()
 
     def publish(self, topic: str, payload: dict):
         info = self.client.publish(topic, json.dumps(payload, ensure_ascii=False), qos=1, retain=False)
@@ -285,6 +300,7 @@ def main(argv=None) -> int:
             finally:
                 client.disconnect()
                 client.loop_stop()
+                service.close()
                 if stream is not None:
                     stream.close()
     except KeyboardInterrupt:
