@@ -26,7 +26,7 @@ CAM2 단독과 R1 자동 운전은 보정점 P1~P4 주변의 원본 영상에서
 
 `설치_실행.cmd`에서 켜는 외곽 감지에서는 오른쪽에서 왼쪽으로 들어오는 지름 40 mm 원판의 중심이 우측 보정 경계 안쪽 28 px에 도달하면 `AUX_AT_MARK`를 보낸다. 첫 정지는 원판 외곽으로 판정한다. R1의 고정부 닫힘 후 두 번째 확인에서 기준점 3개로 정지를 확인해야 마킹할 수 있다.
 
-원형 마킹의 플로터 명령에는 G54 X −1.25 mm를 적용한다. 초록색 예정 원과 자국 검증은 카메라에서 확정한 목표를 사용한다. 외곽 감지와 X 보정 수치는 옮긴 PC의 실물 위치에서 다시 확인한다.
+원형 마킹의 플로터 명령에 적용하는 기본 G54 보정은 X −2.35 mm, Y 0.00 mm다. 자동 운전을 끈 상태에서 **Z · 마킹 → XY 보정 저장**으로 변경하면 재실행 시에도 적용된다. 초록색 예정 원과 자국 검증은 카메라에서 확정한 목표를 사용한다.
 
 XY 좌표 탭에서 위·아래 Y와 왼쪽·오른쪽 여유를 CAM2 원본 픽셀로 입력해 P1~P4를 넓힐 수 있다. [보정 영역 넓히기](docs/CAM2_자동마킹_사용법.md#벨트-마킹-범위로-보정-영역-넓히기)
 
@@ -44,7 +44,7 @@ Windows, Python 3.12 기준이다. 저장소의 `marking` 폴더에서 `설치_�
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe cam2\align_test.py --mark-x-offset-mm=-1.25 --r1-disc-entry-inset-px=28
+.\.venv\Scripts\python.exe cam2\align_test.py --mark-x-offset-mm=-2.35 --r1-disc-entry-inset-px=28
 ```
 
 - **도착 진단**은 R1 자동 운전을 준비한 뒤 원판이 들어오기 전에 **R1 · MQTT → 도착 진단 시작**을 누른다. 한 장을 통과시킨 뒤 **도착 진단 저장**을 누른다. 최대 45초의 검출 영역 원본 크기 PNG와 `events.jsonl`은 `%LOCALAPPDATA%\CAM2 Auto Marker\r1-evidence\arrival-diagnostics`에 저장된다.

@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import sys
+from tempfile import NamedTemporaryFile
 import threading
 import time
 
@@ -53,6 +54,17 @@ DEFAULT_BELT_ROWS = (365, 750)  # 1920×1080 원본 화면에서 추정한 초�
 PREVIEW_TONE = np.rint(255 * (np.arange(256) / 255) ** 1.15).astype(np.uint8)
 PREVIEW_SHARPEN = np.array([[0., -.10, 0.], [-.10, 1.40, -.10], [0., -.10, 0.]], dtype=np.float32)
 COM_PORT = re.compile(r'COM[1-9][0-9]*')
+
+
+def load_mark_offsets(path, default):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        offsets = data['x_mm'], data['y_mm']
+        if all(type(value) in (int, float) and abs(value) <= MANUAL_JOG_MAX_MM for value in offsets):
+            return offsets
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return default
 
 
 @dataclass
@@ -126,7 +138,10 @@ class AlignmentWindow(QMainWindow):
         self.streamed_stamp = None
         self.settings = CameraSettings.load(settings_path)
         self.settings_folder = settings_path.parent
-        self.mark_x_offset_mm = mark_x_offset_mm
+        self.mark_offsets_path = self.settings_folder / 'plotter_mark_offsets.json'
+        self.mark_x_offset_mm, self.mark_y_offset_mm = load_mark_offsets(self.mark_offsets_path,
+                                                                        (mark_x_offset_mm, 0.))
+        self.disc_entry_inset_px = disc_entry_inset_px
         self.plotter_port_path = self.settings_folder / 'plotter_port.txt'
         self.preview_key = None
         self.camera = self.plotter = None
@@ -146,11 +161,7 @@ class AlignmentWindow(QMainWindow):
                          self.set_position, self.progress.emit, get_plotter=lambda: self.plotter,
                          simulated=True, disc_entry_inset_px=disc_entry_inset_px)
         self.stop_locked = False
-        self.setWindowTitle('CAM2 · 다이 중심과 플로터 좌표 맞춤 시험')
-        if mark_x_offset_mm:
-            self.setWindowTitle(f'{self.windowTitle()} · 마킹 X {mark_x_offset_mm:+.2f} mm')
-        if disc_entry_inset_px is not None:
-            self.setWindowTitle(f'{self.windowTitle()} · R1 외곽 감지')
+        self.update_mark_title()
         self.resize(1090, 750)
         self.build()
         self.completed.connect(self.finish)
@@ -340,6 +351,23 @@ class AlignmentWindow(QMainWindow):
     def build_mark_panel(self):
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        offsets = QHBoxLayout()
+        self.mark_offset_x, self.mark_offset_y = QDoubleSpinBox(), QDoubleSpinBox()
+        for axis, box, value in (('X', self.mark_offset_x, self.mark_x_offset_mm),
+                                 ('Y', self.mark_offset_y, self.mark_y_offset_mm)):
+            box.setDecimals(2)
+            box.setRange(-MANUAL_JOG_MAX_MM, MANUAL_JOG_MAX_MM)
+            box.setSingleStep(.1)
+            box.setSuffix(' mm')
+            box.setValue(value)
+            box.setAccessibleName(f'플로터 마킹 {axis} 보정량')
+            offsets.addWidget(QLabel(f'{axis} 보정'))
+            offsets.addWidget(box)
+        self.save_mark_offsets_button = QPushButton('XY 보정 저장')
+        self.save_mark_offsets_button.setToolTip('G54 마킹 좌표에 더할 X·Y 보정량을 저장합니다. 자동 운전을 끈 뒤 수정하세요.')
+        self.save_mark_offsets_button.clicked.connect(self.save_mark_offsets)
+        offsets.addWidget(self.save_mark_offsets_button)
+        layout.addLayout(offsets)
         self.current_z = QLabel('현재 G54 Z —')
         layout.addWidget(self.current_z)
         read = QPushButton('현재 Z 높이 읽기')
@@ -393,6 +421,41 @@ class AlignmentWindow(QMainWindow):
         layout.addWidget(self.auto_mark_button)
         layout.addStretch()
         return panel
+
+    def update_mark_title(self):
+        title = ('CAM2 · 다이 중심과 플로터 좌표 맞춤 시험 · 마킹 '
+                 f'X {self.mark_x_offset_mm:+.2f} / Y {self.mark_y_offset_mm:+.2f} mm')
+        if self.disc_entry_inset_px is not None:
+            title += ' · R1 외곽 감지'
+        self.setWindowTitle(title)
+
+    def save_mark_offsets(self):
+        if self.busy or self.r1.armed:
+            return
+        x_mm, y_mm = self.mark_offset_x.value(), self.mark_offset_y.value()
+        temporary = None
+        try:
+            self.mark_offsets_path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.mark_offsets_path.parent,
+                                    suffix='.tmp', delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump({'x_mm': x_mm, 'y_mm': y_mm}, handle, indent=2, allow_nan=False)
+                handle.write('\n')
+            temporary.replace(self.mark_offsets_path)
+        except OSError as error:
+            self.status.setText(f'플로터 XY 보정 저장 실패 · {error}')
+            return
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        self.mark_x_offset_mm, self.mark_y_offset_mm = x_mm, y_mm
+        if self.plotter is not None:
+            self.plotter.mark_x_offset_mm, self.plotter.mark_y_offset_mm = x_mm, y_mm
+        self.mark_clear.setChecked(False)
+        self.standalone_clear.setChecked(False)
+        self.r1_clear.setChecked(False)
+        self.update_mark_title()
+        self.status.setText(f'플로터 마킹 보정 저장 · G54 X {x_mm:+.2f} / Y {y_mm:+.2f} mm')
 
     def refresh_selection(self):
         if hasattr(self, 'mark_choice'):
@@ -789,6 +852,9 @@ class AlignmentWindow(QMainWindow):
         self.stop_button.setEnabled(self.plotter is not None and
                                     (self.recovering_plotter or not self.plotter.cancel.is_set()))
         self.read_z.setEnabled(idle and ready)
+        self.mark_offset_x.setEnabled(idle)
+        self.mark_offset_y.setEnabled(idle)
+        self.save_mark_offsets_button.setEnabled(idle)
         self.park_button.setEnabled(idle and ready and not pending)
         self.z_move.setEnabled(idle and ready and (self.simulated or self.z_clear.isChecked()))
         for button in self.height_record.values():
@@ -924,6 +990,7 @@ class AlignmentWindow(QMainWindow):
         def connect():
             plotter = BenchPlotter() if simulated else G54Plotter(port, 115200)
             plotter.mark_x_offset_mm = self.mark_x_offset_mm
+            plotter.mark_y_offset_mm = self.mark_y_offset_mm
             stop = self.r1.software_stop
             plotter.motion_locked = stop.locked
             try:
@@ -1409,8 +1476,8 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
-    if not math.isfinite(args.mark_x_offset_mm):
-        raise SystemExit('마킹 X 보정량은 유한한 숫자여야 합니다.')
+    if not abs(args.mark_x_offset_mm) <= MANUAL_JOG_MAX_MM:
+        raise SystemExit(f'마킹 X 보정량은 ±{MANUAL_JOG_MAX_MM} mm 이내여야 합니다.')
     if args.r1_disc_entry_inset_px is not None and not 0 <= args.r1_disc_entry_inset_px < math.inf:
         raise SystemExit('R1 도착 기준은 0 이상의 유한한 픽셀 값이어야 합니다.')
     if args.self_test is not None or args.r1_self_test is not None:
