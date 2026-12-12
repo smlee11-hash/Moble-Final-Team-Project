@@ -13,6 +13,10 @@
         FontFamily="{StaticResource F.Ui}"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display">
+    <Window.InputBindings>
+        <!-- 카메라 크게 보기 닫기 (열려 있지 않으면 아무 일 없음) -->
+        <KeyBinding Key="Escape" Command="{Binding CameraPreview.CloseEnlargedCommand}" />
+    </Window.InputBindings>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="48" />   <!-- 위쪽 띠 -->
@@ -254,5 +258,56 @@
             </Border>
             <ContentControl Content="{Binding CurrentPage}" Margin="16" Focusable="False" />
         </DockPanel>
+
+        <!-- ===== 카메라 크게 보기 (수동 점검 영상 클릭): 창 전체 덮개, 16:9. 작은 미리보기와 같은 VM·같은 영상 연결 ===== -->
+        <Grid x:Name="CameraOverlay" Grid.RowSpan="5" Panel.ZIndex="100" DataContext="{Binding CameraPreview}" Background="#D9101318"
+              Visibility="{Binding IsEnlarged, Converter={StaticResource BoolToVis}}">
+            <Border Margin="24" Background="{StaticResource B.TopBar}" CornerRadius="6" Padding="16,12,16,16">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                        <Button x:Name="CameraOverlayClose" DockPanel.Dock="Right" Content="닫기" Style="{StaticResource Btn}" MinWidth="96" Margin="16,0,0,0"
+                                Command="{Binding CloseEnlargedCommand}" ToolTip="닫기 (Esc)" />
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <RadioButton Content="CAM1" GroupName="BigCam" IsChecked="{Binding IsCam1, Mode=OneWay}" Style="{StaticResource CamTab}" Command="{Binding SelectCameraCommand}" CommandParameter="CAM1" />
+                            <RadioButton Content="CAM2" GroupName="BigCam" IsChecked="{Binding IsCam2, Mode=OneWay}" Style="{StaticResource CamTab}" Command="{Binding SelectCameraCommand}" CommandParameter="CAM2" />
+                            <RadioButton Content="CAM3" GroupName="BigCam" IsChecked="{Binding IsCam3, Mode=OneWay}" Style="{StaticResource CamTab}" Command="{Binding SelectCameraCommand}" CommandParameter="CAM3" Margin="0" />
+                        </StackPanel>
+                        <TextBlock VerticalAlignment="Center" FontSize="18" Foreground="White">
+                            <Run Text="카메라 크게 보기" FontWeight="Bold" /> <Run Text="{Binding Camera, Mode=OneWay}" /> <Run Text="{Binding CameraCaption, Mode=OneWay}" Foreground="{StaticResource B.TopBarSub}" FontSize="14" />
+                        </TextBlock>
+                    </DockPanel>
+                    <Viewbox Stretch="Uniform">
+                        <Grid x:Name="CameraBigViewport" Width="1600" Height="900">
+                            <Border Background="{StaticResource B.CamBg}" CornerRadius="8" />
+                            <Image Source="{Binding CameraJpeg, Converter={StaticResource JpegImage}}" Stretch="Uniform"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   Visibility="{Binding CameraHasVideo, Converter={StaticResource BoolToVis}}" />
+                            <!-- 영상 끊김: 작은 화면과 같은 노란 띠 -->
+                            <Border VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="0,90,0,0" Padding="20,8" Background="{StaticResource B.WarnBg}"
+                                    Visibility="{Binding CameraStale, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{Binding CameraStatus, StringFormat=▲ {0}}" FontSize="36" HorizontalAlignment="Center" />
+                            </Border>
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                                        Visibility="{Binding CameraNoVideo, Converter={StaticResource BoolToVis}}">
+                                <Canvas Width="44" Height="30" HorizontalAlignment="Center">
+                                    <Canvas.LayoutTransform><ScaleTransform ScaleX="3" ScaleY="3" /></Canvas.LayoutTransform>
+                                    <Rectangle Width="32" Height="24" Canvas.Top="3" RadiusX="3" RadiusY="3" Stroke="{StaticResource B.Equip}" StrokeThickness="2" />
+                                    <Polygon Points="32,10 44,4 44,26 32,20" Stroke="{StaticResource B.Equip}" StrokeThickness="2" />
+                                </Canvas>
+                                <TextBlock Text="{Binding CameraStatus}" Margin="0,24,0,0" HorizontalAlignment="Center" FontSize="40" Foreground="{StaticResource B.TopBarSub}" />
+                                <TextBlock Text="{Binding CameraTodo}" HorizontalAlignment="Center" FontSize="28" Foreground="{StaticResource B.Off}" />
+                            </StackPanel>
+                            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24" Padding="16,6" CornerRadius="6" Background="{StaticResource B.CamLabel}">
+                                <TextBlock FontSize="32" Foreground="White">
+                                    <Run Text="{Binding Camera, Mode=OneWay}" FontWeight="Bold" /> <Run Text="{Binding CameraCaption, Mode=OneWay}" />
+                                </TextBlock>
+                            </Border>
+                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="24,16" FontSize="30"
+                                       Foreground="{StaticResource B.Off}" Text="{Binding CameraStatus}" />
+                        </Grid>
+                    </Viewbox>
+                </DockPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

@@ -92,8 +92,12 @@ public sealed partial class ShellViewModel : ObservableObject
 
     partial void OnCurrentPageChanged(PageViewModel? value) => UpdateCameraPreview();
 
-    private void UpdateCameraPreview() =>
-        CameraPreview.SetVisible(_windowShown && CurrentPage is (MainViewModel or ManualViewModel));
+    private void UpdateCameraPreview()
+    {
+        var cameraPage = CurrentPage is (MainViewModel or ManualViewModel);
+        if (!cameraPage) CameraPreview.IsEnlarged = false;   // 크게 보기는 카메라 화면에서만 (창을 내렸다 올리면 그대로)
+        CameraPreview.SetVisible(_windowShown && cameraPage);
+    }
 
     public string WindowTitle => $"웨이퍼 검사 라인 · {CurrentPage?.Title}";
 

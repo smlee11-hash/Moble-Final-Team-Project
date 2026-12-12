@@ -130,6 +130,9 @@ public partial class App : Application
         // 운전·수동 점검 화면 카메라 영상 (Camera:Cam1Url·Cam2Url·Cam3Url, 비면 "영상 연결 전")
         services.Configure<CameraOptions>(builder.Configuration.GetSection(CameraOptions.Section));
         services.AddSingleton<CameraFeed>();
+        // ② 웨이퍼 맵 CAM1 판정 사진 (H-023): Camera:Cam1PhotoDir, 비면 실행 폴더 위쪽의 captures\cam1-inspections
+        services.AddSingleton<IInspectionPhotoLoader>(sp => new InspectionPhotoLoader(
+            sp.GetRequiredService<IOptions<CameraOptions>>(), sp.GetRequiredService<ILogger<InspectionPhotoLoader>>()));
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<WaferViewModel>();
         services.AddSingleton<AlarmViewModel>();

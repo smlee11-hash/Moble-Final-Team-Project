@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using System.Windows.Media;
 using WpfHmi.App.Infrastructure;
 using WpfHmi.Core.Mes;
 using WpfHmi.Core.Models;
@@ -54,11 +55,14 @@ public sealed partial class WaferViewModel : PageViewModel
     private readonly CommandService _commands;
     private readonly IDialogService _dialog;
     private readonly IUiDispatcher _ui;
+    private readonly IInspectionPhotoLoader? _photos;
     private bool _reloadQueued;
 
-    public WaferViewModel(IMesClient mes, CommandService commands, IDialogService dialog, IUiDispatcher ui) : base("웨이퍼 맵·이력")
+    public WaferViewModel(IMesClient mes, CommandService commands, IDialogService dialog, IUiDispatcher ui,
+        IInspectionPhotoLoader? photos = null) : base("웨이퍼 맵·이력")
     {
         _mes = mes;
+        _photos = photos;
         _commands = commands;
         _dialog = dialog;
         _ui = ui;
@@ -309,6 +313,74 @@ public sealed partial class WaferViewModel : PageViewModel
         Passes = r.Passes?.Select(p => new PassRow(p.Key, $"{p.Pass}번째 · {ResultText(p.Result)} · {p.Location}", p.Key == r.Id)).ToList()
                  ?? (Passes.Any(p => p.Key == r.Id) ? Passes : []);   // 목록 줄엔 통과 목록이 없음 → 같은 원판이면 그대로
         Steps = r.Steps.Select(s => new StepRow(s.Ts is { } t ? $"{t:HH:mm:ss}" : "-", s.Stage, s.Text, s.Ts is null)).ToList();
+        ShowPhoto(r);
+    }
+
+    // ---------- CAM1 판정 사진 (H-023): 고른 통과의 <inspectionId>.jpg ----------
+    public const string NoPhotoText = "저장된 검사 사진 없음";
+    public string PhotoGuide => "판정 순간 CAM1 사진 (불량 위치 + 표시)";
+    public string PhotoGuideSub => "원판을 고르면 그 검사의 사진이 여기에 나옵니다";
+
+    /// <summary>읽은 사진 (없으면 null).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPhoto), nameof(HasNoPhoto), nameof(ShowPhotoGuide))]
+    private ImageSource? _photo;
+    public bool HasPhoto => Photo is not null;
+    public bool HasNoPhoto => Photo is null;
+
+    /// <summary>검사 ID는 있는데 사진이 없거나 깨짐 (또는 MES 상세에 검사 ID가 없음) → "저장된 검사 사진 없음" + 검사 ID 한 줄.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPhotoGuide))]
+    private bool _photoMissing;
+
+    /// <summary>"검사 ID cam1-…" 한 줄 (사진이 있을 때도 아래에 작게).</summary>
+    [ObservableProperty] private string _photoIdText = "";
+
+    /// <summary>사진도 "없음" 안내도 아닐 때만 기본 안내 (사진이 있으면 숨김).</summary>
+    public bool ShowPhotoGuide => !HasPhoto && !PhotoMissing;
+
+    /// <summary>사진 요청 번호 — 고른 통과가 바뀌면 늘려, 늦게 읽힌 앞 사진이 지금 사진을 덮지 않게.</summary>
+    private int _photoSeq;
+    private string? _photoKey, _photoId, _photoLoading;
+
+    private void ShowPhoto(DiscRecord? r)
+    {
+        if (r is null) { SetPhoto(null, null); return; }
+        if (r.InspectionId is not { } id)
+        {
+            if (r.Id == _photoKey) return;   // 같은 통과의 목록 줄 (목록엔 검사 ID가 없음) → 상세에서 읽은 사진 유지
+            SetPhoto(r.Id, null);
+            // 진짜 MES 상세(통과 목록이 있음)인데 검사 ID가 없음 → 없음 안내. 목록 줄·가짜 MES·검사 전은 기본 안내
+            if (r.Passes is not null && r.Result is not null) { PhotoMissing = true; PhotoIdText = "검사 ID 없음"; }
+            return;
+        }
+        if (r.Id == _photoKey && id == _photoId && (HasPhoto || _photoLoading == id)) return;   // 이미 보이거나 읽는 중 (없으면 다시 찾아봄 — R3 저장 중이었을 수 있음)
+        SetPhoto(r.Id, id);
+        if (_photos is null) { PhotoMissing = true; return; }
+        _ = LoadPhotoAsync(_photoSeq, id);
+    }
+
+    private void SetPhoto(string? key, string? id)
+    {
+        ++_photoSeq;
+        _photoKey = key;
+        _photoId = id;
+        _photoLoading = null;
+        Photo = null;
+        PhotoMissing = false;
+        PhotoIdText = id is null ? "" : $"검사 ID {id}";
+    }
+
+    private async Task LoadPhotoAsync(int seq, string id)
+    {
+        _photoLoading = id;
+        ImageSource? image;
+        try { image = await _photos!.LoadAsync(id); }
+        catch (Exception) { image = null; }   // 사진은 보조 정보 — 실패해도 화면은 계속
+        if (seq != _photoSeq) return;          // 그사이 다른 통과를 고름 → 버림
+        _photoLoading = null;
+        Photo = image;
+        PhotoMissing = image is null;
     }
 
     /// <summary>
@@ -390,8 +462,8 @@ public sealed partial class WaferViewModel : PageViewModel
     public const string BlockedPrefix = "지금 누를 수 없음: ";
     public const string FinishedDiscText = "처리가 끝난 원판 (라인에 없음 — 팔레트·수거함·제거됨)";
 
-    /// <summary>W12: [마킹 확인 사진]·[판정 다시 보기]가 꺼진 이유 (늘 보임).</summary>
-    public const string PhotoBlockedText = "[마킹 확인 사진]·[판정 다시 보기]: 사진 저장 위치·형식이 아직 정해지지 않음 (R3·R5·R6 협의 대기)";
+    /// <summary>W12: [마킹 확인 사진]·[판정 다시 보기]가 꺼진 이유 (늘 보임). 판정 사진은 위 사진 칸 (H-023).</summary>
+    public const string PhotoBlockedText = "[마킹 확인 사진]·[판정 다시 보기]는 준비 중입니다 · CAM1 판정 사진은 위 사진 칸에서 확인";
 
     /// <summary>원판 뺌 신호: 손으로 뺀 원판을 대기열에서 지움 (신호표 4-4-1). 확인 창 2항목. cycleId가 있으면 cycleId로, 없을 때만 disc.</summary>
     [RelayCommand(CanExecute = nameof(CanRemove))]
@@ -424,6 +496,6 @@ public sealed partial class WaferViewModel : PageViewModel
     /// <summary>처리 번호(cycleId) 앞 8자리.</summary>
     public static string Short(string? cycleId) => cycleId is null ? "" : cycleId.Length > 8 ? cycleId[..8] : cycleId;
 
-    public string PhotoTodo => "사진 저장 위치·형식 합의 전 — TODO(R3·R5·R6)";
-    public string ExcelTodo => "엑셀 내보내기는 W-8 8-4에서 MES 로트 엑셀(/api/lots/{id}/export.xlsx)로 연결";
+    public string PhotoTodo => "준비 중인 기능입니다";
+    public string ExcelTodo => "엑셀 내보내기는 준비 중입니다";
 }

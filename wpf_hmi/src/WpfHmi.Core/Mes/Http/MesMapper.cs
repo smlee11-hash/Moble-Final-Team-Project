@@ -81,7 +81,28 @@ public static class MesMapper
             OnLine: d.FinishedAt is null, Inspection: inspection, Steps: steps,
             Lot: detail?.Lot ?? lot?.LotNo ?? (d.LotId?.ToString() ?? "-"), Recipe: lot?.Recipe ?? "-",
             Key: Key(d.CycleId, d.RunId, d.Id), Pass: d.Pass, Story: detail?.Story, Passes: passes,
-            CycleId: string.IsNullOrWhiteSpace(d.CycleId) ? null : d.CycleId);
+            CycleId: string.IsNullOrWhiteSpace(d.CycleId) ? null : d.CycleId,
+            InspectionId: InspectionId(detail?.Timeline));
+    }
+
+    /// <summary>
+    /// H-023: 처리 건 상세 timeline의 검사 이벤트(INSPECTED·INSPECT_FAIL) payload에서 CAM1 검사 ID.
+    /// R1이 R3 검사 이벤트 원문을 그대로 MES에 넘김 → inspectionId (snake_case inspection_id도 읽음). 여러 번이면 마지막 것.
+    /// </summary>
+    public static string? InspectionId(IEnumerable<MesTimeline>? timeline)
+    {
+        string? id = null;
+        foreach (var t in timeline ?? [])
+        {
+            if (t.Name is not ("INSPECTED" or "INSPECT_FAIL") || t.Payload is not { ValueKind: JsonValueKind.Object } p) continue;
+            foreach (var key in (string[])["inspectionId", "inspection_id"])
+                if (p.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()))
+                {
+                    id = v.GetString()!.Trim();
+                    break;
+                }
+        }
+        return id;
     }
 
     /// <summary>
