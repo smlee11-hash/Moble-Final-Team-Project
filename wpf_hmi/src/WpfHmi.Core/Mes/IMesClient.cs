@@ -20,11 +20,13 @@ public sealed record DiscPass(string Key, int Pass, InspectResult? Result, strin
 /// Key = 처리 건 하나를 가리키는 값 (진짜 MES: cycle_id → 없으면 run_id → "id-{n}", 가짜: 번호).
 /// 같은 번호를 다시 넣으면 Key가 다름 — 한 운전(runId) 안에서 두 번 넣어도 cycle_id로 구분.
 /// Story·Passes는 상세 조회에서만 (진짜 MES). CycleId = R1 처리 번호 (진짜 MES cycle_id, 없으면 null — 원판 뺌 신호에 씀).
+/// InspectionId = CAM1 검사 ID (상세 timeline의 검사 이벤트, H-023) — R3가 저장한 판정 사진 &lt;InspectionId&gt;.jpg. 목록 줄·가짜 MES는 null.
 /// </summary>
 public sealed record DiscRecord(
     int No, DateTime? Time, InspectResult? Result, string DefectText, string Location, bool OnLine,
     InspectionRecord? Inspection, IReadOnlyList<HistoryStep> Steps, string Lot, string Recipe,
-    string? Key = null, int Pass = 1, string? Story = null, IReadOnlyList<DiscPass>? Passes = null, string? CycleId = null)
+    string? Key = null, int Pass = 1, string? Story = null, IReadOnlyList<DiscPass>? Passes = null, string? CycleId = null,
+    string? InspectionId = null)
 {
     public string Id => Key ?? No.ToString();
 }

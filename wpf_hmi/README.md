@@ -48,6 +48,8 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - R6 MES REST로 ⑥ 레시피 보기 (W-8 8-3, 보기 전용): `/api/recipes` 목록·값(벨트 속도·이상 사이클·최소 불량 면적·open_px·마킹 방식·SPC n, 값별 담당)·칸에 없는 params·이전 버전 비교. "사용 중" = R1 `line/state` recipe·recipeVersion. 레시피 수정·새 버전은 MES 웹 「로트 · 레시피」 ([결정사항](../docs/결정사항.md) 11-18, 12-09 팀장 결정)
 - R6 MES REST로 ⑤ 통계·OEE (W-8 8-2): 이번 로트 / 지난 로트, OEE 3요소·불량 종류·다이 위치별·구간 수율·설비 시간(로트 전체)·SPC, 지표(수율·UPH·택트·리드·정지·MTTR·MTBF·마킹 점 다이 안·노치 오차). 계산은 MES
 
+- ② CAM1 판정 사진 (H-023): 고른 통과의 MES 상세 검사 이벤트에서 `inspectionId`를 읽어 R3가 저장한 `<inspectionId>.jpg`를 맵 오른쪽에 표시(각도·검사 ID 함께). 사진이 없거나 깨지면 “저장된 검사 사진 없음”과 검사 ID. 폴더는 `Camera:Cam1PhotoDir`, 비면 실행 폴더에서 위로 올라가며 `captures\cam1-inspections`를 찾음
+
 ## 아직 안 되는 것 · 남은 일
 
 - 실물 시험에서 같은 로트의 재시작·새 회차 뒤 MES 누계와 CAM3 이송·복귀·교체 전후의 팔레트 표시 대조
@@ -57,6 +59,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - 데이터 목록 v0.3 정리
 - ⑥ 레시피: 진짜 MES로 보기 실물 시험 (가짜 MES 시험만 함). 레시피 적용 확인 표시(장비별 실제 적용) `R7-34`
 - 원판 보류 상태 표시 방법 / 담당 R1 확인 (보류·해제 버튼은 MES 웹 전용), 작업자 신호 `PALLET_RETURNED` 정리 / 담당 R1 확인 (빈 팔레트 반납은 MES 웹)
+- CAM1 판정 사진: 실물 원판 두 번 투입으로 회차별 사진 확인 (R3와 같은 현장 PC 폴더) · H-023
 - 엑셀·마킹 점(8-4) — [W-8 계획](docs/WPF_W8_계획.md). 팀 MES 주소는 미정 / 담당 R6 확인
 - 카메라 영상: 실물·현장 네트워크 시험, 주소·포트는 미정 / 단톡 ([현장 절차](docs/카메라_영상_현장절차.md))
 

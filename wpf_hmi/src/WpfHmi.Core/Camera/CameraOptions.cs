@@ -18,6 +18,12 @@ public sealed class CameraOptions
     /// <summary>끊긴 뒤 다시 연결할 때까지.</summary>
     public double ReconnectSec { get; set; } = 5;
 
+    /// <summary>
+    /// ② 웨이퍼 맵 CAM1 판정 사진 폴더 (H-023, R3가 &lt;inspectionId&gt;.jpg 저장). 선택 — 비면 실행 폴더에서 위로 올라가며
+    /// captures\cam1-inspections를 찾음 (<see cref="WpfHmi.Core.Mes.Cam1Photos.ResolveDir"/>).
+    /// </summary>
+    public string Cam1PhotoDir { get; set; } = "";
+
     public string UrlFor(string? cam) => cam switch
     {
         "CAM1" => Cam1Url,

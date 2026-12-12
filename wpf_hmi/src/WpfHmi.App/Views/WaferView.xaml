@@ -186,7 +186,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <!-- 웨이퍼 맵 + 판정 사진 자리 -->
+                    <!-- 웨이퍼 맵 + CAM1 판정 사진 -->
                     <Grid Grid.Row="0" Height="220">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="220" />
@@ -194,13 +194,38 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <views:WaferMapView Grid.Column="0" DataContext="{Binding WaferCells}" />
-                        <Border Grid.Column="2" Background="{StaticResource B.CamBg}" CornerRadius="4">
-                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                                <TextBlock Text="판정 순간 CAM1 사진 (불량 위치 표시)" Foreground="{StaticResource B.TopBarSub}" FontSize="13" HorizontalAlignment="Center" />
-                                <TextBlock Text="{Binding PhotoTodo}" Foreground="{StaticResource B.Off}" FontSize="11" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                                <TextBlock Text="{Binding InspectInfo}" Foreground="{StaticResource B.TopBarText}" FontSize="12" HorizontalAlignment="Center" Margin="0,10,0,0"
-                                           FontFamily="{StaticResource F.Num}" />
-                            </StackPanel>
+                        <!-- H-023: 고른 통과의 CAM1 판정 사진 (R3 저장 <inspectionId>.jpg). 없으면 "저장된 검사 사진 없음" + 검사 ID -->
+                        <Border Grid.Column="2" Background="{StaticResource B.CamBg}" CornerRadius="4" ClipToBounds="True">
+                            <Grid>
+                                <Image Source="{Binding Photo}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
+                                       Visibility="{Binding HasPhoto, Converter={StaticResource BoolToVis}}" ToolTip="{Binding PhotoIdText}" />
+                                <!-- 사진 위 아래쪽 띠: 각도 · 검사 ID -->
+                                <Border VerticalAlignment="Bottom" HorizontalAlignment="Stretch" Background="#B0000000" Padding="8,3"
+                                        Visibility="{Binding HasPhoto, Converter={StaticResource BoolToVis}}">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding InspectInfo}" Foreground="{StaticResource B.TopBarText}" FontSize="12"
+                                                   FontFamily="{StaticResource F.Num}" Margin="0,0,12,0" />
+                                        <TextBlock Text="{Binding PhotoIdText}" Foreground="{StaticResource B.TopBarSub}" FontSize="11" FontFamily="{StaticResource F.Num}"
+                                                   HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                </Border>
+                                <!-- 사진이 없을 때 -->
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="10,0"
+                                            Visibility="{Binding HasNoPhoto, Converter={StaticResource BoolToVis}}">
+                                    <StackPanel Visibility="{Binding ShowPhotoGuide, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding PhotoGuide}" Foreground="{StaticResource B.TopBarSub}" FontSize="13" HorizontalAlignment="Center" />
+                                        <TextBlock Text="{Binding PhotoGuideSub}" Foreground="{StaticResource B.Off}" FontSize="11" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Visibility="{Binding PhotoMissing, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{x:Static vm:WaferViewModel.NoPhotoText}" Foreground="{StaticResource B.TopBarText}" FontSize="14" FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" />
+                                        <TextBlock Text="{Binding PhotoIdText}" Foreground="{StaticResource B.TopBarSub}" FontSize="12" FontFamily="{StaticResource F.Num}"
+                                                   HorizontalAlignment="Center" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding InspectInfo}" Foreground="{StaticResource B.TopBarText}" FontSize="12" HorizontalAlignment="Center" Margin="0,10,0,0"
+                                               FontFamily="{StaticResource F.Num}" />
+                                </StackPanel>
+                            </Grid>
                         </Border>
                     </Grid>
 

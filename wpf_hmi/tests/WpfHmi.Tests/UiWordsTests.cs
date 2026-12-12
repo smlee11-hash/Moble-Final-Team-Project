@@ -153,5 +153,5 @@ public class UiWordsTests
 
     [Fact]
     public void W12_사진_버튼_두_개가_꺼진_이유가_있다()
-        => Assert.Contains("사진 저장 위치·형식", WaferViewModel.PhotoBlockedText);
+        => Assert.Contains("준비 중", WaferViewModel.PhotoBlockedText);   // H-023: 팀 내부 표기 대신 시연용 문구
 }
