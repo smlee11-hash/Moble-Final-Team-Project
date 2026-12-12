@@ -185,9 +185,9 @@ public class ManualViewModelTests
         rig.Manual.ApplySpeedCommand.Execute(null);
         Assert.Equal("30", rig.Source.Sent[^1].Args!["value"]);
 
-        rig.Manual.SelectedPose = "받침_위";
+        rig.Manual.SelectedPose = "PICK_ABOVE";
         rig.Manual.MovePoseCommand.Execute(null);
-        Assert.Equal("받침_위", rig.Source.Sent[^1].Args!["value"]);
+        Assert.Equal("PICK_ABOVE", rig.Source.Sent[^1].Args!["value"]);
     }
 }
 

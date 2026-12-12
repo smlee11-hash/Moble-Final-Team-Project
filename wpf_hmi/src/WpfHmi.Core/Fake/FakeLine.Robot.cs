@@ -177,7 +177,7 @@ public sealed partial class FakeLine
             : _flight is not null ? $"#{_flight.No:00} 오는 중" : stationWarn ? "▲ 도착 지연" : "비어 있음");
         var robotState = Has("PICK_FAIL") ? EquipState.Down : Has("PICK_RETRY") ? EquipState.Warn : _robot is not null ? EquipState.Run : EquipState.Idle;
         yield return new("robot", robotState,
-            Has("PICK_FAIL") ? "■ 집기 실패" : _robot is null ? RobotPose + (_gripperOpen ? "" : " · 잡음")
+            Has("PICK_FAIL") ? "■ 집기 실패" : _robot is null ? RobotPoseNames.DisplayName(RobotPose) + (_gripperOpen ? "" : " · 잡음")
             : _robot.Dock is { } dk ? $"적재 #{_robot.Disc.No:00}→{dk.Name}-{_robot.Slot + 1}" : $"NG 이송 #{_robot.Disc.No:00}");
         yield return new("pallets", Has("NO_SPARE") ? EquipState.Warn : EquipState.Idle,
             string.Join(" · ", Docks.Select(d => d.State == "SWAPPING" ? $"{d.Name} 교환 중" : $"{d.Name} {d.Filled}/{d.Slots.Length}")));
