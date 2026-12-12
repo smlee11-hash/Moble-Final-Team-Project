@@ -18,6 +18,22 @@ const cpu = new CPU(prog, 2048);
 const portB = new AVRIOPort(cpu, portBConfig), portC = new AVRIOPort(cpu, portCConfig), portD = new AVRIOPort(cpu, portDConfig);
 new AVRTimer(cpu, timer0Config); new AVRTimer(cpu, timer1Config); new AVRTimer(cpu, timer2Config);
 const uart = new AVRUSART(cpu, usart0Config, 16000000);
+// Older avr8js USART hooks clear pending RX when Arduino only changes UDRIE,
+// or erase read-only UCSRA flags while clearing TXC. Real AVR preserves RX in
+// both cases. Preserve it here so simultaneous TX/RX tests model the chip.
+const writeUcsra = cpu.writeHooks[usart0Config.UCSRA];
+cpu.writeHooks[usart0Config.UCSRA] = (value, oldValue, ...args) => {
+  const result = writeUcsra(value, oldValue, ...args);
+  cpu.data[usart0Config.UCSRA] |= oldValue & 0xbc; // RXC, UDRE, FE, DOR, UPE
+  return result;
+};
+const writeUcsrb = cpu.writeHooks[usart0Config.UCSRB];
+cpu.writeHooks[usart0Config.UCSRB] = (value, oldValue, ...args) => {
+  const pendingRx = cpu.data[usart0Config.UCSRA] & 0x80;
+  const result = writeUcsrb(value, oldValue, ...args);
+  if (pendingRx && (value & 0x10)) cpu.setInterruptFlag(uart.RXC);
+  return result;
+};
 const eeprom = new Uint8Array(1024).fill(255);
 cpu.writeHooks[0x3f] = value => {
   const address = cpu.data[0x41] | (cpu.data[0x42] << 8);
@@ -58,7 +74,17 @@ function run(cycles) {
     if (injectStopAt !== null && injectedStopAt === null && cpu.cycles >= injectStopAt) {
       injectedStopAt = cpu.cycles; portC.setPin(2, true);
     }
-    avrInstruction(cpu); cpu.tick(); totalInstructions++;
+    avrInstruction(cpu);
+    // avr8js can dispatch a pending IRQ between gcc's SPH/SREG/SPL writes,
+    // creating a stack address the real AVR never uses for that interrupt.
+    // Complete this short stack update before dispatching IRQs. Keep clock
+    // events running, and restore SREG so firmware sees its original flags.
+    // https://avrdudes.github.io/avr-libc/avr-libc-user-manual/FAQ.html
+    const sreg = cpu.SREG;
+    if (spUpdating) cpu.data[0x5f] &= ~0x80;
+    cpu.tick();
+    if (spUpdating) cpu.data[0x5f] = sreg;
+    totalInstructions++;
     if (injectedStopAt !== null && cutOutputsAt === null && !(cpu.data[0x6f] & 2) &&
         !(cpu.data[0x44] & 32) && !(cpu.data[0x2b] & 96) && !(cpu.data[0x25] & 10))
       cutOutputsAt = cpu.cycles;
@@ -96,21 +122,49 @@ const canaryTop = cpu.SP - 32;
 cpu.data.fill(0xa5, heapEnd, canaryTop);
 const initialPulses = pulses.map(p => p.length);
 const id = ch => ch.repeat(64);
+let querySequence = 0;
+const queryId = () => String(++querySequence).padStart(64, 'q');
 send({ cmdId: id('r'), cmd: 'APPLY_RECIPE', lotNo: 'L'.repeat(48), recipeId: 2147483647,
   recipeVersion: 2147483647, params: { belt_speed_mm_s: 60 } });
 send({ cmdId: 'main', cmd: 'MAIN_RUN' });
 send({ cmdId: id('o'), cmd: 'AUX_CLAMP_OPEN' }, 'ACK');
 const firstMoveAt = cpu.cycles;
-while (cpu.cycles - firstMoveAt < 32000000) send({ cmdId: id('q'), cmd: 'STATE?', targetCmdId: id('o') });
+while (cpu.cycles - firstMoveAt < 32000000) send({ cmdId: queryId(), cmd: 'STATE?', targetCmdId: id('o') });
 run(48000000);  // Await the final completion before starting another exchange.
 send({ cmdId: id('f'), cmd: 'FEED' }, 'ACK');
 portD.setPin(4, false); run(160000); portD.setPin(4, true); run(160000);
 send({ cmdId: id('c'), cmd: 'AUX_CLAMP_CLOSE' }, 'ACK');
 const secondMoveAt = cpu.cycles;
-while (cpu.cycles - secondMoveAt < 32000000) send({ cmdId: id('q'), cmd: 'STATE?', targetCmdId: id('f') });
+while (cpu.cycles - secondMoveAt < 32000000) send({ cmdId: queryId(), cmd: 'STATE?', targetCmdId: id('f') });
 run(52000000);  // Complete clamp and FEED, retaining both final responses.
 send({ cmdId: 'st', cmd: 'AUX_CLAMP_STOP' });
 send({ cmdId: 'main-stop', cmd: 'MAIN_STOP' });
+// Exercise manual requests in the real AVR image, including their deepest
+// receipt/JSON call paths and 64-byte IDs. No physical device is connected.
+const manualSpeed = send({cmdId: id('s'), cmd: 'MAIN_SET_SPEED', params: {belt_speed_mm_s: 25}});
+if (manualSpeed.belt !== 'MAIN' || manualSpeed.pulseOutput !== false || manualSpeed.belt_speed_mm_s !== 25)
+  throw Error('Manual speed completion differs from R1');
+for (const [cmd, ch, position, output, duration] of [
+  ['PUSHER_EXTEND', 'e', 'EXTENDED', 8, 2250],
+  ['PUSHER_RETRACT', 't', 'RETRACTED', 2, 2450],
+]) {
+  send({cmdId: id(ch), cmd}, 'ACK');
+  if ((cpu.data[0x25] & 10) !== output) throw Error('Manual pusher output direction');
+  const started = cpu.cycles;
+  const replay = send({cmdId: id(ch), cmd}, 'ACK');
+  if (replay.status !== 'ACK') throw Error('Running manual replay');
+  while (!replies.some(r => r.cmdId === id(ch) && r.status === 'DONE')) {
+    if (cpu.cycles - started > (duration + 500) * 16000) throw Error('Manual pusher timeout');
+    send({cmdId: queryId(), cmd: 'STATE?', targetCmdId: id(ch)});
+  }
+  if ((cpu.cycles - started) / 16000 < duration - 50) throw Error('Manual motion finished early');
+  const done = replies.find(r => r.cmdId === id(ch) && r.status === 'DONE');
+  const state = send({cmdId: 'manual-state-' + ch, cmd: 'STATE?', targetCmdId: id(ch)});
+  if (done.pusherPosition !== position || done.positionBasis !== 'ESTIMATED' || done.pusherOutput !== false ||
+      state.activeCmdId !== null || state.pusherOutput || state.targetStatus !== 'DONE' ||
+      state.returnState !== (position === 'EXTENDED' ? 'UNKNOWN' : 'ESTIMATED') || (cpu.data[0x25] & 10))
+    throw Error('Manual pusher completion/fresh STATE differs from R1');
+}
 send({ cmdId: id('r'), cmd: 'APPLY_RECIPE', lotNo: 'L'.repeat(48), recipeId: 2147483647,
   recipeVersion: 2147483647, params: { belt_speed_mm_s: 60 } });
 send({ cmdId: 'reopen', cmd: 'AUX_CLAMP_OPEN' }, 'ACK'); run(80000000);

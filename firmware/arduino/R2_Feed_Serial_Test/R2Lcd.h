@@ -192,7 +192,7 @@ bool matchesLcdSession(const char* text, uint16_t number) {
 bool knownMotionId(const char* id) {
   if (feedId[0] && !strcmp(id, feedId)) return true;
   if (findClampRecord(id) != NO_CLAMP_COMMAND || findRecoverPusher(id) != NO_RECOVER_PUSHER) return true;
-  return findClearFeedFault(id) != 255;
+  return findClearFeedFault(id) != 255 || isManualSpeedId(id);
 }
 void replyLcdResult(const char* id, LcdResult result) {
   if (result == LcdResult::Failed) { replyError(id, R2_TEXT("LCD_IO_ERROR")); return; }
