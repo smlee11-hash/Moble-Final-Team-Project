@@ -23,7 +23,7 @@ public sealed partial class FakeLine
     private IReadOnlyDictionary<string, string?>? _manualResult;
 
     private double BeltSpeed => _beltSpeed > 0 ? _beltSpeed : _o.MainBeltMmPerSec;
-    private string RobotPose => _robotPose ?? (_o.RobotPoses.Length > 0 ? _o.RobotPoses[0] : "대기 자세");
+    private string RobotPose => _robotPose ?? (_o.RobotPoses.Length > 0 ? _o.RobotPoses[0] : RobotPoseNames.R4Ids[0]);
 
     // ---------- 레시피 (지금 로트의 레시피 — 로트·레시피는 MES가 정함, 11-18) ----------
     private string? _recipeName;

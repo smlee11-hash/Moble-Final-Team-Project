@@ -81,7 +81,7 @@ public partial class App : Application
         services.Configure<LineOptions>(builder.Configuration.GetSection(LineOptions.Section));
         services.Configure<FakeOptions>(builder.Configuration.GetSection(FakeOptions.Section));
         // 가짜 로봇이 받는 자세 목록 = 화면의 자세 목록 (Line:RobotPoses)
-        services.PostConfigure<FakeOptions>(o => o.RobotPoses = builder.Configuration.GetSection("Line:RobotPoses").Get<string[]>() ?? []);
+        services.PostConfigure<FakeOptions>(o => o.RobotPoses = builder.Configuration.GetSection("Line:RobotPoses").Get<string[]>() ?? [.. RobotPoseNames.R4Ids]);
         services.Configure<UiOptions>(builder.Configuration.GetSection(UiOptions.Section));
         services.Configure<DevOptions>(builder.Configuration.GetSection(DevOptions.Section));
 

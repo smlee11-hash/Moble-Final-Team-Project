@@ -70,7 +70,7 @@ internal sealed class Rig
         Wafer = new WaferViewModel(Mes, Commands, Dialog, ui);
         AlarmPage = new AlarmViewModel(Store, Commands, Dialog, Mes, ui, Wafer, lineOpts);
         Main = new MainViewModel(Store, Commands, Dialog, Wafer, lineOptions: lineOpts);
-        var opts = Options.Create(new LineOptions { Operator = "테스트", RobotPoses = ["대기자세", "받침_위"] });
+        var opts = Options.Create(new LineOptions { Operator = "테스트", RobotPoses = RobotPoseNames.R4Ids });
         Manual = new ManualViewModel(Store, Commands, Dialog, opts);
         Recipe = new RecipeViewModel(mes ?? Mes, Store, Commands, Dialog, opts);
         Stats = new StatsViewModel(Mes, Options.Create(new WpfHmi.App.Infrastructure.UiOptions { YieldWarnPct = 70 }));

@@ -150,8 +150,8 @@
                     </UniformGrid>
                     <WrapPanel Margin="0,2,0,6">
                         <TextBlock Text="자세 이동" Style="{StaticResource T.Base}" Margin="0,0,8,0" />
-                        <ComboBox ItemsSource="{Binding Poses}" SelectedItem="{Binding SelectedPose}" Width="170" Height="36" FontSize="14"
-                                  VerticalContentAlignment="Center" IsEnabled="{Binding IsManual}" ToolTip="{Binding PoseTodo}" />
+                        <ComboBox ItemsSource="{Binding Poses}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedPose}" Width="170" Height="36" FontSize="14"
+                                  VerticalContentAlignment="Center" IsEnabled="{Binding IsManual}" ToolTip="{Binding PoseHint}" />
                         <Button Content="이동" Style="{StaticResource Btn}" MinWidth="64" Margin="8,0,0,0" Command="{Binding MovePoseCommand}" />
                     </WrapPanel>
                     <TextBlock Style="{StaticResource State}"><Run Text="로봇:" Foreground="{StaticResource B.SubText}" /> <Run Text="{Binding Store.Equip[robot].DisplayStatus, Mode=OneWay}" /></TextBlock>
