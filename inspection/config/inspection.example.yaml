@@ -104,6 +104,7 @@ health:
 output:
   results_dir: results        # results/YYYY-MM-DD.jsonl
   captures_dir: captures      # captures/YYYY-MM-DD/ 판정 순간 이미지
+  cam1_photo_dir: null         # MQTT 대표 JPG. 생략하면 captures_dir 아래 cam1-inspections
   screenshots_dir: screenshots
   save_images: all            # all / ng / none
   save_debug_ng: true         # NG·UNKNOWN 은 펴진 스티커 + 차이 이미지도 저장

@@ -95,6 +95,10 @@ CAM1을 쓰던 PC에서 아래 두 파일을 가져와 새 PC의 팀 저장소 �
 
 최종 검사 결과는 팀 저장소 루트의 `results/r3_pass_events_YYYYMMDD.jsonl`에 날짜별로 저장된다. YAML의 `output.results_dir`를 바꾸면 지정한 폴더에 저장된다.
 
+자동 검사의 OK·NG 결과마다 `captures/cam1-inspections/<inspectionId>.jpg`에 대표 사진 한 장을 저장한다. `inspection.yaml`의 `output.cam1_photo_dir`로 폴더를 지정할 수 있다. WPF에서 읽을 때는 같은 폴더 경로를 사용한다. NG 사진에는 최종 불량 좌표를 해당 사진의 기준 마크에 맞춰 표시한다.
+
+`line/r3/event` 발행을 먼저 요청하고 사진은 별도 작업에서 저장한다. 사진 저장 완료까지 걸린 시간이나 실패 사유는 CAM1 실행 로그에서 검사 ID로 확인할 수 있다.
+
 카메라 시험 화면을 닫고 팀 프로젝트 루트의 PowerShell에서 실행한다. 브로커 주소는 팀 설정값을 사용한다.
 
 ```powershell

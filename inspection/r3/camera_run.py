@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 
 from ..core.align import sticker_fits
@@ -23,6 +24,7 @@ class CameraInspection:
         self.cfg = cfg
         self.coordinator = coordinator
         self.inspector = inspector or Inspector(cfg, parallel_dies=True)
+        self.on_collected_frame: Callable[[Frame, InspectionResult], None] | None = None
         self.capture_timeout_s = float(cfg.get("r3", {}).get("capture_timeout_s", 2.0))
         if not math.isfinite(self.capture_timeout_s) or self.capture_timeout_s <= 0:
             raise ValueError("r3.capture_timeout_s는 0보다 큰 값이어야 합니다")
@@ -225,6 +227,8 @@ class CameraInspection:
             self._number_votes[number] += 1
             if self._number_votes[number] >= agg.min_consensus_frames:
                 self._disc_no = number
+        if self.on_collected_frame is not None:
+            self.on_collected_frame(frame, result)
         event = self.coordinator.on_inspection_frame(result, now=frame.t, complete=complete, retry=True,
                                                      capture_index=frame.index, camera_track=track,
                                                      input_gap=frame.sequence_gap)
