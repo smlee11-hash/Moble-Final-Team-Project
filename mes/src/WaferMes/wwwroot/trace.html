@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wafer MES · 원판 추적</title>
-<link rel="stylesheet" href="/static/app.css?v=1211b">
+<link rel="stylesheet" href="/static/app.css?v=1212a">
 <script src="/static/chart.umd.min.js?v=446"></script>
-<script src="/static/app.js?v=1211b"></script>
+<script src="/static/app.js?v=1212a"></script>
 </head>
 <body>
 <header class="top">
@@ -48,7 +48,7 @@
 <div class="trace-layout mt">
   <div class="panel trace-list">
     <table>
-      <thead><tr><th>순번</th><th>원판</th><th>판정</th><th>불량 다이</th><th>마킹</th><th>최종 위치</th><th>팔레트 · 칸</th><th>검사 시각</th><th title="보류 · 알람 · 로트 귀속 확인 · 적재 방향 범위 밖">⚠</th></tr></thead>
+      <thead><tr><th>순번</th><th>원판</th><th>판정</th><th>불량 다이</th><th>마킹</th><th>최종 위치</th><th>팔레트 · 칸</th><th>검사 시각</th><th title="보류 · 로트 귀속 확인 · 적재 방향 범위 밖">⚠</th></tr></thead>
       <tbody id="rows"><tr><td colspan="9" class="empty">불러오는 중…</td></tr></tbody>
     </table>
   </div>
@@ -65,7 +65,7 @@ const JUDGE = { OK: "OK", NG: "NG", UNKNOWN: "확인불가", NONE: "기록 없�
 // 검사 결과 없이 작업자가 뺀 처리 건 (H-014-R6-1)
 const resLabel = (r) => (r === "NONE" ? "검사 기록 없음" : r);
 const ui = { lot: null, follow: true, q: "", f: "ALL", sel: null };   // follow = 진행 중 로트를 따라감. sel = { no, passId }
-let lots = [], rows = [], rowAlarms = new Map(), seenIds = null, listLot = null;
+let lots = [], rows = [], seenIds = null, listLot = null;
 let listRequest = 0, traceRequest = 0, awaitingRelease = false;
 const extraLots = new Map();   // 목록(최근 50개)에 없는 로트를 URL·상세로 열었을 때
 const detailEl = $("#detail");
@@ -104,28 +104,13 @@ $("#lot").addEventListener("change", (e) => {
 async function loadList(flash = false) {
   const request = ++listRequest, lot = ui.lot;
   const by = lot === "none" ? "unassigned=true" : `lot=${encodeURIComponent(lot)}`;
-  const [ds, al] = await Promise.all([api(`/api/discs?${by}&limit=${PAGE_LIMIT}`), api("/api/alarms?limit=500")]);
+  const ds = await api(`/api/discs?${by}&limit=${PAGE_LIMIT}`);
   if (request !== listRequest) return;
   rows = Array.isArray(ds) ? ds : [];
   listLot = lot;
-  indexAlarms(Array.isArray(al) ? al : []);
   const fresh = flash && seenIds ? new Set(rows.filter((d) => !seenIds.has(d.id)).map((d) => d.id)) : new Set();
   seenIds = new Set(rows.map((d) => d.id));
   renderSummary(); renderList(fresh);
-}
-// 알람 → 처리 건: 같은 번호의 이 검사 시각부터 다음 통과 전까지 난 알람
-function indexAlarms(alarms) {
-  rowAlarms = new Map();
-  const byNo = new Map();
-  for (const d of rows) if (d.disc != null && d.inspected_at) (byNo.get(d.disc) || byNo.set(d.disc, []).get(d.disc)).push(d);
-  for (const passes of byNo.values()) {
-    passes.sort((a, b) => a.id - b.id);
-    passes.forEach((d, i) => {
-      const end = passes[i + 1]?.inspected_at;
-      const hit = alarms.filter((a) => a.disc === d.disc && a.raised_at >= d.inspected_at && (!end || a.raised_at < end));
-      if (hit.length) rowAlarms.set(d.id, hit);
-    });
-  }
 }
 function counts() {
   const c = { ALL: rows.length, OK: 0, NG: 0, UNKNOWN: 0, HOLD: 0 };
@@ -159,9 +144,8 @@ function markCell(d) {
   return `<span class="${bad ? "txt-ng" : ""}" title="카메라2 확인 · 다이 안 ${ok}개 / 마킹 ${m.length}개">${ok}/${m.length}</span>`;
 }
 function warnCell(d) {
-  const t = [], al = rowAlarms.get(d.id);
+  const t = [];
   if (d.on_hold) t.push(`<span class="tag ALARM" title="보류 중">보류</span>`);
-  if (al) t.push(`<span class="tag WARN" title="${esc(al.map((a) => `${hms(a.raised_at)} ${a.name}`).join("\n"))}">알람 ${al.length}</span>`);
   if (d.lot_check) t.push(`<span class="tag WARN" title="${esc(d.lot_check)}">귀속 확인</span>`);
   if (d.slot_angle_ok === false) t.push(`<span class="tag WARN" title="적재 방향 ${num(d.notch_err_deg, 1)}°">방향 범위 밖</span>`);
   return t.length ? `<div class="warn-tags">${t.join("")}</div>` : "";
@@ -309,17 +293,23 @@ async function holdDisc(d, selection) {
   loadList();
 }
 
-// ── 실시간: 원판·보류·알람·로트 소식 → 리스트 갱신(새 행 강조), 열린 상세도 갱신 ──
-const live = { lots: false, detail: false, timer: null };
+// ── 실시간: 원판·보류·로트 소식 → 리스트 갱신(새 행 강조), 열린 상세도 갱신. 알람은 열린 상세만 ──
+const live = { list: false, detail: false, timer: null };
 window.onLive = (m) => {
   if (!["disc", "hold", "alarm", "lot"].includes(m.type)) return;
-  if (["disc", "hold"].includes(m.type) && m.disc != null && ui.sel?.no === Number(m.disc)) live.detail = true;
+  if (m.type === "alarm") { if (ui.sel) live.detail = true; }
+  else {
+    live.list = true;
+    if (["disc", "hold"].includes(m.type) && m.disc != null && ui.sel?.no === Number(m.disc)) live.detail = true;
+  }
   clearTimeout(live.timer);
   live.timer = setTimeout(async () => {
-    const detail = live.detail; live.detail = false;
-    const before = ui.lot;
-    await loadLots();                                // 투입 수·진행 중 로트 바뀜 반영
-    await loadList(before === ui.lot);
+    const list = live.list, detail = live.detail; live.list = live.detail = false;
+    if (list) {
+      const before = ui.lot;
+      await loadLots();                              // 투입 수·진행 중 로트 바뀜 반영
+      await loadList(before === ui.lot);
+    }
     if (detail && ui.sel) loadDetail(ui.sel);
   }, 250);
 };
