@@ -143,6 +143,7 @@ try
             await VerifyThreeWaferOverlap();
             await VerifyPickupClearanceOrder();
             await VerifyPickupAbove();
+            await VerifyPickupSlotLifetime();
         }
         if (manualOnly)
         {
@@ -632,6 +633,7 @@ try
     await VerifyInspectionDisplay();
     await VerifyFeedRecoveryHandoff();
     await VerifyInspectionEventKinds();
+    await VerifyPickupSlotLifetime();
     Console.WriteLine("PASS integrated MQTT: CIRCLE recipe, operator clamp recovery, two CAM2 stop checks, lost/unknown clamp results");
     Console.WriteLine("PASS integrated MQTT: link snapshots, device reply expiry, retained R1 LWT");
     Console.WriteLine("PASS integrated MQTT: PAUSE, explicit R5 fault distinct from connection and recipe status, ALARM_ACK while active");
@@ -1817,6 +1819,66 @@ async Task VerifyPickupAbove()
                 "Duplicate ABOVE, later EMPTY and DONE must not send another feed");
             Console.WriteLine($"PASS H-022 pickup ABOVE ({(ng ? "NG / CAM1 gate" : "OK / before busy")}): one FEED");
         }, concurrent: true);
+}
+
+async Task VerifyPickupSlotLifetime()
+{
+    reportRobotPallets = false;
+    try
+    {
+        var cases = new[]
+        {
+            (Name: "after-old-expiry", DelaySec: 8, State: "UNKNOWN", PalletPresent: (bool?)null, CanFeed: true),
+            (Name: "after-new-expiry", DelaySec: 21, State: "UNKNOWN", PalletPresent: (bool?)null, CanFeed: false),
+            (Name: "occupied", DelaySec: 0, State: "OCCUPIED", PalletPresent: (bool?)true, CanFeed: false),
+            (Name: "pallet-absent", DelaySec: 0, State: "UNKNOWN", PalletPresent: (bool?)false, CanFeed: false),
+        };
+
+        foreach (var scenario in cases)
+        {
+            await SendLot($"LOT-PICKUP-SLOT-{scenario.Name}");
+            await WithFreshLine($"pickup-slot-{scenario.Name}", async dir =>
+            {
+                await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A1", state = "EMPTY", palletPresent = true });
+                await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A2", state = "EMPTY", palletPresent = true });
+                await Fed(1, dir);
+                await Inspect(11, false, sendArrival: false, sequence: 1);
+                await Send("line/r4/event", new { type = "STATION_ARRIVED", arrivalId = "main-arrival-1", discNo = 11,
+                    ts = DateTimeOffset.UtcNow });
+                var pick = await Wait("line/r4/cmd", j => Str(j, "cmd") == "PICK_OK");
+                Assert(Str(pick, "slot") == "A1", "The next-feed candidate must be the separate A2 slot");
+                var pickupAge = Stopwatch.StartNew();
+                robotBusyId = Str(pick, "cmdId");
+                await Send("line/r4/event", new { type = "SLOT_STATE", slot = "A2", state = scenario.State,
+                    palletPresent = scenario.PalletPresent });
+                // 가려진 동안에도 장비 상태 응답은 보낸다. 빈칸은 재보고하지 않는다.
+                for (int poll = 0; pickupAge.Elapsed.TotalSeconds < scenario.DelaySec; poll++)
+                    await WaitRobotPoll($"pickup-slot-{scenario.Name}-{poll}");
+
+                var above = new { type = "AT_PICK_ABOVE", cmdId = robotBusyId, ts = DateTimeOffset.UtcNow };
+                await Send("line/r4/event", above);
+                await Checkpoint($"pickup-slot-{scenario.Name}-above");
+                Assert(LogOccurrenceCount(dir, "\"kind\":\"pickup-above-observed\"") == 1,
+                    $"{scenario.Name}: R1 must accept the current pickup's ABOVE");
+                if (scenario.CanFeed)
+                {
+                    await Fed(2, dir);
+                    await Send("line/r4/event", above);
+                    await Checkpoint("pickup-slot-no-duplicate-feed");
+                    Assert(R2CommandCount(dir, "FEED") == 2 &&
+                        LogOccurrenceCount(dir, "\"basis\":\"ABOVE\",\"elapsedMs\":") == 1,
+                        "The still-valid slot must allow exactly one feed while the robot is moving");
+                }
+                else
+                {
+                    Assert(R2CommandCount(dir, "FEED") == 1,
+                        $"{scenario.Name}: the unavailable slot must block another feed");
+                }
+            }, concurrent: true);
+            Console.WriteLine($"PASS pickup slot lifetime: {scenario.Name}");
+        }
+    }
+    finally { reportRobotPallets = true; }
 }
 
 Task VerifyRepeatedDiscHold() => WithFreshLine("same-number-hold", async dir =>

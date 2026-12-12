@@ -80,12 +80,13 @@ internal sealed partial class IntegratedLine
         }
         else if (_pickupClearance is { Done: null })
             _pickupClearance = null;
-        // 이송 중 CAM3가 팔레트 가림을 보고할 수 있다. 공급용 후보를 기억하고 실제 적재 직전에는 새 빈칸 보고를 확인한다.
+        // 이송 중 CAM3가 가려져도 다음 공급용 빈칸 후보는 픽업 요청부터 20초간 기억한다.
+        // 실제 적재에는 여전히 CAM3의 최신 빈칸 보고를 사용한다.
         if (id is not null)
         {
             _nextSlotDuringTransfer = allowConcurrentFeed ? FindFeedSlot() : null;
-            _nextSlotObservationExpires = _nextSlotDuringTransfer is { } next
-                ? _camSlots[next.SlotId].ValidUntil : default;
+            _nextSlotObservationExpires = _nextSlotDuringTransfer is not null
+                ? DateTimeOffset.UtcNow.AddSeconds(20) : default;
         }
         else if (_pickupClearance is null)
             _nextSlotDuringTransfer = null;
