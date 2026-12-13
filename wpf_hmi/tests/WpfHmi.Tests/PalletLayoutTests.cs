@@ -50,6 +50,7 @@ public class PalletLayoutTests
                 CheckPalletRows(size);
                 CheckManualCamera(size);
             }
+            CheckPoseCombo();
         }
         finally
         {
@@ -241,6 +242,35 @@ public class PalletLayoutTests
 
     private static Rect Bounds(FrameworkElement element, Visual ancestor)
         => element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+
+    private static void CheckPoseCombo()
+    {
+        // 자세 콤보: 한글 이름을 보이고, 고르면 ID가 SelectedPose(= movePose 값)로 들어간다.
+        var size = new Size(1424, 861);
+        var rig = new Rig();
+        var shell = rig.Shell();
+        var shellWindow = new ShellWindow(shell) { Width = 1440, Height = 900 };
+        var content = (FrameworkElement)shellWindow.Content;
+        rig.Manual.IsSelected = true;
+        rig.State(RunState.Idle, ControlMode.Manual);
+        content.Measure(size);
+        content.Arrange(new Rect(size));
+        content.UpdateLayout();
+
+        var manual = Assert.Single(Visuals<ManualView>(content));
+        var combo = Assert.Single(Visuals<ComboBox>(manual), c => ReferenceEquals(c.ItemsSource, rig.Manual.Poses));
+        Assert.Equal("CENTER", combo.SelectedValue);
+        foreach (var name in new[] { "NG 벨트 위", "팔레트 A 3번 칸 위", "대기 자세" })
+        {
+            combo.SelectedIndex = rig.Manual.Poses.ToList().FindIndex(p => p.Name == name);
+            content.UpdateLayout();
+            var id = rig.Manual.Poses[combo.SelectedIndex].Id;
+            Assert.Equal(id, rig.Manual.SelectedPose);
+            Assert.Equal(name, combo.Text);
+            rig.Manual.MovePoseCommand.Execute(null);
+            Assert.Equal(id, rig.Source.Sent[^1].Args!["value"]);
+        }
+    }
 
     private static IEnumerable<T> Visuals<T>(DependencyObject root) where T : DependencyObject
     {

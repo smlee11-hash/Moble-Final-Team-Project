@@ -83,8 +83,8 @@ public sealed class FakeOptions
     public double ProbIdMismatch { get; set; } = 0.02;
     public double ProbFeedJam { get; set; } = 0.01;
 
-    /// <summary>수동 점검 자세 목록. 기본은 dev/robot_teach/data/poses.yaml 이름(가상 예시, 실물 티칭 전). TODO(R4)</summary>
-    public string[] RobotPoses { get; set; } = [];
+    /// <summary>가짜 로봇이 받는 자세 ID. 기본 = R4가 허용하는 ID (화면 목록 Line:RobotPoses와 같게 App에서 맞춤).</summary>
+    public string[] RobotPoses { get; set; } = [.. Models.RobotPoseNames.R4Ids];
 
     /// <summary>가짜 MES 레시피 파일 (실행 파일 폴더 기준). 화면설계 예시 값.</summary>
     public string RecipeFile { get; set; } = "fake_recipes.json";

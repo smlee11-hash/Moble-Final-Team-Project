@@ -36,10 +36,10 @@ public sealed partial class ManualViewModel : PageViewModel
         _store = store;
         _commands = commands;
         _dialog = dialog;
-        Poses = options.Value.RobotPoses;
+        Poses = options.Value.RobotPoses.Select(RobotPoseNames.Choice).ToList();
         SpeedMin = options.Value.MainBeltSpeedMin;
         SpeedMax = options.Value.MainBeltSpeedMax;
-        SelectedPose = Poses.FirstOrDefault();
+        SelectedPose = Poses.FirstOrDefault()?.Id;
         foreach (var card in CardOf.Values.Distinct()) Logs[card] = [];
         _store.PropertyChanged += OnStoreChanged;
         _store.AlarmsChanged += OnAlarmsChanged;
@@ -291,7 +291,8 @@ public sealed partial class ManualViewModel : PageViewModel
         if (SpeedValue is { } v) Send("mainbelt", "speed", v.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    public IReadOnlyList<string> Poses { get; }
+    /// <summary>자세 목록: 콤보에는 한글 이름(Name), 고른 값(SelectedPose)과 보내는 movePose 값은 R4 자세 ID.</summary>
+    public IReadOnlyList<PoseChoice> Poses { get; }
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(MovePoseCommand))]
@@ -302,5 +303,5 @@ public sealed partial class ManualViewModel : PageViewModel
     [RelayCommand(CanExecute = nameof(CanMovePose))]
     private void MovePose() => Send("robot", "movePose", SelectedPose);
 
-    public string PoseTodo => "R1 #147: R4가 실물 경로를 확인한 자세 ID만 표시. 지금 목록은 설정값(dev/robot_teach 예시) — 확인된 ID 목록은 미정 / 담당 R4 확인";
+    public string PoseHint => "R4가 실물 경로를 확인한 자세만 보냅니다 (보내는 값: 자세 ID)";
 }

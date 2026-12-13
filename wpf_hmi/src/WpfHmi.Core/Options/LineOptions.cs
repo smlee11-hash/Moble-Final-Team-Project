@@ -74,7 +74,7 @@ public sealed class LineOptions
     public double DoneTimeoutFor(string cmd) =>
         DoneTimeoutSec.TryGetValue(cmd, out var s) ? s : DoneTimeoutSec.TryGetValue("Default", out var d) ? d : 5;
 
-    /// <summary>수동 점검 "자세 이동" 목록. 지금은 dev/robot_teach/data/poses.yaml 이름(가상 예시). TODO(R4): 로봇 서비스가 목록을 보내게</summary>
+    /// <summary>수동 점검 "자세 이동" 목록 = R4가 허용하는 자세 ID (appsettings Line:RobotPoses, 표시 이름은 RobotPoseNames).</summary>
     public string[] RobotPoses { get; set; } = [];
 
     public bool IsFake => string.Equals(Mode, "fake", StringComparison.OrdinalIgnoreCase);

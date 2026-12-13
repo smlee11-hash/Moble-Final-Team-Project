@@ -42,6 +42,7 @@ PC별 설정은 `src/WpfHmi.App/appsettings.Local.example.json`을 참고해 `ap
 - R1 실제 프로그램과 첫 시험 3가지 통과 (11-17, 팀 브로커): 정상 시작 · 같은 번호 다시 보내기 · 준비 부족 거부
 - R6 MES REST로 ② 원판 목록·상세(한 문장 답·재투입 통과·이력)와 ③ 알람 이력 조회 (`Mes:Mode=http`, W-8 8-1). MES가 꺼지면 위쪽 "MES ○"와 "오래됨" 띠, 화면은 마지막 값 유지
 - ④ 수동 점검 카드 5개: 공급·주 벨트, 고정부·보조 벨트, 로봇, XY 플로터, 카메라 (12-12 시연용 정리로 CAM1 한 장 시험 버튼·AGV 카드는 뺌. AGV는 운전 탭·공정 칸에서 표시)
+- ④ 로봇 [자세 이동]: R4가 허용하는 자세 ID 11개(CENTER, PICK_ABOVE, NG_ABOVE, A1~A4_ABOVE, B1~B4_ABOVE)를 한글 이름으로 보이고 ID로 보냅니다(`Line:RobotPoses`). `appsettings.Local.json`에 예전 `RobotPoses`가 있으면 기본 목록을 덮어쓰니 그 줄을 지우세요.
 - ④ 수동 주 벨트 속도: 10~60 mm/s 정수만 [적용] ([결정사항](../docs/결정사항.md) 11-25, `Line:MainBeltSpeedMin/Max`)
 - ① 운전 탭의 투입·OK·NG·판정 불가는 R1과 MES의 로트 번호가 일치한 로트 누계. MES가 지연되면 같은 로트의 마지막 누계에 ‘오래됨’을 표시
 - ① 팔레트 A/B는 이름·수량과 상태를 두 줄로 표시. 정상 이송과 R4 재연결 중에는 마지막 CAM3 실측을 ‘갱신 대기’로 표시하고, 도크 교체나 R1·MQTT 끊김 때는 미확인으로 표시
