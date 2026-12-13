@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "../R2_Feed_Serial_Test/R2_Feed_Serial_Test.ino"
+#include "r2_manual_serial_cases.h"
 
 namespace {
 void require(bool condition, const char* message) {
@@ -182,4 +183,5 @@ int main() {
   command("done-stop", "MAIN_STOP", "MAIN", false);
   std::cout << "NG USB commands, output independence, debounced sensors, boot handling, "
                "passage counts, full STATE and feed timing passed.\n";
+  r2_manual_cases::run();
 }

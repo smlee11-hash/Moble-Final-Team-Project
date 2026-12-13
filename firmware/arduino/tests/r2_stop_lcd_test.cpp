@@ -40,7 +40,10 @@ void expect(const char* id, const char* status, const char* reason = nullptr) {
     StaticJsonDocument<2048> doc;
     require(!deserializeJson(doc, *it), "Interleaved or malformed reply JSON");
     if (doc["cmdId"] != id) continue;
-    require(doc["status"] == status, "Unexpected command status");
+    if (doc["status"] != status) {
+      std::cerr << id << " expected " << status << ": "; serializeJson(doc, std::cerr); std::cerr << '\n';
+      require(false, "Unexpected command status");
+    }
     if (reason) require(doc["reason"] == reason, "Unexpected refusal reason");
     return;
   }

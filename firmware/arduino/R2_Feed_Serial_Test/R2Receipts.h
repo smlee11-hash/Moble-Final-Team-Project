@@ -4,6 +4,7 @@
 // results are boot-local, so old boot/firmware receipts never replay.
 // EEPROM 0 is the pusher marker; 8..25 are stop boot generations.
 constexpr uint16_t LCD_INIT_RECEIPT_ADDRESS = 32;
+constexpr uint16_t MANUAL_SPEED_RECEIPT_ADDRESS = 128;
 constexpr uint16_t CLEAR_RECEIPT_ADDRESS = 256;
 void serviceReceiptWait();
 #if defined(__AVR__) && !defined(R2_CLAMP_HOST_TEST)
@@ -40,6 +41,11 @@ bool storeReceiptId(uint16_t address, const char* id) {
 }
 R2Text clearFeedFaultErrors[CLEAR_FEED_FAULT_CACHE_SIZE] = {};
 byte clearFeedFaultValid = 0;
+bool manualSpeedValid = false;
+byte manualSpeedValue = 0;
+bool isManualSpeedId(const char* id) {
+  return manualSpeedValid && receiptIdEquals(MANUAL_SPEED_RECEIPT_ADDRESS, id);
+}
 byte findClearFeedFault(const char* id) {
   for (byte i = 0; i < CLEAR_FEED_FAULT_CACHE_SIZE; ++i)
     if ((clearFeedFaultValid & _BV(i)) && receiptIdEquals(CLEAR_RECEIPT_ADDRESS + i * (MAX_ID_BYTES + 1), id)) return i;

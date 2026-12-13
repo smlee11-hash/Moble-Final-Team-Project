@@ -133,7 +133,8 @@ void handleClamp(const char* id, ClampCommand command) {
     }
     clampState = ClampState::Unknown;
     entry.result = ClampResult::Done;
-  } else if (clampActive != NO_CLAMP_COMMAND) {
+  } else if (clampActive != NO_CLAMP_COMMAND || (recoveringPusher() &&
+      recoverPusherResults[recoverPusherActive].command != PusherCommand::Recover)) {
     entry.result = ClampResult::Busy;
   } else if (auxPulseOutput()) {
     entry.result = ClampResult::BeltRunning;

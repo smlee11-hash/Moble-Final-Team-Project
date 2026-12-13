@@ -11,6 +11,7 @@ using R2Text = const char*;
 
 // All strings point into the zero-copy input buffer. Execute only after the
 // request JsonDocument has left the stack; inputLine is not read again yet.
+enum class PusherCommand : byte { Recover, Extend, Retract };
 struct R2UsbRequest {
   const char* id = nullptr;
   const char* command = nullptr;
